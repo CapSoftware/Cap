@@ -139,11 +139,6 @@ impl BlurLayer {
         self.bind_groups.retain_views(views);
     }
 
-    #[cfg(test)]
-    pub fn bind_groups_created(&self) -> usize {
-        self.bind_groups.created()
-    }
-
     pub fn render_h(
         &mut self,
         pass: &mut wgpu::RenderPass<'_>,
