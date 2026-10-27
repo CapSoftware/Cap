@@ -1198,6 +1198,9 @@ impl SettingsWindow {
             self.recording_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.screenshots_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.capture_output.anchor_to(&self.page_scroll);
+            if page == Page::Changelog {
+                self.reset_changelog_scroll();
+            }
         }
         self.quality_scroll_request = None;
         self.screenshot_shortcuts_scroll_request = false;
@@ -2767,14 +2770,17 @@ impl SettingsWindow {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.page_scroll)
+                    .when(self.page == Page::Changelog, |this| this.overflow_hidden())
+                    .when(self.page != Page::Changelog, |this| {
+                        this.overflow_y_scroll()
+                            .track_scroll(&self.page_scroll)
+                            .pt(px(18.))
+                            .pb(px(28.))
+                    })
                     // `.cap-settings-page > .px-6 { max-width: none; padding:
                     //  18px var(--macos-settings-content-padding-x) 28px }`,
                     //  and `space-y-7` between sections.
-                    .pt(px(18.))
                     .px(px(CONTENT_PADDING_X))
-                    .pb(px(28.))
                     .gap(px(28.))
                     .children(match self.page {
                         Page::General => self.render_general(window, cx),
