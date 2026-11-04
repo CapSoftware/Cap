@@ -285,6 +285,7 @@ async fn alongside<T>(main: impl Future<Output = T>, side: impl Future<Output = 
 pub struct PreparedInstantUpload {
     pub video: VideoUploadInfo,
     pub recording_limit: Option<std::time::Duration>,
+    pub organization_id: Option<String>,
 }
 
 pub async fn prepare_instant_upload(
@@ -329,6 +330,7 @@ pub async fn prepare_instant_upload(
             config,
         },
         recording_limit,
+        organization_id: created.organization_id,
     })
 }
 
@@ -1693,6 +1695,7 @@ struct CreatedVideo {
     config: S3UploadMeta,
     share_url: Option<String>,
     recording_limit: Option<std::time::Duration>,
+    organization_id: Option<String>,
 }
 
 impl CreatedVideo {
@@ -1711,6 +1714,8 @@ fn parse_created_video(body: &str) -> Result<CreatedVideo, serde_json::Error> {
         share_url: Option<String>,
         #[serde(default)]
         recording_limit_secs: Option<serde_json::Value>,
+        #[serde(default, rename = "organizationId")]
+        organization_id: Option<String>,
     }
 
     let response = serde_json::from_str::<CreateVideoResponse>(body)?;
@@ -1727,6 +1732,7 @@ fn parse_created_video(body: &str) -> Result<CreatedVideo, serde_json::Error> {
         config: S3UploadMeta { id: response.id },
         share_url,
         recording_limit,
+        organization_id: response.organization_id,
     })
 }
 
@@ -2899,6 +2905,19 @@ fn urlencoding(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn created_video_accepts_legacy_and_organization_bound_responses() {
+        for organization in [None, Some("org-recording")] {
+            let mut response = json!({ "id": "video-recording" });
+            if let Some(id) = organization {
+                response["organizationId"] = json!(id);
+            }
+            let created = parse_created_video(&response.to_string()).unwrap();
+            assert_eq!(created.config.id, "video-recording");
+            assert_eq!(created.organization_id.as_deref(), organization);
+        }
+    }
 
     #[test]
     fn created_video_uses_a_custom_domain_share_link() {
