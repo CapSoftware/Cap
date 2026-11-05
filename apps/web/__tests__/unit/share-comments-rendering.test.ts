@@ -5,6 +5,7 @@ import {
 	createElement,
 	Profiler,
 	type ProfilerOnRenderCallback,
+	type ReactElement,
 	type ReactNode,
 	useOptimistic,
 	useState,
@@ -14,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlaybackProvider } from "@/app/s/[videoId]/_components/playback/PlaybackContext";
 import { Comments } from "@/app/s/[videoId]/_components/tabs/Activity/Comments";
 import type { CommentType } from "@/app/s/[videoId]/Share";
+import { PublicEnvContext } from "@/utils/public-env";
 
 const mocks = vi.hoisted(() => ({
 	user: { id: "viewer", name: "Viewer", imageUrl: null },
@@ -139,6 +141,19 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
+const publicEnv = {
+	webUrl: "https://cap.so",
+	googleAuthAvailable: false,
+	googleOneTapClientId: null,
+	workosAuthAvailable: false,
+	oidcAuthAvailable: false,
+	oidcName: "SSO",
+};
+
+function withPublicEnv(node: ReactElement) {
+	return createElement(PublicEnvContext, { value: publicEnv }, node);
+}
+
 async function render(onSeek = seek, disabled = false) {
 	await act(async () => {
 		const props = {
@@ -159,7 +174,7 @@ async function render(onSeek = seek, disabled = false) {
 				}),
 			),
 		};
-		root.render(createElement(PlaybackProvider, props));
+		root.render(withPublicEnv(createElement(PlaybackProvider, props)));
 	});
 }
 
@@ -466,7 +481,9 @@ describe("share comments rendering", () => {
 					commentsDisabled: false,
 				});
 			}
-			await act(async () => root.render(createElement(LiveComments)));
+			await act(async () =>
+				root.render(withPublicEnv(createElement(LiveComments))),
+			);
 			const input = container.querySelector("textarea");
 			if (!input) throw new Error("Missing comment editor");
 			await type(input, "Unsent draft");
