@@ -54,6 +54,11 @@ pub struct Switches {
     /// Detect a frame's regions again at the frame's own scale while the
     /// adaptive scale is lowered, for text too small to be found there.
     pub finepass: bool,
+    /// Default categories masked only where the line's own read hits, held
+    /// up to this many frames over noisy reads of the value (0: off).
+    pub strict: usize,
+    /// With `strict`, a read holding a strict hit's whole value hits too.
+    pub strict_known: bool,
 }
 
 impl Switches {
@@ -64,7 +69,13 @@ impl Switches {
 
     #[cfg(feature = "ablation")]
     pub fn from_env() -> Self {
-        Self::with_off(&std::env::var("CAP_REDACT_OFF").unwrap_or_default())
+        let mut switches = Self::with_off(&std::env::var("CAP_REDACT_OFF").unwrap_or_default());
+        switches.strict = std::env::var("CAP_REDACT_STRICT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(switches.strict);
+        switches.strict_known = std::env::var("CAP_REDACT_STRICT_KNOWN").is_ok_and(|v| v == "1");
+        switches
     }
 
     #[cfg(not(feature = "ablation"))]
@@ -84,6 +95,8 @@ impl Switches {
             known: on("known"),
             alternatives: on("alternatives"),
             finepass: on("finepass"),
+            strict: STRICT_HOLD_FRAMES,
+            strict_known: false,
         }
     }
 }
@@ -323,6 +336,8 @@ struct Identity {
     /// Findings per reading of the line, from the line itself and from the
     /// lines around it when it was read.
     findings: HashMap<u32, Vec<Finding>>,
+    /// With `strict`: emails joined across a wrap per reading.
+    strict_joins: HashMap<u32, Vec<Finding>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -944,6 +959,24 @@ impl Scan {
             .iter()
             .map(|&index| self.readings[self.live[index].reading as usize].own.clone())
             .collect::<Vec<_>>();
+        if self.switches.strict > 0 {
+            let joins = crate::classify::strict_email_joins(&contexts);
+            for (&index, joined) in near.iter().zip(joins) {
+                if joined.is_empty() {
+                    continue;
+                }
+                let live = &self.live[index];
+                let entry = self.identities[live.identity]
+                    .strict_joins
+                    .entry(live.reading)
+                    .or_default();
+                for finding in joined {
+                    if !entry.contains(&finding) {
+                        entry.push(finding);
+                    }
+                }
+            }
+        }
         let found = classify_frame_with(&contexts, own);
         for (&index, findings) in near.iter().zip(found) {
             if findings.is_empty() {
@@ -1104,7 +1137,17 @@ impl Scan {
         let frame = 1.0 / self.fps_estimate.max(1.0);
         let (w, h) = (self.width as f32, self.height as f32);
         let mut regions = Vec::new();
+        let strict_known = self.strict_known_values();
+        let mut strict_seeds: Vec<(usize, u32)> = Vec::new();
         for identity in &self.identities {
+            if self.switches.strict > 0 {
+                for category in STRICT_CATEGORIES {
+                    let before = regions.len();
+                    let seed =
+                        self.strict_regions(identity, category, frame, &strict_known, &mut regions);
+                    strict_seeds.extend((before..regions.len()).map(|index| (index, seed)));
+                }
+            }
             let mut categories = identity
                 .runs
                 .iter()
@@ -1118,6 +1161,9 @@ impl Scan {
             }
             categories.sort_by_key(|c| c.as_str());
             categories.dedup();
+            if self.switches.strict > 0 {
+                categories.retain(|c| !STRICT_CATEGORIES.contains(c));
+            }
             for category in categories {
                 let mut keys: Vec<RedactionKey> = Vec::new();
                 let mut flush = |keys: &mut Vec<RedactionKey>| {
@@ -1171,6 +1217,9 @@ impl Scan {
                 flush(&mut keys);
             }
         }
+        if self.switches.strict > 0 {
+            self.strict_bridge(&mut regions, &strict_seeds);
+        }
         regions.sort_by(|a, b| a.start.total_cmp(&b.start));
         let mut regions = join_same_masks(regions);
         let mut seen = std::collections::HashSet::new();
@@ -1203,6 +1252,263 @@ impl Scan {
             .max(MIN_DETECT_SCALE.min(self.det_scale))
     }
 
+    /// The character ranges of `category` hit on `reading` under `strict`:
+    /// the read's own findings, emails joined across a wrap, and (with
+    /// `strict_known`) whole known values.
+    fn strict_hits(
+        &self,
+        identity: &Identity,
+        reading: u32,
+        category: RedactCategory,
+        known: &[(RedactCategory, Vec<char>)],
+    ) -> Vec<(usize, usize)> {
+        let read = &self.readings[reading as usize];
+        let len = read.spans.len();
+        let mut ranges = read
+            .own
+            .iter()
+            .chain(identity.strict_joins.get(&reading).into_iter().flatten())
+            .filter(|f| f.category == category)
+            .filter_map(|f| {
+                let end = f.end.min(len);
+                (end > f.start).then_some((f.start, end))
+            })
+            .collect::<Vec<_>>();
+        if self.switches.strict_known {
+            let text = read.text.chars().collect::<Vec<_>>();
+            for (known_category, value) in known {
+                if *known_category == category
+                    && let Some((start, end)) = whole_words(&text, value)
+                    && end <= len
+                {
+                    ranges.push((start, end));
+                }
+            }
+        }
+        ranges
+    }
+
+    /// The exact values (lower case) of every strict hit, for `strict_known`.
+    fn strict_known_values(&self) -> Vec<(RedactCategory, Vec<char>)> {
+        let mut values: Vec<(RedactCategory, Vec<char>)> = Vec::new();
+        if self.switches.strict == 0 || !self.switches.strict_known {
+            return values;
+        }
+        for identity in &self.identities {
+            for run in &identity.runs {
+                for category in STRICT_CATEGORIES {
+                    let text = self.readings[run.reading as usize]
+                        .text
+                        .chars()
+                        .collect::<Vec<_>>();
+                    for (start, end) in self.strict_hits(identity, run.reading, category, &[]) {
+                        if end > text.len() || end - start < KNOWN_MIN_LEN {
+                            continue;
+                        }
+                        let value = text[start..end]
+                            .iter()
+                            .flat_map(|c| c.to_lowercase())
+                            .collect::<Vec<_>>();
+                        if !values.iter().any(|(c, v)| *c == category && *v == value) {
+                            values.push((category, value));
+                        }
+                    }
+                }
+            }
+        }
+        values
+    }
+
+    /// Regions of a default category under `strict`: hit runs, and later runs
+    /// of the line within [`Switches::strict`] frames whose read is close to
+    /// the hit read, at the hit box moved with the line.
+    fn strict_regions(
+        &self,
+        identity: &Identity,
+        category: RedactCategory,
+        frame: f64,
+        known: &[(RedactCategory, Vec<char>)],
+        regions: &mut Vec<RedactionRegion>,
+    ) -> u32 {
+        let (w, h) = (self.width as f32, self.height as f32);
+        let mut keys: Vec<RedactionKey> = Vec::new();
+        let mut seed_reading = u32::MAX;
+        let flush = |keys: &mut Vec<RedactionKey>, regions: &mut Vec<RedactionRegion>| {
+            let (Some(first), Some(last)) = (keys.first().copied(), keys.last().copied()) else {
+                return;
+            };
+            let start = (first.t - frame).max(0.0);
+            let end = self.shown_until(last.t, frame);
+            regions.push(RedactionRegion {
+                id: region_id(self.segment, category, start, &first),
+                segment: self.segment,
+                category,
+                start,
+                end,
+                keys: simplify_keys(keys, 0.5 / w, 0.5 / h),
+            });
+            keys.clear();
+        };
+        // (mask box, line box, hit reading, last time the hold may cover)
+        let mut hold: Option<(Rect, Rect, u32, f64)> = None;
+        let mut last_end: Option<f64> = None;
+        let plain = |text: &str| {
+            text.chars()
+                .filter(|c| !c.is_whitespace())
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        };
+        let hit_values = identity
+            .runs
+            .iter()
+            .map(|run| {
+                let text = self.readings[run.reading as usize]
+                    .text
+                    .chars()
+                    .collect::<Vec<_>>();
+                self.strict_hits(identity, run.reading, category, known)
+                    .into_iter()
+                    .filter(|&(_, end)| end <= text.len())
+                    .map(|(start, end)| plain(&text[start..end].iter().collect::<String>()))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        for (run_index, run) in identity.runs.iter().enumerate() {
+            let reading = &self.readings[run.reading as usize];
+            let ranges = self.strict_hits(identity, run.reading, category, known);
+            let read_plain = plain(&reading.text);
+            let piece_of_coming = ranges.is_empty()
+                && !reading.spans.is_empty()
+                && read_plain.chars().count() >= 4
+                && identity.runs[run_index + 1..]
+                    .iter()
+                    .zip(&hit_values[run_index + 1..])
+                    .take_while(|(later, _)| {
+                        later.t0 <= self.nth_frame_after(run.t1, self.switches.strict) + 1e-6
+                    })
+                    .any(|(_, values)| values.iter().any(|value| value.contains(&read_plain)));
+            let (rect, t1) = if piece_of_coming {
+                let whole = [(0, reading.spans.len())];
+                (self.span_rect(run.rect, reading, &whole), run.t1)
+            } else if !ranges.is_empty() {
+                let rect = self.span_rect(run.rect, reading, &ranges);
+                let limit = self.nth_frame_after(run.t1, self.switches.strict);
+                hold = Some((rect, run.rect, run.reading, limit));
+                seed_reading = run.reading;
+                (rect, run.t1)
+            } else if let Some((mask, line, seed, limit)) = hold
+                && run.t0 <= limit + 1e-6
+                && similar_reads(&self.readings[seed as usize].text, &reading.text)
+            {
+                let moved = Rect::new(
+                    mask.x + run.rect.x - line.x,
+                    mask.y + run.rect.y - line.y,
+                    mask.w,
+                    mask.h,
+                );
+                // The line is alive with a noisy read of the value: held for
+                // the whole run, then for `strict` frames after it.
+                hold = Some((
+                    mask,
+                    line,
+                    seed,
+                    self.nth_frame_after(run.t1, self.switches.strict),
+                ));
+                (moved, run.t1)
+            } else {
+                if run.t0 > hold.map_or(f64::MIN, |held| held.3) {
+                    hold = None;
+                }
+                flush(&mut keys, regions);
+                last_end = None;
+                continue;
+            };
+            if last_end.is_some_and(|end| {
+                run.t0 - end > frame * 1.5 && self.shown_until(end, frame) < run.t0 - 1e-6
+            }) {
+                flush(&mut keys, regions);
+            }
+            let key = |t: f64| RedactionKey {
+                t,
+                x: rect.x / w,
+                y: rect.y / h,
+                w: rect.w / w,
+                h: rect.h / h,
+            };
+            keys.push(key(run.t0));
+            let until = self.shown_until(t1, frame) - HOLD;
+            if until > run.t0 {
+                keys.push(key(until));
+            }
+            last_end = Some(t1);
+            if t1 < run.t1 {
+                flush(&mut keys, regions);
+                last_end = None;
+            }
+        }
+        flush(&mut keys, regions);
+        seed_reading
+    }
+
+    /// Under `strict`, holds a region's last box until the next strict region
+    /// of its category at the same spot starts, across a gap of at most
+    /// [`Switches::strict`] frames in which a line read close to the hit
+    /// read stays at that spot.
+    fn strict_bridge(&self, regions: &mut [RedactionRegion], seeds: &[(usize, u32)]) {
+        let (w, h) = (self.width as f32, self.height as f32);
+        let mut order = seeds
+            .iter()
+            .copied()
+            .filter(|&(_, seed)| seed != u32::MAX)
+            .collect::<Vec<_>>();
+        order.sort_by(|a, b| regions[a.0].start.total_cmp(&regions[b.0].start));
+        for (position, &(i, seed)) in order.iter().enumerate() {
+            let end = regions[i].end;
+            let Some(last) = regions[i].keys.last().copied() else {
+                continue;
+            };
+            let limit = self.nth_frame_after(end, self.switches.strict);
+            let next = order[position + 1..]
+                .iter()
+                .map(|&(j, _)| j)
+                .take_while(|&j| regions[j].start <= limit + 1e-6)
+                .find(|&j| {
+                    let other = &regions[j];
+                    other.category == regions[i].category
+                        && other.start > end + 1e-6
+                        && other
+                            .keys
+                            .first()
+                            .is_some_and(|first| same_spot(&last, first))
+                });
+            let Some(j) = next else {
+                continue;
+            };
+            let held = Rect::new(last.x * w, last.y * h, last.w * w, last.h * h);
+            let seed_text = &self.readings[seed as usize].text;
+            let gap_read_close = self.identities.iter().any(|identity| {
+                identity.runs.iter().any(|run| {
+                    run.t1 >= end - 1e-6
+                        && run.t0 <= regions[j].start + 1e-6
+                        && run.rect.intersection(&held) > 0.0
+                        && similar_reads(seed_text, &self.readings[run.reading as usize].text)
+                })
+            });
+            if gap_read_close {
+                regions[i].end = regions[j].start;
+            }
+        }
+    }
+
+    /// The time of the `n`th frame after `t` (or the segment's end).
+    fn nth_frame_after(&self, t: f64, n: usize) -> f64 {
+        let next = self.frame_times.partition_point(|&time| time <= t + 1e-6);
+        match self.frame_times.get(next + n.saturating_sub(1)) {
+            Some(&time) => time,
+            None => self.end_time.unwrap_or(t + n as f64),
+        }
+    }
+
     /// When the frame shown at `t` is replaced: the next frame's time, or the
     /// segment's end after its last frame.
     fn shown_until(&self, t: f64, frame: f64) -> f64 {
@@ -1216,6 +1522,49 @@ impl Scan {
     pub fn cache_entries(&self) -> usize {
         self.cache.entries.len()
     }
+}
+
+/// The categories `strict` applies to: the ones on by default.
+const STRICT_CATEGORIES: [RedactCategory; 1] = [RedactCategory::Email];
+/// How many frames `strict` holds an email mask after its line changes or
+/// goes, and looks back for the value being typed.
+const STRICT_HOLD_FRAMES: usize = 30;
+/// How close a read must be to the hit read for `strict` to hold the mask.
+const STRICT_SIMILAR: f32 = 0.6;
+
+/// Whether two keys cover about the same spot: they share at least half of
+/// the smaller box.
+fn same_spot(a: &RedactionKey, b: &RedactionKey) -> bool {
+    let w = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+    let h = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+    let smaller = (a.w * a.h).min(b.w * b.h);
+    w > 0.0 && h > 0.0 && smaller > 0.0 && w * h >= smaller * 0.5
+}
+
+/// Whether two reads of a line are the same text read with some noise:
+/// normalised edit similarity of at least [`STRICT_SIMILAR`].
+fn similar_reads(a: &str, b: &str) -> bool {
+    let a = a.trim().chars().collect::<Vec<_>>();
+    let b = b.trim().chars().collect::<Vec<_>>();
+    let longest = a.len().max(b.len());
+    if longest == 0 {
+        return false;
+    }
+    let mut row = (0..=b.len()).collect::<Vec<_>>();
+    for (i, ca) in a.iter().enumerate() {
+        let mut previous = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let current = row[j + 1];
+            row[j + 1] = if ca == cb {
+                previous
+            } else {
+                1 + previous.min(row[j]).min(current)
+            };
+            previous = current;
+        }
+    }
+    (longest - row[b.len()]) as f32 / longest as f32 >= STRICT_SIMILAR
 }
 
 /// Whether every 16 px column block of the line at `rect` is unchanged
@@ -1663,7 +2012,11 @@ mod tests {
             spans: (0..14)
                 .map(|i| (i as f32 / 14.0, (i + 1) as f32 / 14.0))
                 .collect(),
-            own: Vec::new(),
+            own: vec![Finding {
+                category: RedactCategory::Email,
+                start: 0,
+                end: 14,
+            }],
             cut_left: false,
             cut_right: false,
             confidence: 1.0,
@@ -1722,9 +2075,9 @@ mod tests {
             confidence,
         };
         for (text, confidence) in [
-            ("jane.roe@example.com - Search", 0.97),
+            ("jane.roe@mail.example - Search", 0.97),
             ("Jane Roe | Profile", 0.97),
-            ("jane.roe@exarnple.com - Search", 0.95),
+            ("jane.roe@rnail.example - Search", 0.95),
             ("jane.roe", 0.97),
             ("Jane Roe | Profile", 0.6),
         ] {
@@ -1736,7 +2089,7 @@ mod tests {
             vec![Finding {
                 category: RedactCategory::Email,
                 start: 0,
-                end: 20,
+                end: 21,
             }],
         );
         scan.identities.push(identity);
@@ -1746,6 +2099,49 @@ mod tests {
         assert!(!scan.is_other_text(0, 4));
         scan.readings.push(read("Jane Roe", 0.97));
         assert!(scan.is_other_text(0, 5));
+    }
+
+    #[test]
+    fn an_email_mask_lasts_as_long_as_its_line_shows_a_misread_of_it() {
+        let mut scan = held_frame_scan();
+        scan.end_time = Some(12.0);
+        scan.frame_times = (0..360).map(|i| f64::from(i) / 30.0).collect();
+        let read = |text: &str, own: Vec<Finding>, confidence| Reading {
+            text: text.into(),
+            spans: (0..text.len())
+                .map(|i| {
+                    (
+                        i as f32 / text.len() as f32,
+                        (i + 1) as f32 / text.len() as f32,
+                    )
+                })
+                .collect(),
+            own,
+            cut_left: false,
+            cut_right: false,
+            confidence,
+        };
+        let hit = Finding {
+            category: RedactCategory::Email,
+            start: 0,
+            end: 15,
+        };
+        scan.readings = vec![
+            read("jo@mail.example", vec![hit], 1.0),
+            read("jo@rnail.example", Vec::new(), 0.9),
+        ];
+        scan.identities[0].findings.insert(0, vec![hit]);
+        let run = |t0, t1, reading| Run {
+            t0,
+            t1,
+            rect: Rect::new(100.0, 100.0, 200.0, 20.0),
+            reading,
+        };
+        scan.identities[0].runs = vec![run(0.0, 0.5, 0), run(0.5, 8.0, 1)];
+        let regions = scan.regions();
+        let masked = |t| regions.iter().any(|region| region.rect_at(t).is_some());
+        assert!(masked(7.0), "{regions:?}");
+        assert!(!masked(10.0), "{regions:?}");
     }
 
     #[test]

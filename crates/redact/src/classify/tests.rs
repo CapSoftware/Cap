@@ -398,6 +398,50 @@ fn a_wrapped_address_joins_only_as_one_block_of_text() {
 }
 
 #[test]
+fn the_strict_join_takes_only_a_whole_address_that_wraps() {
+    let at = |text, y, w| LineContext {
+        text,
+        x: 0.1,
+        y,
+        w,
+        h: 0.02,
+    };
+    let joined = |lines: &[LineContext<'_>]| {
+        crate::classify::strict_email_joins(lines)
+            .iter()
+            .map(Vec::len)
+            .collect::<Vec<_>>()
+    };
+    let wrapped = [
+        at("Write to jane.doe@ex", 0.10, 0.2),
+        at("ample.com today", 0.125, 0.15),
+    ];
+    assert_eq!(joined(&wrapped), vec![1, 1]);
+    let name_over_handle = [at("Display Name", 0.10, 0.12), at("@handle", 0.125, 0.07)];
+    assert_eq!(joined(&name_over_handle), vec![0, 0]);
+    let handle_tail = [
+        at("Say hi to @example_user.", 0.10, 0.2),
+        at("Questions: you", 0.125, 0.15),
+    ];
+    assert_eq!(joined(&handle_tail), vec![0, 0]);
+    let word_before_address = [
+        at("Learn more about site settings", 0.10, 0.3),
+        at("john@corp.example", 0.125, 0.18),
+    ];
+    assert_eq!(joined(&word_before_address), vec![0, 0]);
+    let word_after_address = [
+        at("jane@mail.example", 0.10, 0.3),
+        at("Jane Doe | Developer", 0.125, 0.2),
+    ];
+    assert_eq!(joined(&word_after_address), vec![0, 0]);
+    let separator_before_address = [
+        at("Write to jane.", 0.10, 0.2),
+        at("doe@example.com", 0.125, 0.15),
+    ];
+    assert_eq!(joined(&separator_before_address), vec![1, 1]);
+}
+
+#[test]
 fn unicode_offsets_are_chars() {
     let text = "Ünïcödé jane@example.com";
     let found = classify_line(text);
@@ -459,13 +503,13 @@ fn a_nearly_skipped_space_does_not_hide_an_address() {
 
 #[test]
 fn an_at_sign_read_as_something_else_is_found() {
-    let text = "mail jesse.kim\u{a9}acme.io now";
-    let alternatives = alternatives_for(text, &[(14, '@', 0.2)], &[]);
+    let text = "mail jane.doe\u{a9}corp.example now";
+    let alternatives = alternatives_for(text, &[(13, '@', 0.2)], &[]);
     let found = classify_line_with_alternatives(text, &alternatives);
     assert!(
         found
             .iter()
-            .any(|f| f.category == Email && f.start == 5 && f.end == 22),
+            .any(|f| f.category == Email && f.start == 5 && f.end == 26),
         "{found:?}"
     );
 }

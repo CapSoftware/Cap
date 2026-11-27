@@ -789,6 +789,84 @@ fn join_wrapped_lines(lines: &[LineContext<'_>], results: &mut [Vec<Finding>]) {
     }
 }
 
+/// Emails joined across a wrap for the strict mode: per line, the part of a
+/// whole address that runs from the line above or below, when the two lines
+/// are one block of text. Nothing else is joined and no misread character is
+/// tolerated.
+pub fn strict_email_joins(lines: &[LineContext<'_>]) -> Vec<Vec<Finding>> {
+    let mut results = vec![Vec::new(); lines.len()];
+    for (upper_index, upper) in lines.iter().enumerate() {
+        let Some((lower_index, lower)) = lines.iter().enumerate().find(|(index, line)| {
+            *index != upper_index
+                && line.y > upper.y
+                && line.y - (upper.y + upper.h) < upper.h * 0.8
+                && (line.x - upper.x).abs() < upper.h * 1.5
+                && (line.h - upper.h).abs() < upper.h * 0.35
+        }) else {
+            continue;
+        };
+        let upper_len = upper.text.chars().count();
+        for joiner in [" ", ""] {
+            let gap = joiner.len();
+            let joined = format!("{}{joiner}{}", upper.text, lower.text);
+            let index = CharIndex::new(&joined);
+            for found in EMAIL.find_iter(&joined) {
+                let (start, end) = index.chars(found.start(), found.end());
+                if found.as_str().chars().any(char::is_whitespace)
+                    || glues_word_onto_address(upper.text, lower.text)
+                    || glues_word_after_address(upper.text, lower.text)
+                    || start >= upper_len
+                    || end <= upper_len + gap
+                    || !same_left_edge(upper, lower)
+                    || !(no_wider(upper, lower)
+                        || mostly_on_one_line(&joined, start, end, upper_len, gap))
+                {
+                    continue;
+                }
+                let upper_part = Finding {
+                    category: RedactCategory::Email,
+                    start,
+                    end: upper_len,
+                };
+                let lower_part = Finding {
+                    category: RedactCategory::Email,
+                    start: 0,
+                    end: end - upper_len - gap,
+                };
+                if !results[upper_index].contains(&upper_part) {
+                    results[upper_index].push(upper_part);
+                }
+                if !results[lower_index].contains(&lower_part) {
+                    results[lower_index].push(lower_part);
+                }
+            }
+        }
+    }
+    results
+}
+
+/// Whether `upper` only glues a word onto an address `lower` already holds
+/// whole from its first character: the join would grow the local part with
+/// text that is not part of it, unless `upper` ends with an address
+/// separator (`.`, `_`, `-`, `+`).
+fn glues_word_onto_address(upper: &str, lower: &str) -> bool {
+    let lower = lower.trim_start();
+    let whole_at_start = EMAIL.find(lower).is_some_and(|found| found.start() == 0);
+    whole_at_start && !upper.trim_end().ends_with(['.', '_', '-', '+'])
+}
+
+/// Whether `lower` only glues a word onto an address `upper` already holds
+/// whole up to its last character: the join would grow the domain with text
+/// that is not part of it, unless `lower` starts with an address separator
+/// (`.`, `_`, `-`, `+`).
+fn glues_word_after_address(upper: &str, lower: &str) -> bool {
+    let upper = upper.trim_end();
+    let whole_at_end = EMAIL
+        .find_iter(upper)
+        .any(|found| found.end() == upper.len());
+    whole_at_end && !lower.trim_start().starts_with(['.', '_', '-', '+'])
+}
+
 /// Whether `lower` starts at the left edge `upper` starts at, as the lines
 /// of one block of text do.
 fn same_left_edge(upper: &LineContext<'_>, lower: &LineContext<'_>) -> bool {
