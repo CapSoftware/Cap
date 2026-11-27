@@ -6,10 +6,12 @@
 //! The chevron does not rotate: this gpui rev has no transform (the same gap
 //! that leaves the camera bubble's mirror button disabled).
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{
     App, Bounds, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder, px, svg,
+    MouseButton, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder, px, svg,
 };
 
 use super::{keyboard_nav, menu::OpenHandler};
@@ -213,6 +215,38 @@ impl RenderOnce for Select {
             .when_some(on_click.filter(|_| !disabled), |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             })
-            .when_some(on_open.filter(|_| !disabled), crate::ui::Menu::trigger)
+            .when_some(on_open.filter(|_| !disabled), |this, handler| {
+                if cfg!(target_os = "macos") {
+                    let bounds = Rc::new(Cell::new(None));
+                    let measured_bounds = bounds.clone();
+                    let handler = Rc::new(handler);
+                    let mouse_bounds = bounds.clone();
+                    let mouse_handler = handler.clone();
+                    this.tab_index(0)
+                        .relative()
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            if let Some(bounds) = mouse_bounds.get() {
+                                mouse_handler(&bounds, window, cx);
+                            }
+                        })
+                        .on_click(move |event, window, cx| {
+                            if event.is_keyboard()
+                                && let Some(bounds) = bounds.get()
+                            {
+                                handler(&bounds, window, cx);
+                            }
+                        })
+                        .child(
+                            gpui::canvas(
+                                move |bounds, _, _| measured_bounds.set(Some(bounds)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                } else {
+                    crate::ui::Menu::trigger(this, handler)
+                }
+            })
     }
 }

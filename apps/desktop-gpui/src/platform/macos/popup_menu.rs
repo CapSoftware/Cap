@@ -1,12 +1,12 @@
 use std::cell::{Cell, RefCell};
 
 use block2::RcBlock;
-use gpui::{App, Pixels, Point, Window};
+use gpui::{App, Bounds, Pixels, Point, Window};
 use objc2::rc::Retained;
 use objc2::runtime::NSObject;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSControlStateValueOn, NSMenu, NSMenuItem, NSView};
-use objc2_foundation::{MainThreadMarker, NSOperationQueue, NSPoint, NSString};
+use objc2_app_kit::{NSControlStateValueOn, NSMenu, NSMenuItem, NSPopUpButtonCell, NSView};
+use objc2_foundation::{MainThreadMarker, NSOperationQueue, NSPoint, NSRect, NSSize, NSString};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::PopupAnchor;
@@ -17,6 +17,19 @@ fn gpui_view(window: &Window) -> Option<Retained<NSView>> {
         return None;
     };
     unsafe { Retained::retain(appkit.ns_view.as_ptr().cast::<NSView>()) }
+}
+
+fn to_appkit_rect(view: &NSView, bounds: Bounds<Pixels>) -> NSRect {
+    let x = bounds.origin.x.to_f64();
+    let y = bounds.origin.y.to_f64();
+    let w = bounds.size.width.to_f64();
+    let h = bounds.size.height.to_f64();
+    if view.isFlipped() {
+        NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+    } else {
+        let view_height = view.bounds().size.height;
+        NSRect::new(NSPoint::new(x, view_height - y - h), NSSize::new(w, h))
+    }
 }
 
 fn to_appkit_point(view: &NSView, pos: Point<Pixels>) -> NSPoint {
@@ -100,6 +113,7 @@ pub fn show_select_popup(
 
         let empty = NSString::from_str("");
         let mut positioning_item: Option<Retained<NSMenuItem>> = None;
+        let mut selected_index: Option<isize> = None;
 
         for (index, (label, checked)) in items.iter().enumerate() {
             let Ok(tag) = isize::try_from(index) else {
@@ -123,29 +137,42 @@ pub fn show_select_popup(
                 item.setState(NSControlStateValueOn);
                 if positioning_item.is_none() {
                     positioning_item = Some(item.clone());
+                    selected_index = Some(tag);
                 }
             }
             menu.addItem(&item);
         }
 
-        let gpui_point = match anchor {
+        match anchor {
             PopupAnchor::Trigger(bounds) => {
                 menu.setMinimumWidth(bounds.size.width.to_f64());
-                if view.isFlipped() && positioning_item.is_some() {
-                    bounds.origin
-                } else {
-                    bounds.bottom_left()
+                let cell = NSPopUpButtonCell::initTextCell_pullsDown(
+                    mtm.alloc::<NSPopUpButtonCell>(),
+                    &empty,
+                    false,
+                );
+                cell.setBordered(false);
+                cell.setTransparent(true);
+                cell.setUsesItemFromMenu(true);
+                cell.setAltersStateOfSelectedItem(true);
+                cell.setMenu(Some(&menu));
+                if let Some(index) = selected_index {
+                    cell.selectItemAtIndex(index);
                 }
+                let rect = to_appkit_rect(&view, bounds);
+                cell.attachPopUpWithFrame_inView(rect, &view);
+                cell.performClickWithFrame_inView(rect, &view);
+                cell.dismissPopUp();
             }
-            PopupAnchor::Point(pos) => pos,
-        };
-        let location = to_appkit_point(&view, gpui_point);
-
-        menu.popUpMenuPositioningItem_atLocation_inView(
-            positioning_item.as_deref(),
-            location,
-            Some(&view),
-        );
+            PopupAnchor::Point(pos) => {
+                let location = to_appkit_point(&view, pos);
+                menu.popUpMenuPositioningItem_atLocation_inView(
+                    positioning_item.as_deref(),
+                    location,
+                    Some(&view),
+                );
+            }
+        }
 
         if let Some(index) = target.ivars().chosen.get() {
             let _ = window_cx.update(|window, cx| on_select(index, window, cx));
