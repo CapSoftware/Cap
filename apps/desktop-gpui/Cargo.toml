@@ -320,7 +320,16 @@ objc2 = { version = "0.6.5", features = ["exception"] }
 # `NSVisualEffectView` is the pre-macOS-26 window-material fallback. Features
 # only -- the versions stay pinned, or a second objc2 universe gets built.
 objc2-app-kit = { version = "0.3.2", features = [
+    "NSActionCell",
     "NSAppearance",
+    "NSButtonCell",
+    "NSCell",
+    "NSFont",
+    "NSImage",
+    "NSMenu",
+    "NSMenuItem",
+    "NSMenuItemCell",
+    "NSPopUpButtonCell",
     "NSWindow",
     "NSView",
     "NSResponder",
