@@ -133,6 +133,9 @@ const HOLD: f64 = 1e-4;
 /// Lines of at most this many characters are hidden whole once any part of
 /// them is sensitive.
 const SHORT_LINE: usize = 32;
+/// A mask whose line showed its category in its own text holds through a gap
+/// of at most this many frames to the next such mask at the same spot.
+const BRIDGE_FRAMES: usize = 30;
 /// Box height in frame pixels from which the row merge accepts uneven boxes.
 const LARGE_TEXT: f32 = 28.0;
 const KNOWN_MIN_SHARED: usize = 10;
@@ -1137,6 +1140,7 @@ impl Scan {
         let frame = 1.0 / self.fps_estimate.max(1.0);
         let (w, h) = (self.width as f32, self.height as f32);
         let mut regions = Vec::new();
+        let mut owned = Vec::new();
         let strict_known = self.strict_known_values();
         let mut strict_seeds: Vec<(usize, u32)> = Vec::new();
         for identity in &self.identities {
@@ -1147,6 +1151,7 @@ impl Scan {
                         self.strict_regions(identity, category, frame, &strict_known, &mut regions);
                     strict_seeds.extend((before..regions.len()).map(|index| (index, seed)));
                 }
+                owned.resize(regions.len(), false);
             }
             let mut categories = identity
                 .runs
@@ -1165,12 +1170,19 @@ impl Scan {
                 categories.retain(|c| !STRICT_CATEGORIES.contains(c));
             }
             for category in categories {
+                let own = identity.runs.iter().any(|run| {
+                    self.readings[run.reading as usize]
+                        .own
+                        .iter()
+                        .any(|f| f.category == category)
+                });
                 let mut keys: Vec<RedactionKey> = Vec::new();
                 let mut flush = |keys: &mut Vec<RedactionKey>| {
                     let (Some(first), Some(last)) = (keys.first().copied(), keys.last().copied())
                     else {
                         return;
                     };
+                    owned.push(own);
                     let start = (first.t - frame).max(0.0);
                     let end = self.shown_until(last.t, frame);
                     regions.push(RedactionRegion {
@@ -1220,6 +1232,8 @@ impl Scan {
         if self.switches.strict > 0 {
             self.strict_bridge(&mut regions, &strict_seeds);
         }
+        debug_assert_eq!(owned.len(), regions.len());
+        self.bridge_gaps(&mut regions, &owned, frame);
         regions.sort_by(|a, b| a.start.total_cmp(&b.start));
         let mut regions = join_same_masks(regions);
         let mut seen = std::collections::HashSet::new();
@@ -1498,6 +1512,47 @@ impl Scan {
                 regions[i].end = regions[j].start;
             }
         }
+    }
+
+    /// Holds each `owned` region's last box until the next owned region of its
+    /// category at the same spot starts, across a gap of at most
+    /// [`BRIDGE_FRAMES`] frames.
+    fn bridge_gaps(&self, regions: &mut [RedactionRegion], owned: &[bool], frame: f64) {
+        let mut order = (0..regions.len()).filter(|&i| owned[i]).collect::<Vec<_>>();
+        order.sort_by(|&a, &b| regions[a].start.total_cmp(&regions[b].start));
+        let reach = frame * (BRIDGE_FRAMES as f64 + 2.0);
+        for (position, &i) in order.iter().enumerate() {
+            let end = regions[i].end;
+            let Some(last) = regions[i].keys.last().copied() else {
+                continue;
+            };
+            let next = order[position + 1..]
+                .iter()
+                .copied()
+                .take_while(|&j| regions[j].start <= end + reach)
+                .find(|&j| {
+                    let other = &regions[j];
+                    let Some(first) = other.keys.first() else {
+                        return false;
+                    };
+                    other.category == regions[i].category
+                        && other.start > end + 1e-6
+                        && self.frames_between(end, other.start) <= BRIDGE_FRAMES
+                        && same_spot(&last, first)
+                });
+            if let Some(j) = next {
+                regions[i].end = regions[j].start;
+            }
+        }
+    }
+
+    /// How many frames came strictly between `from` and `to`.
+    fn frames_between(&self, from: f64, to: f64) -> usize {
+        let first = self
+            .frame_times
+            .partition_point(|&time| time <= from + 1e-6);
+        let last = self.frame_times.partition_point(|&time| time < to - 1e-6);
+        last.saturating_sub(first)
     }
 
     /// The time of the `n`th frame after `t` (or the segment's end).
@@ -2000,6 +2055,40 @@ mod tests {
             Some((0, 5))
         );
         assert_eq!(edge_span(&chars("key: sk"), &known, false, true), None);
+    }
+
+    #[test]
+    fn a_short_gap_between_owned_masks_at_one_spot_is_held() {
+        let mut scan = Scan::new(0, 1000, 500, 960);
+        scan.frame_times = (0..120).map(|i| f64::from(i) / 30.0).collect();
+        let region = |start: f64, end: f64, y: f32| RedactionRegion {
+            id: String::new(),
+            segment: 0,
+            category: RedactCategory::Phone,
+            start,
+            end,
+            keys: vec![RedactionKey {
+                t: start,
+                x: 0.1,
+                y,
+                w: 0.2,
+                h: 0.04,
+            }],
+        };
+        let mut regions = vec![
+            region(0.0, 0.5, 0.2),
+            region(0.6, 1.0, 0.2),
+            region(2.5, 3.0, 0.2),
+            region(1.1, 1.4, 0.6),
+            region(1.1, 1.4, 0.2),
+        ];
+        scan.bridge_gaps(&mut regions, &[true, true, true, true, false], 1.0 / 30.0);
+        assert_eq!(regions[0].end, 0.6, "a 3 frame gap at one spot is held");
+        assert_eq!(
+            regions[1].end, 1.0,
+            "not to another spot or an unowned mask"
+        );
+        assert_eq!(regions[2].end, 3.0);
     }
 
     fn held_frame_scan() -> Scan {
