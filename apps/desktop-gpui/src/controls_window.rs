@@ -157,17 +157,20 @@ impl ControlsWindow {
                 this._tick = Self::spawn_tick(window, cx);
             }
             cx.notify();
+            window.refresh();
         })
         .detach();
         let draw_mode = live_draw::mode(cx);
         cx.observe_in(&draw_mode, window, |this, _, window, cx| {
             this.fit_window(window, cx);
             cx.notify();
+            window.refresh();
         })
         .detach();
         cx.observe_in(&Feeds::global(cx), window, |this, _, window, cx| {
             this.fit_window(window, cx);
             cx.notify();
+            window.refresh();
         })
         .detach();
         let mic_level = Feeds::global(cx).read(cx).mic_level().clone();
@@ -333,7 +336,8 @@ impl ControlsWindow {
     /// active one while a recording runs. Respawned whenever the timer starts
     /// or stops running, so a resume lines up with the next second. A paused
     /// or stopping clock does not move, and everything else the bar shows
-    /// repaints through the session observer, so it has no tick at all.
+    /// repaints through the session observer (which also `refresh`es), so it
+    /// has no tick at all.
     fn spawn_tick(window: &mut Window, cx: &mut Context<Self>) -> gpui::Task<()> {
         cx.spawn_in(window, async move |this, cx| {
             loop {
