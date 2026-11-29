@@ -2743,9 +2743,22 @@ fn stale_summary(
     });
     crate::meetings::persist::set_flag(&mut meta, crate::meetings::persist::NOTES_STALE_KEY, true);
     library.save(&meta).unwrap();
-    let mut summary = Document::from_markdown("### Summary\n\nShip the deck on Friday\n");
-    for block in &mut summary.blocks {
-        block.origin = cap_notes::Origin::Generated;
+    // Cap wrote the summary; an edited one also has a line the person typed.
+    let markdown = if edited {
+        "### Summary\n\nShip the deck on Friday\n\nAsk Sam about pricing\n"
+    } else {
+        "### Summary\n\nShip the deck on Friday\n"
+    };
+    let mut summary = Document::from_markdown(markdown);
+    let typed = if edited {
+        summary.blocks.len() - 1
+    } else {
+        usize::MAX
+    };
+    for (index, block) in summary.blocks.iter_mut().enumerate() {
+        if index != typed {
+            block.origin = cap_notes::Origin::Generated;
+        }
     }
     library
         .write_enhanced(&meta.id, &summary.to_json())
@@ -2778,10 +2791,15 @@ fn stale_summary(
     cx.run_until_parked();
     store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
     cx.run_until_parked();
-    if edited {
-        pane.update(cx, |p, _| p.enhanced_edited = true);
-    }
+    assert!(super::writer::flush_blocking(
+        std::time::Duration::from_secs(5)
+    ));
     cx.run_until_parked();
+    assert_eq!(
+        pane.read_with(cx, |p, _| p.enhanced_edited),
+        edited,
+        "the loaded summary reads as edited only when the person typed in it"
+    );
     (dir, id, pane, cx)
 }
 
