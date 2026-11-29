@@ -1,0 +1,576 @@
+//! Tells a late Studio stop that is slow from one that is stuck.
+//!
+//! A stop whose tracks are still finishing at the stop limit is waited for.
+//! That wait is only worth its time while the tracks are getting somewhere,
+//! so the stop path reports what it does here and the waiter gives up once
+//! nothing has moved for a while.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant, SystemTime},
+};
+
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+const UNCHANGED_SAMPLES_FOR_A_STALL: u32 = 2;
+/// In a folder with more files than this, only the newest are read one by
+/// one: older segments are closed, and their listed size is final.
+const FILES_READ_PER_FOLDER: usize = 16;
+
+/// What the tracks of one recording have done on their way to a stop.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct StopProgress(Arc<Inner>);
+
+#[derive(Debug, Default)]
+struct Inner {
+    steps: AtomicU64,
+    storage_stages: AtomicU32,
+    packets: Mutex<Vec<Arc<AtomicU64>>>,
+    storage_held: Mutex<Vec<(String, Duration)>>,
+    tracks_finished: AtomicBool,
+}
+
+/// Held while a track's finish writes out what its encoder still holds and
+/// then waits on storage (trailer, segment bookkeeping, fsync, manifest). A
+/// file held open by a scan moves nothing in that time, on disk or in the
+/// process, so the track counts as alive for as long as one of these exists.
+pub(crate) struct StorageStage {
+    progress: StopProgress,
+    label: String,
+    started: Instant,
+}
+
+impl Drop for StorageStage {
+    fn drop(&mut self) {
+        self.progress
+            .0
+            .storage_held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((std::mem::take(&mut self.label), self.started.elapsed()));
+        self.progress
+            .0
+            .storage_stages
+            .fetch_sub(1, Ordering::AcqRel);
+        self.progress.step();
+    }
+}
+
+impl StopProgress {
+    /// Counts every packet `written` gains as progress.
+    pub(crate) fn watch_packets(&self, written: Arc<AtomicU64>) {
+        self.0
+            .packets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(written);
+    }
+
+    pub(crate) fn step(&self) {
+        self.0.steps.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn storage_stage(&self, label: &str) -> StorageStage {
+        self.0.storage_stages.fetch_add(1, Ordering::AcqRel);
+        StorageStage {
+            progress: self.clone(),
+            label: label.to_string(),
+            started: Instant::now(),
+        }
+    }
+
+    pub(crate) fn tracks_finished(&self) {
+        self.0.tracks_finished.store(true, Ordering::Release);
+    }
+
+    fn are_tracks_finished(&self) -> bool {
+        self.0.tracks_finished.load(Ordering::Acquire)
+    }
+
+    fn sample(&self) -> InProcess {
+        InProcess {
+            packets: self
+                .0
+                .packets
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .map(|written| written.load(Ordering::Relaxed))
+                .sum(),
+            steps: self.0.steps.load(Ordering::Acquire),
+            in_storage_stage: self.0.storage_stages.load(Ordering::Acquire) > 0,
+        }
+    }
+
+    fn storage_held(&self) -> Vec<(String, Duration)> {
+        self.0
+            .storage_held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Resolves once the tracks have shown no progress for `window`. Stays
+    /// pending for good once they finish, and when it cannot watch.
+    pub(crate) async fn stalled(&self, recording_dir: PathBuf, window: Duration) {
+        let (stalled_tx, stalled_rx) = tokio::sync::oneshot::channel();
+        let progress = self.clone();
+        let watcher = std::thread::Builder::new()
+            .name("studio-stop-progress".to_string())
+            .spawn(move || watch(&progress, &recording_dir, window, stalled_tx));
+        if let Err(error) = watcher {
+            tracing::warn!(%error, "Could not watch the progress of a late Studio stop");
+        } else if stalled_rx.await.is_ok() {
+            return;
+        }
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Samples until the tracks stall or finish, or until nobody waits for the
+/// answer. Runs on its own thread: reading the folder can block behind the
+/// same file scans that hold the tracks up.
+fn watch(
+    progress: &StopProgress,
+    recording_dir: &Path,
+    window: Duration,
+    stalled_tx: tokio::sync::oneshot::Sender<()>,
+) {
+    let mut detector = StallDetector::new(window, Instant::now());
+    let outcome = loop {
+        if progress.are_tracks_finished() {
+            break "finished";
+        }
+        if stalled_tx.is_closed() {
+            break "abandoned";
+        }
+        let folder = FolderSample::read(recording_dir);
+        if detector.observe(Instant::now(), progress.sample(), folder) {
+            break "stalled";
+        }
+        std::thread::sleep(SAMPLE_INTERVAL);
+    };
+    let quiet = detector.finish(Instant::now());
+    tracing::info!(
+        path = %recording_dir.display(),
+        outcome,
+        samples = quiet.samples,
+        folder_unknown = quiet.folder_unknown,
+        longest_quiet_ms = quiet.overall.as_millis() as u64,
+        longest_quiet_outside_storage_stages_ms = quiet.outside_storage_stages.as_millis() as u64,
+        longest_quiet_packets_ms = quiet.packets.as_millis() as u64,
+        longest_quiet_steps_ms = quiet.steps.as_millis() as u64,
+        longest_quiet_folder_ms = quiet.folder.as_millis() as u64,
+        storage_stages = ?progress.storage_held(),
+        "Late Studio stop progress"
+    );
+    if outcome == "stalled" {
+        let _ = stalled_tx.send(());
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct InProcess {
+    packets: u64,
+    steps: u64,
+    in_storage_stage: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FolderSample {
+    files: u64,
+    bytes: u64,
+    newest_modified: Option<SystemTime>,
+}
+
+impl FolderSample {
+    /// `None` when the folder could not be read: its state is unknown, which
+    /// is not the same as unchanged.
+    fn read(dir: &Path) -> Option<Self> {
+        let mut sample = Self {
+            files: 0,
+            bytes: 0,
+            newest_modified: None,
+        };
+        sample.add_folder(dir).ok()?;
+        Some(sample)
+    }
+
+    fn add_folder(&mut self, dir: &Path) -> std::io::Result<()> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let listed = entry.metadata()?;
+            if listed.is_dir() {
+                self.add_folder(&entry.path())?;
+            } else {
+                files.push((entry.path(), listed));
+            }
+        }
+        // A listing reports the size a file had when it was last closed, so a
+        // file still being written is read on its own. Only the newest files
+        // of a folder can still be open.
+        files.sort_by_key(|(_, listed)| std::cmp::Reverse(listed.created().ok()));
+        for (index, (path, listed)) in files.into_iter().enumerate() {
+            let metadata = if index < FILES_READ_PER_FOLDER {
+                match std::fs::metadata(&path) {
+                    Ok(metadata) => metadata,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error),
+                }
+            } else {
+                listed
+            };
+            self.files += 1;
+            self.bytes += metadata.len();
+            self.newest_modified = self.newest_modified.max(metadata.modified().ok());
+        }
+        Ok(())
+    }
+}
+
+/// The longest stretches without progress one watch saw, by source.
+#[derive(Clone, Copy, Debug, Default)]
+struct QuietGaps {
+    samples: u32,
+    folder_unknown: u32,
+    overall: Duration,
+    outside_storage_stages: Duration,
+    packets: Duration,
+    steps: Duration,
+    folder: Duration,
+}
+
+struct Quiet {
+    since: Instant,
+    longest: Duration,
+}
+
+impl Quiet {
+    fn new(at: Instant) -> Self {
+        Self {
+            since: at,
+            longest: Duration::ZERO,
+        }
+    }
+
+    fn close(&mut self, at: Instant) {
+        self.longest = self.longest.max(at.saturating_duration_since(self.since));
+    }
+
+    fn moved(&mut self, at: Instant) {
+        self.close(at);
+        self.since = at;
+    }
+}
+
+/// Decides a stall from samples. A stall takes a full window in which every
+/// source was sampled and none moved, confirmed by at least
+/// [`UNCHANGED_SAMPLES_FOR_A_STALL`] samples in a row equal to the one before
+/// them. A sample that could not read the folder confirms nothing.
+struct StallDetector {
+    window: Duration,
+    last: Option<(InProcess, FolderSample)>,
+    unchanged: u32,
+    overall: Quiet,
+    outside_storage_stages: Quiet,
+    packets: Quiet,
+    steps: Quiet,
+    folder: Quiet,
+    samples: u32,
+    folder_unknown: u32,
+    last_in_process: InProcess,
+}
+
+impl StallDetector {
+    fn new(window: Duration, at: Instant) -> Self {
+        Self {
+            window,
+            last: None,
+            unchanged: 0,
+            overall: Quiet::new(at),
+            outside_storage_stages: Quiet::new(at),
+            packets: Quiet::new(at),
+            steps: Quiet::new(at),
+            folder: Quiet::new(at),
+            samples: 0,
+            folder_unknown: 0,
+            last_in_process: InProcess::default(),
+        }
+    }
+
+    fn observe(
+        &mut self,
+        at: Instant,
+        in_process: InProcess,
+        folder: Option<FolderSample>,
+    ) -> bool {
+        self.samples += 1;
+        let first = self.samples == 1;
+        let packets_moved = !first && in_process.packets != self.last_in_process.packets;
+        let steps_moved = !first && in_process.steps != self.last_in_process.steps;
+        self.last_in_process = in_process;
+        if packets_moved {
+            self.packets.moved(at);
+        }
+        if steps_moved {
+            self.steps.moved(at);
+        }
+        let folder_moved = match (folder, &self.last) {
+            (Some(folder), Some((_, last))) => folder != *last,
+            _ => false,
+        };
+        if folder_moved {
+            self.folder.moved(at);
+        }
+        if packets_moved || steps_moved || folder_moved {
+            self.outside_storage_stages.moved(at);
+        }
+        if packets_moved || steps_moved || folder_moved || in_process.in_storage_stage {
+            self.overall.moved(at);
+            self.unchanged = 0;
+        }
+
+        let Some(folder) = folder else {
+            self.folder_unknown += 1;
+            return false;
+        };
+        let unchanged = self.last.replace((in_process, folder)) == Some((in_process, folder))
+            && !in_process.in_storage_stage;
+        if !unchanged {
+            self.unchanged = 0;
+            return false;
+        }
+        self.unchanged += 1;
+        self.unchanged >= UNCHANGED_SAMPLES_FOR_A_STALL
+            && at.saturating_duration_since(self.overall.since) >= self.window
+    }
+
+    fn finish(mut self, at: Instant) -> QuietGaps {
+        for quiet in [
+            &mut self.overall,
+            &mut self.outside_storage_stages,
+            &mut self.packets,
+            &mut self.steps,
+            &mut self.folder,
+        ] {
+            quiet.close(at);
+        }
+        QuietGaps {
+            samples: self.samples,
+            folder_unknown: self.folder_unknown,
+            overall: self.overall.longest,
+            outside_storage_stages: self.outside_storage_stages.longest,
+            packets: self.packets.longest,
+            steps: self.steps.longest,
+            folder: self.folder.longest,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WINDOW: Duration = Duration::from_secs(10);
+
+    fn folder(bytes: u64) -> Option<FolderSample> {
+        Some(FolderSample {
+            files: 3,
+            bytes,
+            newest_modified: None,
+        })
+    }
+
+    fn in_process(packets: u64, steps: u64) -> InProcess {
+        InProcess {
+            packets,
+            steps,
+            in_storage_stage: false,
+        }
+    }
+
+    fn seconds(start: Instant, seconds: u64) -> Instant {
+        start + Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn late_stop_stalls_after_a_window_in_which_nothing_moved() {
+        let start = Instant::now();
+        let mut detector = StallDetector::new(WINDOW, start);
+        for second in 0..10 {
+            assert!(
+                !detector.observe(seconds(start, second), in_process(7, 1), folder(100)),
+                "stalled after {second} s"
+            );
+        }
+        assert!(detector.observe(seconds(start, 10), in_process(7, 1), folder(100)));
+    }
+
+    #[test]
+    fn late_stop_stays_alive_while_any_one_source_moves() {
+        type Step = fn(u64) -> (InProcess, Option<FolderSample>);
+        let sources: [Step; 4] = [
+            |second| (in_process(second, 0), folder(100)),
+            |second| (in_process(0, second / 5), folder(100)),
+            |second| (in_process(0, 0), folder(100 + second / 8)),
+            |_| {
+                (
+                    InProcess {
+                        in_storage_stage: true,
+                        ..in_process(0, 0)
+                    },
+                    folder(100),
+                )
+            },
+        ];
+        for source in sources {
+            let start = Instant::now();
+            let mut detector = StallDetector::new(WINDOW, start);
+            for second in 0..600 {
+                let (in_process, folder) = source(second);
+                assert!(!detector.observe(seconds(start, second), in_process, folder));
+            }
+        }
+    }
+
+    #[test]
+    fn late_stop_is_not_stalled_by_one_late_sample() {
+        let start = Instant::now();
+        let mut detector = StallDetector::new(WINDOW, start);
+        assert!(!detector.observe(start, in_process(7, 1), folder(100)));
+        assert!(!detector.observe(seconds(start, 45), in_process(7, 1), folder(100)));
+        assert!(detector.observe(seconds(start, 46), in_process(7, 1), folder(100)));
+    }
+
+    #[test]
+    fn late_stop_is_not_stalled_while_the_folder_cannot_be_read() {
+        let start = Instant::now();
+        let mut detector = StallDetector::new(WINDOW, start);
+        assert!(!detector.observe(start, in_process(7, 1), folder(100)));
+        for second in 1..300 {
+            assert!(!detector.observe(seconds(start, second), in_process(7, 1), None));
+        }
+        assert!(!detector.observe(seconds(start, 300), in_process(7, 1), folder(100)));
+        assert!(detector.observe(seconds(start, 301), in_process(7, 1), folder(100)));
+        assert_eq!(detector.finish(seconds(start, 301)).folder_unknown, 299);
+    }
+
+    #[test]
+    fn late_stop_counts_what_changed_while_the_folder_could_not_be_read() {
+        let start = Instant::now();
+        let mut detector = StallDetector::new(WINDOW, start);
+        assert!(!detector.observe(start, in_process(7, 1), folder(100)));
+        for second in 1..30 {
+            assert!(!detector.observe(seconds(start, second), in_process(7, 1), None));
+        }
+        assert!(!detector.observe(seconds(start, 30), in_process(7, 1), folder(101)));
+        assert!(!detector.observe(seconds(start, 31), in_process(7, 1), folder(101)));
+        for second in 32..40 {
+            assert!(!detector.observe(seconds(start, second), in_process(7, 1), folder(101)));
+        }
+        assert!(detector.observe(seconds(start, 40), in_process(7, 1), folder(101)));
+    }
+
+    #[test]
+    fn late_stop_restarts_its_window_when_a_storage_stage_ends() {
+        let start = Instant::now();
+        let mut detector = StallDetector::new(WINDOW, start);
+        let held = InProcess {
+            in_storage_stage: true,
+            ..in_process(7, 1)
+        };
+        for second in 0..100 {
+            assert!(!detector.observe(seconds(start, second), held, folder(100)));
+        }
+        for second in 100..109 {
+            assert!(!detector.observe(seconds(start, second), in_process(7, 2), folder(100)));
+        }
+        assert!(detector.observe(seconds(start, 110), in_process(7, 2), folder(100)));
+        let quiet = detector.finish(seconds(start, 110));
+        assert_eq!(quiet.overall, Duration::from_secs(10));
+        assert_eq!(quiet.outside_storage_stages, Duration::from_secs(100));
+    }
+
+    #[test]
+    fn late_stop_storage_stage_counts_until_it_is_dropped() {
+        let progress = StopProgress::default();
+        let written = Arc::new(AtomicU64::new(4));
+        progress.watch_packets(written.clone());
+        assert_eq!(progress.sample(), in_process(4, 0));
+        let stage = progress.storage_stage("test");
+        written.fetch_add(2, Ordering::Relaxed);
+        assert_eq!(
+            progress.sample(),
+            InProcess {
+                in_storage_stage: true,
+                ..in_process(6, 0)
+            }
+        );
+        drop(stage);
+        assert_eq!(progress.sample(), in_process(6, 1));
+        assert_eq!(progress.storage_held().len(), 1);
+    }
+
+    #[test]
+    fn late_stop_folder_sample_sees_bytes_written_to_an_open_file() {
+        use std::io::Write as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        let nested = temp.path().join("content/segments/segment-0/display");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("init.mp4"), [0u8; 10]).unwrap();
+        let mut open = std::fs::File::create(nested.join("segment_000.m4s")).unwrap();
+        let before = FolderSample::read(temp.path()).unwrap();
+        assert_eq!((before.files, before.bytes), (2, 10));
+
+        open.write_all(&[0u8; 4096]).unwrap();
+        open.flush().unwrap();
+        let after = FolderSample::read(temp.path()).unwrap();
+        assert_eq!((after.files, after.bytes), (2, 4106));
+        assert_ne!(before, after);
+
+        assert!(FolderSample::read(&temp.path().join("missing")).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_stop_watch_reports_a_stall_and_ends_when_the_tracks_finish() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("display.mp4"), [0u8; 10]).unwrap();
+
+        let stuck = StopProgress::default();
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            stuck.stalled(temp.path().to_path_buf(), Duration::from_secs(2)),
+        )
+        .await
+        .expect("a track that never moves must be reported as stalled");
+
+        let finishing = StopProgress::default();
+        let written = Arc::new(AtomicU64::new(0));
+        finishing.watch_packets(written.clone());
+        let feeder = std::thread::spawn({
+            let finishing = finishing.clone();
+            move || {
+                for _ in 0..12 {
+                    std::thread::sleep(Duration::from_millis(250));
+                    written.fetch_add(1, Ordering::Relaxed);
+                }
+                finishing.tracks_finished();
+            }
+        });
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(6),
+                finishing.stalled(temp.path().to_path_buf(), Duration::from_secs(2)),
+            )
+            .await
+            .is_err(),
+            "a track that keeps writing and then finishes must never be reported as stalled"
+        );
+        feeder.join().unwrap();
+    }
+}
