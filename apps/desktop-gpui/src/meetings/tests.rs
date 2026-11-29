@@ -2484,7 +2484,7 @@ fn d_a_refused_no_mic_start_takes_away_only_a_note_with_nothing_of_the_person_in
         meta
     };
     let fresh = note(1);
-    assert!(discardable(&library, &fresh.id));
+    assert!(discardable(&library, &fresh.id, &fresh.title));
 
     let typed = note(2);
     library
@@ -2494,7 +2494,7 @@ fn d_a_refused_no_mic_start_takes_away_only_a_note_with_nothing_of_the_person_in
         )
         .unwrap();
     assert!(
-        !discardable(&library, &typed.id),
+        !discardable(&library, &typed.id, "Meeting"),
         "notes typed before the refusal are kept"
     );
 
@@ -2503,26 +2503,44 @@ fn d_a_refused_no_mic_start_takes_away_only_a_note_with_nothing_of_the_person_in
     renamed.title_is_auto = false;
     library.save(&renamed).unwrap();
     assert!(
-        !discardable(&library, &renamed.id),
+        !discardable(&library, &renamed.id, "Meeting"),
         "a title the person gave is kept"
     );
 
     let heard = note(4);
     std::fs::write(library.transcript_path(&heard.id).unwrap(), "{}\n").unwrap();
-    assert!(!discardable(&library, &heard.id), "a transcript is kept");
+    assert!(
+        !discardable(&library, &heard.id, "Meeting"),
+        "a transcript is kept"
+    );
 
     let attached = note(5);
     library
         .add_attachment(&attached.id, "slide.png", b"png")
         .unwrap();
     assert!(
-        !discardable(&library, &attached.id),
+        !discardable(&library, &attached.id, "Meeting"),
         "an attachment is kept"
     );
 
     assert!(
-        !discardable(&library, "not-a-note"),
+        !discardable(&library, "not-a-note", ""),
         "what cannot be read is kept"
+    );
+
+    // Started from a calendar event: the event's title, which is not the
+    // person's, until they change it.
+    let mut planned = note(6);
+    planned.title = "Planning".into();
+    planned.title_is_auto = false;
+    library.save(&planned).unwrap();
+    assert!(
+        discardable(&library, &planned.id, "Planning"),
+        "the event's own title is not the person's"
+    );
+    assert!(
+        !discardable(&library, &planned.id, "Standup"),
+        "a title other than the one the start gave is kept"
     );
 }
 

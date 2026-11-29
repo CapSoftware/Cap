@@ -158,10 +158,11 @@ fn no_mic_start(
     }
 }
 
-/// Whether a note holds nothing of the person's: still the automatic title,
-/// not in the trash, and no notes, transcript or attachments. Anything it
-/// cannot read counts as the person's.
-fn discardable(library: &Library, id: &str) -> bool {
+/// Whether a note holds nothing of the person's: still the automatic title
+/// or the title the start gave it (a calendar event's), not in the trash, and
+/// no notes, transcript or attachments. Anything it cannot read counts as the
+/// person's.
+fn discardable(library: &Library, id: &str, start_title: &str) -> bool {
     let Ok(meta) = library.load(id) else {
         return false;
     };
@@ -180,7 +181,7 @@ fn discardable(library: &Library, id: &str) -> bool {
     let no_attachments = library
         .list_attachments(id)
         .is_ok_and(|names| names.is_empty());
-    meta.title_is_auto
+    (meta.title_is_auto || meta.title == start_title)
         && meta.trashed_at.is_none()
         && notes_empty
         && transcript_empty
@@ -2558,6 +2559,7 @@ impl Meetings {
             }
         };
         let doc_id = meta.id.clone();
+        let start_title = meta.title.clone();
 
         let (mode, fallback, awaiting_mode) = self.engine_plan(cx);
         let live = self.settings.transcription.live;
@@ -2910,7 +2912,7 @@ impl Meetings {
                     Err(error) => {
                         drop(rest);
                         if created {
-                            this.discard_created(&waited, cx);
+                            this.discard_created(&waited, &start_title, cx);
                         }
                         if let Some((previous, ours)) = restore_mic {
                             this.restore_microphone(previous, ours, cx);
@@ -2954,14 +2956,16 @@ impl Meetings {
     /// the person's (see [`discardable`]); otherwise it stays as it was. Never
     /// deleted outright: the Notes window opens the note as the start begins,
     /// and words typed into it in that moment may not be saved yet.
-    fn discard_created(&mut self, doc_id: &str, cx: &mut Context<Self>) {
+    fn discard_created(&mut self, doc_id: &str, start_title: &str, cx: &mut Context<Self>) {
         let Some(library) = self.library().cloned() else {
             return;
         };
         let id = doc_id.to_string();
+        let start_title = start_title.to_string();
         cx.spawn(async move |this, cx| {
             let trashed = crate::meetings_ui::documents::after_queued_saves(move || {
-                discardable(&library, &id).then(|| library.trash(&id, Utc::now()).is_ok())
+                discardable(&library, &id, &start_title)
+                    .then(|| library.trash(&id, Utc::now()).is_ok())
             })
             .await
             .flatten();
