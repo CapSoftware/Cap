@@ -962,7 +962,8 @@ impl ActorHandle {
 }
 
 /// How long `cap record` waits for Studio tracks still finishing after the
-/// stop limit before it exits and leaves the recording to recovery.
+/// stop limit before it exits and leaves the recording to recovery. It stops
+/// waiting sooner once the tracks show no progress.
 #[cfg(windows)]
 const STUDIO_FINISH_WAIT: Duration = Duration::from_secs(120);
 
@@ -979,25 +980,36 @@ async fn wait_for_studio_finish(
         "Recording is still finishing; waiting up to {}s for it to save: {path}",
         STUDIO_FINISH_WAIT.as_secs()
     );
-    match tokio::time::timeout(STUDIO_FINISH_WAIT, finishing.wait()).await {
-        Ok(outcome) => {
+    let waiting = std::time::Instant::now();
+    let finished = tokio::select! {
+        biased;
+        finished = tokio::time::timeout(STUDIO_FINISH_WAIT, finishing.wait()) => finished.ok(),
+        () = finishing.stalled() => None,
+    };
+    match finished {
+        Some(outcome) => {
             if outcome.result.is_ok() {
                 eprintln!("Recording finished saving: {path}");
             }
             outcome
         }
-        Err(_) => {
+        None => {
             STUDIO_STILL_FINISHING.store(true, std::sync::atomic::Ordering::SeqCst);
             studio_recording::StudioStopOutcome {
                 capture_stopped: false,
-                result: Err(format!(
-                    "Recording is still finishing after {}s. Nothing was discarded; it will be recovered when it is next exported (cap export \"{path}\") or opened in Cap",
-                    STUDIO_FINISH_WAIT.as_secs()
-                )),
+                result: Err(still_finishing_message(waiting.elapsed(), &path)),
                 finishing: None,
             }
         }
     }
+}
+
+#[cfg(windows)]
+fn still_finishing_message(waited: Duration, path: &str) -> String {
+    format!(
+        "Recording is still finishing after {}s. Nothing was discarded; it will be recovered when it is next exported (cap export \"{path}\") or opened in Cap",
+        waited.as_secs()
+    )
 }
 
 /// Ends the process after `report` once `cap record` has given up waiting
