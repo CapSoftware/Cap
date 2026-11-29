@@ -477,6 +477,10 @@ export const folders = mysqlTable(
 	}),
 );
 
+export const VIDEOS_FOLDER_LIST_INDEX = "org_owner_folder_effective_idx";
+export const VIDEOS_KIND_LIST_INDEX =
+	"org_owner_folder_archived_kind_effective_idx";
+
 export const videos = mysqlTable(
 	"videos",
 	{
@@ -571,7 +575,7 @@ export const videos = mysqlTable(
 			table.ownerId,
 			table.folderId,
 		),
-		index("org_owner_folder_effective_idx").on(
+		index(VIDEOS_FOLDER_LIST_INDEX).on(
 			table.orgId,
 			table.ownerId,
 			table.folderId,
@@ -592,6 +596,15 @@ export const videos = mysqlTable(
 			table.isScreenshot,
 			table.transcriptionStatus,
 			table.createdAt,
+		),
+		index(VIDEOS_KIND_LIST_INDEX).on(
+			table.orgId,
+			table.ownerId,
+			table.folderId,
+			table.archivedAt,
+			table.isNote,
+			table.isScreenshot,
+			table.effectiveCreatedAt,
 		),
 	],
 );

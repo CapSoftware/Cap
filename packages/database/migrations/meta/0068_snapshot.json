@@ -1,7 +1,7 @@
 {
 	"version": "5",
 	"dialect": "mysql",
-	"id": "82df3051-e0f5-46f3-8f0d-debf387ba52d",
+	"id": "6cdb1751-a6e6-47b8-89d8-f8a9628a174c",
 	"prevId": "6b499e71-fe96-4123-8a0a-6efafb6c93ac",
 	"tables": {
 		"accounts": {
@@ -6851,6 +6851,19 @@
 				"screenshot_transcription_created_idx": {
 					"name": "screenshot_transcription_created_idx",
 					"columns": ["isScreenshot", "transcriptionStatus", "createdAt"],
+					"isUnique": false
+				},
+				"org_owner_folder_archived_kind_effective_idx": {
+					"name": "org_owner_folder_archived_kind_effective_idx",
+					"columns": [
+						"orgId",
+						"ownerId",
+						"folderId",
+						"archivedAt",
+						"isNote",
+						"isScreenshot",
+						"effectiveCreatedAt"
+					],
 					"isUnique": false
 				}
 			},
