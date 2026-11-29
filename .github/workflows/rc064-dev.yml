@@ -225,6 +225,8 @@ jobs:
             sudo apt-get install -y -qq "linux-headers-$(uname -r)" build-essential v4l-utils >/dev/null
             git clone -q --depth 1 https://github.com/umlaeute/v4l2loopback.git "$RUNNER_TEMP/v4l2lb"
             make -C "$RUNNER_TEMP/v4l2lb" -s v4l2loopback.ko utils/v4l2loopback-ctl
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null 2>&1 || true
+            sudo modprobe videodev
             sudo insmod "$RUNNER_TEMP/v4l2lb/v4l2loopback.ko" devices=0
             sudo install -m 755 "$RUNNER_TEMP/v4l2lb/utils/v4l2loopback-ctl" /usr/local/bin/v4l2loopback-ctl
             bash rc064/linux-cam.sh setup
