@@ -1,0 +1,1303 @@
+{
+  "os": "Linux",
+  "flows": {
+    "ux": {
+      "v062": [
+        {
+          "what": "settings general light",
+          "shot": "shots/ux-settings-general-light-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings quality light",
+          "shot": "shots/ux-settings-quality-light-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings hotkeys light",
+          "shot": "shots/ux-settings-hotkeys-light-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings recordings light",
+          "shot": "shots/ux-settings-recordings-light-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings screenshots light",
+          "shot": "shots/ux-settings-screenshots-light-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings automations light",
+          "shot": "shots/ux-settings-automations-light-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings transcription light",
+          "shot": "shots/ux-settings-transcription-light-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings integrations light",
+          "shot": "shots/ux-settings-integrations-light-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings experimental light",
+          "shot": "shots/ux-settings-experimental-light-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings license light",
+          "shot": "shots/ux-settings-license-light-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings feedback light",
+          "shot": "shots/ux-settings-feedback-light-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings changelog light",
+          "shot": "shots/ux-settings-changelog-light-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "mode select light",
+          "shot": "shots/ux-mode-light-v062.png"
+        },
+        {
+          "what": "settings general dark",
+          "shot": "shots/ux-settings-general-dark-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings quality dark",
+          "shot": "shots/ux-settings-quality-dark-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings hotkeys dark",
+          "shot": "shots/ux-settings-hotkeys-dark-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings recordings dark",
+          "shot": "shots/ux-settings-recordings-dark-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings screenshots dark",
+          "shot": "shots/ux-settings-screenshots-dark-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings automations dark",
+          "shot": "shots/ux-settings-automations-dark-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings transcription dark",
+          "shot": "shots/ux-settings-transcription-dark-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings integrations dark",
+          "shot": "shots/ux-settings-integrations-dark-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings experimental dark",
+          "shot": "shots/ux-settings-experimental-dark-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings license dark",
+          "shot": "shots/ux-settings-license-dark-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings feedback dark",
+          "shot": "shots/ux-settings-feedback-dark-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings changelog dark",
+          "shot": "shots/ux-settings-changelog-dark-v062.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "mode select dark",
+          "shot": "shots/ux-mode-dark-v062.png"
+        },
+        {
+          "what": "editor editor light",
+          "shot": "shots/ux-editor-editor-light-v062.png",
+          "log_errors": []
+        },
+        {
+          "what": "editor export light",
+          "shot": "shots/ux-editor-export-light-v062.png",
+          "log_errors": [
+            "2026-11-29T10:09:41.220657Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=26412 started=2026-11-29T10:09:33.760Z version=0.6.2"
+          ]
+        },
+        {
+          "what": "editor export-link light",
+          "shot": "shots/ux-editor-export-link-light-v062.png",
+          "log_errors": [
+            "2026-11-29T10:09:48.681402Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=26655 started=2026-11-29T10:09:41.220Z version=0.6.2"
+          ]
+        },
+        {
+          "what": "editor captions light",
+          "shot": "shots/ux-editor-captions-light-v062.png",
+          "log_errors": [
+            "2026-11-29T10:09:56.136311Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=26973 started=2026-11-29T10:09:48.681Z version=0.6.2"
+          ]
+        },
+        {
+          "what": "editor editor dark",
+          "shot": "shots/ux-editor-editor-dark-v062.png",
+          "log_errors": []
+        },
+        {
+          "what": "editor export dark",
+          "shot": "shots/ux-editor-export-dark-v062.png",
+          "log_errors": [
+            "2026-11-29T10:10:11.057924Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=27531 started=2026-11-29T10:10:03.594Z version=0.6.2"
+          ]
+        },
+        {
+          "what": "editor export-link dark",
+          "shot": "shots/ux-editor-export-link-dark-v062.png",
+          "log_errors": [
+            "2026-11-29T10:10:18.514897Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=27778 started=2026-11-29T10:10:11.057Z version=0.6.2"
+          ]
+        },
+        {
+          "what": "editor captions dark",
+          "shot": "shots/ux-editor-captions-dark-v062.png",
+          "log_errors": [
+            "2026-11-29T10:10:25.969927Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=28094 started=2026-11-29T10:10:18.514Z version=0.6.2"
+          ]
+        }
+      ],
+      "base": [
+        {
+          "what": "settings general light",
+          "shot": "shots/ux-settings-general-light-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings quality light",
+          "shot": "shots/ux-settings-quality-light-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings hotkeys light",
+          "shot": "shots/ux-settings-hotkeys-light-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings recordings light",
+          "shot": "shots/ux-settings-recordings-light-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings screenshots light",
+          "shot": "shots/ux-settings-screenshots-light-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings automations light",
+          "shot": "shots/ux-settings-automations-light-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings transcription light",
+          "shot": "shots/ux-settings-transcription-light-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings integrations light",
+          "shot": "shots/ux-settings-integrations-light-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings experimental light",
+          "shot": "shots/ux-settings-experimental-light-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings license light",
+          "shot": "shots/ux-settings-license-light-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings feedback light",
+          "shot": "shots/ux-settings-feedback-light-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings changelog light",
+          "shot": "shots/ux-settings-changelog-light-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "mode select light",
+          "shot": "shots/ux-mode-light-base.png"
+        },
+        {
+          "what": "settings general dark",
+          "shot": "shots/ux-settings-general-dark-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings quality dark",
+          "shot": "shots/ux-settings-quality-dark-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings hotkeys dark",
+          "shot": "shots/ux-settings-hotkeys-dark-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings recordings dark",
+          "shot": "shots/ux-settings-recordings-dark-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings screenshots dark",
+          "shot": "shots/ux-settings-screenshots-dark-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings automations dark",
+          "shot": "shots/ux-settings-automations-dark-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings transcription dark",
+          "shot": "shots/ux-settings-transcription-dark-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings integrations dark",
+          "shot": "shots/ux-settings-integrations-dark-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings experimental dark",
+          "shot": "shots/ux-settings-experimental-dark-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings license dark",
+          "shot": "shots/ux-settings-license-dark-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings feedback dark",
+          "shot": "shots/ux-settings-feedback-dark-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings changelog dark",
+          "shot": "shots/ux-settings-changelog-dark-base.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "mode select dark",
+          "shot": "shots/ux-mode-dark-base.png"
+        },
+        {
+          "what": "editor editor light",
+          "shot": "shots/ux-editor-editor-light-base.png",
+          "log_errors": []
+        },
+        {
+          "what": "editor export light",
+          "shot": "shots/ux-editor-export-light-base.png",
+          "log_errors": [
+            "2026-11-29T10:10:59.457836Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=29001 started=2026-11-29T10:10:52.012Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor export-link light",
+          "shot": "shots/ux-editor-export-link-light-base.png",
+          "log_errors": [
+            "2026-11-29T10:11:06.901158Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=29245 started=2026-11-29T10:10:59.457Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor captions light",
+          "shot": "shots/ux-editor-captions-light-base.png",
+          "log_errors": [
+            "2026-11-29T10:11:14.353452Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=29563 started=2026-11-29T10:11:06.901Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor editor dark",
+          "shot": "shots/ux-editor-editor-dark-base.png",
+          "log_errors": []
+        },
+        {
+          "what": "editor export dark",
+          "shot": "shots/ux-editor-export-dark-base.png",
+          "log_errors": [
+            "2026-11-29T10:11:29.263307Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=30123 started=2026-11-29T10:11:21.810Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor export-link dark",
+          "shot": "shots/ux-editor-export-link-dark-base.png",
+          "log_errors": [
+            "2026-11-29T10:11:36.744772Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=30366 started=2026-11-29T10:11:29.263Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor captions dark",
+          "shot": "shots/ux-editor-captions-dark-base.png",
+          "log_errors": [
+            "2026-11-29T10:11:44.213169Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=30683 started=2026-11-29T10:11:36.744Z version=0.6.3"
+          ]
+        }
+      ],
+      "head": [
+        {
+          "what": "settings general light",
+          "shot": "shots/ux-settings-general-light-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings quality light",
+          "shot": "shots/ux-settings-quality-light-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings hotkeys light",
+          "shot": "shots/ux-settings-hotkeys-light-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings recordings light",
+          "shot": "shots/ux-settings-recordings-light-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings screenshots light",
+          "shot": "shots/ux-settings-screenshots-light-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings automations light",
+          "shot": "shots/ux-settings-automations-light-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings transcription light",
+          "shot": "shots/ux-settings-transcription-light-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings integrations light",
+          "shot": "shots/ux-settings-integrations-light-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings experimental light",
+          "shot": "shots/ux-settings-experimental-light-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings license light",
+          "shot": "shots/ux-settings-license-light-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings feedback light",
+          "shot": "shots/ux-settings-feedback-light-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings changelog light",
+          "shot": "shots/ux-settings-changelog-light-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings meetings light",
+          "shot": "shots/ux-settings-meetings-light-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "library home light",
+          "shot": "shots/ux-library-home-light-head.png",
+          "windows": [
+            [
+              740,
+              40,
+              1180,
+              780,
+              "Cap Library"
+            ]
+          ],
+          "log_errors": []
+        },
+        {
+          "what": "library recordings light",
+          "shot": "shots/ux-library-recordings-light-head.png",
+          "windows": [
+            [
+              740,
+              40,
+              1180,
+              780,
+              "Cap Library"
+            ]
+          ],
+          "log_errors": []
+        },
+        {
+          "what": "library notes light",
+          "shot": "shots/ux-library-notes-light-head.png",
+          "windows": [
+            [
+              740,
+              40,
+              1180,
+              780,
+              "Cap Library"
+            ]
+          ],
+          "log_errors": []
+        },
+        {
+          "what": "mode select light",
+          "shot": "shots/ux-mode-light-head.png"
+        },
+        {
+          "what": "settings general dark",
+          "shot": "shots/ux-settings-general-dark-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings quality dark",
+          "shot": "shots/ux-settings-quality-dark-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings hotkeys dark",
+          "shot": "shots/ux-settings-hotkeys-dark-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings recordings dark",
+          "shot": "shots/ux-settings-recordings-dark-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings screenshots dark",
+          "shot": "shots/ux-settings-screenshots-dark-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings automations dark",
+          "shot": "shots/ux-settings-automations-dark-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings transcription dark",
+          "shot": "shots/ux-settings-transcription-dark-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings integrations dark",
+          "shot": "shots/ux-settings-integrations-dark-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings experimental dark",
+          "shot": "shots/ux-settings-experimental-dark-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings license dark",
+          "shot": "shots/ux-settings-license-dark-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings feedback dark",
+          "shot": "shots/ux-settings-feedback-dark-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings changelog dark",
+          "shot": "shots/ux-settings-changelog-dark-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "settings meetings dark",
+          "shot": "shots/ux-settings-meetings-dark-head.png",
+          "windows": [
+            [
+              1138,
+              40,
+              782,
+              775,
+              "Cap Settings"
+            ]
+          ]
+        },
+        {
+          "what": "library home dark",
+          "shot": "shots/ux-library-home-dark-head.png",
+          "windows": [
+            [
+              740,
+              40,
+              1180,
+              780,
+              "Cap Library"
+            ]
+          ],
+          "log_errors": []
+        },
+        {
+          "what": "library recordings dark",
+          "shot": "shots/ux-library-recordings-dark-head.png",
+          "windows": [
+            [
+              740,
+              40,
+              1180,
+              780,
+              "Cap Library"
+            ]
+          ],
+          "log_errors": []
+        },
+        {
+          "what": "library notes dark",
+          "shot": "shots/ux-library-notes-dark-head.png",
+          "windows": [
+            [
+              740,
+              40,
+              1180,
+              780,
+              "Cap Library"
+            ]
+          ],
+          "log_errors": []
+        },
+        {
+          "what": "mode select dark",
+          "shot": "shots/ux-mode-dark-head.png"
+        },
+        {
+          "what": "editor editor light",
+          "shot": "shots/ux-editor-editor-light-head.png",
+          "log_errors": []
+        },
+        {
+          "what": "editor export light",
+          "shot": "shots/ux-editor-export-light-head.png",
+          "log_errors": [
+            "2026-11-29T10:12:17.726497Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=31605 started=2026-11-29T10:12:10.269Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor export-link light",
+          "shot": "shots/ux-editor-export-link-light-head.png",
+          "log_errors": [
+            "2026-11-29T10:12:25.199920Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=31849 started=2026-11-29T10:12:17.726Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor captions light",
+          "shot": "shots/ux-editor-captions-light-head.png",
+          "log_errors": [
+            "2026-11-29T10:12:32.689549Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=32167 started=2026-11-29T10:12:25.199Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor editor dark",
+          "shot": "shots/ux-editor-editor-dark-head.png",
+          "log_errors": []
+        },
+        {
+          "what": "editor export dark",
+          "shot": "shots/ux-editor-export-dark-head.png",
+          "log_errors": [
+            "2026-11-29T10:12:47.632822Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=32729 started=2026-11-29T10:12:40.152Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor export-link dark",
+          "shot": "shots/ux-editor-export-link-dark-head.png",
+          "log_errors": [
+            "2026-11-29T10:12:55.085642Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=32973 started=2026-11-29T10:12:47.632Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor captions dark",
+          "shot": "shots/ux-editor-captions-dark-head.png",
+          "log_errors": [
+            "2026-11-29T10:13:02.541341Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=33292 started=2026-11-29T10:12:55.085Z version=0.6.3"
+          ]
+        }
+      ]
+    },
+    "notesui": {
+      "head": [
+        {
+          "what": "notes home capso light",
+          "ready": true,
+          "shot": "shots/notes-home-capso-light-head.png",
+          "windows": [
+            [
+              800,
+              40,
+              1120,
+              760,
+              "Cap Notes"
+            ]
+          ],
+          "log_errors": []
+        },
+        {
+          "what": "notes home selfhosted light",
+          "ready": true,
+          "shot": "shots/notes-home-selfhosted-light-head.png",
+          "windows": [
+            [
+              800,
+              40,
+              1120,
+              760,
+              "Cap Notes"
+            ]
+          ],
+          "log_errors": []
+        },
+        {
+          "what": "notes home capso dark",
+          "ready": true,
+          "shot": "shots/notes-home-capso-dark-head.png",
+          "windows": [
+            [
+              800,
+              40,
+              1120,
+              760,
+              "Cap Notes"
+            ]
+          ],
+          "log_errors": []
+        },
+        {
+          "what": "notes home selfhosted dark",
+          "ready": true,
+          "shot": "shots/notes-home-selfhosted-dark-head.png",
+          "windows": [
+            [
+              800,
+              40,
+              1120,
+              760,
+              "Cap Notes"
+            ]
+          ],
+          "log_errors": []
+        }
+      ]
+    }
+  }
+}
