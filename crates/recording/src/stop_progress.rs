@@ -157,14 +157,16 @@ impl StopProgress {
     }
 }
 
-/// Reports the finish of the muxer it wraps as a storage stage, and the audio
-/// frames it muxes once the stop has begun as steps. The audio muxers write
-/// on the thread that finishes them, so their finish has no limit of its own,
-/// and what a track still drains after the stop reaches the folder only once
-/// per fragment.
+/// Reports the finish of the muxer it wraps as a storage stage, a frame it
+/// is still writing as a write in flight, and the frames it muxes once the
+/// stop has begun as steps. The audio muxers write on the thread that calls
+/// them, so a write or a finish held by storage has no limit of its own, and
+/// what a track still drains after the stop reaches the folder only once per
+/// fragment.
 pub(crate) struct StopReportingMuxer<M> {
     inner: M,
     progress: StopProgress,
+    write: StorageCall,
     label: String,
 }
 
@@ -195,9 +197,12 @@ where
             tasks,
         )
         .await?;
+        let write = StorageCall::default();
+        progress.watch_storage_calls(write.clone());
         Ok(Self {
             inner,
             progress,
+            write,
             label,
         })
     }
@@ -221,7 +226,9 @@ where
     M::Config: Send,
 {
     fn send_audio_frame(&mut self, frame: AudioFrame, timestamp: Duration) -> anyhow::Result<()> {
+        self.write.set(true);
         let sent = self.inner.send_audio_frame(frame, timestamp);
+        self.write.set(false);
         if self.progress.0.stop_began.load(Ordering::Relaxed) {
             self.progress.step();
         }
@@ -694,6 +701,8 @@ mod tests {
         finishes: AtomicU32,
         health_senders: AtomicU32,
         audio_frames: AtomicU32,
+        frames_seen_as_a_write_in_flight: AtomicU32,
+        progress: StopProgress,
     }
 
     struct CountingMuxer(Arc<Calls>);
@@ -729,14 +738,22 @@ mod tests {
     impl AudioMuxer for CountingMuxer {
         fn send_audio_frame(&mut self, _: AudioFrame, _: Duration) -> anyhow::Result<()> {
             self.0.audio_frames.fetch_add(1, Ordering::Relaxed);
+            if self.0.progress.sample().in_storage_call {
+                self.0
+                    .frames_seen_as_a_write_in_flight
+                    .fetch_add(1, Ordering::Relaxed);
+            }
             Ok(())
         }
     }
 
     #[tokio::test]
     async fn late_stop_reporting_muxer_forwards_every_call_and_steps_only_once_the_stop_began() {
-        let calls = Arc::new(Calls::default());
         let progress = StopProgress::default();
+        let calls = Arc::new(Calls {
+            progress: progress.clone(),
+            ..Default::default()
+        });
         let mut muxer = StopReportingMuxer::<CountingMuxer>::setup(
             (calls.clone(), progress.clone()),
             PathBuf::from("content/segments/segment-0/audio-input.m4a"),
@@ -772,6 +789,14 @@ mod tests {
         assert_eq!(calls.finishes.load(Ordering::Relaxed), 1);
         assert_eq!(calls.health_senders.load(Ordering::Relaxed), 1);
         assert_eq!(calls.audio_frames.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            calls
+                .frames_seen_as_a_write_in_flight
+                .load(Ordering::Relaxed),
+            3,
+            "a frame being written counts as a write in flight, before and after the stop began"
+        );
+        assert!(!progress.sample().in_storage_call);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
