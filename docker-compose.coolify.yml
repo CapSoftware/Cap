@@ -78,14 +78,8 @@ services:
       - 'cap-mysql-data:/var/lib/mysql'
     healthcheck:
       test:
-        - CMD
-        - mysqladmin
-        - ping
-        - '-h'
-        - localhost
-        - '-u'
-        - cap
-        - '-p${SERVICE_PASSWORD_MYSQL}'
+        - CMD-SHELL
+        - MYSQL_PWD="$$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u cap -D cap -N -e 'SELECT 1'
       interval: 10s
       timeout: 5s
       retries: 10

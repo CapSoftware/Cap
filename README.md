@@ -84,7 +84,7 @@ sh scripts/setup-self-hosting.sh
 docker compose up -d
 ```
 
-Cap will be available at `http://localhost:3000`. The setup script uses OpenSSL to generate per-installation credentials in `.env`. If you already have an `.env` file, set `DATABASE_ENCRYPTION_KEY`, `NEXTAUTH_SECRET`, `MEDIA_SERVER_WEBHOOK_SECRET`, `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, and `MINIO_ROOT_PASSWORD` there.
+Cap will be available at `http://localhost:3000`. The setup script uses OpenSSL to generate per-installation credentials in `.env` for a fresh installation. If you already use Cap with Docker Compose, follow the [upgrade steps](apps/web/content/docs/self-hosting.mdx#compose-configuration-and-upgrades) to preserve access to your existing data.
 
 Login links appear in the service logs when email is not configured:
 

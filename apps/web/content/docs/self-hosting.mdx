@@ -238,7 +238,7 @@ expiration date.
 
 ## Compose Configuration and Upgrades
 
-Set these six values in `.env` or the Compose environment when configuring the stack manually. Generate a different value for each using `openssl rand -hex 32`.
+Set these six values in `.env` or the Compose environment when configuring the stack manually. Generate each new value separately with `openssl rand -hex 32`.
 
 - `DATABASE_ENCRYPTION_KEY`
 - `NEXTAUTH_SECRET`
@@ -247,7 +247,7 @@ Set these six values in `.env` or the Compose environment when configuring the s
 - `MYSQL_ROOT_PASSWORD`
 - `MINIO_ROOT_PASSWORD`
 
-Before upgrading, back up your MySQL and MinIO volumes and keep any existing unique secrets. If you need to rotate the MySQL passwords, update the MySQL accounts while the old database is running and put the matching values in your new configuration. MySQL keeps account passwords in its data volume.
+The setup script generates credentials for fresh volumes. For an upgrade, back up your MySQL and MinIO volumes and create or edit `.env` manually. Use the existing `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, and `DATABASE_ENCRYPTION_KEY`, even if the old installation ran without an `.env` file. Find the effective values in the previous Compose configuration. To rotate a MySQL password, update the MySQL account while the old database is running, then put the matching value in your new configuration.
 
 Stop the old stack before switching Compose files. If the deployment used the former defaults, generate replacement values for `NEXTAUTH_SECRET`, `MEDIA_SERVER_WEBHOOK_SECRET`, and `MINIO_ROOT_PASSWORD` before starting the new stack. Changing `NEXTAUTH_SECRET` signs users out and requires replacing developer API keys that depend on it. Retain any `DATABASE_ENCRYPTION_KEY` used for stored integration settings until you migrate or reconfigure those settings with a new key.
 
