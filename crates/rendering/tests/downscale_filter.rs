@@ -486,7 +486,18 @@ fn shrunk_draw(source: &Source, ratio: f32) -> Draw {
 #[test]
 fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
     let Some(gpu) = gpu() else { return };
-    let source = text_like(440, 220);
+    let opaque = text_like(440, 220);
+    // A background-removed camera frame: transparent texels keep an unrelated
+    // colour that straight-alpha filtering must not pull in.
+    let cutout = Source::from_fn(440, 220, |x, y| {
+        let (dx, dy) = (x as f32 - 220.0, y as f32 - 110.0);
+        if dx * dx / 160.0f32.powi(2) + dy * dy / 90.0f32.powi(2) < 1.0 {
+            let v = if (x / 3 + y / 5) % 4 == 0 { 40 } else { 220 };
+            [v, v, v, 255]
+        } else {
+            [255, 0, (x % 256) as u8, 0]
+        }
+    });
     let styled: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
         uniforms.target_bounds = [
             6.0,
@@ -513,16 +524,53 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
         uniforms.motion_blur_params = [2.0, 1.0, 0.08, 0.0];
         uniforms.motion_blur_zoom_center = [0.3, 0.6];
     };
+    let graded: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.color_adjust_a = [0.3, 0.2, -0.3, 0.4];
+        uniforms.color_adjust_b = [0.1, 0.3, 0.5, 0.6];
+        uniforms.grain_params = [0.4, 17.0, 1.0, 0.0];
+    };
+    let vignette: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.color_adjust_a = [-0.2, -0.1, 0.25, -0.3];
+        uniforms.color_adjust_b = [-0.2, 0.0, -0.4, 0.8];
+        uniforms.grain_params = [0.0, 3.0, 1.0, 1.0];
+    };
+    // A camera bubble or notch: a cropped source in a smaller card inside the
+    // output, squircle corners squared on top, partly transparent.
+    let camera_like: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        let [width, height] = uniforms.output_size;
+        uniforms.target_bounds = [width * 0.35, height * 0.25, width * 0.95, height * 0.9];
+        uniforms.crop_bounds = [
+            uniforms.frame_size[0] * 0.05,
+            uniforms.frame_size[1] * 0.05,
+            uniforms.frame_size[0] * 0.95,
+            uniforms.frame_size[1] * 0.95,
+        ];
+        uniforms.target_size = [width * 0.6, height * 0.65];
+        uniforms.rounding_px = height * 0.25;
+        uniforms.rounding_type = 1.0;
+        uniforms.corner_radii = [0.0, 0.0, 1.0, 1.0];
+        uniforms.opacity = 0.8;
+        uniforms.shadow = 60.0;
+        uniforms.shadow_size = 33.0;
+        uniforms.shadow_opacity = 44.0;
+        uniforms.shadow_blur = 10.0;
+    };
     let mut checked = 0;
-    for ratio in [
+    for (source, ratio) in [
         0.45, 0.8, 1.0, 1.03, 1.5, 2.0, 2.17, 2.18, 2.2, 2.21, 2.5, 3.3,
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|ratio| [(&opaque, ratio), (&cutout, ratio)])
+    {
         for preserve_alpha in [false, true] {
             for motion_blur in [[0.0; 2], [0.004, 0.0], [0.03, 0.01]] {
-                for adjust in [
-                    (|_| {}) as fn(&mut CompositeVideoFrameUniforms),
-                    styled,
-                    zoom_blur,
+                for (kind, adjust) in [
+                    ("plain", (|_| {}) as fn(&mut CompositeVideoFrameUniforms)),
+                    ("styled", styled),
+                    ("zoom blur", zoom_blur),
+                    ("graded", graded),
+                    ("vignette", vignette),
+                    ("camera", camera_like),
                 ] {
                     let draw = Draw {
                         preserve_alpha,
@@ -532,21 +580,25 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
                     };
                     let uniforms = uniforms_for(&source, &draw);
                     let chosen = gpu.pipeline.pipeline_for(&uniforms);
-                    let shrink = (uniforms.frame_size[0] / uniforms.target_size[0])
-                        .max(uniforms.frame_size[1] / uniforms.target_size[1]);
+                    let shrink = ((uniforms.crop_bounds[2] - uniforms.crop_bounds[0])
+                        / uniforms.target_size[0])
+                        .max(
+                            (uniforms.crop_bounds[3] - uniforms.crop_bounds[1])
+                                / uniforms.target_size[1],
+                        );
                     let zoom_blur = uniforms.motion_blur_params[0] > 1.5;
                     let filtered = zoom_blur || (shrink > 2.19 && !preserve_alpha);
                     assert_eq!(
                         std::ptr::eq(chosen, gpu.pipeline.render_pipeline()),
                         filtered,
-                        "ratio {ratio} preserve_alpha {preserve_alpha} zoom blur {zoom_blur}"
+                        "{kind} ratio {ratio} preserve_alpha {preserve_alpha}"
                     );
                     if filtered {
                         continue;
                     }
                     assert!(
                         render_with(&gpu, &source, &draw, chosen) == render(&gpu, &source, &draw),
-                        "ratio {ratio} preserve_alpha {preserve_alpha} blur {motion_blur:?}"
+                        "{kind} ratio {ratio} preserve_alpha {preserve_alpha} blur {motion_blur:?}"
                     );
                     checked += 1;
                 }
