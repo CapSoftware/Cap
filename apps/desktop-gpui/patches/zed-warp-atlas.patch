@@ -1,5 +1,5 @@
 diff --git a/crates/gpui_windows/src/directx_atlas.rs b/crates/gpui_windows/src/directx_atlas.rs
-index 719fd3c..c7904f4 100644
+index 719fd3c..1ac515c 100644
 --- a/crates/gpui_windows/src/directx_atlas.rs
 +++ b/crates/gpui_windows/src/directx_atlas.rs
 @@ -1,12 +1,16 @@
@@ -64,32 +64,7 @@ index 719fd3c..c7904f4 100644
              lock.tiles_by_key.insert(key.clone(), tile);
              Ok(Some(tile))
          }
-@@ -368,7 +382,23 @@ impl DirectXAtlasState {
-             }
-         };
-         let stream = &mut self.streams[position];
--        if stream.generation != frame.generation() {
-+        if stream.generation != frame.generation()
-+            && self.staged_uploads
-+            && write_via_copy(
-+                &self.device,
-+                &self.device_context,
-+                &stream.texture,
-+                Point {
-+                    x: DevicePixels(0),
-+                    y: DevicePixels(0),
-+                },
-+                size,
-+                frame.bytes(),
-+                stride,
-+            )
-+        {
-+            stream.generation = frame.generation();
-+        } else if stream.generation != frame.generation() {
-             unsafe {
-                 self.device_context.UpdateSubresource(
-                     &stream.texture,
-@@ -446,7 +476,9 @@ impl DirectXAtlasTexture {
+@@ -446,7 +460,9 @@ impl DirectXAtlasTexture {
  
      fn upload(
          &self,
@@ -99,11 +74,12 @@ index 719fd3c..c7904f4 100644
          bounds: Bounds<DevicePixels>,
          bytes: &[u8],
      ) {
-@@ -468,6 +500,19 @@ impl DirectXAtlasTexture {
+@@ -468,6 +484,20 @@ impl DirectXAtlasTexture {
              );
              return;
          }
 +        if staged
++            && stages_write(bounds.size)
 +            && write_via_copy(
 +                device,
 +                device_context,
@@ -119,7 +95,7 @@ index 719fd3c..c7904f4 100644
          unsafe {
              device_context.UpdateSubresource(
                  &self.texture,
-@@ -890,3 +935,84 @@ mod tests {
+@@ -890,3 +920,94 @@ mod tests {
          );
      }
  }
@@ -145,6 +121,16 @@ index 719fd3c..c7904f4 100644
 +        }
 +    );
 +    on_cpu
++}
++
++/// The largest tile write that goes through [`write_via_copy`] on a CPU renderer. Glyphs, colour
++/// glyphs and icons, whose first draw is where `UpdateSubresource` held frames, are well under it.
++/// Larger writes are images such as camera frames, written every frame, where making a texture each
++/// time costs more than the wait it avoids; they keep the direct write.
++const STAGED_WRITE_MAX_PIXELS: i64 = 256 * 256;
++
++fn stages_write(size: Size<DevicePixels>) -> bool {
++    size.width.0 as i64 * size.height.0 as i64 <= STAGED_WRITE_MAX_PIXELS
 +}
 +
 +/// Writes `bytes` (rows `row_pitch` bytes apart) into `target` at `origin` with a queued copy
