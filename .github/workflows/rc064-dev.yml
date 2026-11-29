@@ -68,6 +68,11 @@ jobs:
             (cd "$RUNNER_TEMP/apps/pin" && tar $TARFLAGS -xzf "$RUNNER_TEMP/dl2/app-${{ matrix.os.slug }}-pin/app-${{ matrix.os.slug }}-head.tgz")
             cat "$RUNNER_TEMP/apps/pin/commit.txt"
           fi
+          if [ -f rc064/build-run-id-pre4506 ] && gh run download "$(cat rc064/build-run-id-pre4506)" -R "$GITHUB_REPOSITORY" -n "app-${{ matrix.os.slug }}-pre4506" -D "$RUNNER_TEMP/dl2/app-${{ matrix.os.slug }}-pre4506"; then
+            mkdir -p "$RUNNER_TEMP/apps/pre4506"
+            (cd "$RUNNER_TEMP/apps/pre4506" && tar $TARFLAGS -xzf "$RUNNER_TEMP/dl2/app-${{ matrix.os.slug }}-pre4506/app-${{ matrix.os.slug }}-pre4506.tgz")
+            cat "$RUNNER_TEMP/apps/pre4506/commit.txt"
+          fi
           gh run download "$base_run" -R "$GITHUB_REPOSITORY" -n "harness-${{ matrix.os.slug }}" -D "$RUNNER_TEMP/dl2/harness-${{ matrix.os.slug }}"
           if [ -f rc064/build-run-id-v062 ]; then
             gh run download "$(cat rc064/build-run-id-v062)" -R "$GITHUB_REPOSITORY" -n app-${{ matrix.os.slug }}-v062 -D "$RUNNER_TEMP/dl2/app-${{ matrix.os.slug }}-v062"
@@ -282,9 +287,9 @@ jobs:
           PY=$(command -v python3 || command -v python)
           if [ -f rc064/dev-env ]; then set -a; . rc064/dev-env; set +a; cat rc064/dev-env; fi
           if [ "$RUNNER_OS" = "Linux" ]; then
-            dbus-run-session -- env -u WAYLAND_DISPLAY "$PY" -u rc064/drive.py "$RUNNER_TEMP/apps" "$RUNNER_TEMP/harness" "$GITHUB_WORKSPACE/out/${{ matrix.os.slug }}" devices
+            dbus-run-session -- env -u WAYLAND_DISPLAY "$PY" -u rc064/drive.py "$RUNNER_TEMP/apps" "$RUNNER_TEMP/harness" "$GITHUB_WORKSPACE/out/${{ matrix.os.slug }}" "$(cat rc064/dev-flows 2>/dev/null || echo devices)"
           else
-            "$PY" -u rc064/drive.py "$RUNNER_TEMP/apps" "$RUNNER_TEMP/harness" "$GITHUB_WORKSPACE/out/${{ matrix.os.slug }}" devices
+            "$PY" -u rc064/drive.py "$RUNNER_TEMP/apps" "$RUNNER_TEMP/harness" "$GITHUB_WORKSPACE/out/${{ matrix.os.slug }}" "$(cat rc064/dev-flows 2>/dev/null || echo devices)"
           fi
 
       - name: Publish results

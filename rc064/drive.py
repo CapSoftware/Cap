@@ -1935,6 +1935,12 @@ def flow_devices():
                     log("devices", kind, mode, side, rnd, entry.get("status"))
 
 
+def flow_focus():
+    ns = globals()
+    exec(compile((Path(__file__).resolve().parent / "focusflow.py").read_text(), "focusflow.py", "exec"), ns)
+    ns["flow_focus_impl"]()
+
+
 def main():
     build_helpers()
     flows = {
@@ -1961,6 +1967,7 @@ def main():
         "ax": flow_ax,
         "stoplen": flow_stoplen,
         "notesui": flow_notesui,
+        "focus": flow_focus,
     }
     for name, fn in flows.items():
         if "all" not in FLOWS and name not in FLOWS:
