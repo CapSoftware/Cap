@@ -650,7 +650,8 @@ where
 /// How long Stop stays in its stopping state once a Studio stop went past the
 /// stop limit, for the tracks to finish and the recording to be finalized.
 /// Late finishes measured 12 to 47 s past the limit; after this the app is
-/// handed back and the recording keeps saving.
+/// handed back and the recording keeps saving. The app is handed back sooner
+/// once the tracks show no progress.
 #[cfg(windows)]
 const STUDIO_FINISH_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -676,10 +677,12 @@ async fn wait_for_studio_finish(
     let Some(finishing) = outcome.finishing.clone() else {
         return Ok(outcome);
     };
-    match tokio::time::timeout(STUDIO_FINISH_WAIT, finishing.wait()).await {
-        Ok(outcome) => Ok(outcome),
-        Err(_) => Err(finishing),
-    }
+    let finished = tokio::select! {
+        biased;
+        finished = tokio::time::timeout(STUDIO_FINISH_WAIT, finishing.wait()) => finished.ok(),
+        () = finishing.stalled() => None,
+    };
+    finished.ok_or(finishing)
 }
 
 /// Keeps waiting for a failed Studio stop the app stopped waiting for and
@@ -718,6 +721,7 @@ async fn finish_late_studio_stop(
     in_progress: Arc<crate::library::RecordingInProgress>,
 ) -> (bool, anyhow::Result<PathBuf>) {
     let path = finishing.project_path().to_path_buf();
+    let tracks = finishing.clone();
     let mut save = tokio::spawn(async move {
         let _in_progress = in_progress;
         finish_after_capture_stop(
@@ -732,8 +736,13 @@ async fn finish_late_studio_stop(
         )
         .await
     });
-    match tokio::time::timeout(STUDIO_FINISH_WAIT, &mut save).await {
-        Ok(joined) => joined.unwrap_or_else(|error| {
+    let saved = tokio::select! {
+        biased;
+        saved = tokio::time::timeout(STUDIO_FINISH_WAIT, &mut save) => saved.ok(),
+        () = tracks.stalled() => None,
+    };
+    match saved {
+        Some(joined) => joined.unwrap_or_else(|error| {
             (
                 true,
                 Err(anyhow!(
@@ -741,7 +750,7 @@ async fn finish_late_studio_stop(
                 )),
             )
         }),
-        Err(_) => {
+        None => {
             tracing::warn!(path = %path.display(), "Studio recording is still saving; finishing it in the background");
             drop(tokio::spawn(async move {
                 match save.await {
