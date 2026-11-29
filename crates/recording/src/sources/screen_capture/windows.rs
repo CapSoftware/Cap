@@ -490,6 +490,26 @@ fn uniform_display_scale() -> Option<bool> {
     Some(scales.iter().all(|scale| (scale - first).abs() < 0.01))
 }
 
+// A window can move to a display with another refresh rate, where an interval
+// matched to the first display would refuse refreshes it needs. Half the
+// fastest display's refresh offers every refresh on any of them; the cadence
+// gate keeps the requested rate.
+fn wgc_window_update_interval(fps: u32, fastest_refresh_hz: f64) -> Duration {
+    let fps = f64::from(fps.max(1));
+    if !fastest_refresh_hz.is_finite() || fastest_refresh_hz < fps * 0.98 {
+        return Duration::from_secs_f64(0.5 / fps);
+    }
+    Duration::from_secs_f64(0.5 / fastest_refresh_hz)
+}
+
+fn fastest_display_refresh() -> f64 {
+    Display::list()
+        .iter()
+        .map(|display| display.refresh_rate())
+        .filter(|hz| hz.is_finite() && *hz > 0.0)
+        .fold(0.0, f64::max)
+}
+
 fn even_capture_size(width: i32, height: i32) -> Option<PhysicalSize> {
     let width = (width.max(0) as u32) & !1;
     let height = (height.max(0) as u32) & !1;
@@ -552,9 +572,13 @@ impl ScreenCaptureConfig<Direct3DCapture> {
             settings.is_cursor_capture_enabled = Some(self.config.show_cursor);
         }
 
-        let refresh_hz = Display::from_id(&self.config.display)
-            .map(|display| display.refresh_rate())
-            .unwrap_or(0.0);
+        let refresh_hz = if self.config.window.is_some() {
+            fastest_display_refresh()
+        } else {
+            Display::from_id(&self.config.display)
+                .map(|display| display.refresh_rate())
+                .unwrap_or(0.0)
+        };
         let pacing = refresh_pacing(&pacing_facts(&self.config.display, &self.d3d_device));
         match pacing {
             Ok(()) => info!(
@@ -570,10 +594,12 @@ impl ScreenCaptureConfig<Direct3DCapture> {
         }
 
         if let Ok(true) = scap_direct3d::Settings::can_min_update_interval() {
-            settings.min_update_interval = Some(if pacing.is_ok() {
-                wgc_min_update_interval(self.config.fps, refresh_hz)
-            } else {
+            settings.min_update_interval = Some(if pacing.is_err() {
                 Duration::from_secs_f64(1.0 / self.config.fps as f64)
+            } else if self.config.window.is_some() {
+                wgc_window_update_interval(self.config.fps, refresh_hz)
+            } else {
+                wgc_min_update_interval(self.config.fps, refresh_hz)
             });
         }
 
@@ -1966,6 +1992,31 @@ mod update_interval_tests {
             Err(KeptPacing::Unknown)
         );
         assert_eq!(with(|f| f.uniform_dpi = None), Err(KeptPacing::Unknown));
+    }
+
+    #[test]
+    fn a_window_offers_every_refresh_on_any_display() {
+        let displays = [50.0, 59.94, 60.0, 75.0, 120.0, 144.0, 165.0, 240.0];
+        for fastest in displays {
+            for fps in [15u32, 24, 25, 30, 48, 50, 60, 90, 120] {
+                if f64::from(fps) > fastest {
+                    continue;
+                }
+                let interval = wgc_window_update_interval(fps, fastest).as_secs_f64();
+                assert!(interval < 1.0 / f64::from(fps));
+                for actual in displays.iter().filter(|hz| **hz <= fastest) {
+                    let taken = refreshes_taken(interval, 1.0 / actual, EARLY_OR_LATE);
+                    assert_eq!(
+                        taken, 1.0,
+                        "{fps} fps window on a {actual} Hz display (fastest {fastest} Hz)"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            wgc_window_update_interval(30, 0.0),
+            Duration::from_secs_f64(0.5 / 30.0)
+        );
     }
 
     #[test]
