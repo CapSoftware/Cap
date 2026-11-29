@@ -1,0 +1,3642 @@
+{
+  "os": "Windows",
+  "flows": {
+    "startup": {
+      "v062": [
+        {
+          "round": 0,
+          "first_window_s": 0.297,
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "shot": "shots/main-light-v062.png",
+          "idle": {
+            "samples": 4,
+            "cpu_mean_pct": 0.4,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 63.7,
+            "rss_peak_mb": 63.7,
+            "rss_end_mb": 63.7
+          },
+          "alive": true,
+          "log": [
+            "2026-11-29T10:03:02.960387Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:03:02.961056Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1",
+            "2026-11-29T10:03:02.961365Z  INFO cap_gpui: main window opened number=458808",
+            "2026-11-29T10:03:03.007372Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=0 displays=1 windows=1",
+            "2026-11-29T10:03:03.331106Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)",
+            "2026-11-29T10:03:07.190353Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=1225.6729 renderer_ms=None"
+          ]
+        },
+        {
+          "round": 1,
+          "first_window_s": 0.078,
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "shot": "shots/main-dark-v062.png",
+          "idle": {
+            "samples": 4,
+            "cpu_mean_pct": 0.0,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 63.1,
+            "rss_peak_mb": 63.1,
+            "rss_end_mb": 63.1
+          },
+          "alive": true,
+          "log": [
+            "2026-11-29T10:03:48.820919Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:03:48.821267Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1",
+            "2026-11-29T10:03:48.821558Z  INFO cap_gpui: main window opened number=524390",
+            "2026-11-29T10:03:48.838942Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=0 displays=1 windows=1",
+            "2026-11-29T10:03:49.118592Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)",
+            "2026-11-29T10:03:51.843572Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=16.1876 renderer_ms=None"
+          ]
+        },
+        {
+          "round": 2,
+          "first_window_s": 0.078,
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "idle": {
+            "samples": 4,
+            "cpu_mean_pct": 0.0,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 65.8,
+            "rss_peak_mb": 65.8,
+            "rss_end_mb": 65.8
+          },
+          "alive": true,
+          "log": [
+            "2026-11-29T10:03:57.996144Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:03:57.996515Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1",
+            "2026-11-29T10:03:57.996833Z  INFO cap_gpui: main window opened number=589926",
+            "2026-11-29T10:03:58.005696Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=0 displays=1 windows=1",
+            "2026-11-29T10:03:58.267035Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)",
+            "2026-11-29T10:04:01.023245Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=11.9217 renderer_ms=None"
+          ]
+        },
+        {
+          "round": 3,
+          "first_window_s": 0.079,
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "idle": {
+            "samples": 4,
+            "cpu_mean_pct": 0.0,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 63.8,
+            "rss_peak_mb": 63.8,
+            "rss_end_mb": 63.8
+          },
+          "alive": true,
+          "log": [
+            "2026-11-29T10:04:43.546405Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:04:43.546768Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1",
+            "2026-11-29T10:04:43.547062Z  INFO cap_gpui: main window opened number=917606",
+            "2026-11-29T10:04:43.555176Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=0 displays=1 windows=1",
+            "2026-11-29T10:04:43.829988Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)",
+            "2026-11-29T10:04:46.568236Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=11.6156 renderer_ms=None"
+          ]
+        },
+        {
+          "round": 4,
+          "first_window_s": 0.094,
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "idle": {
+            "samples": 4,
+            "cpu_mean_pct": 0.0,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 66.4,
+            "rss_peak_mb": 66.4,
+            "rss_end_mb": 66.4
+          },
+          "alive": true,
+          "log": [
+            "2026-11-29T10:04:52.646429Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:04:52.646775Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1",
+            "2026-11-29T10:04:52.647083Z  INFO cap_gpui: main window opened number=983142",
+            "2026-11-29T10:04:52.665304Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=0 displays=1 windows=1",
+            "2026-11-29T10:04:52.937687Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)",
+            "2026-11-29T10:04:55.663689Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=11.352599999999999 renderer_ms=None"
+          ]
+        }
+      ],
+      "base": [
+        {
+          "round": 0,
+          "first_window_s": 0.094,
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "shot": "shots/main-light-base.png",
+          "idle": {
+            "samples": 4,
+            "cpu_mean_pct": 0.0,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 60.3,
+            "rss_peak_mb": 60.3,
+            "rss_end_mb": 60.3
+          },
+          "alive": true,
+          "log": [
+            "2026-11-29T10:03:12.180994Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:03:12.181383Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1",
+            "2026-11-29T10:03:12.181749Z  INFO cap_gpui: main window opened number=262246",
+            "2026-11-29T10:03:12.190809Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=0 displays=1 windows=1",
+            "2026-11-29T10:03:12.452543Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)",
+            "2026-11-29T10:03:15.199358Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=16.0824 renderer_ms=None"
+          ]
+        },
+        {
+          "round": 1,
+          "first_window_s": 0.063,
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "shot": "shots/main-dark-base.png",
+          "idle": {
+            "samples": 4,
+            "cpu_mean_pct": 0.0,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 60.1,
+            "rss_peak_mb": 60.1,
+            "rss_end_mb": 60.1
+          },
+          "alive": true,
+          "log": [
+            "2026-11-29T10:03:39.674369Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:03:39.674614Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1",
+            "2026-11-29T10:03:39.674893Z  INFO cap_gpui: main window opened number=458854",
+            "2026-11-29T10:03:39.682634Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=0 displays=1 windows=1",
+            "2026-11-29T10:03:39.954113Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)",
+            "2026-11-29T10:03:42.703266Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=16.0214 renderer_ms=None"
+          ]
+        },
+        {
+          "round": 2,
+          "first_window_s": 0.062,
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "idle": {
+            "samples": 4,
+            "cpu_mean_pct": 0.0,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 64.7,
+            "rss_peak_mb": 65.6,
+            "rss_end_mb": 63.7
+          },
+          "alive": true,
+          "log": [
+            "2026-11-29T10:04:07.104532Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:04:07.104779Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1",
+            "2026-11-29T10:04:07.105292Z  INFO cap_gpui: main window opened number=655462",
+            "2026-11-29T10:04:07.113680Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=0 displays=1 windows=1",
+            "2026-11-29T10:04:07.393980Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)",
+            "2026-11-29T10:04:10.120267Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=11.6808 renderer_ms=None"
+          ]
+        },
+        {
+          "round": 3,
+          "first_window_s": 0.094,
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "idle": {
+            "samples": 4,
+            "cpu_mean_pct": 0.0,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 65.4,
+            "rss_peak_mb": 65.4,
+            "rss_end_mb": 65.4
+          },
+          "alive": true,
+          "log": [
+            "2026-11-29T10:04:34.436927Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:04:34.437178Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1",
+            "2026-11-29T10:04:34.437452Z  INFO cap_gpui: main window opened number=852070",
+            "2026-11-29T10:04:34.444965Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=0 displays=1 windows=1",
+            "2026-11-29T10:04:34.724794Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)",
+            "2026-11-29T10:04:37.460783Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=11.4807 renderer_ms=None"
+          ]
+        },
+        {
+          "round": 4,
+          "first_window_s": 0.094,
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "idle": {
+            "samples": 4,
+            "cpu_mean_pct": 0.0,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 65.7,
+            "rss_peak_mb": 65.7,
+            "rss_end_mb": 65.7
+          },
+          "alive": true,
+          "log": [
+            "2026-11-29T10:05:01.759748Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:05:01.759986Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1",
+            "2026-11-29T10:05:01.760263Z  INFO cap_gpui: main window opened number=1048678",
+            "2026-11-29T10:05:01.768608Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=0 displays=1 windows=1",
+            "2026-11-29T10:05:02.029267Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)",
+            "2026-11-29T10:05:04.772352Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=11.6192 renderer_ms=None"
+          ]
+        }
+      ],
+      "head": [
+        {
+          "round": 0,
+          "first_window_s": 0.094,
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "shot": "shots/main-light-head.png",
+          "idle": {
+            "samples": 4,
+            "cpu_mean_pct": 0.0,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 64.5,
+            "rss_peak_mb": 64.5,
+            "rss_end_mb": 64.5
+          },
+          "alive": true,
+          "log": [
+            "2026-11-29T10:03:21.278458Z  INFO cap_gpui::startup: Cap starting version=\"0.6.3\" pid=2092 executable=D:\\a\\_temp\\apps\\head\\bin\\cap-gpui.exe",
+            "2026-11-29T10:03:21.365272Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:03:21.365549Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1",
+            "2026-11-29T10:03:21.365911Z  INFO cap_gpui: main window opened number=327782",
+            "2026-11-29T10:03:21.374653Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=0 displays=1 windows=1",
+            "2026-11-29T10:03:21.646704Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)",
+            "2026-11-29T10:03:24.382609Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=11.6607 renderer_ms=None"
+          ]
+        },
+        {
+          "round": 1,
+          "first_window_s": 0.094,
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "shot": "shots/main-dark-head.png",
+          "idle": {
+            "samples": 4,
+            "cpu_mean_pct": 0.0,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 64.2,
+            "rss_peak_mb": 64.2,
+            "rss_end_mb": 64.2
+          },
+          "alive": true,
+          "log": [
+            "2026-11-29T10:03:30.441033Z  INFO cap_gpui::startup: Cap starting version=\"0.6.3\" pid=2312 executable=D:\\a\\_temp\\apps\\head\\bin\\cap-gpui.exe",
+            "2026-11-29T10:03:30.513479Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:03:30.513678Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1",
+            "2026-11-29T10:03:30.513936Z  INFO cap_gpui: main window opened number=393318",
+            "2026-11-29T10:03:30.536121Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=0 displays=1 windows=1",
+            "2026-11-29T10:03:30.795035Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)",
+            "2026-11-29T10:03:33.538765Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=11.5987 renderer_ms=None"
+          ]
+        },
+        {
+          "round": 2,
+          "first_window_s": 0.094,
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "idle": {
+            "samples": 4,
+            "cpu_mean_pct": 0.0,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 67.9,
+            "rss_peak_mb": 67.9,
+            "rss_end_mb": 67.9
+          },
+          "alive": true,
+          "log": [
+            "2026-11-29T10:04:16.141967Z  INFO cap_gpui::startup: Cap starting version=\"0.6.3\" pid=2396 executable=D:\\a\\_temp\\apps\\head\\bin\\cap-gpui.exe",
+            "2026-11-29T10:04:16.216111Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:04:16.216303Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1",
+            "2026-11-29T10:04:16.216566Z  INFO cap_gpui: main window opened number=720998",
+            "2026-11-29T10:04:16.223939Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=0 displays=1 windows=1",
+            "2026-11-29T10:04:16.485065Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)",
+            "2026-11-29T10:04:19.229145Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=11.6321 renderer_ms=None"
+          ]
+        },
+        {
+          "round": 3,
+          "first_window_s": 0.093,
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "idle": {
+            "samples": 4,
+            "cpu_mean_pct": 0.0,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 67.3,
+            "rss_peak_mb": 67.3,
+            "rss_end_mb": 67.3
+          },
+          "alive": true,
+          "log": [
+            "2026-11-29T10:04:25.253244Z  INFO cap_gpui::startup: Cap starting version=\"0.6.3\" pid=668 executable=D:\\a\\_temp\\apps\\head\\bin\\cap-gpui.exe",
+            "2026-11-29T10:04:25.330995Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:04:25.331187Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1",
+            "2026-11-29T10:04:25.331481Z  INFO cap_gpui: main window opened number=786534",
+            "2026-11-29T10:04:25.352845Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=0 displays=1 windows=1",
+            "2026-11-29T10:04:25.627259Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)",
+            "2026-11-29T10:04:28.346421Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=11.6815 renderer_ms=None"
+          ]
+        },
+        {
+          "round": 4,
+          "first_window_s": 0.093,
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "idle": {
+            "samples": 4,
+            "cpu_mean_pct": 0.0,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 65.1,
+            "rss_peak_mb": 65.1,
+            "rss_end_mb": 65.1
+          },
+          "alive": true,
+          "log": [
+            "2026-11-29T10:05:10.802919Z  INFO cap_gpui::startup: Cap starting version=\"0.6.3\" pid=5316 executable=D:\\a\\_temp\\apps\\head\\bin\\cap-gpui.exe",
+            "2026-11-29T10:05:10.879116Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:05:10.879320Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1",
+            "2026-11-29T10:05:10.879629Z  INFO cap_gpui: main window opened number=1114214",
+            "2026-11-29T10:05:10.887378Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=0 displays=1 windows=1",
+            "2026-11-29T10:05:11.150619Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)",
+            "2026-11-29T10:05:13.896330Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=11.6167 renderer_ms=None"
+          ]
+        }
+      ]
+    },
+    "second_instance": {
+      "v062": [
+        {
+          "first_window_s": 0.09399999999999409,
+          "second_exit": 0,
+          "second_exit_s": 0.09,
+          "first_alive": true,
+          "first_windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "second_log": [
+            "2026-11-29T10:05:22.007223Z  INFO cap_gpui::single_instance: Cap GPUI is already running; bringing it forward pid=5340"
+          ],
+          "first_log": [
+            "2026-11-29T10:05:22.008844Z  INFO cap_gpui::app_windows: dock reopen focus_existing=false"
+          ],
+          "shot": "shots/second-instance-v062.png"
+        }
+      ],
+      "base": [
+        {
+          "first_window_s": 0.20299999999997453,
+          "second_exit": 0,
+          "second_exit_s": 0.08,
+          "first_alive": true,
+          "first_windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "second_log": [
+            "2026-11-29T10:05:28.820055Z  INFO cap_gpui::single_instance: Cap GPUI is already running; bringing it forward pid=6972"
+          ],
+          "first_log": [
+            "2026-11-29T10:05:28.821552Z  INFO cap_gpui::app_windows: dock reopen focus_existing=false"
+          ],
+          "shot": "shots/second-instance-base.png"
+        }
+      ],
+      "head": [
+        {
+          "first_window_s": 0.07799999999997453,
+          "second_exit": 0,
+          "second_exit_s": 0.09,
+          "first_alive": true,
+          "first_windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "second_log": [
+            "2026-11-29T10:05:35.406393Z  INFO cap_gpui::startup: Cap starting version=\"0.6.3\" pid=8056 executable=D:\\a\\_temp\\apps\\head\\bin\\cap-gpui.exe",
+            "2026-11-29T10:05:35.407348Z  INFO cap_gpui::single_instance: Cap GPUI is already running; bringing it forward pid=1376"
+          ],
+          "first_log": [
+            "2026-11-29T10:05:35.409092Z  INFO cap_gpui::app_windows: dock reopen focus_existing=false"
+          ],
+          "shot": "shots/second-instance-head.png"
+        }
+      ]
+    },
+    "hung_instance": {
+      "v062": [
+        {
+          "second_exit": 0,
+          "second_s": 2.11,
+          "second_windows": [],
+          "first_alive": true,
+          "second_log": [
+            "2026-11-29T10:05:24.278396Z  INFO cap_gpui::single_instance: Cap GPUI is already running; bringing it forward pid=3356",
+            "2026-11-29T10:05:26.291676Z  WARN cap_gpui::single_instance: could not reopen the running Cap GPUI error=A connection attempt failed because the connected party did not properly respond after a period of time, or established connection failed because connected host has failed to respond. (os error 10060)"
+          ],
+          "shot": "shots/hung-instance-v062.png"
+        }
+      ],
+      "base": [
+        {
+          "second_exit": 0,
+          "second_s": 2.09,
+          "second_windows": [],
+          "first_alive": true,
+          "second_log": [
+            "2026-11-29T10:05:31.132337Z  INFO cap_gpui::single_instance: Cap GPUI is already running; bringing it forward pid=7232",
+            "2026-11-29T10:05:33.150887Z  WARN cap_gpui::single_instance: could not reopen the running Cap GPUI error=A connection attempt failed because the connected party did not properly respond after a period of time, or established connection failed because connected host has failed to respond. (os error 10060)"
+          ],
+          "shot": "shots/hung-instance-base.png"
+        }
+      ],
+      "head": [
+        {
+          "second_exit": "running",
+          "second_s": 25.02,
+          "second_windows": [
+            [
+              312,
+              315,
+              415,
+              159,
+              "Cap isn't responding"
+            ]
+          ],
+          "first_alive": true,
+          "second_log": [
+            "2026-11-29T10:05:37.761028Z  INFO cap_gpui::startup: Cap starting version=\"0.6.3\" pid=2968 executable=D:\\a\\_temp\\apps\\head\\bin\\cap-gpui.exe",
+            "2026-11-29T10:05:37.761864Z  INFO cap_gpui::single_instance: Cap GPUI is already running; bringing it forward pid=3892",
+            "2026-11-29T10:05:39.775405Z  WARN cap_gpui::single_instance: could not reopen the running Cap GPUI error=A connection attempt failed because the connected party did not properly respond after a period of time, or established connection failed because connected host has failed to respond. (os error 10060)",
+            "2026-11-29T10:05:44.784733Z  WARN cap_gpui::single_instance: the running Cap GPUI is not responding pid=3892"
+          ],
+          "shot": "shots/hung-instance-head.png"
+        }
+      ]
+    },
+    "instant": {
+      "v062": [
+        {
+          "started": true,
+          "shot_recording": "shots/instant-recording-v062.png",
+          "recording_resources": {
+            "samples": 50,
+            "cpu_mean_pct": 1.7,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 119.0,
+            "rss_peak_mb": 120.7,
+            "rss_end_mb": 119.9
+          },
+          "stop_seen": true,
+          "verified": true,
+          "stop_to_verified_s": 0.77,
+          "shot_after": "shots/instant-after-v062.png",
+          "main_window": [],
+          "log_errors": [],
+          "server": {
+            "created": [
+              "verifyvideo0001"
+            ],
+            "confirmed": 1,
+            "deleted": [],
+            "objects": 30
+          },
+          "uploaded_media": {
+            "verifyvideo0001\\segments\\video/(joined)": {
+              "duration": 59.004167,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "59.004167"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 00000238315b03c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 65 >= 65",
+                  "[null @ 00000238315b03c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 84 >= 84",
+                  "[null @ 00000238315b03c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 103 >= 103",
+                  "[null @ 00000238315b03c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 110 >= 110",
+                  "[null @ 00000238315b03c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 126 >= 126"
+                ]
+              }
+            }
+          },
+          "local_media": {
+            "content\\output.mp4": {
+              "duration": 59.004167,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "59.004167",
+                  "nb_frames": "1770"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 00000235afe28d00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 65 >= 65",
+                  "[null @ 00000235afe28d00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 84 >= 84",
+                  "[null @ 00000235afe28d00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 103 >= 103",
+                  "[null @ 00000235afe28d00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 110 >= 110",
+                  "[null @ 00000235afe28d00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 126 >= 126"
+                ]
+              }
+            },
+            "content\\display/(joined)": {
+              "duration": 59.004167,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "59.004167"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000014cd42bc080] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 65 >= 65",
+                  "[null @ 0000014cd42bc080] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 84 >= 84",
+                  "[null @ 0000014cd42bc080] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 103 >= 103",
+                  "[null @ 0000014cd42bc080] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 110 >= 110",
+                  "[null @ 0000014cd42bc080] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 126 >= 126"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "base": [
+        {
+          "started": true,
+          "shot_recording": "shots/instant-recording-base.png",
+          "recording_resources": {
+            "samples": 50,
+            "cpu_mean_pct": 1.2,
+            "cpu_p95_pct": 7.7,
+            "rss_mean_mb": 120.4,
+            "rss_peak_mb": 122.7,
+            "rss_end_mb": 120.4
+          },
+          "stop_seen": true,
+          "verified": true,
+          "stop_to_verified_s": 0.78,
+          "shot_after": "shots/instant-after-base.png",
+          "main_window": [
+            "2026-11-29T10:08:14.540958Z  INFO cap_gpui::main_window: auto-record main window while recording visible=false minimized=false",
+            "2026-11-29T10:08:17.204957Z  INFO cap_gpui::main_window: auto-record main window after the recording visible=false minimized=false"
+          ],
+          "log_errors": [],
+          "server": {
+            "created": [
+              "verifyvideo0001"
+            ],
+            "confirmed": 1,
+            "deleted": [],
+            "objects": 29
+          },
+          "uploaded_media": {
+            "verifyvideo0001\\segments\\video/(joined)": {
+              "duration": 59.232056,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "59.232056"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000022a0d454040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 73 >= 73",
+                  "[null @ 0000022a0d454040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 88 >= 88",
+                  "[null @ 0000022a0d454040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 102 >= 102",
+                  "[null @ 0000022a0d454040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 109 >= 109",
+                  "[null @ 0000022a0d454040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 118 >= 118"
+                ]
+              }
+            }
+          },
+          "local_media": {
+            "content\\output.mp4": {
+              "duration": 59.232056,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "59.232056",
+                  "nb_frames": "1775"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001e70241a380] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 73 >= 73",
+                  "[null @ 000001e70241a380] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 88 >= 88",
+                  "[null @ 000001e70241a380] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 102 >= 102",
+                  "[null @ 000001e70241a380] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 109 >= 109",
+                  "[null @ 000001e70241a380] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 118 >= 118"
+                ]
+              }
+            },
+            "content\\display/(joined)": {
+              "duration": 59.232056,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "59.232056"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000021689618200] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 73 >= 73",
+                  "[null @ 0000021689618200] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 88 >= 88",
+                  "[null @ 0000021689618200] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 102 >= 102",
+                  "[null @ 0000021689618200] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 109 >= 109",
+                  "[null @ 0000021689618200] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 118 >= 118"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "head": [
+        {
+          "started": true,
+          "shot_recording": "shots/instant-recording-head.png",
+          "recording_resources": {
+            "samples": 50,
+            "cpu_mean_pct": 2.2,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 122.9,
+            "rss_peak_mb": 125.8,
+            "rss_end_mb": 124.6
+          },
+          "stop_seen": true,
+          "verified": true,
+          "stop_to_verified_s": 0.75,
+          "shot_after": "shots/instant-after-head.png",
+          "main_window": [
+            "2026-11-29T10:09:24.133105Z  INFO cap_gpui::main_window: auto-record main window while recording visible=false minimized=false",
+            "2026-11-29T10:09:26.687647Z  INFO cap_gpui::main_window: auto-record main window after the recording visible=false minimized=false"
+          ],
+          "log_errors": [],
+          "server": {
+            "created": [
+              "verifyvideo0001"
+            ],
+            "confirmed": 1,
+            "deleted": [],
+            "objects": 28
+          },
+          "uploaded_media": {
+            "verifyvideo0001\\segments\\video/(joined)": {
+              "duration": 59.300611,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "59.300611"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001def7ce9080] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 76 >= 76",
+                  "[null @ 000001def7ce9080] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 98 >= 98",
+                  "[null @ 000001def7ce9080] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 106 >= 106",
+                  "[null @ 000001def7ce9080] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 120 >= 120",
+                  "[null @ 000001def7ce9080] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 135 >= 135"
+                ]
+              }
+            }
+          },
+          "local_media": {
+            "content\\output.mp4": {
+              "duration": 59.300611,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "59.300611",
+                  "nb_frames": "1778"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000016d03a0bc40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 76 >= 76",
+                  "[null @ 0000016d03a0bc40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 98 >= 98",
+                  "[null @ 0000016d03a0bc40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 106 >= 106",
+                  "[null @ 0000016d03a0bc40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 120 >= 120",
+                  "[null @ 0000016d03a0bc40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 135 >= 135"
+                ]
+              }
+            },
+            "content\\display/(joined)": {
+              "duration": 59.300611,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "59.300611"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001e4a0b94040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 76 >= 76",
+                  "[null @ 000001e4a0b94040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 98 >= 98",
+                  "[null @ 000001e4a0b94040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 106 >= 106",
+                  "[null @ 000001e4a0b94040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 120 >= 120",
+                  "[null @ 000001e4a0b94040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 135 >= 135"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "studio": {
+      "v062": [
+        {
+          "wall_s": 30,
+          "paused_s": 10,
+          "started": true,
+          "shot_recording": "shots/studio-recording-v062.png",
+          "recording_resources": {
+            "samples": 23,
+            "cpu_mean_pct": 0.6,
+            "cpu_p95_pct": 1.6,
+            "rss_mean_mb": 121.9,
+            "rss_peak_mb": 144.2,
+            "rss_end_mb": 135.2
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.62,
+          "shot_after": "shots/studio-after-v062.png",
+          "windows_after": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "log_errors": [],
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\studio-v062\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.09 AM.cap",
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 9.282289,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "9.282289",
+                  "nb_frames": "436"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 00000278fe7d98c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 173 >= 173",
+                  "[null @ 00000278fe7d98c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 218 >= 218",
+                  "[null @ 00000278fe7d98c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 278 >= 278",
+                  "[null @ 00000278fe7d98c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 293 >= 293",
+                  "[null @ 00000278fe7d98c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 338 >= 338"
+                ]
+              }
+            },
+            "content\\segments\\segment-1\\display.mp4": {
+              "duration": 9.932289,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "9.932289",
+                  "nb_frames": "463"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000018b328b4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 122 >= 122",
+                  "[null @ 0000018b328b4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 197 >= 197",
+                  "[null @ 0000018b328b4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 212 >= 212",
+                  "[null @ 0000018b328b4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 242 >= 242",
+                  "[null @ 0000018b328b4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 272 >= 272"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "base": [
+        {
+          "wall_s": 30,
+          "paused_s": 10,
+          "started": true,
+          "shot_recording": "shots/studio-recording-base.png",
+          "recording_resources": {
+            "samples": 23,
+            "cpu_mean_pct": 1.2,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 121.0,
+            "rss_peak_mb": 143.0,
+            "rss_end_mb": 141.0
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.83,
+          "shot_after": "shots/studio-after-base.png",
+          "windows_after": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ],
+          "log_errors": [],
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\studio-base\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.10 AM.cap",
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 9.266667,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "9.266667",
+                  "nb_frames": "405"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000002c9b2b16cc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 57 >= 57",
+                  "[null @ 000002c9b2b16cc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 118 >= 118",
+                  "[null @ 000002c9b2b16cc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 338 >= 338",
+                  "[null @ 000002c9b2b16cc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 398 >= 398",
+                  "[null @ 000002c9b2b16cc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 443 >= 443"
+                ]
+              }
+            },
+            "content\\segments\\segment-1\\display.mp4": {
+              "duration": 9.938544,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "9.938544",
+                  "nb_frames": "464"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001d7ac86b500] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 2 >= 2",
+                  "[null @ 000001d7ac86b500] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 128 >= 128",
+                  "[null @ 000001d7ac86b500] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 158 >= 158",
+                  "[null @ 000001d7ac86b500] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 218 >= 218",
+                  "[null @ 000001d7ac86b500] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 323 >= 323"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "head": [
+        {
+          "wall_s": 30,
+          "paused_s": 10,
+          "started": true,
+          "shot_recording": "shots/studio-recording-head.png",
+          "recording_resources": {
+            "samples": 23,
+            "cpu_mean_pct": 0.9,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 126.9,
+            "rss_peak_mb": 144.1,
+            "rss_end_mb": 138.9
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.62,
+          "shot_after": "shots/studio-after-head.png",
+          "windows_after": [
+            [
+              12,
+              542,
+              284,
+              174,
+              ""
+            ]
+          ],
+          "log_errors": [],
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\studio-head\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.10 AM.cap",
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 9.235422,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "9.235422",
+                  "nb_frames": "435"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 00000241a6c6c7c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 60 >= 60",
+                  "[null @ 00000241a6c6c7c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 158 >= 158",
+                  "[null @ 00000241a6c6c7c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 188 >= 188",
+                  "[null @ 00000241a6c6c7c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 203 >= 203",
+                  "[null @ 00000241a6c6c7c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 263 >= 263"
+                ]
+              }
+            },
+            "content\\segments\\segment-1\\display.mp4": {
+              "duration": 9.940622,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "9.940622",
+                  "nb_frames": "460"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000021b7ed0f380] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 2 >= 2",
+                  "[null @ 0000021b7ed0f380] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 5 >= 5",
+                  "[null @ 0000021b7ed0f380] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 8 >= 8",
+                  "[null @ 0000021b7ed0f380] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 18 >= 18",
+                  "[null @ 0000021b7ed0f380] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 21 >= 21"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "export": {
+      "v062": [
+        {
+          "kind": "mp4",
+          "editor_window_s": 0.10900000000003729,
+          "shot_editor": "shots/editor-light-v062.png",
+          "export_s": 43.25,
+          "playback_log": [
+            "2026-11-29T10:11:26.744755Z  INFO cap_gpui::app_windows: auto playback focus active=true",
+            "2026-11-29T10:11:26.744900Z  INFO cap_gpui::app_windows: auto playback: playing secs=5.0",
+            "2026-11-29T10:11:26.783609Z  INFO cap_editor::playback: No audio segments found, skipping audio playback.",
+            "2026-11-29T10:11:28.750345Z  INFO cap_editor::playback: Playback stats effective_fps=\"59.4\" total_rendered=119 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=118 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:11:30.750809Z  INFO cap_editor::playback: Playback stats effective_fps=\"60.0\" total_rendered=239 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=238 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:11:31.881958Z  INFO cap_gpui::editor_window: playback fps=7.0 frames=36 dropped=0 (rendered=38 rendered_fps=7.4 paints=36 convert_avg=876us over 5.14s painted_frames=36 paint_submitted_fps=7.0)"
+          ],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:11:23.977425Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=6384 started=2026-11-29T10:09:31.478Z version=0.6.2"
+          ],
+          "outputs": {
+            "mp4.mp4": {
+              "duration": 19.233333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 960,
+                  "height": 720,
+                  "start_time": "0.000000",
+                  "duration": "19.233333",
+                  "nb_frames": "577"
+                },
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 2,
+                  "start_time": "0.000000",
+                  "duration": "19.214000",
+                  "nb_frames": "902"
+                }
+              ],
+              "av_start_offset_ms": 0.0,
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "round": 0
+        },
+        {
+          "kind": "mp4",
+          "editor_window_s": 0.125,
+          "export_s": 42.56,
+          "playback_log": [
+            "2026-11-29T10:17:20.249159Z  INFO cap_gpui::app_windows: auto playback focus active=true",
+            "2026-11-29T10:17:20.249263Z  INFO cap_gpui::app_windows: auto playback: playing secs=5.0",
+            "2026-11-29T10:17:20.310470Z  INFO cap_editor::playback: No audio segments found, skipping audio playback.",
+            "2026-11-29T10:17:22.260696Z  INFO cap_editor::playback: Playback stats effective_fps=\"58.7\" total_rendered=118 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=117 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:17:24.277381Z  INFO cap_editor::playback: Playback stats effective_fps=\"60.0\" total_rendered=239 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=238 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:17:25.315419Z  INFO cap_gpui::editor_window: playback fps=6.5 frames=33 dropped=0 (rendered=33 rendered_fps=6.5 paints=33 convert_avg=2624us over 5.07s painted_frames=33 paint_submitted_fps=6.5)"
+          ],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:17:16.466861Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=6648 started=2026-11-29T10:11:23.977Z version=0.6.2"
+          ],
+          "outputs": {
+            "mp4.mp4": {
+              "duration": 19.233333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 960,
+                  "height": 720,
+                  "start_time": "0.000000",
+                  "duration": "19.233333",
+                  "nb_frames": "577"
+                },
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 2,
+                  "start_time": "0.000000",
+                  "duration": "19.214000",
+                  "nb_frames": "902"
+                }
+              ],
+              "av_start_offset_ms": 0.0,
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "round": 1
+        },
+        {
+          "kind": "mp4",
+          "editor_window_s": 0.14000000000010004,
+          "export_s": 43.08,
+          "playback_log": [
+            "2026-11-29T10:18:11.592800Z  INFO cap_gpui::app_windows: auto playback focus active=true",
+            "2026-11-29T10:18:11.592898Z  INFO cap_gpui::app_windows: auto playback: playing secs=5.0",
+            "2026-11-29T10:18:11.631148Z  INFO cap_editor::playback: No audio segments found, skipping audio playback.",
+            "2026-11-29T10:18:13.597857Z  INFO cap_editor::playback: Playback stats effective_fps=\"59.4\" total_rendered=119 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=118 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:18:15.614498Z  INFO cap_editor::playback: Playback stats effective_fps=\"60.0\" total_rendered=240 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=239 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:18:16.671893Z  INFO cap_gpui::editor_window: playback fps=7.1 frames=36 dropped=0 (rendered=37 rendered_fps=7.3 paints=36 convert_avg=954us over 5.08s painted_frames=36 paint_submitted_fps=7.1)"
+          ],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:18:09.238074Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4244 started=2026-11-29T10:17:16.467Z version=0.6.2"
+          ],
+          "outputs": {
+            "mp4.mp4": {
+              "duration": 19.233333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 960,
+                  "height": 720,
+                  "start_time": "0.000000",
+                  "duration": "19.233333",
+                  "nb_frames": "577"
+                },
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 2,
+                  "start_time": "0.000000",
+                  "duration": "19.214000",
+                  "nb_frames": "902"
+                }
+              ],
+              "av_start_offset_ms": 0.0,
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "round": 2
+        },
+        {
+          "kind": "gif",
+          "editor_window_s": 0.125,
+          "export_s": 52.31,
+          "playback_log": [],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:21:29.460608Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=5620 started=2026-11-29T10:18:09.238Z version=0.6.2"
+          ],
+          "outputs": {
+            "gif.gif": {
+              "duration": 19.23,
+              "streams": [
+                {
+                  "codec_name": "gif",
+                  "codec_type": "video",
+                  "width": 960,
+                  "height": 720,
+                  "start_time": "0.000000",
+                  "duration": "19.230000",
+                  "nb_frames": "108"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "gif_bytes": 3291967
+        }
+      ],
+      "base": [
+        {
+          "kind": "mp4",
+          "editor_window_s": 0.125,
+          "shot_editor": "shots/editor-light-base.png",
+          "export_s": 43.41,
+          "playback_log": [
+            "2026-11-29T10:12:21.692416Z  INFO cap_gpui::app_windows: auto playback focus active=true",
+            "2026-11-29T10:12:21.692588Z  INFO cap_gpui::app_windows: auto playback: playing secs=5.0",
+            "2026-11-29T10:12:21.758827Z  INFO cap_editor::playback: No audio segments found, skipping audio playback.",
+            "2026-11-29T10:12:23.709004Z  INFO cap_editor::playback: Playback stats effective_fps=\"58.5\" total_rendered=118 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=117 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:12:25.725876Z  INFO cap_editor::playback: Playback stats effective_fps=\"60.0\" total_rendered=239 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=238 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:12:26.769969Z  INFO cap_gpui::editor_window: playback fps=6.5 frames=33 dropped=0 (rendered=33 rendered_fps=6.5 paints=33 convert_avg=2669us over 5.08s painted_frames=33 paint_submitted_fps=6.5)"
+          ],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:12:16.568397Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=7112 started=2026-11-29T10:10:08.947Z version=0.6.3"
+          ],
+          "outputs": {
+            "mp4.mp4": {
+              "duration": 19.233333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 960,
+                  "height": 720,
+                  "start_time": "0.000000",
+                  "duration": "19.233333",
+                  "nb_frames": "577"
+                },
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 2,
+                  "start_time": "0.000000",
+                  "duration": "19.205000",
+                  "nb_frames": "902"
+                }
+              ],
+              "av_start_offset_ms": 0.0,
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "round": 0
+        },
+        {
+          "kind": "mp4",
+          "editor_window_s": 0.125,
+          "export_s": 41.8,
+          "playback_log": [
+            "2026-11-29T10:16:28.202775Z  INFO cap_gpui::app_windows: auto playback focus active=true",
+            "2026-11-29T10:16:28.202890Z  INFO cap_gpui::app_windows: auto playback: playing secs=5.0",
+            "2026-11-29T10:16:28.291146Z  INFO cap_editor::playback: No audio segments found, skipping audio playback.",
+            "2026-11-29T10:16:30.208081Z  INFO cap_editor::playback: Playback stats effective_fps=\"57.9\" total_rendered=116 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=115 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:16:32.224908Z  INFO cap_editor::playback: Playback stats effective_fps=\"60.0\" total_rendered=237 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=236 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:16:33.236417Z  INFO cap_gpui::editor_window: playback fps=5.8 frames=29 dropped=0 (rendered=29 rendered_fps=5.8 paints=29 convert_avg=1424us over 5.03s painted_frames=29 paint_submitted_fps=5.8)"
+          ],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:16:25.396099Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=2964 started=2026-11-29T10:12:16.568Z version=0.6.3"
+          ],
+          "outputs": {
+            "mp4.mp4": {
+              "duration": 19.233333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 960,
+                  "height": 720,
+                  "start_time": "0.000000",
+                  "duration": "19.233333",
+                  "nb_frames": "577"
+                },
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 2,
+                  "start_time": "0.000000",
+                  "duration": "19.205000",
+                  "nb_frames": "902"
+                }
+              ],
+              "av_start_offset_ms": 0.0,
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "round": 1
+        },
+        {
+          "kind": "mp4",
+          "editor_window_s": 0.10900000000015098,
+          "export_s": 42.27,
+          "playback_log": [
+            "2026-11-29T10:19:03.728186Z  INFO cap_gpui::app_windows: auto playback focus active=true",
+            "2026-11-29T10:19:03.728301Z  INFO cap_gpui::app_windows: auto playback: playing secs=5.0",
+            "2026-11-29T10:19:03.766643Z  INFO cap_editor::playback: No audio segments found, skipping audio playback.",
+            "2026-11-29T10:19:05.733461Z  INFO cap_editor::playback: Playback stats effective_fps=\"59.4\" total_rendered=119 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=118 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:19:07.733578Z  INFO cap_editor::playback: Playback stats effective_fps=\"60.0\" total_rendered=239 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=238 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:19:08.821561Z  INFO cap_gpui::editor_window: playback fps=6.1 frames=31 dropped=0 (rendered=31 rendered_fps=6.1 paints=31 convert_avg=1528us over 5.09s painted_frames=31 paint_submitted_fps=6.1)"
+          ],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:19:01.089326Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4616 started=2026-11-29T10:16:25.396Z version=0.6.3"
+          ],
+          "outputs": {
+            "mp4.mp4": {
+              "duration": 19.233333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 960,
+                  "height": 720,
+                  "start_time": "0.000000",
+                  "duration": "19.233333",
+                  "nb_frames": "577"
+                },
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 2,
+                  "start_time": "0.000000",
+                  "duration": "19.205000",
+                  "nb_frames": "902"
+                }
+              ],
+              "av_start_offset_ms": 0.0,
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "round": 2
+        },
+        {
+          "kind": "gif",
+          "editor_window_s": 0.125,
+          "export_s": 52.36,
+          "playback_log": [],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:23:05.487023Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=5428 started=2026-11-29T10:19:01.089Z version=0.6.3"
+          ],
+          "outputs": {
+            "gif.gif": {
+              "duration": 19.23,
+              "streams": [
+                {
+                  "codec_name": "gif",
+                  "codec_type": "video",
+                  "width": 960,
+                  "height": 720,
+                  "start_time": "0.000000",
+                  "duration": "19.230000",
+                  "nb_frames": "109"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "gif_bytes": 3136808
+        }
+      ],
+      "head": [
+        {
+          "kind": "mp4",
+          "editor_window_s": 0.1409999999999627,
+          "shot_editor": "shots/editor-light-head.png",
+          "export_s": 86.69,
+          "playback_log": [
+            "2026-11-29T10:13:15.880720Z  INFO cap_gpui::app_windows: auto playback focus active=true",
+            "2026-11-29T10:13:15.880863Z  INFO cap_gpui::app_windows: auto playback: playing secs=5.0",
+            "2026-11-29T10:13:15.947045Z  INFO cap_editor::playback: No audio segments found, skipping audio playback.",
+            "2026-11-29T10:13:17.897141Z  INFO cap_editor::playback: Playback stats effective_fps=\"58.6\" total_rendered=118 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=117 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:13:19.913785Z  INFO cap_editor::playback: Playback stats effective_fps=\"60.0\" total_rendered=239 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=238 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:13:20.945157Z  INFO cap_gpui::editor_window: playback fps=6.5 frames=33 dropped=0 (rendered=34 rendered_fps=6.7 paints=33 convert_avg=134us over 5.06s painted_frames=33 paint_submitted_fps=6.5)"
+          ],
+          "hover_log": [
+            "2026-11-29T10:13:15.656087Z  INFO cap_editor::editor_instance: hover analysis finished segment=0 changes=0 elapsed_ms=1484",
+            "2026-11-29T10:13:21.230184Z  INFO cap_editor::editor_instance: hover analysis finished segment=1 changes=0 elapsed_ms=5572"
+          ],
+          "log_errors": [
+            "2026-11-29T10:13:11.531497Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=1408 started=2026-11-29T10:10:46.593Z version=0.6.3"
+          ],
+          "outputs": {
+            "mp4.mp4": {
+              "duration": 19.183333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 960,
+                  "height": 720,
+                  "start_time": "0.000000",
+                  "duration": "19.183333",
+                  "nb_frames": "1151"
+                },
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 2,
+                  "start_time": "0.000000",
+                  "duration": "19.176000",
+                  "nb_frames": "900"
+                }
+              ],
+              "av_start_offset_ms": 0.0,
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "round": 0
+        },
+        {
+          "kind": "mp4",
+          "editor_window_s": 0.125,
+          "export_s": 86.62,
+          "playback_log": [
+            "2026-11-29T10:14:52.168479Z  INFO cap_gpui::app_windows: auto playback focus active=true",
+            "2026-11-29T10:14:52.168601Z  INFO cap_gpui::app_windows: auto playback: playing secs=5.0",
+            "2026-11-29T10:14:52.209134Z  INFO cap_editor::playback: No audio segments found, skipping audio playback.",
+            "2026-11-29T10:14:54.175835Z  INFO cap_editor::playback: Playback stats effective_fps=\"59.3\" total_rendered=119 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=118 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:14:56.176094Z  INFO cap_editor::playback: Playback stats effective_fps=\"60.0\" total_rendered=239 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=238 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:14:57.256133Z  INFO cap_gpui::editor_window: playback fps=6.7 frames=34 dropped=0 (rendered=35 rendered_fps=6.9 paints=34 convert_avg=277us over 5.09s painted_frames=34 paint_submitted_fps=6.7)"
+          ],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:14:49.114583Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=5416 started=2026-11-29T10:13:11.531Z version=0.6.3"
+          ],
+          "outputs": {
+            "mp4.mp4": {
+              "duration": 19.183333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 960,
+                  "height": 720,
+                  "start_time": "0.000000",
+                  "duration": "19.183333",
+                  "nb_frames": "1151"
+                },
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 2,
+                  "start_time": "0.000000",
+                  "duration": "19.176000",
+                  "nb_frames": "900"
+                }
+              ],
+              "av_start_offset_ms": 0.0,
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "round": 1
+        },
+        {
+          "kind": "mp4",
+          "editor_window_s": 0.125,
+          "export_s": 87.05,
+          "playback_log": [
+            "2026-11-29T10:19:55.882460Z  INFO cap_gpui::app_windows: auto playback focus active=true",
+            "2026-11-29T10:19:55.882597Z  INFO cap_gpui::app_windows: auto playback: playing secs=5.0",
+            "2026-11-29T10:19:55.948493Z  INFO cap_editor::playback: No audio segments found, skipping audio playback.",
+            "2026-11-29T10:19:57.899303Z  INFO cap_editor::playback: Playback stats effective_fps=\"58.5\" total_rendered=118 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=117 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:19:59.915172Z  INFO cap_editor::playback: Playback stats effective_fps=\"60.0\" total_rendered=239 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=238 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:20:00.927837Z  INFO cap_gpui::editor_window: playback fps=6.7 frames=34 dropped=0 (rendered=34 rendered_fps=6.7 paints=34 convert_avg=264us over 5.05s painted_frames=34 paint_submitted_fps=6.7)"
+          ],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:19:52.417486Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=2136 started=2026-11-29T10:14:49.114Z version=0.6.3"
+          ],
+          "outputs": {
+            "mp4.mp4": {
+              "duration": 19.183333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 960,
+                  "height": 720,
+                  "start_time": "0.000000",
+                  "duration": "19.183333",
+                  "nb_frames": "1151"
+                },
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 2,
+                  "start_time": "0.000000",
+                  "duration": "19.176000",
+                  "nb_frames": "900"
+                }
+              ],
+              "av_start_offset_ms": 0.0,
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "round": 2
+        },
+        {
+          "kind": "gif",
+          "editor_window_s": 0.125,
+          "export_s": 54.0,
+          "playback_log": [],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:24:42.208600Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4844 started=2026-11-29T10:19:52.417Z version=0.6.3"
+          ],
+          "outputs": {
+            "gif.gif": {
+              "duration": 19.2,
+              "streams": [
+                {
+                  "codec_name": "gif",
+                  "codec_type": "video",
+                  "width": 960,
+                  "height": 720,
+                  "start_time": "0.000000",
+                  "duration": "19.200000",
+                  "nb_frames": "107"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "gif_bytes": 3371416
+        },
+        {
+          "kind": "tracks",
+          "editor_window_s": 0.10999999999989996,
+          "export_s": 4.45,
+          "playback_log": [],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:25:39.044798Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=2388 started=2026-11-29T10:24:42.208Z version=0.6.3"
+          ],
+          "outputs": {
+            "Screen.mp4": {
+              "duration": 19.183333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "19.183333",
+                  "nb_frames": "1151"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ui": {
+      "v062": [
+        {
+          "what": "editor audio dark",
+          "shot": "shots/editor-audio-dark-v062.png"
+        },
+        {
+          "what": "editor audio light",
+          "shot": "shots/editor-audio-light-v062.png"
+        },
+        {
+          "what": "editor clips dark",
+          "shot": "shots/editor-clips-dark-v062.png"
+        },
+        {
+          "what": "editor clips light",
+          "shot": "shots/editor-clips-light-v062.png"
+        },
+        {
+          "what": "after studio recording, dark",
+          "shot": "shots/overlay-dark-after-v062.png",
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ],
+            [
+              311,
+              315,
+              418,
+              159,
+              "Update Cap"
+            ]
+          ]
+        }
+      ],
+      "base": [
+        {
+          "what": "editor audio dark",
+          "shot": "shots/editor-audio-dark-base.png"
+        },
+        {
+          "what": "editor audio light",
+          "shot": "shots/editor-audio-light-base.png"
+        },
+        {
+          "what": "editor clips dark",
+          "shot": "shots/editor-clips-dark-base.png"
+        },
+        {
+          "what": "editor clips light",
+          "shot": "shots/editor-clips-light-base.png"
+        },
+        {
+          "what": "after studio recording, dark",
+          "shot": "shots/overlay-dark-after-base.png",
+          "windows": [
+            [
+              339,
+              163,
+              346,
+              443,
+              "Cap"
+            ]
+          ]
+        }
+      ],
+      "head": [
+        {
+          "what": "editor audio dark",
+          "shot": "shots/editor-audio-dark-head.png"
+        },
+        {
+          "what": "editor audio light",
+          "shot": "shots/editor-audio-light-head.png"
+        },
+        {
+          "what": "editor clips dark",
+          "shot": "shots/editor-clips-dark-head.png"
+        },
+        {
+          "what": "editor clips light",
+          "shot": "shots/editor-clips-light-head.png"
+        },
+        {
+          "what": "after studio recording, dark",
+          "shot": "shots/overlay-dark-after-head.png",
+          "windows": [
+            [
+              12,
+              542,
+              284,
+              174,
+              ""
+            ]
+          ]
+        }
+      ]
+    },
+    "hotkeys": {
+      "v062": [
+        {
+          "round": 0,
+          "selected": "instant",
+          "action": "startStudioRecording",
+          "expected": "studio",
+          "dispatched": true,
+          "recording_started": true,
+          "key_to_recording_s": 2.83,
+          "selected_after": "studio",
+          "log": [
+            "2026-11-29T10:26:29.164818Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:26:31.177002Z  INFO cap_gpui::hotkeys: global hotkey action=StartStudioRecording",
+            "2026-11-29T10:26:31.909644Z  INFO cap_gpui::session: recording started dir=C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\hk-v062-0-instant-startStudioRecording\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.26 AM.cap"
+          ],
+          "projects": 1,
+          "recorded_mode": "studio",
+          "mode_ok": true,
+          "selection_kept": false
+        },
+        {
+          "round": 0,
+          "selected": "studio",
+          "action": "startInstantRecording",
+          "expected": "instant",
+          "dispatched": true,
+          "recording_started": true,
+          "key_to_recording_s": 2.81,
+          "selected_after": "instant",
+          "log": [
+            "2026-11-29T10:26:56.819046Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:26:58.822348Z  INFO cap_gpui::hotkeys: global hotkey action=StartInstantRecording",
+            "2026-11-29T10:26:59.545669Z  INFO cap_gpui::session: recording started dir=C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\hk-v062-0-studio-startInstantRecording\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.26 AM.cap"
+          ],
+          "projects": 1,
+          "recorded_mode": "instant",
+          "mode_ok": true,
+          "selection_kept": false
+        },
+        {
+          "round": 0,
+          "selected": "instant",
+          "action": "startRecording",
+          "expected": "instant",
+          "dispatched": true,
+          "recording_started": false,
+          "selected_after": "instant",
+          "log": [
+            "2026-11-29T10:27:24.431704Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:27:26.440829Z ERROR cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY: unknown action key=\"startRecording\""
+          ],
+          "projects": 0,
+          "recorded_mode": null,
+          "mode_ok": false,
+          "selection_kept": true
+        },
+        {
+          "round": 0,
+          "selected": "studio",
+          "action": "startRecording",
+          "expected": "studio",
+          "dispatched": true,
+          "recording_started": false,
+          "selected_after": "studio",
+          "log": [
+            "2026-11-29T10:29:16.723005Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:29:18.716492Z ERROR cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY: unknown action key=\"startRecording\""
+          ],
+          "projects": 0,
+          "recorded_mode": null,
+          "mode_ok": false,
+          "selection_kept": true
+        },
+        {
+          "round": 1,
+          "selected": "instant",
+          "action": "startStudioRecording",
+          "expected": "studio",
+          "dispatched": true,
+          "recording_started": true,
+          "key_to_recording_s": 2.72,
+          "selected_after": "studio",
+          "log": [
+            "2026-11-29T10:31:27.322511Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:31:29.322148Z  INFO cap_gpui::hotkeys: global hotkey action=StartStudioRecording",
+            "2026-11-29T10:31:30.026026Z  INFO cap_gpui::session: recording started dir=C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\hk-v062-1-instant-startStudioRecording\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.31 AM.cap"
+          ],
+          "projects": 1,
+          "recorded_mode": "studio",
+          "mode_ok": true,
+          "selection_kept": false
+        },
+        {
+          "round": 1,
+          "selected": "studio",
+          "action": "startInstantRecording",
+          "expected": "instant",
+          "dispatched": true,
+          "recording_started": true,
+          "key_to_recording_s": 2.72,
+          "selected_after": "instant",
+          "log": [
+            "2026-11-29T10:31:54.960194Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:31:56.962708Z  INFO cap_gpui::hotkeys: global hotkey action=StartInstantRecording",
+            "2026-11-29T10:31:57.691252Z  INFO cap_gpui::session: recording started dir=C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\hk-v062-1-studio-startInstantRecording\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.31 AM.cap"
+          ],
+          "projects": 1,
+          "recorded_mode": "instant",
+          "mode_ok": true,
+          "selection_kept": false
+        },
+        {
+          "round": 1,
+          "selected": "instant",
+          "action": "startRecording",
+          "expected": "instant",
+          "dispatched": true,
+          "recording_started": false,
+          "selected_after": "instant",
+          "log": [
+            "2026-11-29T10:33:04.834577Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:33:06.843193Z ERROR cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY: unknown action key=\"startRecording\""
+          ],
+          "projects": 0,
+          "recorded_mode": null,
+          "mode_ok": false,
+          "selection_kept": true
+        },
+        {
+          "round": 1,
+          "selected": "studio",
+          "action": "startRecording",
+          "expected": "studio",
+          "dispatched": true,
+          "recording_started": false,
+          "selected_after": "studio",
+          "log": [
+            "2026-11-29T10:34:57.344062Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:34:59.347038Z ERROR cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY: unknown action key=\"startRecording\""
+          ],
+          "projects": 0,
+          "recorded_mode": null,
+          "mode_ok": false,
+          "selection_kept": true
+        }
+      ],
+      "base": [
+        {
+          "round": 0,
+          "selected": "instant",
+          "action": "startStudioRecording",
+          "expected": "studio",
+          "dispatched": true,
+          "recording_started": true,
+          "key_to_recording_s": 2.73,
+          "selected_after": "studio",
+          "log": [
+            "2026-11-29T10:26:38.446312Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:26:40.445521Z  INFO cap_gpui::hotkeys: global hotkey action=StartStudioRecording",
+            "2026-11-29T10:26:41.131070Z  INFO cap_gpui::session: recording started dir=C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\hk-base-0-instant-startStudioRecording\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.26 AM.cap"
+          ],
+          "projects": 1,
+          "recorded_mode": "studio",
+          "mode_ok": true,
+          "selection_kept": false
+        },
+        {
+          "round": 0,
+          "selected": "studio",
+          "action": "startInstantRecording",
+          "expected": "instant",
+          "dispatched": true,
+          "recording_started": true,
+          "key_to_recording_s": 2.72,
+          "selected_after": "instant",
+          "log": [
+            "2026-11-29T10:27:06.092157Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:27:08.104546Z  INFO cap_gpui::hotkeys: global hotkey action=StartInstantRecording",
+            "2026-11-29T10:27:08.817389Z  INFO cap_gpui::session: recording started dir=C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\hk-base-0-studio-startInstantRecording\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.27 AM.cap"
+          ],
+          "projects": 1,
+          "recorded_mode": "instant",
+          "mode_ok": true,
+          "selection_kept": false
+        },
+        {
+          "round": 0,
+          "selected": "instant",
+          "action": "startRecording",
+          "expected": "instant",
+          "dispatched": true,
+          "recording_started": false,
+          "selected_after": "instant",
+          "log": [
+            "2026-11-29T10:28:15.937631Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:28:17.939853Z ERROR cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY: unknown action key=\"startRecording\""
+          ],
+          "projects": 0,
+          "recorded_mode": null,
+          "mode_ok": false,
+          "selection_kept": true
+        },
+        {
+          "round": 0,
+          "selected": "studio",
+          "action": "startRecording",
+          "expected": "studio",
+          "dispatched": true,
+          "recording_started": false,
+          "selected_after": "studio",
+          "log": [
+            "2026-11-29T10:30:08.248192Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:30:10.260550Z ERROR cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY: unknown action key=\"startRecording\""
+          ],
+          "projects": 0,
+          "recorded_mode": null,
+          "mode_ok": false,
+          "selection_kept": true
+        },
+        {
+          "round": 1,
+          "selected": "instant",
+          "action": "startStudioRecording",
+          "expected": "studio",
+          "dispatched": true,
+          "recording_started": true,
+          "key_to_recording_s": 2.72,
+          "selected_after": "studio",
+          "log": [
+            "2026-11-29T10:31:18.154763Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:31:20.149453Z  INFO cap_gpui::hotkeys: global hotkey action=StartStudioRecording",
+            "2026-11-29T10:31:20.854091Z  INFO cap_gpui::session: recording started dir=C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\hk-base-1-instant-startStudioRecording\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.31 AM.cap"
+          ],
+          "projects": 1,
+          "recorded_mode": "studio",
+          "mode_ok": true,
+          "selection_kept": false
+        },
+        {
+          "round": 1,
+          "selected": "studio",
+          "action": "startInstantRecording",
+          "expected": "instant",
+          "dispatched": true,
+          "recording_started": true,
+          "key_to_recording_s": 2.72,
+          "selected_after": "instant",
+          "log": [
+            "2026-11-29T10:31:45.788188Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:31:47.794419Z  INFO cap_gpui::hotkeys: global hotkey action=StartInstantRecording",
+            "2026-11-29T10:31:48.493320Z  INFO cap_gpui::session: recording started dir=C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\hk-base-1-studio-startInstantRecording\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.31 AM.cap"
+          ],
+          "projects": 1,
+          "recorded_mode": "instant",
+          "mode_ok": true,
+          "selection_kept": false
+        },
+        {
+          "round": 1,
+          "selected": "instant",
+          "action": "startRecording",
+          "expected": "instant",
+          "dispatched": true,
+          "recording_started": false,
+          "selected_after": "instant",
+          "log": [
+            "2026-11-29T10:32:13.311995Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:32:15.302613Z ERROR cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY: unknown action key=\"startRecording\""
+          ],
+          "projects": 0,
+          "recorded_mode": null,
+          "mode_ok": false,
+          "selection_kept": true
+        },
+        {
+          "round": 1,
+          "selected": "studio",
+          "action": "startRecording",
+          "expected": "studio",
+          "dispatched": true,
+          "recording_started": false,
+          "selected_after": "studio",
+          "log": [
+            "2026-11-29T10:34:05.824803Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:34:07.821546Z ERROR cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY: unknown action key=\"startRecording\""
+          ],
+          "projects": 0,
+          "recorded_mode": null,
+          "mode_ok": false,
+          "selection_kept": true
+        }
+      ],
+      "head": [
+        {
+          "round": 0,
+          "selected": "instant",
+          "action": "startStudioRecording",
+          "expected": "studio",
+          "dispatched": true,
+          "recording_started": true,
+          "key_to_recording_s": 2.72,
+          "selected_after": "instant",
+          "log": [
+            "2026-11-29T10:26:47.629780Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:26:49.634923Z  INFO cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY key=\"startStudioRecording\" selected=Some(Instant)",
+            "2026-11-29T10:26:49.635005Z  INFO cap_gpui::hotkeys: global hotkey action=StartStudioRecording",
+            "2026-11-29T10:26:50.330800Z  INFO cap_gpui::session: recording started dir=C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\hk-head-0-instant-startStudioRecording\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.26 AM.cap"
+          ],
+          "projects": 1,
+          "recorded_mode": "studio",
+          "mode_ok": true,
+          "selection_kept": true
+        },
+        {
+          "round": 0,
+          "selected": "studio",
+          "action": "startInstantRecording",
+          "expected": "instant",
+          "dispatched": true,
+          "recording_started": true,
+          "key_to_recording_s": 2.73,
+          "selected_after": "studio",
+          "log": [
+            "2026-11-29T10:27:15.265507Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:27:17.269939Z  INFO cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY key=\"startInstantRecording\" selected=Some(Studio)",
+            "2026-11-29T10:27:17.270021Z  INFO cap_gpui::hotkeys: global hotkey action=StartInstantRecording",
+            "2026-11-29T10:27:17.970526Z  INFO cap_gpui::session: recording started dir=C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\hk-head-0-studio-startInstantRecording\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.27 AM.cap"
+          ],
+          "projects": 1,
+          "recorded_mode": "instant",
+          "mode_ok": true,
+          "selection_kept": true
+        },
+        {
+          "round": 0,
+          "selected": "instant",
+          "action": "startRecording",
+          "expected": "instant",
+          "dispatched": true,
+          "recording_started": true,
+          "key_to_recording_s": 2.73,
+          "selected_after": "instant",
+          "log": [
+            "2026-11-29T10:29:07.455962Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:29:09.458443Z  INFO cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY key=\"startRecording\" selected=Some(Instant)",
+            "2026-11-29T10:29:09.458523Z  INFO cap_gpui::hotkeys: global hotkey action=StartRecording",
+            "2026-11-29T10:29:10.207676Z  INFO cap_gpui::session: recording started dir=C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\hk-head-0-instant-startRecording\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.29 AM.cap"
+          ],
+          "projects": 1,
+          "recorded_mode": "instant",
+          "mode_ok": true,
+          "selection_kept": true
+        },
+        {
+          "round": 0,
+          "selected": "studio",
+          "action": "startRecording",
+          "expected": "studio",
+          "dispatched": true,
+          "recording_started": true,
+          "key_to_recording_s": 2.73,
+          "selected_after": "studio",
+          "log": [
+            "2026-11-29T10:30:59.785885Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:31:01.794021Z  INFO cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY key=\"startRecording\" selected=Some(Studio)",
+            "2026-11-29T10:31:01.794129Z  INFO cap_gpui::hotkeys: global hotkey action=StartRecording",
+            "2026-11-29T10:31:02.514913Z  INFO cap_gpui::session: recording started dir=C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\hk-head-0-studio-startRecording\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.31 AM.cap"
+          ],
+          "projects": 1,
+          "recorded_mode": "studio",
+          "mode_ok": true,
+          "selection_kept": true
+        },
+        {
+          "round": 1,
+          "selected": "instant",
+          "action": "startStudioRecording",
+          "expected": "studio",
+          "dispatched": true,
+          "recording_started": true,
+          "key_to_recording_s": 2.73,
+          "selected_after": "instant",
+          "log": [
+            "2026-11-29T10:31:08.968803Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:31:10.959761Z  INFO cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY key=\"startStudioRecording\" selected=Some(Instant)",
+            "2026-11-29T10:31:10.959834Z  INFO cap_gpui::hotkeys: global hotkey action=StartStudioRecording",
+            "2026-11-29T10:31:11.637076Z  INFO cap_gpui::session: recording started dir=C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\hk-head-1-instant-startStudioRecording\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.31 AM.cap"
+          ],
+          "projects": 1,
+          "recorded_mode": "studio",
+          "mode_ok": true,
+          "selection_kept": true
+        },
+        {
+          "round": 1,
+          "selected": "studio",
+          "action": "startInstantRecording",
+          "expected": "instant",
+          "dispatched": true,
+          "recording_started": true,
+          "key_to_recording_s": 2.72,
+          "selected_after": "studio",
+          "log": [
+            "2026-11-29T10:31:36.525164Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:31:38.540187Z  INFO cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY key=\"startInstantRecording\" selected=Some(Studio)",
+            "2026-11-29T10:31:38.540281Z  INFO cap_gpui::hotkeys: global hotkey action=StartInstantRecording",
+            "2026-11-29T10:31:39.271398Z  INFO cap_gpui::session: recording started dir=C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\hk-head-1-studio-startInstantRecording\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.31 AM.cap"
+          ],
+          "projects": 1,
+          "recorded_mode": "instant",
+          "mode_ok": true,
+          "selection_kept": true
+        },
+        {
+          "round": 1,
+          "selected": "instant",
+          "action": "startRecording",
+          "expected": "instant",
+          "dispatched": true,
+          "recording_started": true,
+          "key_to_recording_s": 2.72,
+          "selected_after": "instant",
+          "log": [
+            "2026-11-29T10:32:04.142275Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:32:06.142137Z  INFO cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY key=\"startRecording\" selected=Some(Instant)",
+            "2026-11-29T10:32:06.142212Z  INFO cap_gpui::hotkeys: global hotkey action=StartRecording",
+            "2026-11-29T10:32:06.834733Z  INFO cap_gpui::session: recording started dir=C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\hk-head-1-instant-startRecording\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.32 AM.cap"
+          ],
+          "projects": 1,
+          "recorded_mode": "instant",
+          "mode_ok": true,
+          "selection_kept": true
+        },
+        {
+          "round": 1,
+          "selected": "studio",
+          "action": "startRecording",
+          "expected": "studio",
+          "dispatched": true,
+          "recording_started": true,
+          "key_to_recording_s": 2.83,
+          "selected_after": "studio",
+          "log": [
+            "2026-11-29T10:33:56.551926Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T10:33:58.560848Z  INFO cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY key=\"startRecording\" selected=Some(Studio)",
+            "2026-11-29T10:33:58.560930Z  INFO cap_gpui::hotkeys: global hotkey action=StartRecording",
+            "2026-11-29T10:33:59.286391Z  INFO cap_gpui::session: recording started dir=C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\hk-head-1-studio-startRecording\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.33 AM.cap"
+          ],
+          "projects": 1,
+          "recorded_mode": "studio",
+          "mode_ok": true,
+          "selection_kept": true
+        }
+      ]
+    },
+    "targets": {
+      "v062": [
+        {
+          "target": "display",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-display-recording-v062.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.6,
+            "cpu_p95_pct": 1.6,
+            "rss_mean_mb": 137.8,
+            "rss_peak_mb": 139.4,
+            "rss_end_mb": 139.1
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.31,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.258333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "11.258333",
+                  "nb_frames": "526"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 00000120f729a7c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 2 >= 2",
+                  "[null @ 00000120f729a7c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 114 >= 114",
+                  "[null @ 00000120f729a7c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 129 >= 129",
+                  "[null @ 00000120f729a7c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 153 >= 153",
+                  "[null @ 00000120f729a7c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 212 >= 212"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-window-recording-v062.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.3,
+            "cpu_p95_pct": 1.6,
+            "rss_mean_mb": 129.7,
+            "rss_peak_mb": 130.3,
+            "rss_end_mb": 130.3
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.22,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.266667,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 754,
+                  "height": 518,
+                  "start_time": "0.000000",
+                  "duration": "11.266667",
+                  "nb_frames": "527"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001b692661600] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 2 >= 2",
+                  "[null @ 000001b692661600] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 5 >= 5",
+                  "[null @ 000001b692661600] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 9 >= 9",
+                  "[null @ 000001b692661600] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 15 >= 15",
+                  "[null @ 000001b692661600] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 19 >= 19"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-area-recording-v062.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 2.3,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 135.3,
+            "rss_peak_mb": 136.9,
+            "rss_end_mb": 135.2
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.41,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.235422,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.235422",
+                  "nb_frames": "516"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001f92127e380] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 118 >= 118",
+                  "[null @ 000001f92127e380] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 203 >= 203",
+                  "[null @ 000001f92127e380] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 233 >= 233",
+                  "[null @ 000001f92127e380] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 293 >= 293",
+                  "[null @ 000001f92127e380] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 413 >= 413"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "display",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 2.8,
+            "cpu_p95_pct": 7.7,
+            "rss_mean_mb": 139.8,
+            "rss_peak_mb": 141.6,
+            "rss_end_mb": 140.9
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.41,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.251044,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "11.251044",
+                  "nb_frames": "520"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000002b6573a4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 1 >= 1",
+                  "[null @ 000002b6573a4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 40 >= 40",
+                  "[null @ 000002b6573a4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 198 >= 198",
+                  "[null @ 000002b6573a4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 218 >= 218",
+                  "[null @ 000002b6573a4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 227 >= 227"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 7,
+            "cpu_mean_pct": 1.8,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 130.4,
+            "rss_peak_mb": 132.8,
+            "rss_end_mb": 118.4
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.22,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.219789,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 754,
+                  "height": 518,
+                  "start_time": "0.000000",
+                  "duration": "11.219789",
+                  "nb_frames": "531"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001ed98b3ec80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 118 >= 118",
+                  "[null @ 000001ed98b3ec80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 128 >= 128",
+                  "[null @ 000001ed98b3ec80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 218 >= 218",
+                  "[null @ 000001ed98b3ec80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 248 >= 248",
+                  "[null @ 000001ed98b3ec80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 263 >= 263"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.1,
+            "cpu_p95_pct": 1.6,
+            "rss_mean_mb": 140.0,
+            "rss_peak_mb": 141.1,
+            "rss_end_mb": 141.1
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.41,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.255211,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.255211",
+                  "nb_frames": "507"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 00000191d1cd3340] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 139 >= 139",
+                  "[null @ 00000191d1cd3340] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 162 >= 162",
+                  "[null @ 00000191d1cd3340] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 198 >= 198",
+                  "[null @ 00000191d1cd3340] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 210 >= 210",
+                  "[null @ 00000191d1cd3340] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 233 >= 233"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "base": [
+        {
+          "target": "display",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-display-recording-base.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 3.9,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 142.7,
+            "rss_peak_mb": 144.0,
+            "rss_end_mb": 142.4
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.31,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.260422,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "11.260422",
+                  "nb_frames": "553"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001f3b6d7cb80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 24 >= 24",
+                  "[null @ 000001f3b6d7cb80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 39 >= 39",
+                  "[null @ 000001f3b6d7cb80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 54 >= 54",
+                  "[null @ 000001f3b6d7cb80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 137 >= 137",
+                  "[null @ 000001f3b6d7cb80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 152 >= 152"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-window-recording-base.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 2.1,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 131.6,
+            "rss_peak_mb": 132.4,
+            "rss_end_mb": 132.4
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.22,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.239589,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 754,
+                  "height": 518,
+                  "start_time": "0.000000",
+                  "duration": "11.239589",
+                  "nb_frames": "536"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 00000269fa4ac440] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 2 >= 2",
+                  "[null @ 00000269fa4ac440] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 6 >= 6",
+                  "[null @ 00000269fa4ac440] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 10 >= 10",
+                  "[null @ 00000269fa4ac440] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 17 >= 17",
+                  "[null @ 00000269fa4ac440] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 20 >= 20"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-area-recording-base.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.6,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 162.8,
+            "rss_peak_mb": 164.9,
+            "rss_end_mb": 163.1
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.34,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.2375,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.237500",
+                  "nb_frames": "530"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001d2ff6ded00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 205 >= 205",
+                  "[null @ 000001d2ff6ded00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 235 >= 235",
+                  "[null @ 000001d2ff6ded00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 250 >= 250",
+                  "[null @ 000001d2ff6ded00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 265 >= 265",
+                  "[null @ 000001d2ff6ded00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 302 >= 302"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "display",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.6,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 141.2,
+            "rss_peak_mb": 142.8,
+            "rss_end_mb": 142.8
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.41,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.282289,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "11.282289",
+                  "nb_frames": "536"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001facfec4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 1 >= 1",
+                  "[null @ 000001facfec4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 2 >= 2",
+                  "[null @ 000001facfec4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 11 >= 11",
+                  "[null @ 000001facfec4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 14 >= 14",
+                  "[null @ 000001facfec4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 22 >= 22"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 2.8,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 133.7,
+            "rss_peak_mb": 135.0,
+            "rss_end_mb": 133.4
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.31,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.256244,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 754,
+                  "height": 518,
+                  "start_time": "0.000000",
+                  "duration": "11.256244",
+                  "nb_frames": "527"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 00000170d4caec80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 1 >= 1",
+                  "[null @ 00000170d4caec80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 60 >= 60",
+                  "[null @ 00000170d4caec80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 133 >= 133",
+                  "[null @ 00000170d4caec80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 208 >= 208",
+                  "[null @ 00000170d4caec80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 223 >= 223"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 3.9,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 163.6,
+            "rss_peak_mb": 164.9,
+            "rss_end_mb": 164.8
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.42,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.238544,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.238544",
+                  "nb_frames": "519"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001a7ca34f4c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 131 >= 131",
+                  "[null @ 000001a7ca34f4c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 206 >= 206",
+                  "[null @ 000001a7ca34f4c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 236 >= 236",
+                  "[null @ 000001a7ca34f4c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 296 >= 296",
+                  "[null @ 000001a7ca34f4c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 326 >= 326"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "head": [
+        {
+          "target": "display",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-display-recording-head.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.0,
+            "cpu_p95_pct": 1.6,
+            "rss_mean_mb": 140.4,
+            "rss_peak_mb": 142.1,
+            "rss_end_mb": 141.5
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.31,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.25,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "11.250000",
+                  "nb_frames": "517"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001970bcce480] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 1 >= 1",
+                  "[null @ 000001970bcce480] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 202 >= 202",
+                  "[null @ 000001970bcce480] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 232 >= 232",
+                  "[null @ 000001970bcce480] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 307 >= 307",
+                  "[null @ 000001970bcce480] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 322 >= 322"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-window-recording-head.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.0,
+            "cpu_p95_pct": 1.6,
+            "rss_mean_mb": 133.2,
+            "rss_peak_mb": 133.7,
+            "rss_end_mb": 133.5
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.2,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.214589,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 754,
+                  "height": 518,
+                  "start_time": "0.000000",
+                  "duration": "11.214589",
+                  "nb_frames": "540"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000019ea0fcc040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 153 >= 153",
+                  "[null @ 0000019ea0fcc040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 183 >= 183",
+                  "[null @ 0000019ea0fcc040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 213 >= 213",
+                  "[null @ 0000019ea0fcc040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 228 >= 228",
+                  "[null @ 0000019ea0fcc040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 258 >= 258"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-area-recording-head.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.8,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 168.4,
+            "rss_peak_mb": 171.3,
+            "rss_end_mb": 171.3
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.31,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.269789,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.269789",
+                  "nb_frames": "507"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000019b31cec540] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 266 >= 266",
+                  "[null @ 0000019b31cec540] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 311 >= 311",
+                  "[null @ 0000019b31cec540] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 326 >= 326",
+                  "[null @ 0000019b31cec540] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 341 >= 341",
+                  "[null @ 0000019b31cec540] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 356 >= 356"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "display",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 0.5,
+            "cpu_p95_pct": 1.5,
+            "rss_mean_mb": 143.4,
+            "rss_peak_mb": 145.1,
+            "rss_end_mb": 144.4
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.31,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.2375,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "11.237500",
+                  "nb_frames": "520"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000002b30a16fb40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 1 >= 1",
+                  "[null @ 000002b30a16fb40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 38 >= 38",
+                  "[null @ 000002b30a16fb40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 96 >= 96",
+                  "[null @ 000002b30a16fb40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 122 >= 122",
+                  "[null @ 000002b30a16fb40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 141 >= 141"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.3,
+            "cpu_p95_pct": 1.6,
+            "rss_mean_mb": 139.8,
+            "rss_peak_mb": 140.3,
+            "rss_end_mb": 140.3
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.2,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.221878,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 754,
+                  "height": 518,
+                  "start_time": "0.000000",
+                  "duration": "11.221878",
+                  "nb_frames": "522"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001e1c7f3ee40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 62 >= 62",
+                  "[null @ 000001e1c7f3ee40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 142 >= 142",
+                  "[null @ 000001e1c7f3ee40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 216 >= 216",
+                  "[null @ 000001e1c7f3ee40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 275 >= 275",
+                  "[null @ 000001e1c7f3ee40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 334 >= 334"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 2.1,
+            "cpu_p95_pct": 4.6,
+            "rss_mean_mb": 173.6,
+            "rss_peak_mb": 174.7,
+            "rss_end_mb": 174.7
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.31,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.210422,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.210422",
+                  "nb_frames": "505"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001ab0e82a0c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 179 >= 179",
+                  "[null @ 000001ab0e82a0c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 209 >= 209",
+                  "[null @ 000001ab0e82a0c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 224 >= 224",
+                  "[null @ 000001ab0e82a0c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 239 >= 239",
+                  "[null @ 000001ab0e82a0c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 299 >= 299"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "export4k_source": {
+      "v062": [
+        {
+          "wall_s": 20,
+          "paused_s": 6,
+          "started": true,
+          "recording_resources": {
+            "samples": 16,
+            "cpu_mean_pct": 1.4,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 125.0,
+            "rss_peak_mb": 139.5,
+            "rss_end_mb": 137.7
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.62,
+          "log_errors": [],
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\e4k-v062\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.41 AM.cap",
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 6.227089,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "6.227089",
+                  "nb_frames": "304"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000021ca909ef40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 39 >= 39",
+                  "[null @ 0000021ca909ef40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 54 >= 54",
+                  "[null @ 0000021ca909ef40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 135 >= 135",
+                  "[null @ 0000021ca909ef40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 195 >= 195",
+                  "[null @ 0000021ca909ef40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 240 >= 240"
+                ]
+              }
+            },
+            "content\\segments\\segment-1\\display.mp4": {
+              "duration": 6.901044,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "6.901044",
+                  "nb_frames": "330"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001d79cd3cc00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 2 >= 2",
+                  "[null @ 000001d79cd3cc00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 11 >= 11",
+                  "[null @ 000001d79cd3cc00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 20 >= 20",
+                  "[null @ 000001d79cd3cc00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 24 >= 24",
+                  "[null @ 000001d79cd3cc00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 28 >= 28"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "base": [
+        {
+          "wall_s": 20,
+          "paused_s": 6,
+          "started": true,
+          "recording_resources": {
+            "samples": 16,
+            "cpu_mean_pct": 1.5,
+            "cpu_p95_pct": 7.7,
+            "rss_mean_mb": 125.9,
+            "rss_peak_mb": 143.5,
+            "rss_end_mb": 141.1
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.61,
+          "log_errors": [],
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\e4k-base\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.41 AM.cap",
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 6.282289,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "6.282289",
+                  "nb_frames": "285"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000029a1da1ba80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 59 >= 59",
+                  "[null @ 0000029a1da1ba80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 143 >= 143",
+                  "[null @ 0000029a1da1ba80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 158 >= 158",
+                  "[null @ 0000029a1da1ba80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 188 >= 188",
+                  "[null @ 0000029a1da1ba80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 218 >= 218"
+                ]
+              }
+            },
+            "content\\segments\\segment-1\\display.mp4": {
+              "duration": 6.9125,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "6.912500",
+                  "nb_frames": "336"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000024f0396c440] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 97 >= 97",
+                  "[null @ 0000024f0396c440] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 114 >= 114",
+                  "[null @ 0000024f0396c440] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 133 >= 133",
+                  "[null @ 0000024f0396c440] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 148 >= 148",
+                  "[null @ 0000024f0396c440] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 163 >= 163"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "head": [
+        {
+          "wall_s": 20,
+          "paused_s": 6,
+          "started": true,
+          "recording_resources": {
+            "samples": 16,
+            "cpu_mean_pct": 1.6,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 127.9,
+            "rss_peak_mb": 142.4,
+            "rss_end_mb": 140.9
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.52,
+          "log_errors": [],
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-e4ez2rx2\\e4k-head\\recordings\\Generic PnP Monitor (Display) 2026-11-29 10.42 AM.cap",
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 6.282289,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "6.282289",
+                  "nb_frames": "281"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 00000233ff741d00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 1 >= 1",
+                  "[null @ 00000233ff741d00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 44 >= 44",
+                  "[null @ 00000233ff741d00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 60 >= 60",
+                  "[null @ 00000233ff741d00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 73 >= 73",
+                  "[null @ 00000233ff741d00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 140 >= 140"
+                ]
+              }
+            },
+            "content\\segments\\segment-1\\display.mp4": {
+              "duration": 6.884378,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "6.884378",
+                  "nb_frames": "329"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000002ab4ae4b400] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 151 >= 151",
+                  "[null @ 000002ab4ae4b400] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 196 >= 196",
+                  "[null @ 000002ab4ae4b400] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 211 >= 211",
+                  "[null @ 000002ab4ae4b400] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 316 >= 316",
+                  "[null @ 000002ab4ae4b400] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 331 >= 331"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "export4k": {
+      "v062": [
+        {
+          "kind": "mp4",
+          "editor_window_s": 0.1089999999999236,
+          "export_s": 28.11,
+          "playback_log": [
+            "2026-11-29T10:42:53.012217Z  INFO cap_gpui::app_windows: auto playback focus active=true",
+            "2026-11-29T10:42:53.012375Z  INFO cap_gpui::app_windows: auto playback: playing secs=5.0",
+            "2026-11-29T10:42:53.079590Z  INFO cap_editor::playback: No audio segments found, skipping audio playback.",
+            "2026-11-29T10:42:55.029720Z  INFO cap_editor::playback: Playback stats effective_fps=\"58.5\" total_rendered=118 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=117 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:42:57.046461Z  INFO cap_editor::playback: Playback stats effective_fps=\"60.0\" total_rendered=239 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=238 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:42:58.172243Z  INFO cap_gpui::editor_window: playback fps=6.6 frames=34 dropped=0 (rendered=35 rendered_fps=6.8 paints=34 convert_avg=909us over 5.16s painted_frames=34 paint_submitted_fps=6.6)"
+          ],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:42:50.243092Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=1128 started=2026-11-29T10:41:25.492Z version=0.6.2"
+          ],
+          "outputs": {
+            "mp4.mp4": {
+              "duration": 13.133333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 960,
+                  "height": 720,
+                  "start_time": "0.000000",
+                  "duration": "13.133333",
+                  "nb_frames": "394"
+                },
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 2,
+                  "start_time": "0.000000",
+                  "duration": "13.128000",
+                  "nb_frames": "617"
+                }
+              ],
+              "av_start_offset_ms": 0.0,
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "round": 0,
+          "preset": "default"
+        },
+        {
+          "kind": "mp4",
+          "editor_window_s": 0.1410000000000764,
+          "export_s": 355.19,
+          "playback_log": [
+            "2026-11-29T10:43:30.462018Z  INFO cap_gpui::app_windows: auto playback focus active=true",
+            "2026-11-29T10:43:30.462119Z  INFO cap_gpui::app_windows: auto playback: playing secs=5.0",
+            "2026-11-29T10:43:30.496397Z  INFO cap_editor::playback: No audio segments found, skipping audio playback.",
+            "2026-11-29T10:43:32.463563Z  INFO cap_editor::playback: Playback stats effective_fps=\"59.5\" total_rendered=119 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=118 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:43:34.480087Z  INFO cap_editor::playback: Playback stats effective_fps=\"60.0\" total_rendered=240 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=239 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:43:35.609682Z  INFO cap_gpui::editor_window: playback fps=6.8 frames=35 dropped=0 (rendered=36 rendered_fps=7.0 paints=35 convert_avg=869us over 5.15s painted_frames=35 paint_submitted_fps=6.8)"
+          ],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:43:27.438812Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4872 started=2026-11-29T10:42:50.243Z version=0.6.2"
+          ],
+          "outputs": {
+            "mp4.mp4": {
+              "duration": 13.133333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 2880,
+                  "height": 2160,
+                  "start_time": "0.000000",
+                  "duration": "13.133333",
+                  "nb_frames": "788"
+                },
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 2,
+                  "start_time": "0.000000",
+                  "duration": "13.128000",
+                  "nb_frames": "617"
+                }
+              ],
+              "av_start_offset_ms": 0.0,
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "round": 0,
+          "preset": "4k"
+        }
+      ],
+      "base": [
+        {
+          "kind": "mp4",
+          "editor_window_s": 0.11000000000012733,
+          "export_s": 29.72,
+          "playback_log": [
+            "2026-11-29T10:49:40.743206Z  INFO cap_gpui::app_windows: auto playback focus active=true",
+            "2026-11-29T10:49:40.743325Z  INFO cap_gpui::app_windows: auto playback: playing secs=5.0",
+            "2026-11-29T10:49:40.828280Z  INFO cap_editor::playback: No audio segments found, skipping audio playback.",
+            "2026-11-29T10:49:42.745037Z  INFO cap_editor::playback: Playback stats effective_fps=\"58.0\" total_rendered=116 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=115 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:49:44.761993Z  INFO cap_editor::playback: Playback stats effective_fps=\"60.0\" total_rendered=237 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=236 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:49:45.853777Z  INFO cap_gpui::editor_window: playback fps=6.5 frames=33 dropped=0 (rendered=33 rendered_fps=6.5 paints=33 convert_avg=1513us over 5.11s painted_frames=33 paint_submitted_fps=6.5)"
+          ],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:49:36.897594Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=3112 started=2026-11-29T10:41:53.766Z version=0.6.3"
+          ],
+          "outputs": {
+            "mp4.mp4": {
+              "duration": 13.2,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 960,
+                  "height": 720,
+                  "start_time": "0.000000",
+                  "duration": "13.200000",
+                  "nb_frames": "396"
+                },
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 2,
+                  "start_time": "0.000000",
+                  "duration": "13.195000",
+                  "nb_frames": "620"
+                }
+              ],
+              "av_start_offset_ms": 0.0,
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "round": 0,
+          "preset": "default"
+        },
+        {
+          "kind": "mp4",
+          "editor_window_s": 0.125,
+          "export_s": 359.94,
+          "playback_log": [
+            "2026-11-29T10:50:19.675522Z  INFO cap_gpui::app_windows: auto playback focus active=true",
+            "2026-11-29T10:50:19.675673Z  INFO cap_gpui::app_windows: auto playback: playing secs=5.0",
+            "2026-11-29T10:50:19.713585Z  INFO cap_editor::playback: No audio segments found, skipping audio playback.",
+            "2026-11-29T10:50:21.680315Z  INFO cap_editor::playback: Playback stats effective_fps=\"59.4\" total_rendered=119 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=118 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:50:23.697245Z  INFO cap_editor::playback: Playback stats effective_fps=\"60.0\" total_rendered=240 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=239 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:50:24.745732Z  INFO cap_gpui::editor_window: playback fps=6.3 frames=32 dropped=0 (rendered=33 rendered_fps=6.5 paints=32 convert_avg=1714us over 5.07s painted_frames=32 paint_submitted_fps=6.3)"
+          ],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:50:16.780975Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=5424 started=2026-11-29T10:49:36.897Z version=0.6.3"
+          ],
+          "outputs": {
+            "mp4.mp4": {
+              "duration": 13.2,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 2880,
+                  "height": 2160,
+                  "start_time": "0.000000",
+                  "duration": "13.200000",
+                  "nb_frames": "792"
+                },
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 2,
+                  "start_time": "0.000000",
+                  "duration": "13.195000",
+                  "nb_frames": "620"
+                }
+              ],
+              "av_start_offset_ms": 0.0,
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "round": 0,
+          "preset": "4k"
+        }
+      ],
+      "head": [
+        {
+          "kind": "mp4",
+          "editor_window_s": 0.125,
+          "export_s": 58.64,
+          "playback_log": [
+            "2026-11-29T10:56:33.422212Z  INFO cap_gpui::app_windows: auto playback focus active=true",
+            "2026-11-29T10:56:33.422329Z  INFO cap_gpui::app_windows: auto playback: playing secs=5.0",
+            "2026-11-29T10:56:33.507847Z  INFO cap_editor::playback: No audio segments found, skipping audio playback.",
+            "2026-11-29T10:56:35.424818Z  INFO cap_editor::playback: Playback stats effective_fps=\"57.9\" total_rendered=116 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=115 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:56:37.441201Z  INFO cap_editor::playback: Playback stats effective_fps=\"60.0\" total_rendered=237 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=236 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:56:38.475082Z  INFO cap_gpui::editor_window: playback fps=7.7 frames=39 dropped=0 (rendered=39 rendered_fps=7.7 paints=38 convert_avg=220us over 5.05s painted_frames=38 paint_submitted_fps=7.5)"
+          ],
+          "hover_log": [
+            "2026-11-29T10:56:33.079736Z  INFO cap_editor::editor_instance: hover analysis finished segment=0 changes=0 elapsed_ms=1364",
+            "2026-11-29T10:56:33.322520Z  INFO cap_editor::editor_instance: hover analysis finished segment=1 changes=0 elapsed_ms=241"
+          ],
+          "log_errors": [
+            "2026-11-29T10:56:30.252977Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=2700 started=2026-11-29T10:42:22.054Z version=0.6.3"
+          ],
+          "outputs": {
+            "mp4.mp4": {
+              "duration": 13.183333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 960,
+                  "height": 720,
+                  "start_time": "0.000000",
+                  "duration": "13.183333",
+                  "nb_frames": "791"
+                },
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 2,
+                  "start_time": "0.000000",
+                  "duration": "13.183000",
+                  "nb_frames": "619"
+                }
+              ],
+              "av_start_offset_ms": 0.0,
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "round": 0,
+          "preset": "default"
+        },
+        {
+          "kind": "mp4",
+          "editor_window_s": 0.11000000000012733,
+          "export_s": 371.09,
+          "playback_log": [
+            "2026-11-29T10:57:41.641095Z  INFO cap_gpui::app_windows: auto playback focus active=true",
+            "2026-11-29T10:57:41.641220Z  INFO cap_gpui::app_windows: auto playback: playing secs=5.0",
+            "2026-11-29T10:57:41.694947Z  INFO cap_editor::playback: No audio segments found, skipping audio playback.",
+            "2026-11-29T10:57:43.645530Z  INFO cap_editor::playback: Playback stats effective_fps=\"58.9\" total_rendered=118 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=117 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:57:45.662084Z  INFO cap_editor::playback: Playback stats effective_fps=\"60.0\" total_rendered=239 total_skipped=0 starved=0 cache_hits=0 prefetch_hits=238 sync_decodes=0 prefetch_buffer=89 prefetch_limit=90",
+            "2026-11-29T10:57:46.662269Z  INFO cap_gpui::editor_window: playback fps=7.0 frames=35 dropped=0 (rendered=36 rendered_fps=7.2 paints=34 convert_avg=216us over 5.02s painted_frames=34 paint_submitted_fps=6.8)"
+          ],
+          "hover_log": [],
+          "log_errors": [
+            "2026-11-29T10:57:38.418635Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=1520 started=2026-11-29T10:56:30.253Z version=0.6.3"
+          ],
+          "outputs": {
+            "mp4.mp4": {
+              "duration": 13.183333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 2880,
+                  "height": 2160,
+                  "start_time": "0.000000",
+                  "duration": "13.183333",
+                  "nb_frames": "791"
+                },
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 2,
+                  "start_time": "0.000000",
+                  "duration": "13.183000",
+                  "nb_frames": "619"
+                }
+              ],
+              "av_start_offset_ms": 0.0,
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          },
+          "round": 0,
+          "preset": "4k"
+        }
+      ]
+    }
+  }
+}
