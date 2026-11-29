@@ -24,10 +24,13 @@ impl Concern {
             Concern::NotHearingApp(Some(app)) => tr::documents::health::not_hearing_app(app),
             Concern::NotHearingApp(None) => tr::documents::health::no_call_audio().into(),
             Concern::SystemFailed(reason) => tr::documents::health::failed(reason),
+            Concern::SystemOpening => tr::documents::health::system_opening().into(),
             Concern::DiskFull => tr::documents::health::disk_full().into(),
             Concern::SignIn => tr::documents::health::sign_in_again().into(),
             Concern::CloudCatchingUp => tr::documents::health::offline_catching_up().into(),
             Concern::CloudLocal => tr::documents::health::cloud_local().into(),
+            Concern::CloudLimitWaiting => tr::documents::health::cloud_limit_waiting().into(),
+            Concern::CloudLimitLocal => tr::documents::health::cloud_limit_local().into(),
             Concern::WordsMissing => tr::documents::health::words_missing().into(),
             Concern::NoModel => tr::documents::health::no_model().into(),
         }
