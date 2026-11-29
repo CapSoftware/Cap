@@ -29,7 +29,9 @@ jobs:
           - name: base
             ref: cap-v0.6.3
           - name: head
-            ref: 9cc0a4122f8fddc2632a2c9ed6fe27a466de4df4
+            ref: 98fb6a55bc6960e9eadf280a6434081edb07b131
+          - name: pre4506
+            ref: e60daf4209717437f2d9c8dab58c47648a6c5d7d
           - name: v062
             ref: cap-v0.6.2
     runs-on: ${{ matrix.os.runner }}
@@ -55,7 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sides=$(gh api "repos/${{ github.repository }}/contents/rc064/build-sides?ref=${{ github.sha }}" -H "Accept: application/vnd.github.raw" 2>/dev/null || echo "base head")
-          if grep -qw "${{ matrix.os.slug }}" "$RUNNER_TEMP/build-os.txt" && echo "$sides" | grep -qw "${{ matrix.side.name }}"; then echo "go=true" >> "$GITHUB_OUTPUT"; else echo "go=false" >> "$GITHUB_OUTPUT"; fi
+          if grep -qw "${{ matrix.os.slug }}" "$RUNNER_TEMP/build-os.txt" && echo "$sides" | grep -qw "${{ matrix.side.name }}" && { [ "${{ matrix.side.name }}" != pre4506 ] || [ "${{ matrix.os.slug }}" = macos ]; }; then echo "go=true" >> "$GITHUB_OUTPUT"; else echo "go=false" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v4
         if: steps.gate.outputs.go == 'true'
         with:

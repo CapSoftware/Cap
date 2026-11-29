@@ -113,6 +113,10 @@ for item in "$@"; do
       rm -f $G/PRIORITY ;;
     exab8)
       $G/go.sh 1800 $O/exab8 exportab GATE_SIDES=base,head GATE_EXPORT_ROUNDS=8 ;;
+    rb1)
+      $G/go.sh 1500 $O/rb1 playab GATE_SIDES=b4385,a4385,b4332,a4332 GATE_PLAY_ROUNDS=6 GATE_PLAY_IDLE=0 GATE_VDISPLAY=1512x982 GATE_POWERMETRICS=1 ;;
+    rb2)
+      $G/go.sh 1500 $O/rb2 playab GATE_SIDES=p4366,a4366,b4398,a4398 GATE_PLAY_ROUNDS=6 GATE_PLAY_IDLE=0 GATE_VDISPLAY=1512x982 GATE_POWERMETRICS=1 ;;
     idled)
       $G/go.sh 1800 $O/idled idle60,memmap ;;
   esac

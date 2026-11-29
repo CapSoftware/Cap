@@ -6,6 +6,7 @@ apps-root holds base/ and head/ (each the unpacked app tarball).
 """
 
 import json
+import re
 import os
 import platform
 import shutil
@@ -1480,7 +1481,26 @@ def flow_playab():
             dest = view.root / "recordings" / project.name
             shutil.copytree(project, dest)
             for warm in (False, True):
+                pm = None
+                if os.environ.get("GATE_POWERMETRICS") == "1":
+                    pm = subprocess.Popen(["sudo", "-n", "/usr/bin/powermetrics", "--samplers", "gpu_power", "-i", "500", "-n", "60"],
+                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
                 e = perf_playback(side, view, dest)
+                if pm:
+                    pm.terminate()
+                    try:
+                        out = pm.communicate(timeout=10)[0]
+                    except Exception:  # noqa: BLE001
+                        pm.kill()
+                        out = ""
+                    res = [float(x) for x in re.findall(r"GPU HW active residency:\s+([\d.]+)%", out)]
+                    frq = [float(x) for x in re.findall(r"GPU HW active frequency:\s+([\d.]+) MHz", out)]
+                    pw = [float(x) for x in re.findall(r"GPU Power:\s+([\d.]+) mW", out)]
+                    busy = sorted(res)[len(res) // 4:] if res else []
+                    e["gpu"] = {"samples": len(res), "residency_mean": round(sum(res) / len(res), 2) if res else None,
+                                "residency_top75_mean": round(sum(busy) / len(busy), 2) if busy else None,
+                                "freq_mean": round(sum(frq) / len(frq), 1) if frq else None,
+                                "power_mean_mw": round(sum(pw) / len(pw), 1) if pw else None}
                 e["round"] = rnd
                 e["warm"] = warm
                 e["camera"] = cam
