@@ -1,0 +1,54 @@
+name: gate064 Notes + editor draw bench (no AX client)
+# Scratch (deleted after use): main before #4506 (e60daf4209) vs 98fb6a55bc, Notes window draw bench and editor
+# timeline bench on a CI Mac with no screen reader or other accessibility client. Nothing ships.
+
+on:
+  push:
+    branches: [ci/gate064-draw]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  draw:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 98fb6a55bc6960e9eadf280a6434081edb07b131
+          path: src
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Apps and fixture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          G="$RUNNER_TEMP/g"; mkdir -p "$G/apps"
+          for p in head:s2a pre4506:pre4506; do
+            a=${p%%:*}; n=${p##*:}
+            gh run download 46249526432 -R "$GITHUB_REPOSITORY" -n app-macos-$a -D "$RUNNER_TEMP/dl-$n"
+            mkdir -p "$G/apps/$n" && tar -xzf "$RUNNER_TEMP/dl-$n/app-macos-$a.tgz" -C "$G/apps/$n"
+            codesign --force -s - "$G/apps/$n/bin/cap-gpui" || true
+            echo "$n $(cat "$G/apps/$n/commit.txt")"
+          done
+          git clone -q --depth 1 https://github.com/CapSoftware/cap-performance-fixtures.git src/performance-fixtures
+          ls -la src/performance-fixtures
+          echo "AX state:"; pgrep -fl VoiceOver || echo "no VoiceOver process"
+          defaults read com.apple.universalaccess voiceOverOnOffKey 2>&1 || true
+          system_profiler SPDisplaysDataType | grep -E "Resolution|Chipset" || true
+      - name: Notes draw bench (16 rounds)
+        run: |
+          DRAW_ROOT="$RUNNER_TEMP/g" DRAW_SRC="$GITHUB_WORKSPACE/src" python3 -u .gate/drawbench.py "$RUNNER_TEMP/out/notes" 16 notes
+      - name: Editor bench (6 rounds)
+        run: |
+          DRAW_ROOT="$RUNNER_TEMP/g" DRAW_SRC="$GITHUB_WORKSPACE/src" python3 -u .gate/drawbench.py "$RUNNER_TEMP/out/editor" 6 editor || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: drawci
+          path: ${{ runner.temp }}/out
+          retention-days: 3
