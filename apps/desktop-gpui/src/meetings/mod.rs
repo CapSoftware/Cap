@@ -2915,32 +2915,38 @@ impl Meetings {
                         if let Some((previous, ours)) = restore_mic {
                             this.restore_microphone(previous, ours, cx);
                         }
-                        match error {
-                            Some(error) => {
-                                // The start already answered, so it is told the
-                                // way a failed automatic start is.
-                                cx.emit(MeetingEvent::AutoStartFailed {
-                                    error: error.clone(),
-                                });
-                                this.fail_start(error, cx);
-                            }
-                            None if this.session.state() == SessionState::Stopping => {
-                                let actions = this.session.on_capture_stopped(this.now(), 0);
-                                this.apply_session_actions(actions, cx);
-                            }
-                            None => {}
-                        }
-                        // Nothing records: an automatic start can come again.
-                        let actions = this
-                            .planner
-                            .set_recording(this.now_pair(), RecordingState::Idle);
-                        this.apply_prompt_actions(actions, cx);
+                        this.refuse_late_start(error, cx);
                     }
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// A start that waited for the computer's audio and does not go ahead.
+    /// `Some`: refused as when nothing can record, and told the way a failed
+    /// automatic start is (the start already answered). `None`: it was
+    /// stopped or replaced meanwhile. Either way nothing records, so an
+    /// automatic start can come again.
+    fn refuse_late_start(&mut self, error: Option<MeetingError>, cx: &mut Context<Self>) {
+        match error {
+            Some(error) => {
+                cx.emit(MeetingEvent::AutoStartFailed {
+                    error: error.clone(),
+                });
+                self.fail_start(error, cx);
+            }
+            None if self.session.state() == SessionState::Stopping => {
+                let actions = self.session.on_capture_stopped(self.now(), 0);
+                self.apply_session_actions(actions, cx);
+            }
+            None => {}
+        }
+        let actions = self
+            .planner
+            .set_recording(self.now_pair(), RecordingState::Idle);
+        self.apply_prompt_actions(actions, cx);
     }
 
     /// Moves a note a start created to the trash when that start did not go

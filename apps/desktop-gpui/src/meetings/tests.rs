@@ -2525,3 +2525,65 @@ fn d_a_refused_no_mic_start_takes_away_only_a_note_with_nothing_of_the_person_in
         "what cannot be read is kept"
     );
 }
+
+#[gpui::test]
+fn a_late_no_mic_refusal_is_told_and_lets_automatic_starts_come_again(
+    cx: &mut gpui::TestAppContext,
+) {
+    use cap_meetings::prompt::RecordingState;
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = cap_meetings::settings::MeetingSettings::default();
+    settings.enabled = true;
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    let failures = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _subscription = cx.update(|cx| {
+        let failures = failures.clone();
+        cx.subscribe(&meetings, move |_, event: &super::MeetingEvent, _| {
+            if let super::MeetingEvent::AutoStartFailed { error } = event {
+                failures.borrow_mut().push(error.clone());
+            }
+        })
+    });
+    // An automatic start is under way (the planner says so) when the
+    // computer's audio never opens.
+    meetings.update(cx, |m, cx| {
+        let actions = m
+            .planner
+            .set_recording(m.now_pair(), RecordingState::Starting { event_id: None });
+        m.apply_prompt_actions(actions, cx);
+        assert_eq!(
+            *m.planner.recording(),
+            RecordingState::Starting { event_id: None }
+        );
+        let refused = super::MeetingError::NoAudioSource("No microphone is connected".into());
+        m.refuse_late_start(Some(refused), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        failures.borrow().as_slice(),
+        &[super::MeetingError::NoAudioSource(
+            "No microphone is connected".into()
+        )],
+        "the refusal is told"
+    );
+    meetings.read_with(cx, |m, _| {
+        assert_eq!(
+            *m.planner.recording(),
+            RecordingState::Idle,
+            "an automatic start can come again"
+        );
+        assert!(m.recording.is_none());
+    });
+    // Stopped while it waited: nothing told, the planner idle too.
+    meetings.update(cx, |m, cx| {
+        let actions = m
+            .planner
+            .set_recording(m.now_pair(), RecordingState::Starting { event_id: None });
+        m.apply_prompt_actions(actions, cx);
+        m.refuse_late_start(None, cx);
+        assert_eq!(*m.planner.recording(), RecordingState::Idle);
+    });
+    cx.run_until_parked();
+    assert_eq!(failures.borrow().len(), 1);
+}
