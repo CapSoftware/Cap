@@ -1,0 +1,1160 @@
+{
+  "os": "Linux",
+  "flows": {
+    "devices": {
+      "v062": [
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "unplug": {
+            "rc": 0,
+            "out": "unloaded capmic module 3\n0\tcap_output.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tRUNNING\n"
+          },
+          "shot_unplugged": "shots/dev-mic-studio-unplugged-v062.png",
+          "replug": {
+            "rc": 0,
+            "out": "loaded capmic module 4\n"
+          },
+          "shot_replugged": "shots/dev-mic-studio-replugged-v062.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 0.3,
+          "device_log": [
+            "2026-11-29T04:11:03.737252Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:11:25.413750Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=1865 reconnect_attempts=0",
+            "2026-11-29T04:11:35.479261Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=1894 reconnect_attempts=0"
+          ],
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.317567,
+              "streams": [
+                [
+                  "video",
+                  "59.317567",
+                  "3559"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.328,
+              "streams": [
+                [
+                  "audio",
+                  "59.328000",
+                  "2781"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -21.2,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -24.9,
+              -120.0,
+              -23.2,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -24.6,
+              -120.0,
+              -47.7,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "unplug": {
+            "rc": 0,
+            "out": ""
+          },
+          "shot_unplugged": "shots/dev-camera-studio-unplugged-v062.png",
+          "replug": {
+            "rc": 0,
+            "out": ""
+          },
+          "shot_replugged": "shots/dev-camera-studio-replugged-v062.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 6.7,
+          "device_log": [
+            "2026-11-29T04:14:36.616889Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:14:41.305641Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=407 reconnect_attempts=0",
+            "2026-11-29T04:15:21.327992Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=275 reconnect_attempts=0"
+          ],
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 59.398167,
+              "streams": [
+                [
+                  "video",
+                  "59.398167",
+                  "8307"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.831678,
+              "streams": [
+                [
+                  "video",
+                  "59.831678",
+                  "1795"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.925333,
+              "streams": [
+                [
+                  "audio",
+                  "59.925333",
+                  "2809"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -18.9,
+              -18.8,
+              -18.8,
+              -18.8,
+              -18.8,
+              -18.8,
+              -18.8,
+              -18.8,
+              -18.8,
+              -18.8,
+              -18.8,
+              -18.8,
+              -18.8,
+              -18.8,
+              -18.8,
+              -18.8,
+              -20.3,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "unplug": {
+            "rc": 0,
+            "out": "unloaded capmic module 9\n0\tcap_output.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tIDLE\n2\tcapmic.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tRUNNING\n4\tcapmic.2.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tIDLE\n6\tcapmic.3.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tIDLE\n"
+          },
+          "shot_unplugged": "shots/dev-mic-instant-unplugged-v062.png",
+          "replug": {
+            "rc": 0,
+            "out": "loaded capmic module 10\n"
+          },
+          "shot_replugged": "shots/dev-mic-instant-replugged-v062.png",
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T04:19:28.094514Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing"
+          ],
+          "log_errors": [],
+          "status": null,
+          "media": {
+            "content/output.mp4": {
+              "duration": 59.264,
+              "streams": [
+                [
+                  "video",
+                  "59.260978",
+                  "1777"
+                ],
+                [
+                  "audio",
+                  "59.264000",
+                  "2779"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/audio/(joined)": {
+              "duration": 59.274854,
+              "streams": [
+                [
+                  "audio",
+                  "59.274854",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content/display/(joined)": {
+              "duration": 59.260978,
+              "streams": [
+                [
+                  "video",
+                  "59.260978",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/output.mp4": [
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "unplug": {
+            "rc": 0,
+            "out": ""
+          },
+          "shot_unplugged": "shots/dev-camera-instant-unplugged-v062.png",
+          "replug": {
+            "rc": 0,
+            "out": ""
+          },
+          "shot_replugged": "shots/dev-camera-instant-replugged-v062.png",
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": []
+        }
+      ],
+      "base": [
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "unplug": {
+            "rc": 0,
+            "out": "unloaded capmic module 5\n0\tcap_output.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tIDLE\n2\tcapmic.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tRUNNING\n"
+          },
+          "shot_unplugged": "shots/dev-mic-studio-unplugged-base.png",
+          "replug": {
+            "rc": 0,
+            "out": "loaded capmic module 6\n"
+          },
+          "shot_replugged": "shots/dev-mic-studio-replugged-base.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 0.2,
+          "device_log": [
+            "2026-11-29T04:12:14.380852Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:12:15.106009Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=725"
+          ],
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 58.832422,
+              "streams": [
+                [
+                  "video",
+                  "58.832422",
+                  "3530"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 58.837333,
+              "streams": [
+                [
+                  "audio",
+                  "58.837333",
+                  "2758"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -21.2,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "unplug": {
+            "rc": 0,
+            "out": ""
+          },
+          "shot_unplugged": "shots/dev-camera-studio-unplugged-base.png",
+          "replug": {
+            "rc": 0,
+            "out": ""
+          },
+          "shot_replugged": "shots/dev-camera-studio-replugged-base.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 5.91,
+          "device_log": [
+            "2026-11-29T04:16:20.390311Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:16:27.777392Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=120 reconnect_attempts=0",
+            "2026-11-29T04:17:09.114531Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0"
+          ],
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 58.516967,
+              "streams": [
+                [
+                  "video",
+                  "58.516967",
+                  "6991"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.105878,
+              "streams": [
+                [
+                  "video",
+                  "59.105878",
+                  "1773"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.093333,
+              "streams": [
+                [
+                  "audio",
+                  "59.093333",
+                  "2770"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -21.2,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "unplug": {
+            "rc": 0,
+            "out": "tput.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tIDLE\n2\tcapmic.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tRUNNING\n4\tcapmic.2.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tIDLE\n6\tcapmic.3.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tIDLE\n8\tcapmic.4.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tIDLE\n"
+          },
+          "shot_unplugged": "shots/dev-mic-instant-unplugged-base.png",
+          "replug": {
+            "rc": 0,
+            "out": "loaded capmic module 12\n"
+          },
+          "shot_replugged": "shots/dev-mic-instant-replugged-base.png",
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T04:20:59.862326Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing"
+          ],
+          "log_errors": [],
+          "status": null,
+          "media": {
+            "content/output.mp4": {
+              "duration": 59.264,
+              "streams": [
+                [
+                  "video",
+                  "59.261667",
+                  "1777"
+                ],
+                [
+                  "audio",
+                  "59.264000",
+                  "2779"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/audio/(joined)": {
+              "duration": 59.282521,
+              "streams": [
+                [
+                  "audio",
+                  "59.282521",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content/display/(joined)": {
+              "duration": 59.261667,
+              "streams": [
+                [
+                  "video",
+                  "59.261667",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/output.mp4": [
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "unplug": {
+            "rc": 0,
+            "out": ""
+          },
+          "shot_unplugged": "shots/dev-camera-instant-unplugged-base.png",
+          "replug": {
+            "rc": 0,
+            "out": ""
+          },
+          "shot_replugged": "shots/dev-camera-instant-replugged-base.png",
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": []
+        }
+      ],
+      "head": [
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "unplug": {
+            "rc": 0,
+            "out": "unloaded capmic module 7\n0\tcap_output.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tIDLE\n2\tcapmic.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tRUNNING\n4\tcapmic.2.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tIDLE\n"
+          },
+          "shot_unplugged": "shots/dev-mic-studio-unplugged-head.png",
+          "replug": {
+            "rc": 0,
+            "out": "loaded capmic module 8\n"
+          },
+          "shot_replugged": "shots/dev-mic-studio-replugged-head.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 0.31,
+          "device_log": [
+            "2026-11-29T04:13:25.141510Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:13:26.040510Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=899",
+            "2026-11-29T04:13:27.069471Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 58.697867,
+              "streams": [
+                [
+                  "video",
+                  "58.697867",
+                  "3522"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 58.730667,
+              "streams": [
+                [
+                  "audio",
+                  "58.730667",
+                  "2753"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -21.1,
+              -21.0,
+              -21.0,
+              -21.0,
+              -21.0,
+              -21.0,
+              -21.0,
+              -21.0,
+              -21.0,
+              -21.0,
+              -21.0,
+              -21.0,
+              -21.0,
+              -21.0,
+              -21.0,
+              -21.0,
+              -21.0,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "unplug": {
+            "rc": 0,
+            "out": ""
+          },
+          "shot_unplugged": "shots/dev-camera-studio-unplugged-head.png",
+          "replug": {
+            "rc": 0,
+            "out": ""
+          },
+          "shot_replugged": "shots/dev-camera-studio-replugged-head.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 5.07,
+          "device_log": [
+            "2026-11-29T04:17:59.246750Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:17:59.949903Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=703",
+            "2026-11-29T04:18:01.015867Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T04:18:44.700088Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=261 reconnect_attempts=0"
+          ],
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 58.257867,
+              "streams": [
+                [
+                  "video",
+                  "58.257867",
+                  "8919"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 58.699389,
+              "streams": [
+                [
+                  "video",
+                  "58.699389",
+                  "1761"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 58.709333,
+              "streams": [
+                [
+                  "audio",
+                  "58.709333",
+                  "2752"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -21.2,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "unplug": {
+            "rc": 0,
+            "out": "c.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tRUNNING\n4\tcapmic.2.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tIDLE\n6\tcapmic.3.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tIDLE\n8\tcapmic.4.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tIDLE\n10\tcapmic.5.monitor\tmodule-null-sink.c\ts16le 2ch 44100Hz\tIDLE\n"
+          },
+          "shot_unplugged": "shots/dev-mic-instant-unplugged-head.png",
+          "replug": {
+            "rc": 0,
+            "out": "loaded capmic module 14\n"
+          },
+          "shot_replugged": "shots/dev-mic-instant-replugged-head.png",
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T04:22:32.182019Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:22:33.502954Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "log_errors": [],
+          "status": null,
+          "media": {
+            "content/output.mp4": {
+              "duration": 59.264,
+              "streams": [
+                [
+                  "video",
+                  "59.261700",
+                  "1777"
+                ],
+                [
+                  "audio",
+                  "59.264000",
+                  "2779"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/audio/(joined)": {
+              "duration": 59.27775,
+              "streams": [
+                [
+                  "audio",
+                  "59.277750",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content/display/(joined)": {
+              "duration": 59.2617,
+              "streams": [
+                [
+                  "video",
+                  "59.261700",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/output.mp4": [
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "unplug": {
+            "rc": 0,
+            "out": ""
+          },
+          "shot_unplugged": "shots/dev-camera-instant-unplugged-head.png",
+          "replug": {
+            "rc": 0,
+            "out": ""
+          },
+          "shot_replugged": "shots/dev-camera-instant-replugged-head.png",
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": []
+        }
+      ]
+    }
+  }
+}
