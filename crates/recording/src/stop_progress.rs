@@ -6,6 +6,7 @@
 //! nothing has moved for a while.
 
 use crate::{AudioFrame, AudioMuxer, Muxer, TaskPool, output_pipeline::HealthSender};
+use cap_enc_ffmpeg::StorageCall;
 use cap_media_info::{AudioInfo, VideoInfo};
 use std::{
     path::{Path, PathBuf},
@@ -31,6 +32,7 @@ struct Inner {
     steps: AtomicU64,
     storage_stages: AtomicU32,
     packets: Mutex<Vec<Arc<AtomicU64>>>,
+    storage_calls: Mutex<Vec<StorageCall>>,
     storage_held: Mutex<Vec<(String, Duration)>>,
     tracks_finished: AtomicBool,
     stop_began: AtomicBool,
@@ -72,6 +74,16 @@ impl StopProgress {
             .push(written);
     }
 
+    /// Counts a write `call` reports as not returned yet as progress: the
+    /// encoder making it is waiting on storage, not stuck.
+    pub(crate) fn watch_storage_calls(&self, call: StorageCall) {
+        self.0
+            .storage_calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call);
+    }
+
     pub(crate) fn step(&self) {
         self.0.steps.fetch_add(1, Ordering::AcqRel);
     }
@@ -110,6 +122,13 @@ impl StopProgress {
                 .sum(),
             steps: self.0.steps.load(Ordering::Acquire),
             in_storage_stage: self.0.storage_stages.load(Ordering::Acquire) > 0,
+            in_storage_call: self
+                .0
+                .storage_calls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(StorageCall::in_progress),
         }
     }
 
@@ -239,6 +258,7 @@ fn watch(
         outcome,
         samples = quiet.samples,
         folder_unknown = quiet.folder_unknown,
+        storage_call_samples = quiet.storage_call_samples,
         longest_quiet_ms = quiet.overall.as_millis() as u64,
         longest_quiet_outside_storage_stages_ms = quiet.outside_storage_stages.as_millis() as u64,
         longest_quiet_packets_ms = quiet.packets.as_millis() as u64,
@@ -262,6 +282,13 @@ struct InProcess {
     packets: u64,
     steps: u64,
     in_storage_stage: bool,
+    in_storage_call: bool,
+}
+
+impl InProcess {
+    fn waits_on_storage(&self) -> bool {
+        self.in_storage_stage || self.in_storage_call
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,6 +349,7 @@ impl FolderSample {
 struct QuietGaps {
     samples: u32,
     folder_unknown: u32,
+    storage_call_samples: u32,
     overall: Duration,
     outside_storage_stages: Duration,
     packets: Duration,
@@ -367,6 +395,7 @@ struct StallDetector {
     folder: Quiet,
     samples: u32,
     folder_unknown: u32,
+    storage_call_samples: u32,
     last_in_process: InProcess,
 }
 
@@ -383,6 +412,7 @@ impl StallDetector {
             folder: Quiet::new(at),
             samples: 0,
             folder_unknown: 0,
+            storage_call_samples: 0,
             last_in_process: InProcess::default(),
         }
     }
@@ -414,7 +444,10 @@ impl StallDetector {
         if packets_moved || steps_moved || folder_moved {
             self.outside_storage_stages.moved(at);
         }
-        if packets_moved || steps_moved || folder_moved || in_process.in_storage_stage {
+        if in_process.in_storage_call {
+            self.storage_call_samples += 1;
+        }
+        if packets_moved || steps_moved || folder_moved || in_process.waits_on_storage() {
             self.overall.moved(at);
             self.unchanged = 0;
         }
@@ -424,7 +457,7 @@ impl StallDetector {
             return false;
         };
         let unchanged = self.last.replace((in_process, folder)) == Some((in_process, folder))
-            && !in_process.in_storage_stage;
+            && !in_process.waits_on_storage();
         if !unchanged {
             self.unchanged = 0;
             return false;
@@ -447,6 +480,7 @@ impl StallDetector {
         QuietGaps {
             samples: self.samples,
             folder_unknown: self.folder_unknown,
+            storage_call_samples: self.storage_call_samples,
             overall: self.overall.longest,
             outside_storage_stages: self.outside_storage_stages.longest,
             packets: self.packets.longest,
@@ -475,6 +509,7 @@ mod tests {
             packets,
             steps,
             in_storage_stage: false,
+            in_storage_call: false,
         }
     }
 
@@ -498,7 +533,7 @@ mod tests {
     #[test]
     fn late_stop_stays_alive_while_any_one_source_moves() {
         type Step = fn(u64) -> (InProcess, Option<FolderSample>);
-        let sources: [Step; 4] = [
+        let sources: [Step; 5] = [
             |second| (in_process(second, 0), folder(100)),
             |second| (in_process(0, second / 5), folder(100)),
             |second| (in_process(0, 0), folder(100 + second / 8)),
@@ -506,6 +541,15 @@ mod tests {
                 (
                     InProcess {
                         in_storage_stage: true,
+                        ..in_process(0, 0)
+                    },
+                    folder(100),
+                )
+            },
+            |_| {
+                (
+                    InProcess {
+                        in_storage_call: true,
                         ..in_process(0, 0)
                     },
                     folder(100),
@@ -598,6 +642,29 @@ mod tests {
         drop(stage);
         assert_eq!(progress.sample(), in_process(6, 1));
         assert_eq!(progress.storage_held().len(), 1);
+    }
+
+    #[test]
+    fn late_stop_write_that_has_not_returned_counts_until_it_returns() {
+        let progress = StopProgress::default();
+        let call = StorageCall::default();
+        progress.watch_storage_calls(call.clone());
+        assert!(!progress.sample().waits_on_storage());
+
+        call.set(true);
+        assert!(progress.sample().in_storage_call);
+        let start = Instant::now();
+        let mut detector = StallDetector::new(WINDOW, start);
+        for second in 0..60 {
+            assert!(!detector.observe(seconds(start, second), progress.sample(), folder(100)));
+        }
+
+        call.set(false);
+        for second in 60..69 {
+            assert!(!detector.observe(seconds(start, second), progress.sample(), folder(100)));
+        }
+        assert!(detector.observe(seconds(start, 69), progress.sample(), folder(100)));
+        assert_eq!(detector.finish(seconds(start, 69)).storage_call_samples, 60);
     }
 
     #[test]

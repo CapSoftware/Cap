@@ -173,10 +173,12 @@ impl EncoderFinishWait {
         }
     }
 
-    fn watch_packets(wait: Option<&Self>, encoder: &SegmentedVideoEncoder) {
+    fn watch(wait: Option<&Self>, encoder: &mut SegmentedVideoEncoder) {
         if let Some(wait) = wait {
             wait.progress
                 .watch_packets(encoder.packets_written_counter());
+            wait.progress
+                .watch_storage_calls(encoder.watch_storage_calls());
         }
     }
 }
@@ -514,7 +516,7 @@ impl WindowsFragmentedM4SMuxer {
         if let Some(tx) = self.segment_tx.take() {
             encoder.set_segment_callback(tx);
         }
-        EncoderFinishWait::watch_packets(self.finish_wait.as_ref(), &encoder);
+        EncoderFinishWait::watch(self.finish_wait.as_ref(), &mut encoder);
         let encoder = Arc::new(Mutex::new(encoder));
         let encoder_clone = encoder.clone();
 
@@ -994,7 +996,7 @@ impl WindowsFragmentedM4SCameraMuxer {
         {
             warn!(%error, "Camera segment bookkeeping thread unavailable, keeping it on the encoder thread");
         }
-        EncoderFinishWait::watch_packets(self.finish_wait.as_ref(), &encoder);
+        EncoderFinishWait::watch(self.finish_wait.as_ref(), &mut encoder);
         let encoder = Arc::new(Mutex::new(encoder));
         let encoder_clone = encoder.clone();
 
