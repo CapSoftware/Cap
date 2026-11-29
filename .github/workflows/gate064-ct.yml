@@ -1,0 +1,140 @@
+name: gate064 Notes #4640 #4642 on main
+# Scratch (deleted after use): the CT real-app proof of "Update notes asks before replacing an edited
+# summary" (#4640) and "a recovered meeting keeps its summary" (#4642), driven on main 98fb6a55bc
+# with the gate's builds. Nothing ships.
+
+on:
+  push:
+    branches: [ci/gate064-ct-*]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  RUN_LM: "46249526432"
+  CT_PARTS: "update|recover"
+
+jobs:
+  linux:
+    if: contains(github.ref_name, 'lin')
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-desktop-deps
+      - run: |
+          sudo apt-get install -y -qq --no-install-recommends xvfb openbox dbus dbus-x11 pulseaudio fonts-noto-core imagemagick xdotool python3-pil > /dev/null
+          RUST_TARGET_TRIPLE=x86_64-unknown-linux-gnu node scripts/setup.js > /dev/null
+      - name: App
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$RUN_LM" -R "$GITHUB_REPOSITORY" -n app-linux-head -D "$RUNNER_TEMP/dl"
+          mkdir -p "$RUNNER_TEMP/app" && tar -xzf "$RUNNER_TEMP/dl/app-linux-head.tgz" -C "$RUNNER_TEMP/app"
+          cat "$RUNNER_TEMP/app/commit.txt"
+      - name: Run
+        run: |
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/app/lib:$GITHUB_WORKSPACE/target/native-deps/lib"
+          b="$RUNNER_TEMP/app/bin/cap-gpui"
+          bins="h4640=$b h4642=$b"
+          Xvfb :99 -screen 0 1600x1000x24 > /dev/null 2>&1 &
+          sleep 2
+          DISPLAY=:99 dbus-run-session -- bash -c 'openbox > /dev/null 2>&1 & pulseaudio --start --exit-idle-time=-1 > /dev/null 2>&1; sleep 1
+            bash "$1/.ct/ct.sh" linux "$2/out" "$3" "$4"' _ "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$bins" "$CT_PARTS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ct-out-linux
+          path: ${{ runner.temp }}/out
+          retention-days: 4
+
+  windows:
+    if: contains(github.ref_name, 'win')
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: App
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$(cat .ct/win-run)" -R "$GITHUB_REPOSITORY" -n app-windows-s2adbg -D "$RUNNER_TEMP/dl"
+          mkdir -p "$RUNNER_TEMP/app" && tar --force-local -xzf "$RUNNER_TEMP/dl/app-windows-s2adbg.tgz" -C "$RUNNER_TEMP/app"
+          cat "$RUNNER_TEMP/app/commit.txt"
+      - shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          $app = "$env:RUNNER_TEMP\app"
+          if (Test-Path "$app\gpui-windows-shader-dir.txt") {
+            $shaders = (Get-Content "$app\gpui-windows-shader-dir.txt" -Raw).Trim()
+            New-Item -ItemType Directory -Force $shaders | Out-Null
+            Copy-Item "$app\gpui-windows-shaders\*.hlsl" $shaders
+            Write-Host "shaders -> $shaders"
+          }
+          python -m pip install -q pillow
+      - name: Run
+        shell: bash
+        run: |
+          b="$RUNNER_TEMP/app/bin/cap-gpui.exe"
+          bins="h4640=$b h4642=$b"
+          bash .ct/ct.sh windows "$RUNNER_TEMP/out" "$bins" "$CT_PARTS" || echo "ct.sh exit $?"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ct-out-windows
+          path: ${{ runner.temp }}/out
+          retention-days: 4
+
+  mac:
+    if: contains(github.ref_name, 'mac')
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Unpack, tools, grants
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          S="$RUNNER_TEMP/s"; mkdir -p "$S/app"
+          gh run download "$RUN_LM" -R "$GITHUB_REPOSITORY" -n app-macos-head -D "$RUNNER_TEMP/dl"
+          tar -xzf "$RUNNER_TEMP/dl/app-macos-head.tgz" -C "$S/app"
+          cat "$S/app/commit.txt"
+          codesign --force -s - "$S/app/bin/cap-gpui" || true
+          echo "S=$S" >> "$GITHUB_ENV"
+          python3 -m pip install -q --break-system-packages pillow || python3 -m pip install -q --user pillow
+          cp -R .ct "$S/ct"
+          swiftc -O -o "$S/ct/winframe" .ct/winframe.swift
+          swiftc -O -o "$S/ct/axpress" .ct/axpress.swift
+          U="$HOME/Library/Application Support/com.apple.TCC/TCC.db"; SY="/Library/Application Support/com.apple.TCC/TCC.db"
+          for client in /usr/local/opt/runner/provisioner/provisioner /usr/local/opt/runner/runprovisioner.sh \
+            /opt/hca/hosted-compute-agent /opt/hca/start_hca.sh /bin/bash /bin/zsh /bin/sh \
+            /usr/sbin/screencapture "$S/ct/axpress" "$S/ct/winframe" "$S/app/bin/cap-gpui"; do
+            for service in kTCCServiceScreenCapture kTCCServiceMicrophone kTCCServiceAccessibility kTCCServicePostEvent; do
+              row="'$service','$client',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,1687786159,NULL,NULL,'UNUSED',1687786159"
+              sqlite3 "$U" "insert or replace into access values ($row)" 2> /dev/null || true
+              sudo sqlite3 "$SY" "insert or replace into access values ($row)" 2> /dev/null || true
+            done
+          done
+          sudo killall tccd 2> /dev/null || true; killall tccd 2> /dev/null || true; sleep 2
+      - name: Run
+        run: |
+          set +e
+          b="$S/app/bin/cap-gpui"
+          bins="h4640=$b h4642=$b"
+          bash "$S/ct/ct.sh" mac "$RUNNER_TEMP/out" "$bins" "$CT_PARTS"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ct-out-mac
+          path: ${{ runner.temp }}/out
+          retention-days: 4
