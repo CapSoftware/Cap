@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	query: vi.fn(),
+	userId: "viewer",
 	note: false,
 	access: "allowed" as "allowed" | "private" | "password",
 	ownerIsPro: true,
@@ -20,7 +21,10 @@ vi.mock("@cap/database", async () => {
 	return { db: () => client };
 });
 vi.mock("@cap/database/auth/session", () => ({
-	getCurrentUser: async () => ({ id: "viewer", activeOrganizationId: "org-1" }),
+	getCurrentUser: async () => ({
+		id: mocks.userId,
+		activeOrganizationId: "org-1",
+	}),
 }));
 vi.mock("@cap/env", () => ({
 	buildEnv: { NEXT_PUBLIC_WEB_URL: "https://cap.so" },
@@ -272,6 +276,7 @@ function rowsFor(query: string) {
 				noteContent.meetingStartedAt,
 			],
 		];
+	if (query.includes("from `video_viewer_grants`")) return [[0]];
 	throw new Error(`Unexpected query: ${query}`);
 }
 
@@ -307,6 +312,7 @@ async function loadPage() {
 
 beforeEach(() => {
 	mocks.query.mockReset();
+	mocks.userId = "viewer";
 	mocks.note = false;
 	mocks.access = "allowed";
 	mocks.ownerIsPro = true;
@@ -343,12 +349,21 @@ describe("share page database round trips", () => {
 		const result = await page;
 		expect(result.comments).toHaveLength(30);
 		expect(result.data).toMatchObject({ duration: 600 });
-		expect(result.header.spacesData).toHaveLength(4);
+		expect(result.header.spacesData).toBeNull();
 		expect(result.header).toMatchObject({ canDownload: true, hasEdits: false });
 		expect({ roundTrips, queries: mocks.query.mock.calls.length }).toEqual({
 			roundTrips: 3,
-			queries: 20,
+			queries: 11,
 		});
+	});
+
+	it("loads the sharing dialog spaces only for the owner", async () => {
+		mocks.userId = "owner";
+		mocks.query.mockImplementation(async (query: string) => ({
+			rows: rowsFor(query),
+		}));
+		const result = await loadPage();
+		expect(result.header.spacesData).toHaveLength(4);
 	});
 
 	it.skipIf(!process.env.CAP_SHARE_PAGE_BENCH)(
