@@ -27,6 +27,28 @@ root.mainloop()
 VICTIM_XY = (1560, 160)
 
 
+def focus_victim():
+    """Bring the victim window to the foreground and click into its text box."""
+    if OS == "Windows":
+        ctypes, wintypes, u = _w32()
+        h = u.FindWindowW(None, "gate-victim")
+        if h:
+            u.keybd_event(0x12, 0, 0, 0)
+            u.keybd_event(0x12, 0, 2, 0)
+            u.ShowWindow(h, 9)
+            u.SetWindowPos(h, -1, 0, 0, 0, 0, 0x3)
+            u.SetWindowPos(h, -2, 0, 0, 0, 0, 0x3)
+            u.SetForegroundWindow(h)
+            u.BringWindowToTop(h)
+            rect = wintypes.RECT()
+            u.GetWindowRect(h, ctypes.byref(rect))
+            uclick((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2 + 10)
+            return
+    else:
+        subprocess.run("xdotool search --name '^gate-victim$' windowactivate --sync", shell=True, capture_output=True, timeout=10)
+    uclick(*VICTIM_XY)
+
+
 def _w32():
     import ctypes
     from ctypes import wintypes
@@ -205,7 +227,7 @@ class FakeCall:
             self.proc = None
 
 
-def focus_case(side, name, env, general=None, dur=30, refocus_at=None, meeting=False, call_at=None, call_secs=25, bar_click_after=None, notes_settings=None):
+def focus_case(side, name, env, general=None, dur=30, refocus_at=None, meeting=False, call_at=None, call_secs=25, bar_click_after=None, notes_settings=None, refocus_every=6.0):
     sb = Sandbox(f"focus-{name}-{side}", general=general)
     if notes_settings is not None:
         (sb.root / "meetings").mkdir(exist_ok=True)
@@ -213,27 +235,29 @@ def focus_case(side, name, env, general=None, dur=30, refocus_at=None, meeting=F
     vout = sb.root / "victim.txt"
     vic = subprocess.Popen([sys.executable, str(WORK / "victim.py"), str(vout)])
     time.sleep(2.5)
-    uclick(*VICTIM_XY)
+    focus_victim()
     time.sleep(0.6)
-    entry = {"what": name, "victim_focused_before": fg_window()[0] == vic.pid}
+    entry = {"what": name, "victim_focused_before": fg_window()[1] == "gate-victim", "steals": [], "refocus": []}
     proc = sb.launch(side, f"focus-{name}", env)
     t0 = time.monotonic()
     samples, tokens, cache, seen = [], [], {}, {}
     call = FakeCall(call_secs) if call_at is not None else None
-    refocused = bar_clicked = called = False
+    bar_clicked = called = False
     tick = 0
     while time.monotonic() - t0 < dur:
         now = time.monotonic() - t0
-        if refocus_at is not None and not refocused and now >= refocus_at:
-            uclick(*VICTIM_XY)
-            refocused = True
-            entry["refocus_t"] = round(now, 1)
+        if refocus_at is not None and now >= refocus_at:
+            focus_victim()
+            entry["refocus"].append([round(now, 1), fg_window()[1] == "gate-victim"])
+            refocus_at = now + refocus_every
         if call and not called and now >= call_at:
             call.start()
             called = True
             entry["call_t"] = round(now, 1)
         fpid, ftitle, _ = fg_window()
-        owner = "victim" if fpid == vic.pid else ("cap" if fpid == proc.pid else "other")
+        owner = "victim" if ftitle == "gate-victim" else ("cap" if fpid == proc.pid else "other")
+        if samples and samples[-1][1] == "victim" and owner == "cap":
+            entry["steals"].append([round(now, 1), ftitle[:40]])
         samples.append([round(now, 1), owner, ftitle[:40]])
         if tick % 8 == 4:
             tok = f"zq{tick // 8}w"
@@ -280,7 +304,9 @@ def focus_case(side, name, env, general=None, dur=30, refocus_at=None, meeting=F
         t.append(t[1] in got)
     entry.update({"windows": caps, "tokens": tokens, "victim_text": got[-400:], "victim_has_focus_end": vtxt[:1] == "1",
                   "samples": samples, "fg_summary": {o: sum(1 for s in samples if s[1] == o) for o in ("victim", "cap", "other")},
-                  "log": tail(proc, 12, grep=["meeting", "Meeting", "notes", "auto-record", "ERROR", "panicked", "attention", "documents"])})
+                  "log": tail(proc, 12, grep=["meeting", "Meeting", "notes", "auto-record", "ERROR", "panicked", "attention", "documents"]),
+                  "log_all": tail(proc, 40) if call else None,
+                  "callapp_log": ((WORK / "zoomfake.log").read_text(errors="replace")[-600:] if (WORK / "zoomfake.log").exists() else None) if call else None})
     if call:
         call.stop()
     kill(proc)
@@ -300,29 +326,29 @@ def flow_focus_impl():
     for rnd in range(rounds):
         for side in SIDES:
             has_notes = side not in ("v062", "base")
-            for case in cases:
+            for case in (["notes"] if side.startswith("pre4506") else cases):
                 if case == "firstrun":
-                    e = focus_case(side, "firstrun", {}, general={"hasCompletedOnboarding": False, "hasCompletedStartup": False}, dur=18, refocus_at=10)
+                    e = focus_case(side, "firstrun", {}, general={"hasCompletedOnboarding": False, "hasCompletedStartup": False}, dur=18, refocus_at=4)
                 elif case == "overlay":
-                    e = focus_case(side, "overlay", dict(record_env(), CAP_GPUI_AUTO_OVERLAY="display"), dur=18, refocus_at=10)
+                    e = focus_case(side, "overlay", dict(record_env(), CAP_GPUI_AUTO_OVERLAY="display"), dur=18, refocus_at=4)
                 elif case == "record":
                     env = dict(record_env(), CAP_GPUI_AUTO_RECORD="studio:24", CAP_GPUI_AUTO_RECORD_DELAY="10", **cam)
-                    e = focus_case(side, "record", env, dur=58, refocus_at=7, bar_click_after=14)
+                    e = focus_case(side, "record", env, dur=58, refocus_at=4, bar_click_after=14)
                 elif case == "instant":
                     env = dict(record_env(), CAP_GPUI_AUTO_RECORD="instant:10", CAP_GPUI_AUTO_RECORD_DELAY="10", **cam)
-                    e = focus_case(side, "instant", env, dur=40, refocus_at=7)
+                    e = focus_case(side, "instant", env, dur=40, refocus_at=4)
                 elif case == "permissions":
-                    e = focus_case(side, "permissions", {"CAP_GPUI_AUTO_PERMISSIONS": "1"}, dur=15, refocus_at=8)
+                    e = focus_case(side, "permissions", {"CAP_GPUI_AUTO_PERMISSIONS": "1"}, dur=15, refocus_at=4)
                 elif case == "notes":
                     if not has_notes:
                         continue
-                    ns = {"enabled": True, "setupCompleted": True,
+                    ns = {"enabled": True, "setupCompleted": True, "notifications": {"detected": True, "scheduled": False},
                           "automation": {"autoRecord": "detected", "countdownSecs": 1, "bringUpWindow": True},
                           "transcription": {"engine": "local", "live": False}}
-                    e = focus_case(side, "notes", {"RUST_LOG": "warn,cap_gpui=info,cap_meetings=info"}, dur=55, refocus_at=8, call_at=10, call_secs=40, notes_settings=ns)
+                    e = focus_case(side, "notes", {"RUST_LOG": "warn,cap_gpui=info,cap_meetings=info"}, dur=70, refocus_at=4, call_at=10, call_secs=55, notes_settings=ns)
                 else:
                     continue
                 e["round"] = rnd
                 record("focus", side, e)
-                log("focus", side, case, e.get("fg_summary"), sum(1 for t in e["tokens"] if t[-1]), "/", len(e["tokens"]))
+                log("focus", side, case, e.get("fg_summary"), "steals", e.get("steals"), "keys", sum(1 for t in e["tokens"] if t[-1]), "/", len(e["tokens"]))
                 save()
