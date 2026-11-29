@@ -566,6 +566,8 @@ pub struct DiskSpaceMonitor {
     last_poll: Option<Instant>,
     last_status: cap_utils::disk_space::DiskSpaceStatus,
     stopped: bool,
+    #[cfg(windows)]
+    query: Option<cap_enc_ffmpeg::StorageCall>,
 }
 
 impl DiskSpaceMonitor {
@@ -574,7 +576,16 @@ impl DiskSpaceMonitor {
             last_poll: None,
             last_status: cap_utils::disk_space::DiskSpaceStatus::Ok,
             stopped: false,
+            #[cfg(windows)]
+            query: None,
         }
+    }
+
+    /// Raises `call` while a free-space query has not returned: a volume slow
+    /// to answer holds the thread that polls as a slow write would.
+    #[cfg(windows)]
+    pub fn report_query_to(&mut self, call: cap_enc_ffmpeg::StorageCall) {
+        self.query = Some(call);
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -594,7 +605,16 @@ impl DiskSpaceMonitor {
         }
         self.last_poll = Some(now);
 
-        let bytes = match cap_utils::disk_space::free_bytes_for_path(path) {
+        #[cfg(windows)]
+        if let Some(query) = &self.query {
+            query.set(true);
+        }
+        let bytes = cap_utils::disk_space::free_bytes_for_path(path);
+        #[cfg(windows)]
+        if let Some(query) = &self.query {
+            query.set(false);
+        }
+        let bytes = match bytes {
             Ok(bytes) => bytes,
             Err(err) => {
                 trace!(error = %err, path = %path.display(), "DiskSpaceMonitor: free_bytes_for_path failed");
