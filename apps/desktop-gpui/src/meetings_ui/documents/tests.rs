@@ -2712,6 +2712,7 @@ fn a_long_list_item_in_an_answer_wraps_like_the_lines_around_it(cx: &mut TestApp
         }
         assert!(height(url, cx) > line * 2., "{url}: an unbroken link wraps");
     }
+}
 
 /// The notes list's people segment: names first, then the call app, then the
 /// voices the transcript heard; "Just you" (None here) only for one voice.
