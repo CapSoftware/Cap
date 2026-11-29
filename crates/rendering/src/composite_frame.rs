@@ -766,8 +766,17 @@ impl CompositeVideoFramePipeline {
                 cache: pipeline_cache.as_ref(),
             })
         };
-        let render_pipeline = create_pipeline("Composite Render Pipeline", 1.0);
-        let plain_pipeline = create_pipeline("Composite Render Pipeline (plain sample)", 0.0);
+        // Compiled side by side so the second pipeline adds no startup time:
+        // on a software adapter each compile is a noticeable part of a short
+        // export.
+        let (render_pipeline, plain_pipeline) = std::thread::scope(|scope| {
+            let full = scope.spawn(|| create_pipeline("Composite Render Pipeline", 1.0));
+            let plain = create_pipeline("Composite Render Pipeline (plain sample)", 0.0);
+            let full = full
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (full, plain)
+        });
 
         if let Some(cache) = &pipeline_cache {
             save_pipeline_cache(device, cache);
