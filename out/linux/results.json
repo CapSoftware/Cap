@@ -1,0 +1,527 @@
+{
+  "os": "Linux",
+  "flows": {
+    "playab_source": {
+      "base": [
+        {
+          "label": "playsrc",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 7.7,
+            "cpu_p95_pct": 9.0,
+            "rss_mean_mb": 335.8,
+            "rss_peak_mb": 336.2,
+            "rss_end_mb": 336.2
+          },
+          "stop_to_complete_s": 0.1,
+          "stop_to_idle_s": 2.11,
+          "log_errors": [],
+          "input_watch": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 1756,
+              "secs": 29.27,
+              "fps": 60.0,
+              "size": "900x500"
+            }
+          },
+          "project": "/tmp/rc064-8mmwz2od/perf-playsrc-base-1795948476/recordings/xmessage (Window) 2026-11-29 10.34 AM.cap"
+        }
+      ]
+    },
+    "playab": {
+      "base": [
+        {
+          "editor_window_s": 0.193,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 468.8,
+            "cpu_p95_pct": 474.2,
+            "rss_mean_mb": 517.2,
+            "rss_peak_mb": 517.3,
+            "rss_end_mb": 517.1
+          },
+          "frame_stats": [
+            "2026-11-29T10:35:30.710233Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=953 convert_avg=244us over 16.00s painted_frames=953 paint_submitted_fps=59.6)"
+          ],
+          "log_errors": [],
+          "round": 0,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.223,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 458.8,
+            "cpu_p95_pct": 469.2,
+            "rss_mean_mb": 496.0,
+            "rss_peak_mb": 496.1,
+            "rss_end_mb": 496.1
+          },
+          "frame_stats": [
+            "2026-11-29T10:35:50.743814Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=957 convert_avg=249us over 16.00s painted_frames=957 paint_submitted_fps=59.8)"
+          ],
+          "log_errors": [
+            "2026-11-29T10:35:32.792368Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=10128 started=2026-11-29T10:35:12.673Z version=0.6.3"
+          ],
+          "round": 0,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.193,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 475.9,
+            "cpu_p95_pct": 485.1,
+            "rss_mean_mb": 496.5,
+            "rss_peak_mb": 496.6,
+            "rss_end_mb": 496.5
+          },
+          "frame_stats": [
+            "2026-11-29T10:37:30.956441Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=949 convert_avg=255us over 16.00s painted_frames=949 paint_submitted_fps=59.3)"
+          ],
+          "log_errors": [],
+          "round": 1,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.219,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 472.7,
+            "cpu_p95_pct": 478.2,
+            "rss_mean_mb": 496.0,
+            "rss_peak_mb": 496.1,
+            "rss_end_mb": 496.1
+          },
+          "frame_stats": [
+            "2026-11-29T10:37:50.980719Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=953 convert_avg=246us over 16.00s painted_frames=953 paint_submitted_fps=59.6)"
+          ],
+          "log_errors": [
+            "2026-11-29T10:37:33.035873Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=11068 started=2026-11-29T10:37:13.016Z version=0.6.3"
+          ],
+          "round": 1,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.193,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 462.3,
+            "cpu_p95_pct": 467.5,
+            "rss_mean_mb": 495.6,
+            "rss_peak_mb": 495.7,
+            "rss_end_mb": 495.6
+          },
+          "frame_stats": [
+            "2026-11-29T10:38:11.021800Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=60.0 paints=954 convert_avg=255us over 16.00s painted_frames=954 paint_submitted_fps=59.6)"
+          ],
+          "log_errors": [],
+          "round": 2,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.192,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 470.8,
+            "cpu_p95_pct": 478.2,
+            "rss_mean_mb": 496.5,
+            "rss_peak_mb": 496.6,
+            "rss_end_mb": 496.5
+          },
+          "frame_stats": [
+            "2026-11-29T10:38:31.043805Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=950 convert_avg=261us over 16.00s painted_frames=950 paint_submitted_fps=59.4)"
+          ],
+          "log_errors": [
+            "2026-11-29T10:38:13.104281Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=11365 started=2026-11-29T10:37:53.088Z version=0.6.3"
+          ],
+          "round": 2,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.222,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 466.3,
+            "cpu_p95_pct": 470.6,
+            "rss_mean_mb": 495.7,
+            "rss_peak_mb": 495.8,
+            "rss_end_mb": 495.7
+          },
+          "frame_stats": [
+            "2026-11-29T10:40:11.190724Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=956 convert_avg=257us over 16.01s painted_frames=956 paint_submitted_fps=59.7)"
+          ],
+          "log_errors": [],
+          "round": 3,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.22,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 470.6,
+            "cpu_p95_pct": 475.4,
+            "rss_mean_mb": 496.5,
+            "rss_peak_mb": 497.7,
+            "rss_end_mb": 497.7
+          },
+          "frame_stats": [
+            "2026-11-29T10:40:31.245624Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=953 convert_avg=252us over 16.00s painted_frames=953 paint_submitted_fps=59.6)"
+          ],
+          "log_errors": [
+            "2026-11-29T10:40:13.283853Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=12342 started=2026-11-29T10:39:53.236Z version=0.6.3"
+          ],
+          "round": 3,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.193,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 475.9,
+            "cpu_p95_pct": 480.2,
+            "rss_mean_mb": 497.8,
+            "rss_peak_mb": 497.9,
+            "rss_end_mb": 497.9
+          },
+          "frame_stats": [
+            "2026-11-29T10:40:51.270172Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=952 convert_avg=250us over 16.00s painted_frames=952 paint_submitted_fps=59.5)"
+          ],
+          "log_errors": [],
+          "round": 4,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.195,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 473.6,
+            "cpu_p95_pct": 476.1,
+            "rss_mean_mb": 496.1,
+            "rss_peak_mb": 496.2,
+            "rss_end_mb": 496.2
+          },
+          "frame_stats": [
+            "2026-11-29T10:41:11.286855Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=60.0 paints=952 convert_avg=252us over 16.00s painted_frames=952 paint_submitted_fps=59.5)"
+          ],
+          "log_errors": [
+            "2026-11-29T10:40:53.345456Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=12646 started=2026-11-29T10:40:33.329Z version=0.6.3"
+          ],
+          "round": 4,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.207,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 468.1,
+            "cpu_p95_pct": 475.2,
+            "rss_mean_mb": 497.2,
+            "rss_peak_mb": 499.8,
+            "rss_end_mb": 496.4
+          },
+          "frame_stats": [
+            "2026-11-29T10:42:51.450996Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=959 rendered_fps=59.9 paints=951 convert_avg=254us over 16.00s painted_frames=951 paint_submitted_fps=59.4)"
+          ],
+          "log_errors": [],
+          "round": 5,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.193,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 472.7,
+            "cpu_p95_pct": 476.2,
+            "rss_mean_mb": 496.6,
+            "rss_peak_mb": 499.2,
+            "rss_end_mb": 499.2
+          },
+          "frame_stats": [
+            "2026-11-29T10:43:11.473391Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=60.0 paints=954 convert_avg=246us over 16.00s painted_frames=954 paint_submitted_fps=59.6)"
+          ],
+          "log_errors": [
+            "2026-11-29T10:42:53.539232Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=13555 started=2026-11-29T10:42:33.508Z version=0.6.3"
+          ],
+          "round": 5,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        }
+      ],
+      "head": [
+        {
+          "editor_window_s": 0.223,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 472.4,
+            "cpu_p95_pct": 479.2,
+            "rss_mean_mb": 525.5,
+            "rss_peak_mb": 531.4,
+            "rss_end_mb": 524.8
+          },
+          "frame_stats": [
+            "2026-11-29T10:36:10.820390Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=956 convert_avg=10us over 16.01s painted_frames=956 paint_submitted_fps=59.7)"
+          ],
+          "log_errors": [],
+          "round": 0,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.219,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 477.2,
+            "cpu_p95_pct": 483.7,
+            "rss_mean_mb": 490.5,
+            "rss_peak_mb": 490.6,
+            "rss_end_mb": 490.5
+          },
+          "frame_stats": [
+            "2026-11-29T10:36:30.877138Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=956 convert_avg=2us over 16.00s painted_frames=956 paint_submitted_fps=59.7)"
+          ],
+          "log_errors": [
+            "2026-11-29T10:36:12.901587Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=10452 started=2026-11-29T10:35:52.842Z version=0.6.3"
+          ],
+          "round": 0,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.223,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 468.6,
+            "cpu_p95_pct": 471.6,
+            "rss_mean_mb": 496.4,
+            "rss_peak_mb": 496.6,
+            "rss_end_mb": 496.6
+          },
+          "frame_stats": [
+            "2026-11-29T10:36:50.924812Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=957 convert_avg=3us over 16.01s painted_frames=957 paint_submitted_fps=59.8)"
+          ],
+          "log_errors": [],
+          "round": 1,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.193,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 470.8,
+            "cpu_p95_pct": 479.2,
+            "rss_mean_mb": 492.0,
+            "rss_peak_mb": 494.2,
+            "rss_end_mb": 494.2
+          },
+          "frame_stats": [
+            "2026-11-29T10:37:10.957282Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=60.0 paints=955 convert_avg=19us over 16.00s painted_frames=955 paint_submitted_fps=59.7)"
+          ],
+          "log_errors": [
+            "2026-11-29T10:36:52.999762Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=10763 started=2026-11-29T10:36:32.953Z version=0.6.3"
+          ],
+          "round": 1,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.219,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 472.3,
+            "cpu_p95_pct": 476.2,
+            "rss_mean_mb": 487.2,
+            "rss_peak_mb": 491.0,
+            "rss_end_mb": 491.0
+          },
+          "frame_stats": [
+            "2026-11-29T10:38:51.078778Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=955 convert_avg=9us over 16.00s painted_frames=955 paint_submitted_fps=59.7)"
+          ],
+          "log_errors": [],
+          "round": 2,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.195,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 473.7,
+            "cpu_p95_pct": 482.0,
+            "rss_mean_mb": 485.4,
+            "rss_peak_mb": 491.7,
+            "rss_end_mb": 484.9
+          },
+          "frame_stats": [
+            "2026-11-29T10:39:11.130295Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=955 convert_avg=10us over 16.00s painted_frames=955 paint_submitted_fps=59.7)"
+          ],
+          "log_errors": [
+            "2026-11-29T10:38:53.167320Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=11663 started=2026-11-29T10:38:33.120Z version=0.6.3"
+          ],
+          "round": 2,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.199,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 477.6,
+            "cpu_p95_pct": 484.2,
+            "rss_mean_mb": 490.6,
+            "rss_peak_mb": 491.6,
+            "rss_end_mb": 491.3
+          },
+          "frame_stats": [
+            "2026-11-29T10:39:31.165819Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=958 convert_avg=3us over 16.01s painted_frames=958 paint_submitted_fps=59.8)"
+          ],
+          "log_errors": [],
+          "round": 3,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.192,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 467.2,
+            "cpu_p95_pct": 471.3,
+            "rss_mean_mb": 494.9,
+            "rss_peak_mb": 498.5,
+            "rss_end_mb": 495.2
+          },
+          "frame_stats": [
+            "2026-11-29T10:39:51.193665Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=955 convert_avg=2us over 16.00s painted_frames=955 paint_submitted_fps=59.7)"
+          ],
+          "log_errors": [
+            "2026-11-29T10:39:33.220952Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=12036 started=2026-11-29T10:39:13.192Z version=0.6.3"
+          ],
+          "round": 3,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.222,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 471.4,
+            "cpu_p95_pct": 475.2,
+            "rss_mean_mb": 492.1,
+            "rss_peak_mb": 493.9,
+            "rss_end_mb": 490.5
+          },
+          "frame_stats": [
+            "2026-11-29T10:41:31.339285Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=956 convert_avg=25us over 16.00s painted_frames=956 paint_submitted_fps=59.7)"
+          ],
+          "log_errors": [],
+          "round": 4,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.221,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 468.4,
+            "cpu_p95_pct": 471.2,
+            "rss_mean_mb": 489.8,
+            "rss_peak_mb": 494.1,
+            "rss_end_mb": 487.3
+          },
+          "frame_stats": [
+            "2026-11-29T10:41:51.384912Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=956 convert_avg=11us over 16.01s painted_frames=956 paint_submitted_fps=59.7)"
+          ],
+          "log_errors": [
+            "2026-11-29T10:41:33.415185Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=12946 started=2026-11-29T10:41:13.365Z version=0.6.3"
+          ],
+          "round": 4,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.197,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 471.6,
+            "cpu_p95_pct": 481.2,
+            "rss_mean_mb": 491.6,
+            "rss_peak_mb": 496.6,
+            "rss_end_mb": 489.9
+          },
+          "frame_stats": [
+            "2026-11-29T10:42:11.429936Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=957 convert_avg=11us over 16.00s painted_frames=957 paint_submitted_fps=59.8)"
+          ],
+          "log_errors": [],
+          "round": 5,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.197,
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 467.2,
+            "cpu_p95_pct": 472.3,
+            "rss_mean_mb": 493.9,
+            "rss_peak_mb": 494.2,
+            "rss_end_mb": 493.9
+          },
+          "frame_stats": [
+            "2026-11-29T10:42:31.449707Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=955 convert_avg=2us over 16.00s painted_frames=955 paint_submitted_fps=59.7)"
+          ],
+          "log_errors": [
+            "2026-11-29T10:42:13.486317Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=13250 started=2026-11-29T10:41:53.467Z version=0.6.3"
+          ],
+          "round": 5,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        }
+      ]
+    }
+  }
+}
