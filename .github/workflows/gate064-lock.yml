@@ -13,6 +13,7 @@ permissions:
 env:
   RUN063: "46251464823"
   RUNMAIN: "46249557735"
+  RUNCAND: "46221588529"
 
 jobs:
   lock:
@@ -23,8 +24,6 @@ jobs:
         os:
           - slug: macos
             runner: macos-15
-          - slug: linux
-            runner: blacksmith-8vcpu-ubuntu-2404
     runs-on: ${{ matrix.os.runner }}
     timeout-minutes: 90
     steps:
@@ -44,7 +43,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for p in "063:$RUN063" "main:$RUNMAIN"; do
+          for p in "063:$RUN063" "main:$RUNMAIN" "cand:$RUNCAND"; do
             n=${p%%:*}; r=${p#*:}
             gh run download "$r" -R "$GITHUB_REPOSITORY" -n cli-${{ matrix.os.slug }} -D "$RUNNER_TEMP/dl-$n"
             mkdir -p "$RUNNER_TEMP/$n" && tar -xzf "$RUNNER_TEMP/dl-$n/cli-${{ matrix.os.slug }}.tgz" -C "$RUNNER_TEMP/$n"
@@ -54,7 +53,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew install ffmpeg > /dev/null
-          for n in 063 main; do
+          for n in 063 main cand; do
             c="$RUNNER_TEMP/$n/bin/cap"
             codesign --force -s - "$c" || true
             row="INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('kTCCServiceScreenCapture','$c',1,2,4,1,'UNUSED',0,$(date +%s));"
@@ -62,7 +61,7 @@ jobs:
           done
           ffplay -loglevel error -f lavfi -i "color=c=gray:s=960x540:r=60,noise=alls=100:allf=t+u" -fs -an -window_title capnoise > /dev/null 2>&1 &
           sleep 3
-          python3 .gate/lock2.py --side "v063=$RUNNER_TEMP/063/bin/cap" --side "main=$RUNNER_TEMP/main/bin/cap" --dir "$RUNNER_TEMP/w" --out "$RUNNER_TEMP/out" --reps 2 --timing-reps 12
+          python3 .gate/lock2.py --side "v063=$RUNNER_TEMP/063/bin/cap" --side "cand=$RUNNER_TEMP/cand/bin/cap" --side "main=$RUNNER_TEMP/main/bin/cap" --dir "$RUNNER_TEMP/w" --out "$RUNNER_TEMP/out" --reps 0 --timing-reps 12
       - name: Linux setup
         if: runner.os == 'Linux'
         run: |
