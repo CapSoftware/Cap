@@ -62,6 +62,12 @@ jobs:
           echo "base from $base_run, head from $head_run, harness from $base_run"
           gh run download "$base_run" -R "$GITHUB_REPOSITORY" -n "app-${{ matrix.os.slug }}-base" -D "$RUNNER_TEMP/dl2/app-${{ matrix.os.slug }}-base"
           gh run download "$head_run" -R "$GITHUB_REPOSITORY" -n "app-${{ matrix.os.slug }}-head" -D "$RUNNER_TEMP/dl2/app-${{ matrix.os.slug }}-head"
+          if [ -f rc064/dev-with-pin ]; then
+            gh run download "$base_run" -R "$GITHUB_REPOSITORY" -n "app-${{ matrix.os.slug }}-head" -D "$RUNNER_TEMP/dl2/app-${{ matrix.os.slug }}-pin"
+            mkdir -p "$RUNNER_TEMP/apps/pin"
+            (cd "$RUNNER_TEMP/apps/pin" && tar $TARFLAGS -xzf "$RUNNER_TEMP/dl2/app-${{ matrix.os.slug }}-pin/app-${{ matrix.os.slug }}-head.tgz")
+            cat "$RUNNER_TEMP/apps/pin/commit.txt"
+          fi
           gh run download "$base_run" -R "$GITHUB_REPOSITORY" -n "harness-${{ matrix.os.slug }}" -D "$RUNNER_TEMP/dl2/harness-${{ matrix.os.slug }}"
           if [ -f rc064/build-run-id-v062 ]; then
             gh run download "$(cat rc064/build-run-id-v062)" -R "$GITHUB_REPOSITORY" -n app-${{ matrix.os.slug }}-v062 -D "$RUNNER_TEMP/dl2/app-${{ matrix.os.slug }}-v062"
@@ -236,8 +242,14 @@ jobs:
             echo "picked mic: $mic"
             {
               echo "DEV_MIC=$mic"
-              echo "DEV_MIC_UNPLUG=bash $GITHUB_WORKSPACE/rc064/linux-mic.sh unplug"
-              echo "DEV_MIC_REPLUG=bash $GITHUB_WORKSPACE/rc064/linux-mic.sh replug"
+              if [ -f rc064/dev-linux-mic-noop ]; then
+                echo "DEV_MIC_UNPLUG=true"
+                echo "DEV_MIC_REPLUG=true"
+                echo "DEV_CAM_ID="
+              else
+                echo "DEV_MIC_UNPLUG=bash $GITHUB_WORKSPACE/rc064/linux-mic.sh unplug"
+                echo "DEV_MIC_REPLUG=bash $GITHUB_WORKSPACE/rc064/linux-mic.sh replug"
+              fi
               echo "DEV_STIM=bash $GITHUB_WORKSPACE/rc064/linux-mic.sh stim"
             } >> "$GITHUB_ENV"
           fi
@@ -251,6 +263,7 @@ jobs:
         run: |
           set -uo pipefail
           PY=$(command -v python3 || command -v python)
+          if [ -f rc064/dev-env ]; then set -a; . rc064/dev-env; set +a; cat rc064/dev-env; fi
           if [ "$RUNNER_OS" = "Linux" ]; then
             dbus-run-session -- env -u WAYLAND_DISPLAY "$PY" -u rc064/drive.py "$RUNNER_TEMP/apps" "$RUNNER_TEMP/harness" "$GITHUB_WORKSPACE/out/${{ matrix.os.slug }}" devices
           else

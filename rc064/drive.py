@@ -1887,7 +1887,14 @@ def flow_devices():
                             time.sleep(20)
                     entry["device_log"] = tail(proc, 14, grep=["disconnect", "reconnect", "unplug", "gone", "lost", "fallback", "replacement", "switch", "Disconnected", "Reconnected"])
                     entry["log_errors"] = tail(proc, 12, grep=["ERROR", "panicked"])
+                    entry["t_start_mono"] = t_start
+                    entry["input_watch"] = tail(proc, 20, grep=["input_watch", "Microphone", "microphone"])
                     kill(proc)
+                    try:
+                        (OUT / "logs").mkdir(exist_ok=True)
+                        shutil.copy(proc.log_path, OUT / "logs" / f"dev-{kind}-{mode}-{side}-{rnd}.log")
+                    except Exception:  # noqa: BLE001
+                        pass
                     if stim:
                         kill(stim)
                     shell(os.environ.get("DEV_MIC_REPLUG" if kind == "mic" else "DEV_CAM_REPLUG"))

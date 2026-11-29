@@ -99,6 +99,18 @@ for item in "$@"; do
         "DEV_STIM=$HOME/caprig/stimulus/capstim 1240 200 640 400" ;;
     notesui)
       $G/go.sh 900 $O/notesui notesui GATE_SIDES=pin,head ;;
+    memA)
+      $G/go.sh 1800 $O/memA stoplen GATE_SIDES=base,pin,head GATE_STOP_SECS=60,300 GATE_STOP_MODES=studio ;;
+    mem20b)
+      $G/go.sh 1800 $O/mem20b stoplen GATE_SIDES=base GATE_STOP_SECS=1200 GATE_STOP_MODES=studio ;;
+    mem20p)
+      $G/go.sh 1800 $O/mem20p stoplen GATE_SIDES=pin GATE_STOP_SECS=1200 GATE_STOP_MODES=studio ;;
+    mem20h)
+      $G/go.sh 1800 $O/mem20h stoplen GATE_SIDES=head GATE_STOP_SECS=1200 GATE_STOP_MODES=studio ;;
+    pbaa)
+      $G/hold.sh 1800 /bin/zsh -c "export PATH=/opt/homebrew/bin:/usr/bin:/bin PB_AA=1; python3 -u $G/pbmini.py $O/pbaa 10" ;;
+    unprio)
+      rm -f $G/PRIORITY ;;
     idled)
       $G/go.sh 1800 $O/idled idle60,memmap ;;
   esac
