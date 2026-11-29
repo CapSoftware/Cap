@@ -259,6 +259,32 @@ impl Heard {
     }
 }
 
+/// The process tree, read again only when the set of processes it is asked
+/// about changes: reading it is the dearest part of a look.
+#[derive(Debug, Default)]
+pub(crate) struct ProcsCache {
+    key: Option<Vec<u32>>,
+    tree: HashMap<u32, Proc>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl ProcsCache {
+    pub(crate) fn get(
+        &mut self,
+        pids: impl IntoIterator<Item = u32>,
+        read: impl FnOnce() -> HashMap<u32, Proc>,
+    ) -> &HashMap<u32, Proc> {
+        let mut key: Vec<u32> = pids.into_iter().collect();
+        key.sort_unstable();
+        key.dedup();
+        if self.key.as_ref() != Some(&key) {
+            self.tree = read();
+            self.key = Some(key);
+        }
+        &self.tree
+    }
+}
+
 /// What a process loopback reads, for telling whether it should be hearing
 /// something: everything but a screen reader's process tree, or only a
 /// call's process tree.
@@ -570,6 +596,28 @@ mod tests {
             slow.next_look(at);
             assert_eq!(slow.note("b", 2, Some(0.0)), still, "{at}");
         }
+    }
+
+    #[test]
+    fn the_process_tree_is_read_again_only_when_the_processes_asked_about_change() {
+        let tree = procs(&[(4100, 4000, "chrome.exe")]);
+        let mut cache = ProcsCache::default();
+        let mut reads = 0;
+        let mut ask = |pids: &[u32], cache: &mut ProcsCache| {
+            cache
+                .get(pids.iter().copied(), || {
+                    reads += 1;
+                    tree.clone()
+                })
+                .len()
+        };
+        assert_eq!(ask(&[4100, 800], &mut cache), 1);
+        // The same set, in another order and with repeats: not read again.
+        ask(&[800, 4100, 4100], &mut cache);
+        // A process joins: read again; it leaves: read again.
+        ask(&[800, 4100, 4200], &mut cache);
+        ask(&[800, 4100], &mut cache);
+        assert_eq!(reads, 3);
     }
 
     #[test]

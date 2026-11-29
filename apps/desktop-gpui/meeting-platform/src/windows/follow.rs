@@ -37,7 +37,9 @@ use windows::{
     core::{Interface, PCWSTR},
 };
 
-use crate::call_output::{Chooser, Followed, Heard, Meant, Session, followed, meant_audible};
+use crate::call_output::{
+    Chooser, Followed, Heard, Meant, ProcsCache, Session, followed, meant_audible,
+};
 
 pub(crate) struct ComGuard(bool);
 
@@ -87,6 +89,7 @@ struct Managers {
     /// When each playing session (endpoint, process) was last heard.
     heard: Heard,
     epoch: Option<std::time::Instant>,
+    procs: ProcsCache,
 }
 
 impl Managers {
@@ -201,17 +204,21 @@ fn look(
         .iter()
         .filter(|s| elsewhere(s))
         .any(|s| !recording.iter().any(|r| r.active && r.pid == s.pid));
+    let none = HashMap::new();
     let procs = if helpers {
-        super::procs::tree()
+        managers.procs.get(
+            playing.iter().chain(recording.iter()).map(|s| s.pid),
+            super::procs::tree,
+        )
     } else {
-        HashMap::new()
+        &none
     };
-    let choice = chooser.choose(default.as_deref(), &playing, &recording, &procs, ours);
+    let choice = chooser.choose(default.as_deref(), &playing, &recording, procs, ours);
     // What plays on the output read: the followed one, or the default.
     let there = choice
         .as_deref()
         .or(default.as_deref())
-        .map(|id| followed(id, &playing, &recording, &procs, ours));
+        .map(|id| followed(id, &playing, &recording, procs, ours));
     (choice, there)
 }
 
@@ -238,7 +245,12 @@ fn audible(enumerator: &IMMDeviceEnumerator, managers: &mut Managers, meant: Mea
         .filter(|s| s.pid != 0 && s.pid != ours && managers.heard.now(&s.endpoint, s.pid))
         .map(|s| s.pid)
         .collect();
-    meant_audible(&heard, meant, super::procs::tree)
+    meant_audible(&heard, meant, || {
+        managers
+            .procs
+            .get(heard.iter().copied(), super::procs::tree)
+            .clone()
+    })
 }
 
 impl CallOutputWatch {
