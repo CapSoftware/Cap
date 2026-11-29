@@ -180,8 +180,11 @@ const lockAccount = async (
 		.where(eq(users.id, userId))
 		.limit(1)
 		.for("update");
-	if (!account || isBlockedAccountEmail(account.email)) return null;
-	return account;
+	if (!account) return null;
+	return {
+		authSessionVersion: account.authSessionVersion,
+		canIssueTokens: !isBlockedAccountEmail(account.email),
+	};
 };
 
 export const createMcpAuthorizationCode = async (
@@ -191,7 +194,10 @@ export const createMcpAuthorizationCode = async (
 	const code = token("cap_mcp_code_");
 	await db().transaction(async (tx) => {
 		const account = await lockAccount(tx, user.id);
-		if (account?.authSessionVersion !== user.authSessionVersion)
+		if (
+			!account?.canIssueTokens ||
+			account.authSessionVersion !== user.authSessionVersion
+		)
 			throw new Error("Session expired");
 		const activated = await tx
 			.update(mcpOAuthClients)
@@ -282,7 +288,8 @@ export const exchangeMcpCode = async (params: URLSearchParams) => {
 			!verifyAgentCodeChallenge(verifier, grant.codeChallenge)
 		)
 			return null;
-		if (!(await lockAccount(tx, grant.userId))) return null;
+		const account = await lockAccount(tx, grant.userId);
+		if (!account?.canIssueTokens) return null;
 		const now = new Date();
 		const consumed = await tx
 			.update(mcpOAuthCodes)
@@ -304,6 +311,12 @@ export const exchangeMcpCode = async (params: URLSearchParams) => {
 	});
 };
 
+const revokeMcpFamily = (tx: Transaction, familyId: string) =>
+	tx
+		.update(mcpOAuthTokens)
+		.set({ revokedAt: new Date() })
+		.where(eq(mcpOAuthTokens.familyId, familyId));
+
 export const refreshMcpTokens = async (params: URLSearchParams) => {
 	const refreshToken = params.get("refresh_token");
 	const clientId = params.get("client_id");
@@ -316,36 +329,53 @@ export const refreshMcpTokens = async (params: URLSearchParams) => {
 	)
 		return null;
 	return db().transaction(async (tx) => {
-		const [row] = await tx
-			.select()
+		const [identity] = await tx
+			.select({
+				id: mcpOAuthTokens.id,
+				userId: mcpOAuthTokens.userId,
+				clientId: mcpOAuthTokens.clientId,
+				resource: mcpOAuthTokens.resource,
+			})
 			.from(mcpOAuthTokens)
 			.where(eq(mcpOAuthTokens.refreshHash, hashAgentSecret(refreshToken)))
 			.limit(1);
-		if (!row || row.clientId !== clientId || row.resource !== resource)
+		if (
+			!identity ||
+			identity.clientId !== clientId ||
+			identity.resource !== resource
+		)
 			return null;
+		const account = await lockAccount(tx, identity.userId);
+		const [row] = await tx
+			.select({
+				familyId: mcpOAuthTokens.familyId,
+				revokedAt: mcpOAuthTokens.revokedAt,
+				refreshExpiresAt: mcpOAuthTokens.refreshExpiresAt,
+			})
+			.from(mcpOAuthTokens)
+			.where(eq(mcpOAuthTokens.id, identity.id))
+			.limit(1)
+			.for("update");
+		if (!row) return null;
 		if (row.revokedAt) {
-			await tx
-				.update(mcpOAuthTokens)
-				.set({ revokedAt: new Date() })
-				.where(eq(mcpOAuthTokens.familyId, row.familyId));
+			await revokeMcpFamily(tx, row.familyId);
 			return null;
 		}
-		if (row.refreshExpiresAt.getTime() <= Date.now()) return null;
-		if (!(await lockAccount(tx, row.userId))) return null;
 		const now = new Date();
+		if (!account?.canIssueTokens || row.refreshExpiresAt <= now) return null;
 		const revoked = await tx
 			.update(mcpOAuthTokens)
 			.set({ revokedAt: now })
 			.where(
 				and(
-					eq(mcpOAuthTokens.id, row.id),
+					eq(mcpOAuthTokens.id, identity.id),
 					isNull(mcpOAuthTokens.revokedAt),
 					gt(mcpOAuthTokens.refreshExpiresAt, now),
 				),
 			);
 		if (affectedRows(revoked) !== 1) return null;
 		return mintMcpTokens(tx, {
-			userId: row.userId,
+			userId: identity.userId,
 			clientId,
 			resource,
 			familyId: row.familyId,
@@ -382,22 +412,22 @@ export const authenticateMcpBearer = async (authorization: string | null) => {
 
 export const revokeMcpToken = async (tokenValue: string, clientId: string) => {
 	const hash = hashAgentSecret(tokenValue);
-	const [row] = await db()
-		.select({
-			familyId: mcpOAuthTokens.familyId,
-			clientId: mcpOAuthTokens.clientId,
-		})
-		.from(mcpOAuthTokens)
-		.where(
-			/^cap_mcp_refresh_/.test(tokenValue)
-				? eq(mcpOAuthTokens.refreshHash, hash)
-				: eq(mcpOAuthTokens.accessHash, hash),
-		)
-		.limit(1);
-	if (row?.clientId === clientId) {
-		await db()
-			.update(mcpOAuthTokens)
-			.set({ revokedAt: new Date() })
-			.where(eq(mcpOAuthTokens.familyId, row.familyId));
-	}
+	await db().transaction(async (tx) => {
+		const [row] = await tx
+			.select({
+				userId: mcpOAuthTokens.userId,
+				familyId: mcpOAuthTokens.familyId,
+				clientId: mcpOAuthTokens.clientId,
+			})
+			.from(mcpOAuthTokens)
+			.where(
+				/^cap_mcp_refresh_/.test(tokenValue)
+					? eq(mcpOAuthTokens.refreshHash, hash)
+					: eq(mcpOAuthTokens.accessHash, hash),
+			)
+			.limit(1);
+		if (row?.clientId !== clientId) return;
+		await lockAccount(tx, row.userId);
+		await revokeMcpFamily(tx, row.familyId);
+	});
 };

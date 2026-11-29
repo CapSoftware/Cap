@@ -1,12 +1,18 @@
 import { createHash } from "node:crypto";
+import { mcpOAuthTokens, users } from "@cap/database/schema";
 import { User } from "@cap/web-domain";
+import type { SQL } from "drizzle-orm";
+import { MySqlDialect } from "drizzle-orm/mysql-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 const databaseState = vi.hoisted(() => ({
 	selected: null as Record<string, unknown> | null,
+	lockedToken: undefined as Record<string, unknown> | null | undefined,
+	lockedReads: [] as Array<[table: string, mode: string]>,
 	inserted: [] as Record<string, unknown>[],
 	updated: 0,
+	updatedParams: [] as unknown[][],
 	quotaCount: 0,
 	accountEmail: "owner@open.example",
 }));
@@ -24,25 +30,40 @@ vi.mock("@cap/database", () => ({
 		transaction: async (callback: (tx: unknown) => Promise<unknown>) =>
 			callback({
 				select: () => ({
-					from: () => ({
+					from: (table: unknown) => ({
 						where: () => ({
 							limit: () =>
 								Object.assign(Promise.resolve([databaseState.selected]), {
-									for: async () => [
-										{
-											registrations: databaseState.quotaCount,
-											authSessionVersion: 0,
-											email: databaseState.accountEmail,
-										},
-									],
+									for: async (mode: string) => {
+										if (table === mcpOAuthTokens) {
+											databaseState.lockedReads.push(["token", mode]);
+											return [
+												databaseState.lockedToken === undefined
+													? databaseState.selected
+													: databaseState.lockedToken,
+											];
+										}
+										if (table === users)
+											databaseState.lockedReads.push(["account", mode]);
+										return [
+											{
+												registrations: databaseState.quotaCount,
+												authSessionVersion: 0,
+												email: databaseState.accountEmail,
+											},
+										];
+									},
 								}),
 						}),
 					}),
 				}),
 				update: () => ({
 					set: () => ({
-						where: async () => {
+						where: async (filter: SQL) => {
 							databaseState.updated += 1;
+							databaseState.updatedParams.push(
+								new MySqlDialect().sqlToQuery(filter).params,
+							);
 							return [{ affectedRows: 1 }];
 						},
 					}),
@@ -64,12 +85,30 @@ import {
 	isMcpRedirectUri,
 	parseMcpAuthorizationRequest,
 	refreshMcpTokens,
+	revokeMcpToken,
 } from "@/lib/mcp-auth";
 
 const resource = "https://cap.so/api/mcp";
 const challenge = createHash("sha256")
 	.update("v".repeat(43))
 	.digest("base64url");
+const clientId = "cap_mcp_client_test";
+const refreshToken = `cap_mcp_refresh_${"r".repeat(43)}`;
+const refreshParams = () =>
+	new URLSearchParams({
+		refresh_token: refreshToken,
+		client_id: clientId,
+		resource,
+	});
+const storedRefreshToken = () => ({
+	id: "token",
+	userId: "owner",
+	clientId,
+	resource,
+	familyId: "family",
+	revokedAt: null,
+	refreshExpiresAt: new Date(Date.now() + 60_000),
+});
 
 const validRequest = () =>
 	new URLSearchParams({
@@ -97,8 +136,11 @@ describe("MCP OAuth authorization", () => {
 
 	beforeEach(() => {
 		databaseState.selected = null;
+		databaseState.lockedToken = undefined;
+		databaseState.lockedReads = [];
 		databaseState.inserted = [];
 		databaseState.updated = 0;
+		databaseState.updatedParams = [];
 		databaseState.quotaCount = 0;
 		databaseState.accountEmail = "owner@open.example";
 	});
@@ -215,47 +257,71 @@ describe("MCP OAuth authorization", () => {
 			),
 		).toBeNull();
 
-		databaseState.selected = {
-			id: "token",
-			userId: "owner",
-			clientId: "cap_mcp_client_test",
-			resource,
-			familyId: "family",
-			revokedAt: null,
-			refreshExpiresAt: new Date(Date.now() + 60_000),
-		};
-		expect(
-			await refreshMcpTokens(
-				new URLSearchParams({
-					refresh_token: `cap_mcp_refresh_${"r".repeat(43)}`,
-					client_id: "cap_mcp_client_test",
-					resource,
-				}),
-			),
-		).toBeNull();
+		databaseState.selected = storedRefreshToken();
+		expect(await refreshMcpTokens(refreshParams())).toBeNull();
 		expect(databaseState.updated).toBe(0);
 		expect(databaseState.inserted).toHaveLength(0);
 	});
 
 	it("revokes a refresh family when a used refresh token is replayed", async () => {
 		databaseState.selected = {
-			id: "old-token",
-			clientId: "cap_mcp_client_test",
-			resource,
-			familyId: "family",
+			...storedRefreshToken(),
 			revokedAt: new Date(),
-			refreshExpiresAt: new Date(Date.now() + 60_000),
 		};
-		const outcome = await refreshMcpTokens(
-			new URLSearchParams({
-				refresh_token: `cap_mcp_refresh_${"r".repeat(43)}`,
-				client_id: "cap_mcp_client_test",
-				resource,
-			}),
-		);
-		expect(outcome).toBeNull();
-		expect(databaseState.updated).toBe(1);
+		expect(await refreshMcpTokens(refreshParams())).toBeNull();
+		expect(databaseState.updatedParams).toEqual([["family"]]);
 		expect(databaseState.inserted).toHaveLength(0);
+	});
+
+	it("uses current token state after taking the account lock", async () => {
+		databaseState.selected = storedRefreshToken();
+		databaseState.lockedToken = {
+			...databaseState.selected,
+			revokedAt: new Date(),
+		};
+
+		expect(await refreshMcpTokens(refreshParams())).toBeNull();
+		expect(databaseState.lockedReads).toEqual([
+			["account", "update"],
+			["token", "update"],
+		]);
+		expect(databaseState.updatedParams).toEqual([["family"]]);
+		expect(databaseState.inserted).toHaveLength(0);
+	});
+
+	it("rotates an active token while preserving its family and scope", async () => {
+		databaseState.selected = storedRefreshToken();
+
+		const issued = await refreshMcpTokens(refreshParams());
+		expect(issued?.access_token).toMatch(/^cap_mcp_[A-Za-z0-9_-]{43}$/);
+		expect(issued?.refresh_token).toMatch(
+			/^cap_mcp_refresh_[A-Za-z0-9_-]{43}$/,
+		);
+		expect(issued?.scope).toBe("caps:read");
+		expect(databaseState.updatedParams[0]).toEqual([
+			"token",
+			expect.any(String),
+		]);
+		expect(databaseState.inserted).toEqual([
+			expect.objectContaining({
+				userId: "owner",
+				clientId,
+				resource,
+				familyId: "family",
+			}),
+		]);
+	});
+
+	it("takes the same account lock for explicit family revocation", async () => {
+		databaseState.selected = storedRefreshToken();
+
+		await revokeMcpToken(refreshToken, "other-client");
+		expect(databaseState.lockedReads).toEqual([]);
+		expect(databaseState.updatedParams).toEqual([]);
+
+		await revokeMcpToken(refreshToken, clientId);
+		expect(databaseState.lockedReads).toEqual([["account", "update"]]);
+		expect(databaseState.updatedParams).toEqual([["family"]]);
 	});
 
 	it("registers only public clients with exact safe callback URLs", async () => {
