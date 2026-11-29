@@ -209,15 +209,35 @@ class FakeCall:
                     "s = sd.InputStream(device=idx, channels=1, samplerate=48000); s.start(); print('zoomfake recording', idx, flush=True)\n"
                     f"time.sleep({self.secs})\n")
             self.proc = subprocess.Popen([str(exe), "-c", code, dev], stdout=open(WORK / "zoomfake.log", "ab"), stderr=subprocess.STDOUT)
+            # What Windows records while a desktop app holds the microphone (Settings > Privacy > Microphone): the
+            # detector reads this consent-store entry. Server images do not write it, so write it as the OS would.
+            import winreg
+            name = str(exe).replace("\\", "#")
+            self.reg = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged" + "\\" + name
+            ft = int((time.time() + 11644473600) * 10_000_000)
+            k = winreg.CreateKey(winreg.HKEY_CURRENT_USER, self.reg)
+            winreg.SetValueEx(k, "LastUsedTimeStart", 0, winreg.REG_QWORD, ft)
+            winreg.SetValueEx(k, "LastUsedTimeStop", 0, winreg.REG_QWORD, 0)
+            winreg.CloseKey(k)
+            with open(WORK / "zoomfake.log", "a") as f:
+                f.write(f"consent entry {self.reg}\n")
         else:
             subprocess.run("pactl load-module module-null-sink sink_name=gate_call >/dev/null 2>&1; "
                            "pactl load-module module-remap-source master=gate_call.monitor source_name=gate_callmic >/dev/null 2>&1", shell=True)
             zoom = WORK / "zoom"
             if not zoom.exists():
                 shutil.copy(shutil.which("parecord"), zoom)
-            self.proc = subprocess.Popen([str(zoom), "--device=gate_callmic", "--raw", os.devnull], stdout=open(WORK / "zoomfake.log", "ab"), stderr=subprocess.STDOUT)
+            self.proc = subprocess.Popen([str(zoom), "--raw", os.devnull], stdout=open(WORK / "zoomfake.log", "ab"), stderr=subprocess.STDOUT)
 
     def stop(self):
+        if OS == "Windows" and getattr(self, "reg", None):
+            import winreg
+            try:
+                k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.reg, 0, winreg.KEY_SET_VALUE)
+                winreg.SetValueEx(k, "LastUsedTimeStop", 0, winreg.REG_QWORD, int((time.time() + 11644473600) * 10_000_000))
+                winreg.CloseKey(k)
+            except OSError:
+                pass
         if self.proc:
             self.proc.kill()
             try:
