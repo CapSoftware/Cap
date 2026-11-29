@@ -1,0 +1,316 @@
+{
+  "os": "Linux",
+  "flows": {
+    "devices": {
+      "base": [
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": "delete /dev/video42 failed rc=16\ncrw-rw-rw- 1 root video 81, 0 Nov 29 07:28 /dev/video42\nCannot open device /dev/video0, exiting.\nCap Test Camera A (platform:v4l2loopback-042):\n\t/dev/video42\n\n/dev/video42: Device or resource busy\n"
+          },
+          "shot_unplugged": "shots/dev-camera-studio-unplugged-base.png",
+          "replug": {
+            "rc": 0,
+            "out": "Cannot open device /dev/video0, exiting.\nCap Test Camera A (platform:v4l2loopback-042):\n\t/dev/video42\n\n"
+          },
+          "shot_replugged": "shots/dev-camera-studio-replugged-base.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 4.76,
+          "device_log": [
+            "2026-11-29T07:28:20.809227Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing"
+          ],
+          "log_errors": [],
+          "t_start_mono": 154.473492046,
+          "input_watch": [
+            "2026-11-29T07:28:16.991813Z  INFO cap_gpui::main_window: enumerated capture devices cameras=1 microphones=2 displays=1 windows=1"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 59.437444,
+              "streams": [
+                [
+                  "video",
+                  "59.437444",
+                  "15043"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.736711,
+              "streams": [
+                [
+                  "video",
+                  "59.736711",
+                  "1792"
+                ]
+              ],
+              "decodes": true
+            }
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": "delete /dev/video42 failed rc=16\ncrw-rw-rw- 1 root video 81, 0 Nov 29 07:28 /dev/video42\nCannot open device /dev/video0, exiting.\nCap Test Camera A (platform:v4l2loopback-042):\n\t/dev/video42\n\n/dev/video42: Device or resource busy\n"
+          },
+          "shot_unplugged": "shots/dev-camera-instant-unplugged-base.png",
+          "replug": {
+            "rc": 0,
+            "out": "Cannot open device /dev/video0, exiting.\nCap Test Camera A (platform:v4l2loopback-042):\n\t/dev/video42\n\n"
+          },
+          "shot_replugged": "shots/dev-camera-instant-replugged-base.png",
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 323.222417788,
+          "input_watch": [
+            "2026-11-29T07:31:05.501711Z  INFO cap_gpui::main_window: enumerated capture devices cameras=1 microphones=2 displays=1 windows=1"
+          ]
+        },
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 1,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": "delete /dev/video42 failed rc=16\ncrw-rw-rw- 1 root video 81, 0 Nov 29 07:28 /dev/video42\nCannot open device /dev/video0, exiting.\nCap Test Camera A (platform:v4l2loopback-042):\n\t/dev/video42\n\n/dev/video42: Device or resource busy\n"
+          },
+          "replug": {
+            "rc": 0,
+            "out": "Cannot open device /dev/video0, exiting.\nCap Test Camera A (platform:v4l2loopback-042):\n\t/dev/video42\n\n"
+          },
+          "stop_seen": true,
+          "stop_to_complete_s": 5.68,
+          "device_log": [
+            "2026-11-29T07:35:28.987246Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T07:35:29.848881Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=861"
+          ],
+          "log_errors": [],
+          "t_start_mono": 582.672868799,
+          "input_watch": [
+            "2026-11-29T07:35:24.947275Z  INFO cap_gpui::main_window: enumerated capture devices cameras=1 microphones=2 displays=1 windows=1"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 58.930267,
+              "streams": [
+                [
+                  "video",
+                  "58.930267",
+                  "17396"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.231656,
+              "streams": [
+                [
+                  "video",
+                  "59.231656",
+                  "1777"
+                ]
+              ],
+              "decodes": true
+            }
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 1,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": "delete /dev/video42 failed rc=16\ncrw-rw-rw- 1 root video 81, 0 Nov 29 07:28 /dev/video42\nCannot open device /dev/video0, exiting.\nCap Test Camera A (platform:v4l2loopback-042):\n\t/dev/video42\n\n/dev/video42: Device or resource busy\n"
+          },
+          "replug": {
+            "rc": 0,
+            "out": "Cannot open device /dev/video0, exiting.\nCap Test Camera A (platform:v4l2loopback-042):\n\t/dev/video42\n\n"
+          },
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 755.017996877,
+          "input_watch": [
+            "2026-11-29T07:38:17.225031Z  INFO cap_gpui::main_window: enumerated capture devices cameras=1 microphones=2 displays=1 windows=1"
+          ]
+        }
+      ],
+      "head": [
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": "delete /dev/video42 failed rc=16\ncrw-rw-rw- 1 root video 81, 0 Nov 29 07:28 /dev/video42\nCannot open device /dev/video0, exiting.\nCap Test Camera A (platform:v4l2loopback-042):\n\t/dev/video42\n\n/dev/video42: Device or resource busy\n"
+          },
+          "shot_unplugged": "shots/dev-camera-studio-unplugged-head.png",
+          "replug": {
+            "rc": 0,
+            "out": "Cannot open device /dev/video0, exiting.\nCap Test Camera A (platform:v4l2loopback-042):\n\t/dev/video42\n\n"
+          },
+          "shot_replugged": "shots/dev-camera-studio-replugged-head.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 5.97,
+          "device_log": [
+            "2026-11-29T07:29:43.583336Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing"
+          ],
+          "log_errors": [],
+          "t_start_mono": 237.310730711,
+          "input_watch": [
+            "2026-11-29T07:29:39.599241Z  INFO cap_gpui::main_window: enumerated capture devices cameras=1 microphones=2 displays=1 windows=1"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 59.546378,
+              "streams": [
+                [
+                  "video",
+                  "59.546378",
+                  "17676"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.831222,
+              "streams": [
+                [
+                  "video",
+                  "59.831222",
+                  "1795"
+                ]
+              ],
+              "decodes": true
+            }
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": "delete /dev/video42 failed rc=16\ncrw-rw-rw- 1 root video 81, 0 Nov 29 07:28 /dev/video42\nCannot open device /dev/video0, exiting.\nCap Test Camera A (platform:v4l2loopback-042):\n\t/dev/video42\n\n/dev/video42: Device or resource busy\n"
+          },
+          "shot_unplugged": "shots/dev-camera-instant-unplugged-head.png",
+          "replug": {
+            "rc": 0,
+            "out": "Cannot open device /dev/video0, exiting.\nCap Test Camera A (platform:v4l2loopback-042):\n\t/dev/video42\n\n"
+          },
+          "shot_replugged": "shots/dev-camera-instant-replugged-head.png",
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 409.769231473,
+          "input_watch": [
+            "2026-11-29T07:32:31.956229Z  INFO cap_gpui::main_window: enumerated capture devices cameras=1 microphones=2 displays=1 windows=1"
+          ]
+        },
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 1,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": "delete /dev/video42 failed rc=16\ncrw-rw-rw- 1 root video 81, 0 Nov 29 07:28 /dev/video42\nCannot open device /dev/video0, exiting.\nCap Test Camera A (platform:v4l2loopback-042):\n\t/dev/video42\n\n/dev/video42: Device or resource busy\n"
+          },
+          "replug": {
+            "rc": 0,
+            "out": "Cannot open device /dev/video0, exiting.\nCap Test Camera A (platform:v4l2loopback-042):\n\t/dev/video42\n\n"
+          },
+          "stop_seen": true,
+          "stop_to_complete_s": 6.06,
+          "device_log": [
+            "2026-11-29T07:34:02.542418Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing"
+          ],
+          "log_errors": [],
+          "t_start_mono": 496.277479363,
+          "input_watch": [
+            "2026-11-29T07:33:58.474643Z  INFO cap_gpui::main_window: enumerated capture devices cameras=1 microphones=2 displays=1 windows=1"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 59.561956,
+              "streams": [
+                [
+                  "video",
+                  "59.561956",
+                  "17980"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.866789,
+              "streams": [
+                [
+                  "video",
+                  "59.866789",
+                  "1796"
+                ]
+              ],
+              "decodes": true
+            }
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 1,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": "delete /dev/video42 failed rc=16\ncrw-rw-rw- 1 root video 81, 0 Nov 29 07:28 /dev/video42\nCannot open device /dev/video0, exiting.\nCap Test Camera A (platform:v4l2loopback-042):\n\t/dev/video42\n\n/dev/video42: Device or resource busy\n"
+          },
+          "replug": {
+            "rc": 0,
+            "out": "Cannot open device /dev/video0, exiting.\nCap Test Camera A (platform:v4l2loopback-042):\n\t/dev/video42\n\n"
+          },
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 668.430813411,
+          "input_watch": [
+            "2026-11-29T07:36:50.644752Z  INFO cap_gpui::main_window: enumerated capture devices cameras=1 microphones=2 displays=1 windows=1"
+          ]
+        }
+      ]
+    }
+  }
+}
