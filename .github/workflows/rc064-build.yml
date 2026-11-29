@@ -131,6 +131,16 @@ jobs:
                 if [ -d "$d" ]; then find "$d" -maxdepth 1 -iname '*.dll' -exec cp {} "$pkg/bin/" \; ; fi
               done
               ls -la "$pkg/bin" > "$pkg/info.txt"
+              case "${{ matrix.side.name }}" in *dbg)
+                hl=$(find "$HOME/.cargo/git/checkouts" "$GITHUB_WORKSPACE/.." -path '*gpui_windows/src/*.hlsl' 2>/dev/null | head -1)
+                echo "hlsl: $hl"
+                if [ -n "$hl" ]; then
+                  mkdir -p "$pkg/gpui-windows-shaders"
+                  cp "$(dirname "$hl")"/*.hlsl "$pkg/gpui-windows-shaders/"
+                  cygpath -w "$(dirname "$hl")" > "$pkg/gpui-windows-shader-dir.txt"
+                  cat "$pkg/gpui-windows-shader-dir.txt"
+                fi ;;
+              esac
               ;;
             Linux)
               cp "$rel/cap-gpui" "$pkg/bin/"
