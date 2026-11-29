@@ -1,0 +1,11 @@
+2026-11-29T10:16:17.502504Z  INFO cap_gpui::linux_portal_id: the portals did not take Cap's app id error=ZBus Error: org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.portal.Desktop was not provided by any .service files attempt=1
+2026-11-29T10:16:17.638473Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0
+2026-11-29T10:16:17.638527Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=false show=true policy=-1
+2026-11-29T10:16:17.638754Z  INFO cap_gpui: main window opened
+2026-11-29T10:16:17.651770Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=1
+2026-11-29T10:16:17.902305Z  INFO cap_recording::sources::screen_capture::linux: X11 capture using MIT-SHM bytes=8294400
+2026-11-29T10:16:17.929202Z  INFO cap_recording::sources::screen_capture::linux: X11 capture using MIT-SHM bytes=1800000
+2026-11-29T10:16:19.639291Z ERROR cap_gpui::hotkeys: CAP_GPUI_AUTO_HOTKEY: unknown action key="startRecording"
+2026-11-29T10:16:19.639333Z  INFO cap_gpui::main_window: auto window target app=xmessage title=xmessage
+2026-11-29T10:16:19.883400Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=true dock_visible=false show=true policy=-1
+2026-11-29T10:16:20.642953Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=2.449062 renderer_ms=None
