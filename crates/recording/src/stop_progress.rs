@@ -140,9 +140,31 @@ impl StopProgress {
             .clone()
     }
 
+    /// Whether any muxer of the recording reports here. One whose muxers do
+    /// not (a recording that is not written as segments) cannot show that it
+    /// is waiting on storage, so it is never judged.
+    fn has_sources(&self) -> bool {
+        !self
+            .0
+            .packets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+            || !self
+                .0
+                .storage_calls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+    }
+
     /// Resolves once the tracks have shown no progress for `window`. Stays
-    /// pending for good once they finish, and when it cannot watch.
+    /// pending for good once they finish, when no muxer reports here, and
+    /// when it cannot watch.
     pub(crate) async fn stalled(&self, recording_dir: PathBuf, window: Duration) {
+        if !self.has_sources() {
+            return std::future::pending::<()>().await;
+        }
         let (stalled_tx, stalled_rx) = tokio::sync::oneshot::channel();
         let progress = self.clone();
         let watcher = std::thread::Builder::new()
@@ -804,7 +826,19 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         std::fs::write(temp.path().join("display.mp4"), [0u8; 10]).unwrap();
 
+        let unwatched = StopProgress::default();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                unwatched.stalled(temp.path().to_path_buf(), Duration::from_secs(2)),
+            )
+            .await
+            .is_err(),
+            "a recording whose muxers report nothing must never be reported as stalled"
+        );
+
         let stuck = StopProgress::default();
+        stuck.watch_packets(Arc::new(AtomicU64::new(0)));
         tokio::time::timeout(
             Duration::from_secs(30),
             stuck.stalled(temp.path().to_path_buf(), Duration::from_secs(2)),

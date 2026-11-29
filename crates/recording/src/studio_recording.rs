@@ -5741,6 +5741,20 @@ mod tests {
             .await
             .expect("Stop must return at its limit while a track is still finishing");
         let finishing = outcome.finishing.clone().unwrap();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(6),
+                finishing.stalled_for(Duration::from_secs(2)),
+            )
+            .await
+            .is_err(),
+            "a recording whose muxers report nothing must never be reported as stalled"
+        );
+        handle
+            .terminal
+            .late_stop
+            .progress()
+            .watch_packets(Arc::new(std::sync::atomic::AtomicU64::new(0)));
         let waiting = Instant::now();
         tokio::time::timeout(
             Duration::from_secs(20),
