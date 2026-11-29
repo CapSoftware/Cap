@@ -429,8 +429,9 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 
 	return (
 		<Dialog open={isOpen} onOpenChange={onClose}>
-			<DialogContent className="p-0 w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl border bg-gray-2 border-gray-4">
+			<DialogContent className="flex overflow-hidden flex-col p-0 w-full max-w-md max-h-[90vh] rounded-xl border bg-gray-2 border-gray-4">
 				<DialogHeader
+					className="shrink-0"
 					icon={<FontAwesomeIcon icon={faShareNodes} className="size-3.5" />}
 					description={
 						activeTab === "Share"
@@ -445,7 +446,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 
 				<div
 					className={clsx(
-						"flex w-full h-12 border-b bg-gray-1 border-gray-4",
+						"flex w-full h-12 border-b shrink-0 bg-gray-1 border-gray-4",
 						isNote && "hidden",
 					)}
 				>
@@ -475,7 +476,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 					))}
 				</div>
 
-				<div className="p-5">
+				<div className="overflow-y-auto flex-1 p-5 min-h-0">
 					{activeTab === "Share" ? (
 						<>
 							{/* Public sharing toggle */}
@@ -758,7 +759,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 					)}
 				</div>
 
-				<DialogFooter className="p-5 border-t border-gray-4">
+				<DialogFooter className="p-5 border-t shrink-0 border-gray-4">
 					{activeTab === "Share" ? (
 						<>
 							<Button size="sm" variant="gray" onClick={onClose}>
