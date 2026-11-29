@@ -28,8 +28,9 @@ export type SpaceAccess = {
 export async function getSpaceAccess(
 	userId: User.UserId,
 	spaceId: Space.SpaceIdOrOrganisationId,
+	database: Pick<ReturnType<typeof db>, "select"> = db(),
 ): Promise<SpaceAccess | null> {
-	const [space] = await db()
+	const [space] = await database
 		.select({
 			id: spaces.id,
 			organizationId: spaces.organizationId,

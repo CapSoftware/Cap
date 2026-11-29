@@ -52,6 +52,8 @@ const organizationMemberships = [
 ];
 let currentOrganizationMemberships: typeof organizationMemberships;
 let existingSpaceMembers: { userId: string; role: string }[];
+let beginTransaction: () => void;
+const lockedTables: string[] = [];
 const insertedMembers: { userId: string; role: string }[] = [];
 
 function memberForm(entries: Record<string, string | string[]>) {
@@ -72,8 +74,10 @@ function insertedUserRoles() {
 
 beforeEach(() => {
 	insertedMembers.length = 0;
+	lockedTables.length = 0;
 	currentOrganizationMemberships = organizationMemberships;
 	existingSpaceMembers = [];
+	beginTransaction = () => undefined;
 	mocks.user.mockResolvedValue({
 		id: "creator",
 		activeOrganizationId: "org-1",
@@ -126,7 +130,11 @@ beforeEach(() => {
 					return query;
 				},
 				limit: () => query,
-				for: () => query,
+				orderBy: () => query,
+				for: () => {
+					lockedTables.push(table);
+					return query;
+				},
 			},
 		);
 		return query;
@@ -143,7 +151,10 @@ beforeEach(() => {
 	}));
 	mocks.delete.mockImplementation(() => ({ where: async () => undefined }));
 	mocks.transaction.mockImplementation(
-		async (callback: (tx: typeof mocks) => Promise<unknown>) => callback(mocks),
+		async (callback: (tx: typeof mocks) => Promise<unknown>) => {
+			beginTransaction();
+			return callback(mocks);
+		},
 	);
 	mocks.organizationAccess.mockResolvedValue({ role: "member" });
 });
@@ -271,6 +282,21 @@ describe("updating a space's members", () => {
 			{ userId: "teammate", role: "admin" },
 		]);
 	});
+
+	it("rechecks manager access after locking the workspace members and space", async () => {
+		beginTransaction = () => {
+			mocks.spaceAccess.mockResolvedValue(null);
+		};
+
+		const result = await updateSpace(
+			memberForm({ id: "space-1", name: "Sales" }),
+		);
+
+		expect(result).toMatchObject({ success: false, error: "Unauthorized" });
+		expect(lockedTables).toEqual(["organization_members", "spaces"]);
+		expect(mocks.update).not.toHaveBeenCalled();
+		expect(mocks.delete).not.toHaveBeenCalled();
+	});
 });
 
 describe("replacing space members", () => {
@@ -302,6 +328,25 @@ describe("replacing space members", () => {
 			}),
 		).resolves.toMatchObject({ count: 0 });
 		expect(insertedUserRoles()).toEqual([]);
+	});
+
+	it("checks submitted members against the workspace state in the replacement transaction", async () => {
+		beginTransaction = () => {
+			currentOrganizationMemberships = organizationMemberships.filter(
+				(member) => member.userId !== "teammate",
+			);
+		};
+
+		await expect(
+			setSpaceMembers({
+				spaceId: Space.SpaceId.make("space-1"),
+				userIds: [User.UserId.make("teammate")],
+				role: "member",
+			}),
+		).rejects.toThrow("All space members must belong to the organization");
+		expect(lockedTables).toEqual(["organization_members", "spaces"]);
+		expect(mocks.delete).not.toHaveBeenCalled();
+		expect(mocks.insert).not.toHaveBeenCalled();
 	});
 });
 

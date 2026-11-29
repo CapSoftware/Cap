@@ -19,7 +19,7 @@ import { revalidatePath } from "next/cache";
 import { isOrganizationOwnerPro } from "@/lib/org-pro";
 import { normalizeSpaceRole } from "@/lib/permissions/roles";
 import { runPromise } from "@/lib/server";
-import { filterUsersInOrganization } from "./organization-member-ids";
+import { lockSpaceMemberUpdate } from "./organization-member-ids";
 import { getSpaceAccess } from "./space-authorization";
 import {
 	getSpaceSettingsFromFormData,
@@ -121,23 +121,21 @@ export async function updateSpace(formData: FormData) {
 		spaceUpdate.password = null;
 	}
 
-	const memberIds = await filterUsersInOrganization(
-		access.organizationId,
-		access.organizationOwnerId,
-		[...members, space.createdById],
-	);
-	const existingMembers = await db()
-		.select({ userId: spaceMembers.userId, role: spaceMembers.role })
-		.from(spaceMembers)
-		.where(eq(spaceMembers.spaceId, id));
-	const existingRoleByUserId = new Map(
-		existingMembers.map((member) => [
-			member.userId,
-			normalizeSpaceRole(member.role) ?? "member",
-		]),
-	);
+	const updated = await db().transaction(async (tx) => {
+		const memberIds = await lockSpaceMemberUpdate(tx, access, user.id, members);
+		if (!memberIds) return false;
 
-	await db().transaction(async (tx) => {
+		const existingMembers = await tx
+			.select({ userId: spaceMembers.userId, role: spaceMembers.role })
+			.from(spaceMembers)
+			.where(eq(spaceMembers.spaceId, id));
+		const existingRoleByUserId = new Map(
+			existingMembers.map((member) => [
+				member.userId,
+				normalizeSpaceRole(member.role) ?? "member",
+			]),
+		);
+
 		await tx.update(spaces).set(spaceUpdate).where(eq(spaces.id, id));
 		await tx.delete(spaceMembers).where(eq(spaceMembers.spaceId, id));
 		if (memberIds.length > 0) {
@@ -156,7 +154,9 @@ export async function updateSpace(formData: FormData) {
 				}),
 			);
 		}
+		return true;
 	});
+	if (!updated) return { success: false, error: "Unauthorized" };
 
 	if (formData.get("removeIcon") === "true") {
 		const spaceArr = await db().select().from(spaces).where(eq(spaces.id, id));
