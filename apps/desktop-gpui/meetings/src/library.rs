@@ -521,6 +521,9 @@ impl Library {
             meeting.started_at = Some(created_at);
             meeting.transcript_chars = transcript_chars;
             meeting.audio = audio;
+            // A summary on disk stays the meeting's summary, so it is shown
+            // and never written over as if the meeting had none.
+            meeting.has_enhanced = dir.join(ENHANCED_FILE).exists();
         }
         meta.extra.insert(DAMAGED_KEY.into(), Value::Bool(true));
         Ok(meta)
