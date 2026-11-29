@@ -5076,7 +5076,8 @@ impl Meetings {
 /// no notes, no title the person gave it. It goes to Trash when its
 /// recording finishes, so tests and false starts do not pile up on home.
 pub(crate) fn false_start(library: &Library, meta: &DocMeta, transcript_chars: usize) -> bool {
-    if transcript_chars > 0 || meta.is_trashed() {
+    let has_summary = meta.meeting.as_ref().is_some_and(|m| m.has_enhanced);
+    if transcript_chars > 0 || meta.is_trashed() || has_summary {
         return false;
     }
     let event_title = meta

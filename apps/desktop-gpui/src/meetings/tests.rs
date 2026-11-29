@@ -1120,6 +1120,13 @@ fn a_meeting_note_that_heard_nothing_is_a_false_start() {
     library.write_notes(&meta.id, &blank.to_json()).unwrap();
     assert!(super::false_start(&library, &meta, 0));
 
+    let mut summarised = meta.clone();
+    summarised.meeting.get_or_insert_with(Default::default).has_enhanced = true;
+    assert!(
+        !super::false_start(&library, &summarised, 0),
+        "it has a summary"
+    );
+
     let trashed = library.trash(&meta.id, Utc::now()).unwrap();
     assert!(
         !super::false_start(&library, &trashed, 0),
