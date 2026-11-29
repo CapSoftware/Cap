@@ -18,9 +18,13 @@ export function isMobileSessionApprovalRequest(
 export function renderMobileSessionConsent(
 	account: { id: string; email: string },
 	redirectUri?: string,
+	provider?: "apple" | "google",
 ) {
 	const redirectField = redirectUri
 		? `<input type="hidden" name="redirectUri" value="${escapeHtmlAttribute(redirectUri)}">`
+		: "";
+	const providerField = provider
+		? `<input type="hidden" name="provider" value="${provider}">`
 		: "";
 	return HttpServerResponse.html(`<!doctype html>
 <html lang="en">
@@ -44,6 +48,7 @@ export function renderMobileSessionConsent(
 			<form method="post" action="approve">
 				<input type="hidden" name="accountId" value="${escapeHtmlAttribute(account.id)}">
 				${redirectField}
+				${providerField}
 				<button type="submit">Continue to Cap</button>
 			</form>
 		</main>

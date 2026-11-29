@@ -3813,6 +3813,7 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 								return renderMobileSessionConsent(
 									user.value,
 									urlParams.redirectUri,
+									urlParams.provider,
 								);
 							}),
 						),
@@ -3851,6 +3852,9 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 											"redirectUri",
 											payload.redirectUri,
 										);
+									}
+									if (!user && payload.provider) {
+										restartUrl.searchParams.set("provider", payload.provider);
 									}
 									return HttpServerResponse.redirect(restartUrl, {
 										status: 303,

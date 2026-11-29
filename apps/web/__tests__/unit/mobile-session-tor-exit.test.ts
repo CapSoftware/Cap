@@ -202,15 +202,16 @@ describe("mobile session authentication", () => {
 	const approveSession = (
 		headers: Record<string, string>,
 		redirectUri?: string,
-		address = UNLISTED,
+		options?: { address?: string; provider?: "apple" | "google" },
 	) =>
 		POST(
 			new Request("http://localhost/api/mobile/session/approve", {
 				method: "POST",
-				headers: { "x-real-ip": address, ...headers },
+				headers: { "x-real-ip": options?.address ?? UNLISTED, ...headers },
 				body: new URLSearchParams({
 					accountId: "user_123",
 					...(redirectUri ? { redirectUri } : {}),
+					...(options?.provider ? { provider: options.provider } : {}),
 				}),
 			}),
 		);
@@ -283,6 +284,7 @@ describe("mobile session authentication", () => {
 			);
 			expect(html).toContain('<form method="post" action="approve">');
 			expect(html).toContain('name="accountId" value="user_123"');
+			expect(html).toContain('name="provider" value="google"');
 			expect(html.includes('name="redirectUri"')).toBe(Boolean(redirectUri));
 			expect(mocks.deleteMobileKeys).not.toHaveBeenCalled();
 			expect(mocks.insertMobileKey).not.toHaveBeenCalled();
@@ -311,7 +313,7 @@ describe("mobile session authentication", () => {
 		const response = await approveSession(
 			{ "sec-fetch-site": "same-origin" },
 			"cap://auth",
-			LISTED,
+			{ address: LISTED },
 		);
 
 		expect(response.status).toBe(403);
@@ -381,6 +383,7 @@ describe("mobile session authentication", () => {
 		const response = await approveSession(
 			{ "sec-fetch-site": "same-origin" },
 			"cap://auth",
+			{ provider: "google" },
 		);
 
 		expect(response.status).toBe(303);
@@ -388,8 +391,35 @@ describe("mobile session authentication", () => {
 		expect(restartUrl.origin).toBe("http://localhost");
 		expect(restartUrl.pathname).toBe("/api/mobile/session/request");
 		expect(restartUrl.searchParams.get("redirectUri")).toBe("cap://auth");
+		expect(restartUrl.searchParams.get("provider")).toBeNull();
 		expect(mocks.databaseCalls).toBe(0);
 	});
+
+	it.each(["apple", "google"] as const)(
+		"restarts %s authentication after the consent session expires",
+		async (provider) => {
+			const response = await approveSession(
+				{ "sec-fetch-site": "same-origin" },
+				"cap://auth",
+				{ provider },
+			);
+
+			expect(response.status).toBe(303);
+			const restartUrl = new URL(response.headers.get("location") ?? "");
+			const restart = await GET(
+				new Request(restartUrl, { headers: { "x-real-ip": UNLISTED } }),
+			);
+
+			expect(restart.status).toBe(302);
+			const login = new URL(restart.headers.get("location") ?? "");
+			expect(login.pathname).toBe("/login");
+			expect(login.searchParams.get("mobileProvider")).toBe(provider);
+			const continuation = new URL(login.searchParams.get("next") ?? "");
+			expect(continuation.searchParams.get("redirectUri")).toBe("cap://auth");
+			expect(mocks.deleteMobileKeys).not.toHaveBeenCalled();
+			expect(mocks.insertMobileKey).not.toHaveBeenCalled();
+		},
+	);
 
 	it("rejects an unsupported callback before replacing the mobile key", async () => {
 		const response = await approveSession(

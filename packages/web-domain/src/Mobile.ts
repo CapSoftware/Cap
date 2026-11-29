@@ -161,6 +161,7 @@ export const MobileSessionRequestParams = Schema.Struct({
 const MobileSessionApproval = Schema.Struct({
 	accountId: UserId,
 	redirectUri: Schema.optional(MobileAuthRedirectUri),
+	provider: Schema.optional(Schema.Literal("apple", "google")),
 }).pipe(HttpApiSchema.withEncoding({ kind: "UrlParams" }));
 
 export const MobileEmailSessionRequestInput = Schema.Struct({
