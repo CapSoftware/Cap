@@ -329,6 +329,9 @@ fn open_new(doc_id: Option<String>, type_into: bool, activate: bool, cx: &mut Ap
             kind: WindowKind::Normal,
             focus: activate,
             show: true,
+            // A meeting that started on its own, or is about to stop, brings
+            // the note up without taking the keyboard from the app in use.
+            show_quietly: !activate,
             is_resizable: true,
             is_minimizable: true,
             window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
