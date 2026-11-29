@@ -116,12 +116,12 @@ fn validation_error(device: &wgpu::Device) -> Option<String> {
     }
 }
 
-fn save_pipeline_cache(device: &wgpu::Device, cache: &wgpu::PipelineCache) {
+fn save_pipeline_cache(path: Option<&std::path::Path>, cache: &wgpu::PipelineCache) {
     static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _saving = SAVING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(path) = cache_path_for(device) else {
+    let Some(path) = path else {
         return;
     };
     let Some(data) = cache.get_data() else {
@@ -358,7 +358,7 @@ mod shader_cache_tests {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&pipeline.render_pipeline);
+            pass.set_pipeline(pipeline.render_pipeline());
             pass.set_bind_group(0, &bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -796,8 +796,10 @@ impl CompositeVideoFramePipeline {
         // pipeline, so the full one compiles off the startup path: on a software
         // adapter its compile is a noticeable part of a short export. The first
         // draw that needs it waits for the rest of that compile.
+        let cache_path = pipeline_cache.as_ref().and_then(|_| cache_path_for(device));
         let build_full = {
             let device = device.clone();
+            let cache_path = cache_path.clone();
             let layout = pipeline_layout.clone();
             let shader = shader.clone();
             let cache = pipeline_cache.clone();
@@ -811,7 +813,7 @@ impl CompositeVideoFramePipeline {
                     true,
                 );
                 if let Some(cache) = &cache {
-                    save_pipeline_cache(&device, cache);
+                    save_pipeline_cache(cache_path.as_deref(), cache);
                 }
                 pipeline
             }
@@ -830,7 +832,7 @@ impl CompositeVideoFramePipeline {
         };
 
         if let Some(cache) = &pipeline_cache {
-            save_pipeline_cache(device, cache);
+            save_pipeline_cache(cache_path.as_deref(), cache);
         }
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
