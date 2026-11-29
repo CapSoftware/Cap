@@ -1,0 +1,1507 @@
+{
+  "os": "Windows",
+  "flows": {
+    "devices": {
+      "base": [
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-mic-studio-unplugged-base.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-mic-studio-replugged-base.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 2.14,
+          "device_log": [
+            "2026-11-29T04:40:53.845064Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:40:54.473413Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=628"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1045.031,
+          "input_watch": [
+            "2026-11-29T04:40:50.272781Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:40:50.277700Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T04:40:50.280574Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T04:40:50.465077Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T04:40:52.045282Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)",
+            "2026-11-29T04:40:53.827173Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:40:53.843361Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u00e2\u2020\u2019target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:41:53.548737Z  INFO studio_recording:segment{index=0}:mic-out:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task finished successfully"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 59.111456,
+              "streams": [
+                [
+                  "video",
+                  "59.111456",
+                  "3756"
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\segments\\segment-0\\audio-input.m4a": {
+              "duration": 59.093333,
+              "streams": [
+                [
+                  "audio",
+                  "59.093333",
+                  "2770"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\segments\\segment-0\\audio-input.m4a": [
+              -38.1,
+              -92.8,
+              -28.9,
+              -120.0,
+              -27.6,
+              -120.0,
+              -27.3,
+              -120.0,
+              -26.8,
+              -89.8,
+              -28.9,
+              -120.0,
+              -27.6,
+              -120.0,
+              -27.4,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -93.6,
+              -33.4,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -89.6,
+              -33.3,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -89.5,
+              -28.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -89.4,
+              -28.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -86.1,
+              -28.9,
+              -120.0,
+              -27.6,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -86.1,
+              -28.9
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-mic-instant-unplugged-base.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-mic-instant-replugged-base.png",
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T04:44:13.907476Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:44:14.522816Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=615"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1245.234,
+          "input_watch": [
+            "2026-11-29T04:44:10.329809Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:44:10.334396Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T04:44:10.336071Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T04:44:10.368929Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T04:44:12.294908Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)",
+            "2026-11-29T04:44:13.887599Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:44:13.889071Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u00e2\u2020\u2019target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:45:13.797630Z  INFO instant_recording:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task finished successfully"
+          ],
+          "status": null,
+          "media": {
+            "content\\output.mp4": {
+              "duration": 59.304856,
+              "streams": [
+                [
+                  "video",
+                  "59.304856",
+                  "1778"
+                ],
+                [
+                  "audio",
+                  "59.285000",
+                  "2780"
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\audio/(joined)": {
+              "duration": 59.296188,
+              "streams": [
+                [
+                  "audio",
+                  "59.296187",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\display/(joined)": {
+              "duration": 59.304856,
+              "streams": [
+                [
+                  "video",
+                  "59.304856",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\output.mp4": [
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -32.0,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -32.1,
+              -120.0,
+              -27.9,
+              -120.0,
+              -27.4,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.3,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.3,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -32.0,
+              -120.0,
+              -26.9,
+              -120.0,
+              -28.3,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.5,
+              -120.0,
+              -27.7,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.9,
+              -120.0,
+              -27.2,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.9
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "stop_to_complete_s": 0.94,
+          "device_log": [
+            "2026-11-29T04:50:43.731119Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:50:44.349084Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=617"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1635.062,
+          "input_watch": [
+            "2026-11-29T04:50:40.149447Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:50:40.159143Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T04:50:40.160946Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T04:50:40.205982Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T04:50:42.128963Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)",
+            "2026-11-29T04:50:43.727552Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:50:43.746448Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u00e2\u2020\u2019target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:51:43.631398Z  INFO studio_recording:segment{index=0}:mic-out:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task finished successfully"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 59.3,
+              "streams": [
+                [
+                  "video",
+                  "59.300000",
+                  "3760"
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\segments\\segment-0\\audio-input.m4a": {
+              "duration": 59.306667,
+              "streams": [
+                [
+                  "audio",
+                  "59.306667",
+                  "2780"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\segments\\segment-0\\audio-input.m4a": [
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -33.7,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -33.7,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -33.7,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.9
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T04:54:41.399570Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:54:42.020341Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=620"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1872.703,
+          "input_watch": [
+            "2026-11-29T04:54:37.792485Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:54:37.802480Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T04:54:37.804224Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T04:54:37.862876Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T04:54:39.765096Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)",
+            "2026-11-29T04:54:41.372932Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:54:41.392113Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u00e2\u2020\u2019target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:55:41.266930Z  INFO instant_recording:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task finished successfully"
+          ],
+          "status": null,
+          "media": {
+            "content\\output.mp4": {
+              "duration": 59.270789,
+              "streams": [
+                [
+                  "video",
+                  "59.270789",
+                  "1777"
+                ],
+                [
+                  "audio",
+                  "59.264000",
+                  "2779"
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\audio/(joined)": {
+              "duration": 59.268063,
+              "streams": [
+                [
+                  "audio",
+                  "59.268062",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\display/(joined)": {
+              "duration": 59.270789,
+              "streams": [
+                [
+                  "video",
+                  "59.270789",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\output.mp4": [
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.9,
+              -120.0,
+              -28.7,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -27.8,
+              -120.0,
+              -38.1,
+              -120.0,
+              -26.9,
+              -120.0,
+              -28.9,
+              -120.0,
+              -27.8,
+              -120.0,
+              -38.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.6,
+              -120.0,
+              -27.8,
+              -120.0,
+              -38.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -27.8,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -27.8,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.5,
+              -120.0,
+              -27.8
+            ]
+          }
+        }
+      ],
+      "pin": [
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-mic-studio-unplugged-pin.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-mic-studio-replugged-pin.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 1.0,
+          "device_log": [
+            "2026-11-29T04:42:01.330782Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:42:01.943687Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=612"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1112.64,
+          "input_watch": [
+            "2026-11-29T04:41:57.752847Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:41:57.766628Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T04:41:57.767084Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T04:41:57.801961Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T04:41:59.726198Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)",
+            "2026-11-29T04:42:01.326147Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:42:01.332273Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u00e2\u2020\u2019target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:43:01.229406Z  INFO studio_recording:segment{index=0}:mic-out:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task finished successfully"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 59.298956,
+              "streams": [
+                [
+                  "video",
+                  "59.298956",
+                  "3771"
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\segments\\segment-0\\audio-input.m4a": {
+              "duration": 59.306667,
+              "streams": [
+                [
+                  "audio",
+                  "59.306667",
+                  "2780"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\segments\\segment-0\\audio-input.m4a": [
+              -27.1,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.7,
+              -120.0,
+              -27.2,
+              -120.0,
+              -27.1,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -27.5,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -27.4,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.0,
+              -120.0,
+              -35.3,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.0,
+              -120.0,
+              -35.3,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-mic-instant-unplugged-pin.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-mic-instant-replugged-pin.png",
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T04:45:39.618568Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:45:40.231821Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=613"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1330.906,
+          "input_watch": [
+            "2026-11-29T04:45:36.009001Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:45:36.020603Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T04:45:36.022513Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T04:45:36.082104Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T04:45:37.985347Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)",
+            "2026-11-29T04:45:39.597037Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:45:39.601123Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u00e2\u2020\u2019target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:46:39.488256Z  INFO instant_recording:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task finished successfully"
+          ],
+          "status": null,
+          "media": {
+            "content\\output.mp4": {
+              "duration": 59.283167,
+              "streams": [
+                [
+                  "video",
+                  "59.283167",
+                  "1778"
+                ],
+                [
+                  "audio",
+                  "59.264000",
+                  "2779"
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\audio/(joined)": {
+              "duration": 59.277896,
+              "streams": [
+                [
+                  "audio",
+                  "59.277896",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\display/(joined)": {
+              "duration": 59.283167,
+              "streams": [
+                [
+                  "video",
+                  "59.283167",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\output.mp4": [
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.7,
+              -120.0,
+              -28.6,
+              -120.0,
+              -34.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.6,
+              -120.0,
+              -34.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.6,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -28.1
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "stop_to_complete_s": 1.19,
+          "device_log": [
+            "2026-11-29T04:48:31.172864Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:48:31.789832Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=616"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1502.5,
+          "input_watch": [
+            "2026-11-29T04:48:27.593414Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:48:27.625313Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T04:48:27.625811Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T04:48:27.669116Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T04:48:29.565863Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)",
+            "2026-11-29T04:48:31.168295Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:48:31.178927Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u00e2\u2020\u2019target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:49:31.068510Z  INFO studio_recording:segment{index=0}:mic-out:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task finished successfully"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 59.314589,
+              "streams": [
+                [
+                  "video",
+                  "59.314589",
+                  "3761"
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\segments\\segment-0\\audio-input.m4a": {
+              "duration": 59.306667,
+              "streams": [
+                [
+                  "audio",
+                  "59.306667",
+                  "2780"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\segments\\segment-0\\audio-input.m4a": [
+              -27.0,
+              -120.0,
+              -26.9,
+              -120.0,
+              -28.8,
+              -120.0,
+              -27.0,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.9,
+              -120.0,
+              -27.0,
+              -120.0,
+              -27.1,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -39.3,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -39.3,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -27.8,
+              -120.0,
+              -28.1,
+              -120.0,
+              -27.2
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T04:51:49.932816Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:51:50.550325Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=617"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1701.25,
+          "input_watch": [
+            "2026-11-29T04:51:46.344541Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:51:46.361739Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T04:51:46.368594Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T04:51:46.390668Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T04:51:48.304581Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)",
+            "2026-11-29T04:51:49.899229Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:51:49.910705Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u00e2\u2020\u2019target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:52:49.807070Z  INFO instant_recording:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task finished successfully"
+          ],
+          "status": null,
+          "media": {
+            "content\\output.mp4": {
+              "duration": 59.273189,
+              "streams": [
+                [
+                  "video",
+                  "59.273189",
+                  "1777"
+                ],
+                [
+                  "audio",
+                  "59.264000",
+                  "2779"
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\audio/(joined)": {
+              "duration": 59.278438,
+              "streams": [
+                [
+                  "audio",
+                  "59.278437",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\display/(joined)": {
+              "duration": 59.273189,
+              "streams": [
+                [
+                  "video",
+                  "59.273189",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\output.mp4": [
+              -28.8,
+              -120.0,
+              -27.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.8,
+              -120.0,
+              -27.5,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.8,
+              -120.0,
+              -27.6,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.8,
+              -120.0,
+              -27.6,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -35.8,
+              -120.0,
+              -27.5,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.8,
+              -120.0,
+              -27.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.8,
+              -120.0,
+              -27.5
+            ]
+          }
+        }
+      ],
+      "head": [
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-mic-studio-unplugged-head.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-mic-studio-replugged-head.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 1.11,
+          "device_log": [
+            "2026-11-29T04:43:07.480000Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:43:08.102171Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=622"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1178.796,
+          "input_watch": [
+            "2026-11-29T04:43:03.896176Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:43:03.908900Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T04:43:03.909266Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T04:43:03.944672Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T04:43:05.867599Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)",
+            "2026-11-29T04:43:07.467718Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:43:07.475460Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u00e2\u2020\u2019target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:44:07.371277Z  INFO studio_recording:segment{index=0}:mic-out:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task finished successfully"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 59.283333,
+              "streams": [
+                [
+                  "video",
+                  "59.283333",
+                  "3757"
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\segments\\segment-0\\audio-input.m4a": {
+              "duration": 59.306667,
+              "streams": [
+                [
+                  "audio",
+                  "59.306667",
+                  "2780"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\segments\\segment-0\\audio-input.m4a": [
+              -27.3,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.1,
+              -120.0,
+              -27.6,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -35.9,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -35.9,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -27.0,
+              -120.0,
+              -28.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.9,
+              -120.0,
+              -28.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.9,
+              -120.0,
+              -36.1,
+              -120.0,
+              -26.9,
+              -120.0,
+              -35.8,
+              -120.0,
+              -27.1,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.8
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-mic-instant-unplugged-head.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-mic-instant-replugged-head.png",
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T04:47:05.611350Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:47:06.223829Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=612"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1416.921,
+          "input_watch": [
+            "2026-11-29T04:47:02.012570Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:47:02.022652Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T04:47:02.023277Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T04:47:02.086192Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T04:47:03.987410Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)",
+            "2026-11-29T04:47:05.591459Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:47:05.606915Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u00e2\u2020\u2019target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:48:05.489987Z  INFO instant_recording:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task finished successfully"
+          ],
+          "status": null,
+          "media": {
+            "content\\output.mp4": {
+              "duration": 59.290544,
+              "streams": [
+                [
+                  "video",
+                  "59.290544",
+                  "1778"
+                ],
+                [
+                  "audio",
+                  "59.285000",
+                  "2780"
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\audio/(joined)": {
+              "duration": 59.288375,
+              "streams": [
+                [
+                  "audio",
+                  "59.288375",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\display/(joined)": {
+              "duration": 59.290544,
+              "streams": [
+                [
+                  "video",
+                  "59.290544",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\output.mp4": [
+              -28.1,
+              -120.0,
+              -27.6,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.9,
+              -120.0,
+              -28.7,
+              -120.0,
+              -27.7,
+              -120.0,
+              -27.0,
+              -120.0,
+              -27.0,
+              -120.0,
+              -28.6,
+              -120.0,
+              -27.8,
+              -120.0,
+              -27.0,
+              -120.0,
+              -27.0,
+              -120.0,
+              -28.6,
+              -120.0,
+              -27.8,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -39.7,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -39.7,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -39.7,
+              -120.0,
+              -27.2,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.7
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "stop_to_complete_s": 1.11,
+          "device_log": [
+            "2026-11-29T04:49:37.701678Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:49:38.335261Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=633"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1569.015,
+          "input_watch": [
+            "2026-11-29T04:49:33.976849Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:49:33.993015Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T04:49:33.993462Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T04:49:34.045738Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T04:49:35.956921Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)",
+            "2026-11-29T04:49:37.697139Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:49:37.706252Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u00e2\u2020\u2019target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:50:37.459841Z  INFO studio_recording:segment{index=0}:mic-out:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task finished successfully"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 59.142711,
+              "streams": [
+                [
+                  "video",
+                  "59.142711",
+                  "3749"
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\segments\\segment-0\\audio-input.m4a": {
+              "duration": 59.136,
+              "streams": [
+                [
+                  "audio",
+                  "59.136000",
+                  "2772"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\segments\\segment-0\\audio-input.m4a": [
+              -26.8,
+              -120.0,
+              -31.8,
+              -120.0,
+              -27.1,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -29.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -29.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.4,
+              -120.0,
+              -28.5,
+              -120.0,
+              -27.5,
+              -120.0,
+              -27.1,
+              -120.0,
+              -28.4,
+              -120.0,
+              -28.5,
+              -120.0,
+              -27.5,
+              -120.0,
+              -27.1,
+              -120.0,
+              -28.4,
+              -120.0,
+              -28.5,
+              -120.0,
+              -31.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T04:53:15.666725Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:53:16.286905Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=620"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1786.984,
+          "input_watch": [
+            "2026-11-29T04:53:12.072329Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:53:12.083473Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T04:53:12.084028Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T04:53:12.129217Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T04:53:14.047085Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)",
+            "2026-11-29T04:53:15.647762Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:53:15.648305Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u00e2\u2020\u2019target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:54:15.549705Z  INFO instant_recording:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task finished successfully"
+          ],
+          "status": null,
+          "media": {
+            "content\\output.mp4": {
+              "duration": 59.301656,
+              "streams": [
+                [
+                  "video",
+                  "59.301656",
+                  "1780"
+                ],
+                [
+                  "audio",
+                  "59.264000",
+                  "2779"
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\audio/(joined)": {
+              "duration": 59.284417,
+              "streams": [
+                [
+                  "audio",
+                  "59.284417",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\display/(joined)": {
+              "duration": 59.301656,
+              "streams": [
+                [
+                  "video",
+                  "59.301656",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\output.mp4": [
+              -27.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.0,
+              -120.0,
+              -27.4,
+              -120.0,
+              -27.8,
+              -120.0,
+              -28.9,
+              -120.0,
+              -28.0,
+              -120.0,
+              -27.4,
+              -120.0,
+              -27.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -28.0,
+              -120.0,
+              -27.4,
+              -120.0,
+              -27.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -28.0,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.9,
+              -120.0,
+              -33.6,
+              -120.0,
+              -27.2,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -33.6,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
