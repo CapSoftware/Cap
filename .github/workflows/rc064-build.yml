@@ -34,6 +34,8 @@ jobs:
             ref: e60daf4209717437f2d9c8dab58c47648a6c5d7d
           - name: v062
             ref: cap-v0.6.2
+          - name: s2b
+            ref: 5a1b9c73a5b63fe6ab349a1c849c579c961f645a
           - name: s2adbg
             ref: 98fb6a55bc6960e9eadf280a6434081edb07b131
           - name: pre4506dbg
