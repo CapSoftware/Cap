@@ -1223,7 +1223,7 @@ pub async fn render_video_to_channel(
         frame_renderer.deliver_owned_frames();
     }
 
-    let mut layers = RendererLayers::new_with_options(
+    let mut layers = RendererLayers::new_for_export(
         &constants.device,
         &constants.queue,
         constants.is_software_adapter,
@@ -1694,7 +1694,7 @@ pub fn prebuild_spare_layers(
     if has_spare {
         return;
     }
-    let layers = RendererLayers::new_with_options(device, queue, is_software_adapter);
+    let layers = RendererLayers::new_for_export(device, queue, is_software_adapter);
     return_pooled_layers(device.clone(), SPARE_LAYERS.to_string(), layers);
 }
 
@@ -1812,7 +1812,7 @@ pub async fn render_video_to_channel_nv12(
             layers
         })
         .unwrap_or_else(|| {
-            RendererLayers::new_with_options(
+            RendererLayers::new_for_export(
                 &constants.device,
                 &constants.queue,
                 constants.is_software_adapter,
@@ -9165,7 +9165,17 @@ impl RendererLayers {
         queue: &wgpu::Queue,
         prefer_cpu_conversion: bool,
     ) -> Self {
-        Self::new_with_overlay_layers(device, queue, prefer_cpu_conversion, true)
+        Self::new_with_overlay_layers(device, queue, prefer_cpu_conversion, true, false)
+    }
+
+    /// Layers for an export, with
+    /// [`composite_frame::CompositeVideoFramePipeline::new_for_export`].
+    pub fn new_for_export(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        prefer_cpu_conversion: bool,
+    ) -> Self {
+        Self::new_with_overlay_layers(device, queue, prefer_cpu_conversion, true, true)
     }
 
     pub fn new_for_preparing_preview(
@@ -9180,6 +9190,7 @@ impl RendererLayers {
             queue,
             prefer_cpu_conversion,
             false,
+            false,
         ))
     }
 
@@ -9188,6 +9199,7 @@ impl RendererLayers {
         queue: &wgpu::Queue,
         prefer_cpu_conversion: bool,
         include_overlays: bool,
+        export: bool,
     ) -> Self {
         let layers_phase = readiness::Phase::start("layers.new");
         // Each layer compiles its own shaders and pipelines, and none reads
@@ -9219,7 +9231,11 @@ impl RendererLayers {
                 })
             });
             let shared_composite_pipeline = readiness::measure("layers.shared_composite", || {
-                Arc::new(composite_frame::CompositeVideoFramePipeline::new(device))
+                Arc::new(if export {
+                    composite_frame::CompositeVideoFramePipeline::new_for_export(device)
+                } else {
+                    composite_frame::CompositeVideoFramePipeline::new(device)
+                })
             });
             let shared_yuv_pipelines = join_layer(shared_yuv_pipelines);
 

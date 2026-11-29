@@ -18,7 +18,7 @@ fn gpu() -> Option<Gpu> {
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
             .expect("create downscale filter test device");
-    let pipeline = CompositeVideoFramePipeline::new(&device);
+    let pipeline = CompositeVideoFramePipeline::new_for_export(&device);
     Some(Gpu {
         device,
         queue,
@@ -606,6 +606,19 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
         }
     }
     assert!(checked > 100, "{checked} draws compared");
+}
+
+#[test]
+fn editor_pipeline_only_draws_with_the_full_pipeline() {
+    let Some(gpu) = gpu() else { return };
+    let editor = CompositeVideoFramePipeline::new(&gpu.device);
+    let source = text_like(440, 220);
+    let uniforms = uniforms_for(&source, &shrunk_draw(&source, 1.0));
+    assert!(!uniforms.uses_layer_filters());
+    assert!(std::ptr::eq(
+        editor.pipeline_for(&uniforms),
+        editor.render_pipeline()
+    ));
 }
 
 #[test]

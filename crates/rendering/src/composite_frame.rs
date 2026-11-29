@@ -4,7 +4,7 @@ use wgpu::{include_wgsl, util::DeviceExt};
 
 pub struct CompositeVideoFramePipeline {
     pub bind_group_layout: wgpu::BindGroupLayout,
-    plain_pipeline: wgpu::RenderPipeline,
+    plain_pipeline: Option<wgpu::RenderPipeline>,
     full_pipeline: std::sync::OnceLock<wgpu::RenderPipeline>,
     full_pipeline_build: std::sync::Mutex<Option<std::thread::JoinHandle<wgpu::RenderPipeline>>>,
     sampler: wgpu::Sampler,
@@ -703,10 +703,9 @@ impl CompositeUniformsBuffer {
         &self,
         pipeline: &'a CompositeVideoFramePipeline,
     ) -> &'a wgpu::RenderPipeline {
-        if self.layer_filters {
-            pipeline.render_pipeline()
-        } else {
-            &pipeline.plain_pipeline
+        match &pipeline.plain_pipeline {
+            Some(plain) if !self.layer_filters => plain,
+            _ => pipeline.render_pipeline(),
         }
     }
 }
@@ -772,7 +771,22 @@ fn create_composite_pipeline(
 }
 
 impl CompositeVideoFramePipeline {
+    /// One pipeline with every layer filter, for the editor, previews and
+    /// thumbnails.
     pub fn new(device: &wgpu::Device) -> Self {
+        Self::build(device, false)
+    }
+
+    /// For exports: adds a pipeline compiled without the layer filters, which
+    /// draws the same pixels for less work when none applies, as in most
+    /// frames of most exports. The editor keeps [`Self::new`]: there the
+    /// second pipeline cost memory, and its worst playback frame got longer on
+    /// Apple GPUs.
+    pub fn new_for_export(device: &wgpu::Device) -> Self {
+        Self::build(device, true)
+    }
+
+    fn build(device: &wgpu::Device, plain: bool) -> Self {
         let pipeline_cache = load_pipeline_cache(device);
         let bind_group_layout = Self::bind_group_layout(device);
         let shader_desc = include_wgsl!("shaders/composite-video-frame.wgsl");
@@ -784,18 +798,20 @@ impl CompositeVideoFramePipeline {
             push_constant_ranges: &[],
         });
 
-        let plain_pipeline = create_composite_pipeline(
-            device,
-            &pipeline_layout,
-            &shader,
-            pipeline_cache.as_ref(),
-            "Composite Render Pipeline (plain sample)",
-            false,
-        );
-        // Layers without a filter to apply, the usual case, draw with the plain
-        // pipeline, so the full one compiles off the startup path: on a software
-        // adapter its compile is a noticeable part of a short export. The first
-        // draw that needs it waits for the rest of that compile.
+        let plain_pipeline = plain.then(|| {
+            create_composite_pipeline(
+                device,
+                &pipeline_layout,
+                &shader,
+                pipeline_cache.as_ref(),
+                "Composite Render Pipeline (plain sample)",
+                false,
+            )
+        });
+        // With the plain pipeline, the usual case, the full one compiles off
+        // the startup path: on a software adapter its compile is a noticeable
+        // part of a short export. The first draw that needs it waits for the
+        // rest of that compile.
         let cache_path = pipeline_cache.as_ref().and_then(|_| cache_path_for(device));
         let build_full = {
             let device = device.clone();
@@ -819,19 +835,26 @@ impl CompositeVideoFramePipeline {
             }
         };
         let full_pipeline = std::sync::OnceLock::new();
-        let full_pipeline_build = match std::thread::Builder::new()
-            .name("composite-pipeline".into())
-            .spawn(build_full.clone())
-        {
-            Ok(build) => Some(build),
-            Err(error) => {
-                tracing::warn!(%error, "compiling the composite pipeline on this thread");
-                let _ = full_pipeline.set(build_full());
-                None
+        let full_pipeline_build = if plain_pipeline.is_some() {
+            match std::thread::Builder::new()
+                .name("composite-pipeline".into())
+                .spawn(build_full.clone())
+            {
+                Ok(build) => Some(build),
+                Err(error) => {
+                    tracing::warn!(%error, "compiling the composite pipeline on this thread");
+                    let _ = full_pipeline.set(build_full());
+                    None
+                }
             }
+        } else {
+            let _ = full_pipeline.set(build_full());
+            None
         };
 
-        if let Some(cache) = &pipeline_cache {
+        if plain_pipeline.is_some()
+            && let Some(cache) = &pipeline_cache
+        {
             save_pipeline_cache(cache_path.as_deref(), cache);
         }
 
@@ -886,13 +909,12 @@ impl CompositeVideoFramePipeline {
     }
 
     /// The pipeline to draw a layer with these uniforms: the full one when a
-    /// layer filter can change its pixels, otherwise one compiled without
-    /// them, which renders the same pixels for less work per pixel.
+    /// layer filter can change its pixels or there is no plain pipeline,
+    /// otherwise the plain one, which renders the same pixels for less work.
     pub fn pipeline_for(&self, uniforms: &CompositeVideoFrameUniforms) -> &wgpu::RenderPipeline {
-        if uniforms.uses_layer_filters() {
-            self.render_pipeline()
-        } else {
-            &self.plain_pipeline
+        match &self.plain_pipeline {
+            Some(plain) if !uniforms.uses_layer_filters() => plain,
+            _ => self.render_pipeline(),
         }
     }
 
