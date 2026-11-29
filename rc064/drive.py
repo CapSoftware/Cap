@@ -1315,6 +1315,19 @@ def flow_ux():
                 kill(proc)
 
 
+def flow_notesui():
+    """Notes window (Cap Pro row) signed out on cap.so, light and dark, every side that has Notes."""
+    for side in [s for s in SIDES if s not in ("v062", "base")]:
+        for theme in ("light", "dark"):
+            for label, server in (("capso", "https://cap.so"), ("selfhosted", "http://127.0.0.1:9")):
+                sb = Sandbox(f"notesui-{label}-{side}-{theme}", theme=theme, general={"serverUrl": server})
+                proc = sb.launch(side, f"notes-{label}", {"CAP_GPUI_DOCS_OPEN": "home", "CAP_GPUI_DOCS_SEED": "8"})
+                ready = wait_log(proc, "DOCS READY", 60)
+                time.sleep(3)
+                record("notesui", side, {"what": f"notes home {label} {theme}", "ready": ready is not None, "shot": screenshot(f"notes-home-{label}-{theme}-{side}"), "windows": visible_windows(proc.pid), "log_errors": tail(proc, 6, grep=["ERROR", "panicked"])})
+                kill(proc)
+
+
 def flow_editor_ux():
     """Editor + export page shots on one Studio recording per build."""
     for side in SIDES:
@@ -1916,6 +1929,7 @@ def main():
         "idle60": flow_idle60,
         "ax": flow_ax,
         "stoplen": flow_stoplen,
+        "notesui": flow_notesui,
     }
     for name, fn in flows.items():
         if "all" not in FLOWS and name not in FLOWS:

@@ -56,6 +56,51 @@ for item in "$@"; do
       $G/go.sh 1800 $O/playab playab ;;
     playabr)
       $G/go.sh 1800 $O/playabr playab GATE_VDISPLAY=1512x982 ;;
+    vtnext)
+      # iterations with all 4 runs recorded, across every vt slot so far; 7 more per slot, up to 20
+      donei=$(cat $O/vt*/runs.jsonl 2>/dev/null | python3 -c 'import sys,json,collections; c=collections.Counter(json.loads(l)["i"] for l in sys.stdin if l.strip()); print(max([i for i,n in c.items() if n==4] or [0]))')
+      left=$((20 - donei)); [ $left -gt 7 ] && left=7
+      if [ $left -gt 0 ]; then $G/hold.sh 1800 /bin/zsh $G/vt19092.sh $O/vt-from$((donei + 1)) $left $((donei + 1)); fi ;;
+    perf4)
+      $G/go.sh 1800 $O/perf4 perf GATE_SIDES=v062,base,pin,head GATE_PERF_ROUNDS=2 ;;
+    playsplit)
+      $G/go.sh 1800 $O/playsplit playab GATE_SIDES=base,head GATE_PLAY_ROUNDS=6 GATE_PLAY_IDLE=0 ;;
+    playsplitr)
+      $G/go.sh 1800 $O/playsplitr playab GATE_SIDES=base,head GATE_PLAY_ROUNDS=4 GATE_PLAY_IDLE=0 GATE_VDISPLAY=1512x982 ;;
+    exab4)
+      $G/go.sh 1800 $O/exab4 exportab GATE_SIDES=v062,base,pin,head GATE_EXPORT_ROUNDS=3 ;;
+    stopshort)
+      $G/go.sh 1800 $O/stopshort stoplen GATE_SIDES=base,head GATE_STOP_SECS=60,300 GATE_STOP_MODES=studio ;;
+    stopinst)
+      $G/go.sh 1800 $O/stopinst stoplen GATE_SIDES=base,head GATE_STOP_SECS=60,300 GATE_STOP_MODES=instant ;;
+    stop20b)
+      $G/go.sh 1800 $O/stop20b stoplen GATE_SIDES=base GATE_STOP_SECS=1200 GATE_STOP_MODES=studio ;;
+    stop20h)
+      $G/go.sh 1800 $O/stop20h stoplen GATE_SIDES=head GATE_STOP_SECS=1200 GATE_STOP_MODES=studio ;;
+    e2ea)
+      $G/go.sh 1800 $O/e2ea startup,instant,studio ;;
+    e2eb)
+      $G/go.sh 1800 $O/e2eb targets,export4k,hotkeys ;;
+    notesc1)
+      $G/hold.sh 1800 sudo launchctl asuser 501 sudo -u rmini open -n -W -a /Applications/CapRigLauncher.app --args $G/notes_mac2.sh $O/notesc1 $G/apps/head/bin/cap-gpui meeting1 ;;
+    notespin)
+      $G/hold.sh 1800 sudo launchctl asuser 501 sudo -u rmini open -n -W -a /Applications/CapRigLauncher.app --args $G/notes_mac2.sh $O/notespin $G/apps/pin/bin/cap-gpui meeting1 ;;
+    uxd)
+      $G/go.sh 1800 $O/uxd ux,editor_ux ;;
+    axd)
+      $G/go.sh 900 $O/axd ax ;;
+    devd)
+      $G/go.sh 1800 $O/devd devices DEV_ROUNDS=1 "DEV_MIC=Cap Test Mic B" \
+        "DEV_MIC_UNPLUG=$G/aggdev destroy cap-test-mic-b" \
+        "DEV_MIC_REPLUG=$G/aggdev create 'Cap Test Mic B' cap-test-mic-b" \
+        "DEV_CAM_ID=C4F0A1E2-0000-4C61-9000-000000000000" \
+        "DEV_CAM_UNPLUG=$HOME/caprig/virtualcam/vcam remove 0" \
+        "DEV_CAM_REPLUG=$HOME/caprig/virtualcam/vcam add 0; $HOME/caprig/virtualcam/vcam start 0" \
+        "DEV_STIM=$HOME/caprig/stimulus/capstim 1240 200 640 400" ;;
+    notesui)
+      $G/go.sh 900 $O/notesui notesui GATE_SIDES=pin,head ;;
+    idled)
+      $G/go.sh 1800 $O/idled idle60,memmap ;;
   esac
   log "end $item"
 done

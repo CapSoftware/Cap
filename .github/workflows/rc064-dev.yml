@@ -1,4 +1,4 @@
-name: gate064 device run (0.6.2 / 0.6.3 / 2bffa46a4d)
+name: gate064 device run (0.6.2 / 0.6.3 / candidate)
 
 on:
   push:
@@ -211,6 +211,8 @@ jobs:
 
       - name: Device rig (Linux)
         if: runner.os == 'Linux' && steps.gate.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" v4l2loopback-dkms v4l-utils >/dev/null
@@ -224,6 +226,21 @@ jobs:
             echo "DEV_CAM_UNPLUG=bash $GITHUB_WORKSPACE/rc064/linux-feeds.sh stop"
             echo "DEV_CAM_REPLUG=bash $GITHUB_WORKSPACE/rc064/linux-feeds.sh start"
           } >> "$GITHUB_ENV"
+          if [ -f rc064/dev-linux-mic ]; then
+            bash rc064/linux-mic.sh setup
+            mkdir -p "$RUNNER_TEMP/cli"
+            gh run download 46221588529 -R "$GITHUB_REPOSITORY" -n cli-linux -D "$RUNNER_TEMP/cli"
+            (cd "$RUNNER_TEMP/cli" && tar -xzf cli-linux.tgz)
+            LD_LIBRARY_PATH="$RUNNER_TEMP/cli/lib" "$RUNNER_TEMP/cli/bin/cap" record mics --json | tee "$RUNNER_TEMP/mics.json" || true
+            mic=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); items=d if isinstance(d,list) else (d.get("data") or d.get("mics") or d.get("microphones") or []); names=[(i.get("name") if isinstance(i,dict) else str(i)) for i in items]; pick=[n for n in names if "capmic" in n.lower() or "cap" in n.lower()] or [n for n in names if "pulse" in n.lower()] or [n for n in names if "default" in n.lower()] or names; print(pick[0] if pick else "")' "$RUNNER_TEMP/mics.json" || true)
+            echo "picked mic: $mic"
+            {
+              echo "DEV_MIC=$mic"
+              echo "DEV_MIC_UNPLUG=bash $GITHUB_WORKSPACE/rc064/linux-mic.sh unplug"
+              echo "DEV_MIC_REPLUG=bash $GITHUB_WORKSPACE/rc064/linux-mic.sh replug"
+              echo "DEV_STIM=bash $GITHUB_WORKSPACE/rc064/linux-mic.sh stim"
+            } >> "$GITHUB_ENV"
+          fi
 
       - name: Drive both builds
         if: steps.gate.outputs.go == 'true'
