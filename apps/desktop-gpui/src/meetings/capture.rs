@@ -1297,9 +1297,11 @@ fn refusal_wait(refusals: u32) -> Duration {
 /// without it and tries again.
 #[cfg_attr(not(windows), allow(dead_code))]
 const OPEN_WAIT: Duration = Duration::from_secs(5);
-/// An open still held this long no longer keeps another from starting...
+/// An open still held this long no longer keeps another from starting
+/// (a fresh open usually succeeds, and a meeting's first seconds matter
+/// most)...
 #[cfg_attr(not(windows), allow(dead_code))]
-const OPEN_HELD: Duration = Duration::from_secs(30);
+const OPEN_HELD: Duration = Duration::from_secs(10);
 /// ...with at most this many held at once.
 #[cfg_attr(not(windows), allow(dead_code))]
 const OPEN_MOST: usize = 3;
@@ -2979,6 +2981,39 @@ mod tests {
         );
         assert!(!ran.load(Ordering::SeqCst));
         assert_eq!(opener.open(|| 5), Opened::Done(5));
+    }
+
+    #[test]
+    fn d_an_open_held_past_its_time_lets_a_fresh_one_start() {
+        let mut opener = Opener::new(Duration::from_millis(50), Duration::from_millis(300), 3);
+        let (release, held) = flume::unbounded::<()>();
+        let first = held.clone();
+        assert_eq!(
+            opener.open(move || {
+                let _ = first.recv();
+                1
+            }),
+            Opened::TimedOut
+        );
+        // Held, but not yet for long: nothing new starts.
+        assert_eq!(opener.open(|| 2), Opened::Busy);
+        std::thread::sleep(Duration::from_millis(350));
+        // Held past its time: a fresh open starts, and its answer is used.
+        let until = Instant::now() + Duration::from_secs(5);
+        let fresh = loop {
+            match opener.open(|| 3) {
+                Opened::TimedOut | Opened::Busy if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                other => break other,
+            }
+        };
+        assert_eq!(fresh, Opened::Done(3));
+        drop(release);
+        assert!(
+            OPEN_HELD <= Duration::from_secs(10),
+            "a held open is tried afresh within 10 s"
+        );
     }
 
     #[test]
