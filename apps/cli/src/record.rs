@@ -962,8 +962,7 @@ impl ActorHandle {
 }
 
 /// How long `cap record` waits for Studio tracks still finishing after the
-/// stop limit before it exits and leaves the recording to recovery. It stops
-/// waiting sooner once the tracks show no progress.
+/// stop limit before it exits and leaves the recording to recovery.
 #[cfg(windows)]
 const STUDIO_FINISH_WAIT: Duration = Duration::from_secs(120);
 
