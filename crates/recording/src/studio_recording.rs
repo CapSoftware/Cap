@@ -578,6 +578,26 @@ fn studio_stop_outcome(report: WindowsStudioStopReport) -> StudioStopOutcome {
     }
 }
 
+/// The muxer of a fragmented Studio audio track. On Windows its finish is
+/// reported to the recording's stop progress.
+#[cfg(windows)]
+type StudioAudioMuxer<M> = crate::stop_progress::StopReportingMuxer<M>;
+#[cfg(not(windows))]
+type StudioAudioMuxer<M> = M;
+
+#[cfg(windows)]
+fn studio_audio_muxer_config<C>(
+    config: C,
+    encoder_preferences: &crate::capture_pipeline::EncoderPreferences,
+) -> (C, crate::stop_progress::StopProgress) {
+    (config, encoder_preferences.finish_wait().progress().clone())
+}
+
+#[cfg(not(windows))]
+fn studio_audio_muxer_config<C>(config: C) -> C {
+    config
+}
+
 #[cfg(windows)]
 async fn stop_track_or_late(
     track: OutputPipeline,
@@ -4426,10 +4446,14 @@ async fn create_segment_pipeline(
                 .with_audio_source::<sources::Microphone>(mic_feed)
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
-                .build::<FragmentedAudioMuxer>(FragmentedAudioMuxerConfig {
-                    shared_pause_state: shared_pause_state.clone(),
-                    write_behind: cfg!(target_os = "macos"),
-                })
+                .build::<StudioAudioMuxer<FragmentedAudioMuxer>>(studio_audio_muxer_config(
+                    FragmentedAudioMuxerConfig {
+                        shared_pause_state: shared_pause_state.clone(),
+                        write_behind: cfg!(target_os = "macos"),
+                    },
+                    #[cfg(windows)]
+                    &encoder_preferences,
+                ))
                 .instrument(error_span!("mic-out"))
                 .await
         } else {
@@ -4461,10 +4485,14 @@ async fn create_segment_pipeline(
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .with_audio_anchor(AudioAnchor::PipelineEpoch)
-                .build::<FragmentedAudioMuxer>(FragmentedAudioMuxerConfig {
-                    shared_pause_state: shared_pause_state.clone(),
-                    write_behind: cfg!(target_os = "macos"),
-                })
+                .build::<StudioAudioMuxer<FragmentedAudioMuxer>>(studio_audio_muxer_config(
+                    FragmentedAudioMuxerConfig {
+                        shared_pause_state: shared_pause_state.clone(),
+                        write_behind: cfg!(target_os = "macos"),
+                    },
+                    #[cfg(windows)]
+                    &encoder_preferences,
+                ))
                 .instrument(error_span!("system-audio-out"))
                 .await
         } else {

@@ -5,6 +5,8 @@
 //! so the stop path reports what it does here and the waiter gives up once
 //! nothing has moved for a while.
 
+use crate::{AudioFrame, AudioMuxer, Muxer, TaskPool, output_pipeline::HealthSender};
+use cap_media_info::{AudioInfo, VideoInfo};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -127,6 +129,72 @@ impl StopProgress {
             return;
         }
         std::future::pending::<()>().await;
+    }
+}
+
+/// Reports the finish of the muxer it wraps as a storage stage. The audio
+/// muxers write on the thread that finishes them, so their finish is the one
+/// part of an audio track's stop that has no limit of its own.
+pub(crate) struct StopReportingMuxer<M> {
+    inner: M,
+    progress: StopProgress,
+    label: String,
+}
+
+impl<M: Muxer> Muxer for StopReportingMuxer<M>
+where
+    M::Config: Send,
+{
+    type Config = (M::Config, StopProgress);
+
+    async fn setup(
+        (config, progress): Self::Config,
+        output_path: PathBuf,
+        video_config: Option<VideoInfo>,
+        audio_config: Option<AudioInfo>,
+        pause_flag: Arc<AtomicBool>,
+        tasks: &mut TaskPool,
+    ) -> anyhow::Result<Self> {
+        let label = output_path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let inner = M::setup(
+            config,
+            output_path,
+            video_config,
+            audio_config,
+            pause_flag,
+            tasks,
+        )
+        .await?;
+        Ok(Self {
+            inner,
+            progress,
+            label,
+        })
+    }
+
+    fn stop(&mut self) {
+        self.inner.stop();
+    }
+
+    fn finish(&mut self, timestamp: Duration) -> anyhow::Result<anyhow::Result<()>> {
+        let _storage_stage = self.progress.storage_stage(&self.label);
+        self.inner.finish(timestamp)
+    }
+
+    fn set_health_sender(&mut self, tx: HealthSender) {
+        self.inner.set_health_sender(tx);
+    }
+}
+
+impl<M: AudioMuxer> AudioMuxer for StopReportingMuxer<M>
+where
+    M::Config: Send,
+{
+    fn send_audio_frame(&mut self, frame: AudioFrame, timestamp: Duration) -> anyhow::Result<()> {
+        self.inner.send_audio_frame(frame, timestamp)
     }
 }
 
