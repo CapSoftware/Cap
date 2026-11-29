@@ -1738,6 +1738,7 @@ impl SystemPlatform {
                                     Some(WindowsLoopback::ReaderFree(_) | WindowsLoopback::CallOnly(..))
                                 )
                             {
+                                tracing::info!("a second screen-reader capture was refused while one ran; the running one stops first");
                                 if let Some(old) = current.take() {
                                     old.stop();
                                 }
@@ -1831,6 +1832,7 @@ impl SystemPlatform {
                                         Some(WindowsLoopback::ReaderFree(_) | WindowsLoopback::CallOnly(..))
                                     )
                                 {
+                                    tracing::info!("a second screen-reader capture was refused while one ran; the running one stops first");
                                     if let Some(old) = current.take() {
                                         old.stop();
                                     }
