@@ -1,4 +1,5 @@
 import { db } from "@cap/database";
+import { revokeAllCredentials } from "@cap/database/auth/revoke-credentials";
 import {
 	getSsoEmailDomain,
 	getWorkOS,
@@ -7,17 +8,11 @@ import {
 import { nanoId } from "@cap/database/helpers";
 import { enqueueLoopsSync } from "@cap/database/loops/queue";
 import {
-	agentApiKeys,
-	authApiKeys,
-	authChallenges,
 	directoryUsers,
-	mcpOAuthTokens,
 	organizationDirectorySync,
 	organizationMembers,
 	organizationSso,
 	organizations,
-	sessions,
-	userPasskeys,
 	users,
 } from "@cap/database/schema";
 import { hasSsoAccess } from "@cap/utils";
@@ -252,30 +247,6 @@ async function provisionDirectoryUser(
 	});
 }
 
-async function revokeUserCredentials(tx: Transaction, userId: User.UserId) {
-	const now = new Date();
-	await tx
-		.update(users)
-		.set({ authSessionVersion: sql`${users.authSessionVersion} + 1` })
-		.where(eq(users.id, userId));
-	await tx.delete(sessions).where(eq(sessions.userId, userId));
-	await tx.delete(authApiKeys).where(eq(authApiKeys.userId, userId));
-	await tx.delete(userPasskeys).where(eq(userPasskeys.userId, userId));
-	await tx.delete(authChallenges).where(eq(authChallenges.userId, userId));
-	await tx
-		.update(agentApiKeys)
-		.set({ revokedAt: now })
-		.where(
-			and(eq(agentApiKeys.userId, userId), isNull(agentApiKeys.revokedAt)),
-		);
-	await tx
-		.update(mcpOAuthTokens)
-		.set({ revokedAt: now })
-		.where(
-			and(eq(mcpOAuthTokens.userId, userId), isNull(mcpOAuthTokens.revokedAt)),
-		);
-}
-
 async function deprovisionDirectoryUser(
 	organizationId: Organisation.OrganisationId,
 	workosOrganizationId: string,
@@ -354,7 +325,7 @@ async function deprovisionDirectoryUser(
 			});
 			const domain = getSsoEmailDomain(user.email);
 			if (domain && verifiedDomains.has(domain)) {
-				await revokeUserCredentials(tx, user.id);
+				await revokeAllCredentials(tx, user.id);
 			}
 		}
 		return true;
