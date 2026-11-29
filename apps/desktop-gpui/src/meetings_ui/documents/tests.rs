@@ -2798,6 +2798,161 @@ fn a_long_list_item_in_an_answer_wraps_like_the_lines_around_it(cx: &mut TestApp
     }
 }
 
+/// A finished meeting whose summary was written before a repair added
+/// words, so the note offers "Transcript updated · Update notes", drawn in
+/// its own window with Cap Notes running.
+fn stale_summary(
+    edited: bool,
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    String,
+    Entity<Pane>,
+    &mut VisualTestContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let now = Utc::now();
+    let mut meta = library
+        .create(DocKind::Meeting, now - ChronoDuration::hours(1), 7)
+        .unwrap();
+    meta.title = "Weekly".into();
+    meta.title_is_auto = false;
+    meta.meeting = Some(MeetingDetails {
+        started_at: Some(now - ChronoDuration::hours(1)),
+        ended_at: Some(now - ChronoDuration::minutes(30)),
+        duration_ms: 30 * 60_000,
+        has_enhanced: true,
+        ..MeetingDetails::default()
+    });
+    crate::meetings::persist::set_flag(&mut meta, crate::meetings::persist::NOTES_STALE_KEY, true);
+    library.save(&meta).unwrap();
+    let markdown = if edited {
+        "### Summary\n\nShip the deck on Friday\n\nAsk Sam about pricing\n"
+    } else {
+        "### Summary\n\nShip the deck on Friday\n"
+    };
+    let mut summary = Document::from_markdown(markdown);
+    let typed = if edited {
+        summary.blocks.len() - 1
+    } else {
+        usize::MAX
+    };
+    for (index, block) in summary.blocks.iter_mut().enumerate() {
+        if index != typed {
+            block.origin = cap_notes::Origin::Generated;
+        }
+    }
+    library
+        .write_enhanced(&meta.id, &summary.to_json())
+        .unwrap();
+    let id = meta.id.clone();
+    let calendar_dir = dir.path().join("calendar");
+    cx.update(|cx| {
+        crate::meetings::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            calendar_dir,
+            cx,
+        );
+    });
+    let store = cx.new(|cx| DocStore::with_library(Some(library.clone()), cx));
+    let theme = Theme::light();
+    let pane_store = store.clone();
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        Pane::new(
+            pane_store,
+            gpui::WeakEntity::new_invalid(),
+            &theme,
+            window,
+            cx,
+        )
+    });
+    cx.update(|window, cx| {
+        crate::meetings_ui::MeetingWindows::get(cx).documents = Some(window.window_handle());
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+    cx.run_until_parked();
+    store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    cx.run_until_parked();
+    assert!(super::writer::flush_blocking(
+        std::time::Duration::from_secs(5)
+    ));
+    cx.run_until_parked();
+    assert_eq!(
+        pane.read_with(cx, |p, _| p.enhanced_edited),
+        edited,
+        "the loaded summary reads as edited only when the person typed in it"
+    );
+    (dir, id, pane, cx)
+}
+
+/// Waits for the save writer, since Write notes starts only once every
+/// queued save has landed.
+fn after_queued_saves(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    assert!(super::writer::flush_blocking(
+        std::time::Duration::from_secs(5)
+    ));
+    cx.run_until_parked();
+}
+
+fn notes_started(id: &str, cx: &mut VisualTestContext) -> bool {
+    cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .notes_state(id)
+            .is_some()
+    })
+}
+
+fn click_update_notes(cx: &mut VisualTestContext) {
+    let action = cx
+        .debug_bounds("cap-ai-dock-action")
+        .expect("the transcript updated line offers Update notes");
+    cx.simulate_click(action.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn update_notes_on_the_transcript_line_asks_before_replacing_an_edited_summary(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, id, _pane, cx) = stale_summary(true, cx);
+    click_update_notes(cx);
+    assert!(cx.has_pending_prompt(), "Replace notes? is asked first");
+    cx.simulate_prompt_answer(crate::i18n::tr::common::cancel());
+    after_queued_saves(cx);
+    assert!(
+        !notes_started(&id, cx),
+        "cancelling keeps the edited summary"
+    );
+    assert!(
+        cx.debug_bounds("cap-ai-dock-action").is_some(),
+        "cancelling keeps the reminder to update the notes"
+    );
+}
+
+#[gpui::test]
+fn update_notes_on_the_transcript_line_replaces_an_edited_summary_once_confirmed(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, id, _pane, cx) = stale_summary(true, cx);
+    click_update_notes(cx);
+    assert!(cx.has_pending_prompt(), "Replace notes? is asked first");
+    cx.simulate_prompt_answer(crate::i18n::tr::documents::confirm::replace());
+    after_queued_saves(cx);
+    assert!(notes_started(&id, cx), "confirming writes new notes");
+}
+
+#[gpui::test]
+fn update_notes_on_the_transcript_line_still_writes_an_unedited_summary(cx: &mut TestAppContext) {
+    let (_dir, id, _pane, cx) = stale_summary(false, cx);
+    click_update_notes(cx);
+    assert!(!cx.has_pending_prompt(), "nothing to ask about");
+    after_queued_saves(cx);
+    assert!(notes_started(&id, cx), "Update notes writes new notes");
+}
+
 /// The notes list's people segment: names first, then the call app, then the
 /// voices the transcript heard; "Just you" (None here) only for one voice.
 #[test]

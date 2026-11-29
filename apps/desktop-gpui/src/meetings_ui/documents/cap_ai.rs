@@ -469,6 +469,7 @@ pub fn dock_line(
                     el.child(
                         div()
                             .id("cap-ai-dock-action")
+                            .debug_selector(|| "cap-ai-dock-action".into())
                             .h(px(22.))
                             .px(px(9.))
                             .flex()

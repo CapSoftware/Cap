@@ -2721,34 +2721,39 @@ impl Pane {
             return;
         }
         if self.has_enhanced() && self.enhanced_edited {
-            let Some(window) = cx
-                .windows()
-                .into_iter()
-                .find(|w| Some(*w) == crate::meetings_ui::MeetingWindows::get(cx).documents)
-            else {
-                return;
-            };
+            // Deferred: a click or menu action in the documents window is
+            // still dispatching there, and the window can't be updated from
+            // inside its own event.
             let pane = cx.weak_entity();
-            window
-                .update(cx, |_, window, cx| {
-                    let answer = window.prompt(
-                        gpui::PromptLevel::Warning,
-                        tr::documents::confirm::replace_notes(),
-                        Some(tr::documents::confirm::replace_notes_detail()),
-                        &[
-                            gpui::PromptButton::ok(tr::documents::confirm::replace()),
-                            gpui::PromptButton::cancel(tr::common::cancel()),
-                        ],
-                        cx,
-                    );
-                    cx.spawn(async move |cx| {
-                        if answer.await.ok() == Some(0) {
-                            pane.update(cx, |pane, cx| pane.generate(options, cx)).ok();
-                        }
+            cx.defer(move |cx| {
+                let Some(window) = cx
+                    .windows()
+                    .into_iter()
+                    .find(|w| Some(*w) == crate::meetings_ui::MeetingWindows::get(cx).documents)
+                else {
+                    return;
+                };
+                window
+                    .update(cx, |_, window, cx| {
+                        let answer = window.prompt(
+                            gpui::PromptLevel::Warning,
+                            tr::documents::confirm::replace_notes(),
+                            Some(tr::documents::confirm::replace_notes_detail()),
+                            &[
+                                gpui::PromptButton::ok(tr::documents::confirm::replace()),
+                                gpui::PromptButton::cancel(tr::common::cancel()),
+                            ],
+                            cx,
+                        );
+                        cx.spawn(async move |cx| {
+                            if answer.await.ok() == Some(0) {
+                                pane.update(cx, |pane, cx| pane.generate(options, cx)).ok();
+                            }
+                        })
+                        .detach();
                     })
-                    .detach();
-                })
-                .ok();
+                    .ok();
+            });
             return;
         }
         self.generate(options, cx);
@@ -4033,15 +4038,23 @@ impl Pane {
             return None;
         }
         let pane = cx.weak_entity();
-        if let Some(line) = super::bar::health_line::recovered(self.doc.as_ref(), &palette, move |cx| {
-            pane.update(cx, |p, cx| {
-                if let Some(doc) = p.doc.as_mut() {
-                    super::bar::health_line::forget(doc);
-                }
-                cx.notify();
-            })
-            .ok();
-        }) {
+        let writer = cx.weak_entity();
+        if let Some(line) = super::bar::health_line::recovered(
+            self.doc.as_ref(),
+            &palette,
+            move |cx| {
+                pane.update(cx, |p, cx| {
+                    if let Some(doc) = p.doc.as_mut() {
+                        super::bar::health_line::forget(doc);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            },
+            move |cx| {
+                writer.update(cx, |p, cx| p.write_notes(None, cx)).ok();
+            },
+        ) {
             return Some(line);
         }
         if self.too_short && !self.has_enhanced() {

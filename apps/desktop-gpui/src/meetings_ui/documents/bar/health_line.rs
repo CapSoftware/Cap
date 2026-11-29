@@ -64,11 +64,14 @@ pub fn is_recovered(doc: &DocMeta) -> bool {
 /// unexpectedly", how much audio the meeting missed while it recorded, or,
 /// when a repair added words after the notes were written, "Transcript
 /// updated" with a way to update the notes.
-/// `dismissed` runs after the note's flags are cleared.
+/// `dismissed` runs after the note's flags are cleared. `update_notes` is
+/// the pane's own Write notes, so an edited summary is never replaced
+/// without asking.
 pub fn recovered(
     doc: Option<&DocMeta>,
     palette: &Palette,
     dismissed: impl Fn(&mut App) + 'static,
+    update_notes: impl Fn(&mut App) + 'static,
 ) -> Option<AnyElement> {
     let doc = doc?;
     let recovered = is_recovered(doc);
@@ -109,12 +112,9 @@ pub fn recovered(
             Some(dismiss),
         ));
     }
-    let update: cap_ai::Handler = Box::new(move |_, _, cx| {
-        if let Some(meetings) = Meetings::try_global(cx) {
-            meetings.update(cx, |m, cx| m.update_notes(&id, cx));
-        }
-        clear(cx);
-    });
+    // The line stays until new notes land (writing them clears the flag), so
+    // cancelling "Replace notes?" keeps the reminder.
+    let update: cap_ai::Handler = Box::new(move |_, _, cx| update_notes(cx));
     Some(cap_ai::dock_line(
         palette,
         tr::documents::notes::transcript_updated().into(),
