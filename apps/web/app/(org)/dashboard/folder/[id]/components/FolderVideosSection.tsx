@@ -8,7 +8,11 @@ import { useRouter } from "next/navigation";
 import { useMemo } from "react";
 import { toast } from "sonner";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
-import { CAP_KIND_LABEL, groupCapsByKind } from "@/lib/cap-kind";
+import {
+	CAP_KIND_LABEL,
+	capIdsInKindOrder,
+	groupCapsByKind,
+} from "@/lib/cap-kind";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import type { MoveLocation } from "@/lib/move-items";
 import { useVideosAnalyticsQuery } from "@/lib/Queries/Analytics";
@@ -64,7 +68,7 @@ export default function FolderVideosSection({
 	const leavingCaps = useLeavingCaps(listedVideos);
 	const visibleVideos = leavingCaps.present;
 	const pageIds = useMemo(
-		() => visibleVideos.map((video) => video.id),
+		() => capIdsInKindOrder(visibleVideos),
 		[visibleVideos],
 	);
 	const canSelect = canMove || allowBulkDelete;

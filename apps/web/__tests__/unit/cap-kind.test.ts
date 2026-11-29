@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+	capIdsInKindOrder,
 	capKindCountsFromTotals,
 	capKindOf,
 	groupCapsByKind,
 	visibleNoteExcerpt,
 } from "@/lib/cap-kind";
+import { toggleSelection } from "@/lib/cap-selection";
 
 describe("cap kinds", () => {
 	it("reads a note before a screenshot, and a video otherwise", () => {
@@ -24,6 +26,27 @@ describe("cap kinds", () => {
 			{ kind: "videos", caps: [caps[1], caps[2]] },
 			{ kind: "notes", caps: [caps[0]] },
 		]);
+	});
+
+	it("lists ids in the order the kind sections show them", () => {
+		const caps = [
+			{ id: "video-1" },
+			{ id: "note-1", isNote: true },
+			{ id: "video-2" },
+			{ id: "image-1", isScreenshot: true },
+		];
+		const orderedIds = capIdsInKindOrder(caps);
+
+		expect(orderedIds).toEqual(["video-1", "video-2", "image-1", "note-1"]);
+		expect(
+			toggleSelection({
+				orderedIds,
+				selected: ["video-1"],
+				anchorId: "video-1",
+				targetId: "video-2",
+				shiftKey: true,
+			}).selected,
+		).toEqual(["video-1", "video-2"]);
 	});
 
 	it("derives video counts from the totals", () => {

@@ -35,6 +35,7 @@ import {
 	CAP_KIND_LABEL,
 	type CapKind,
 	type CapKindCounts,
+	capIdsInKindOrder,
 	capKindOf,
 	groupCapsByKind,
 } from "@/lib/cap-kind";
@@ -214,10 +215,7 @@ export const SharedCaps = ({
 		"All organization";
 	const [orderedData, setOrderedData] = useState(data);
 	useEffect(() => setOrderedData(data), [data]);
-	const pageIds = useMemo(
-		() => orderedData.map((video) => video.id),
-		[orderedData],
-	);
+	const pageIds = useMemo(() => capIdsInKindOrder(orderedData), [orderedData]);
 	const selectAllView = useMemo(
 		() =>
 			spaceData

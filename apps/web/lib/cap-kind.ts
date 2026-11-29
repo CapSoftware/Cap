@@ -27,6 +27,11 @@ export function groupCapsByKind<T extends KindFlags>(
 	);
 }
 
+export const capIdsInKindOrder = <T extends KindFlags & { id: unknown }>(
+	caps: readonly T[],
+): T["id"][] =>
+	groupCapsByKind(caps).flatMap((group) => group.caps.map((cap) => cap.id));
+
 export const capKindCountsFromTotals = (
 	totals: { count: number; images: number; notes: number } | undefined,
 ): CapKindCounts => ({
