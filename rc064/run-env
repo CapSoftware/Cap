@@ -1,3 +1,0 @@
-GATE_SIDES=base,head
-GATE_STOP_SECS=60,300
-GATE_STOP_MODES=instant
