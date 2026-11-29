@@ -63,6 +63,78 @@ impl Drop for ComGuard {
     }
 }
 
+/// Opens (an output's loopback or a process loopback) given up on after their
+/// wait while the audio system still holds them.
+static HELD_OPENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// With this many held, another open is refused at once: a held driver costs
+/// a few threads, not one per retry.
+const MOST_HELD: usize = 3;
+/// What a follow open answers when it was held past its wait, or refused
+/// because earlier ones still are.
+pub const FOLLOW_HELD: &str = "the call's output did not open in time";
+
+/// One open on a thread of its own, between the thread and whoever waits for
+/// it: whoever gives up first counts it as held until it returns.
+#[derive(Clone)]
+pub(crate) struct OpenWatch(Arc<std::sync::Mutex<u8>>);
+
+impl OpenWatch {
+    const WAITING: u8 = 0;
+    const DONE: u8 = 1;
+    const ABANDONED: u8 = 2;
+
+    /// `None` while too many opens are held to start another.
+    pub(crate) fn start() -> Option<Self> {
+        (HELD_OPENS.load(Ordering::Acquire) < MOST_HELD)
+            .then(|| Self(Arc::new(std::sync::Mutex::new(Self::WAITING))))
+    }
+
+    /// The thread, once its open returned: whether it is still waited for.
+    pub(crate) fn returned(&self) -> bool {
+        let Ok(mut state) = self.0.lock() else {
+            return false;
+        };
+        if *state == Self::ABANDONED {
+            HELD_OPENS.fetch_sub(1, Ordering::AcqRel);
+            return false;
+        }
+        *state = Self::DONE;
+        true
+    }
+
+    /// Whoever waited, past its wait: true when the open is now counted as
+    /// held, false when it returned meanwhile (its answer is on the way).
+    pub(crate) fn give_up(&self) -> bool {
+        let Ok(mut state) = self.0.lock() else {
+            return true;
+        };
+        if *state == Self::WAITING {
+            *state = Self::ABANDONED;
+            HELD_OPENS.fetch_add(1, Ordering::AcqRel);
+            return true;
+        }
+        false
+    }
+}
+
+/// Test builds: `<var>=<ms>` holds each open that long, `never` for good, as a
+/// driver holding the open would.
+#[cfg(debug_assertions)]
+pub(crate) fn hold_for_test(var: &str) {
+    let Ok(hold) = std::env::var(var) else {
+        return;
+    };
+    tracing::info!(%hold, var, "test: the open is held");
+    if hold == "never" {
+        loop {
+            std::thread::park();
+        }
+    }
+    if let Ok(ms) = hold.parse::<u64>() {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
 /// Puts this thread in the process's multithreaded COM apartment for good
 /// (never uninitialized): audio objects opened here are used after the
 /// thread ends, so the apartment they were made in has to outlive it.
@@ -552,15 +624,25 @@ impl EndpointLoopback {
         mut sink: impl FnMut(&[f32], u32) + Send + 'static,
         failed: Arc<AtomicBool>,
     ) -> Result<Self, String> {
+        let Some(watch) = OpenWatch::start() else {
+            return Err(FOLLOW_HELD.into());
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = flume::bounded::<Result<(), String>>(1);
         let thread = std::thread::Builder::new()
             .name("cap-meeting-call-loopback".into())
             .spawn({
                 let stop = stop.clone();
+                let watch = watch.clone();
                 move || {
                     let _com = ComGuard::init();
-                    let stream = match open(&id) {
+                    #[cfg(debug_assertions)]
+                    hold_for_test("CAP_GPUI_TEST_FOLLOW_OPEN_HOLD");
+                    let opened = open(&id);
+                    if !watch.returned() {
+                        return;
+                    }
+                    let stream = match opened {
                         Ok(stream) => {
                             let _ = ready_tx.send(Ok(()));
                             stream
@@ -599,8 +681,25 @@ impl EndpointLoopback {
                 Err(error)
             }
             Err(_) => {
-                stop.store(true, Ordering::Release);
-                Err("the call's output did not open in time".into())
+                if watch.give_up() {
+                    stop.store(true, Ordering::Release);
+                    return Err(FOLLOW_HELD.into());
+                }
+                // It returned just now: its answer is on the way.
+                match ready_rx.recv_timeout(Duration::from_millis(500)) {
+                    Ok(Ok(())) => Ok(Self {
+                        stop,
+                        thread: Some(thread),
+                    }),
+                    Ok(Err(error)) => {
+                        let _ = thread.join();
+                        Err(error)
+                    }
+                    Err(_) => {
+                        stop.store(true, Ordering::Release);
+                        Err(FOLLOW_HELD.into())
+                    }
+                }
             }
         }
     }

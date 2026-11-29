@@ -231,18 +231,26 @@ impl ReaderFreeLoopback {
         mut sink: impl FnMut(&[f32], u32) + Send + 'static,
         failed: Arc<AtomicBool>,
     ) -> Result<Self, String> {
+        let Some(watch) = super::follow::OpenWatch::start() else {
+            return Err("earlier screen-reader captures are still held".into());
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = flume::bounded::<Result<(), String>>(1);
         let thread = std::thread::Builder::new()
             .name("cap-meeting-reader-free-loopback".into())
             .spawn({
                 let stop = stop.clone();
+                let watch = watch.clone();
                 move || {
                     // A thread of its own, in the multithreaded apartment,
                     // alive until the activation completes. What COM answered
                     // for it goes with any refusal.
                     let (_com, apartment) = ComGuard::init_reporting();
-                    let stream = match open_without_reader(reader, call) {
+                    let opened = open_without_reader(reader, call);
+                    if !watch.returned() {
+                        return;
+                    }
+                    let stream = match opened {
                         Ok(stream) => {
                             let _ = ready_tx.send(Ok(()));
                             stream
@@ -283,8 +291,27 @@ impl ReaderFreeLoopback {
                 Err(error)
             }
             Err(_) => {
-                stop.store(true, Ordering::Release);
-                Err("the reader-free loopback did not open in time".into())
+                if watch.give_up() {
+                    stop.store(true, Ordering::Release);
+                    return Err("the reader-free loopback did not open in time".into());
+                }
+                // It returned just now: its answer is on the way.
+                match ready_rx.recv_timeout(Duration::from_millis(500)) {
+                    Ok(Ok(())) => Ok(Self {
+                        reader,
+                        call,
+                        stop,
+                        thread: Some(thread),
+                    }),
+                    Ok(Err(error)) => {
+                        let _ = thread.join();
+                        Err(error)
+                    }
+                    Err(_) => {
+                        stop.store(true, Ordering::Release);
+                        Err("the reader-free loopback did not open in time".into())
+                    }
+                }
             }
         }
     }

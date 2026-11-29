@@ -334,6 +334,11 @@ enum SystemChunk {
     /// Told until audio arrives.
     #[cfg_attr(not(windows), allow(dead_code))]
     Unavailable(HealthIssue),
+    /// The output a call plays to is held by the audio system (true) or no
+    /// longer (false): the default output is read meanwhile, so audio still
+    /// arrives, but the call may be missing from it.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    CallOutputHeld(bool),
 }
 
 impl MeetingCapture {
@@ -440,6 +445,20 @@ impl MeetingCapture {
                 .and_then(|platform| platform.followed.lock().ok()?.clone())
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            None
+        }
+    }
+
+    /// Windows: what came of the computer audio's first open (it runs off
+    /// the thread starting the meeting), once. `None` elsewhere, and when
+    /// there is no computer-audio capture.
+    pub fn take_first_open(&mut self) -> Option<flume::Receiver<Result<(), HealthIssue>>> {
+        #[cfg(windows)]
+        {
+            self.platform.as_mut()?.first.take()
+        }
+        #[cfg(not(windows))]
         {
             None
         }
@@ -554,6 +573,8 @@ struct SourceWorker {
     /// The capture said it could not open yet: its issue holds until audio
     /// arrives.
     unavailable: bool,
+    /// The call's output is held (see [`SystemChunk::CallOutputHeld`]).
+    call_held: bool,
     started: Instant,
     last_data: Option<Instant>,
     last_sound: Instant,
@@ -585,6 +606,7 @@ impl SourceWorker {
             out: Vec::new(),
             health: SourceHealth::Off,
             unavailable: false,
+            call_held: false,
             started: now,
             last_data: None,
             last_sound: now,
@@ -663,7 +685,10 @@ impl SourceWorker {
         } else {
             SourceHealth::Ok
         };
-        if self.unavailable || matches!(self.health, SourceHealth::Error(HealthIssue::Failed(_))) {
+        if self.unavailable
+            || self.call_held
+            || matches!(self.health, SourceHealth::Error(HealthIssue::Failed(_)))
+        {
             return;
         }
         self.set_health(next);
@@ -711,10 +736,21 @@ impl SourceWorker {
                 self.set_health(SourceHealth::Error(issue));
                 return;
             }
+            SystemChunk::CallOutputHeld(held) => {
+                self.call_held = held;
+                if held {
+                    self.set_health(SourceHealth::Error(HealthIssue::DeviceNotOpening));
+                } else if !self.unavailable {
+                    self.set_health(SourceHealth::Starting);
+                }
+                return;
+            }
         };
         if !synthetic && self.unavailable {
             self.unavailable = false;
-            self.set_health(SourceHealth::Starting);
+            if !self.call_held {
+                self.set_health(SourceHealth::Starting);
+            }
         }
         self.counters.batches.fetch_add(1, Ordering::Relaxed);
         if !synthetic {
@@ -1192,6 +1228,9 @@ struct SystemPlatform {
     thread: Option<JoinHandle<()>>,
     /// Disconnects as the capture's thread ends.
     done: flume::Receiver<()>,
+    /// What came of the first open, sent once (see
+    /// [`MeetingCapture::take_first_open`]).
+    first: Option<flume::Receiver<Result<(), HealthIssue>>>,
     /// The output a call was followed to; `None` while the default is read.
     followed: Arc<std::sync::Mutex<Option<String>>>,
     dropped: Arc<AtomicU64>,
@@ -1564,6 +1603,22 @@ impl SystemPlatform {
             None
         }
 
+        /// Tells the meeting when the call's output starts or stops being held.
+        fn tell_held(held: bool, told: &mut bool, tx: &flume::Sender<SystemChunk>) {
+            if held == *told {
+                return;
+            }
+            *told = held;
+            if held {
+                tracing::warn!(
+                    "the call's output did not open in time; the default output is read and it is tried again"
+                );
+            } else {
+                tracing::info!("the call's output is no longer held");
+            }
+            let _ = tx.try_send(SystemChunk::CallOutputHeld(held));
+        }
+
         /// Test builds: `CAP_GPUI_TEST_AUDIO_OPEN_HOLD=<ms>` holds the first
         /// open of the default output that long, `never` for good, as a
         /// driver holding the open would.
@@ -1665,6 +1720,7 @@ impl SystemPlatform {
 
         let (stop_tx, stop_rx) = flume::bounded::<()>(1);
         let (done_tx, done_rx) = flume::bounded::<()>(1);
+        let (first_tx, first_rx) = flume::bounded::<Result<(), HealthIssue>>(1);
         // Everything that opens an audio device runs on this thread (or one
         // it starts), never on the thread starting the meeting, which is the
         // app's: a driver can hold an open indefinitely.
@@ -1704,6 +1760,9 @@ impl SystemPlatform {
                         None
                     };
                     let mut refused: Option<(String, Instant)> = None;
+                    // The call's output, while the audio system holds its open.
+                    let mut held: Option<String> = None;
+                    let mut held_told = false;
                     let mut first = None;
                     let sound = Arc::new(LastSound::new());
                     if !remote && let Some(id) = target.as_deref() {
@@ -1720,6 +1779,9 @@ impl SystemPlatform {
                             }
                             Err(error) => {
                                 tracing::warn!(%error, output = %id, "could not read the call's output; reading the default output");
+                                if error == cap_meeting_platform::FOLLOW_HELD {
+                                    held = Some(id.to_string());
+                                }
                                 refused = Some((id.to_string(), Instant::now()));
                             }
                         }
@@ -1773,6 +1835,13 @@ impl SystemPlatform {
                     if let Ok(mut slot) = followed.lock() {
                         *slot = first.as_ref().and_then(WindowsLoopback::followed);
                     }
+                    tell_held(held.is_some(), &mut held_told, &tx);
+                    let _ = first_tx.send(match &first {
+                        Some(_) => Ok(()),
+                        None => Err(unavailable
+                            .clone()
+                            .unwrap_or(HealthIssue::DeviceNotOpening)),
+                    });
                     let watching = watch.is_some();
                     let call_info = watch
                         .as_ref()
@@ -1874,6 +1943,12 @@ impl SystemPlatform {
                             refused = None;
                         }
                         let wanted = target.clone().filter(|_| refused.is_none() && !plain);
+                        // Not held any more once the call left that output,
+                        // or nothing is followed.
+                        if held.is_some() && (plain || target.as_ref() != held.as_ref()) {
+                            held = None;
+                        }
+                        tell_held(held.is_some(), &mut held_told, &tx);
                         // A screen reader matters only while the default
                         // output is read: a followed call's output does not
                         // carry the reader's speech.
@@ -2122,12 +2197,17 @@ impl SystemPlatform {
                                     tracing::info!(output = %id, "meeting computer audio follows the call to another output");
                                     restarts.fetch_add(1, Ordering::Relaxed);
                                     current = Some(WindowsLoopback::Call(loopback, id.to_string()));
+                                    held = None;
                                 }
                                 Err(error) => {
                                     tracing::warn!(%error, output = %id, "could not read the call's output; reading the default output");
+                                    if error == cap_meeting_platform::FOLLOW_HELD {
+                                        held = Some(id.to_string());
+                                    }
                                     refused = Some((id.to_string(), Instant::now()));
                                 }
                             }
+                            tell_held(held.is_some(), &mut held_told, &tx);
                         }
                         if current.is_none() {
                             if was_following.is_some() {
@@ -2158,6 +2238,7 @@ impl SystemPlatform {
                 stop: Some(stop_tx),
                 thread: Some(thread),
                 done: done_rx,
+                first: Some(first_rx),
                 followed,
                 dropped,
                 callbacks,
@@ -2968,6 +3049,37 @@ mod tests {
             assert_eq!(told.first(), Some(&SourceHealth::Error(issue)));
             assert_eq!(told.last(), Some(&SourceHealth::Ok));
         }
+    }
+
+    #[test]
+    fn d_a_held_call_output_is_told_while_the_default_output_delivers() {
+        let (events_tx, events) = flume::unbounded();
+        let mut shared = shared(flume::unbounded().0, flume::unbounded().0);
+        shared.events = events_tx;
+        let mut worker =
+            SourceWorker::new(Source::System, shared, Arc::new(SourceCounters::default()));
+        let samples = || SystemChunk::Samples {
+            samples: vec![0.1; 4_800],
+            sample_rate: 48_000,
+            synthetic: false,
+            received: Instant::now(),
+        };
+        worker.on_system(samples());
+        worker.check_health();
+        assert_eq!(worker.health, SourceHealth::Ok);
+        worker.on_system(SystemChunk::CallOutputHeld(true));
+        worker.on_system(samples());
+        worker.check_health();
+        assert_eq!(
+            worker.health,
+            SourceHealth::Error(HealthIssue::DeviceNotOpening),
+            "audio from the default output does not clear it"
+        );
+        worker.on_system(SystemChunk::CallOutputHeld(false));
+        worker.on_system(samples());
+        worker.check_health();
+        assert_eq!(worker.health, SourceHealth::Ok);
+        drop(events);
     }
 
     #[test]
