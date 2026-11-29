@@ -137,12 +137,23 @@ vi.mock("@/lib/server", async () => {
 		select: () => ({
 			from: (table: unknown) => ({
 				where: (condition: SQL) => ({
-					limit: async () => {
-						if (table !== Db.verificationTokens) return [];
+					limit: () => {
+						if (table === Db.users) {
+							return Object.assign(Promise.resolve([]), {
+								for: async (mode: string) => {
+									if (mode !== "update")
+										throw new Error(`Unexpected lock: ${mode}`);
+									const { params } = new MySqlDialect().sqlToQuery(condition);
+									return params[0] === "user-1"
+										? [{ authSessionVersion: 0 }]
+										: [];
+								},
+							});
+						}
+						if (table !== Db.verificationTokens) return Promise.resolve([]);
 						const row = mocks.tokenRow;
 						const result = row && matches(condition, row) ? [{ ...row }] : [];
-						await waitAtBarrier();
-						return result;
+						return waitAtBarrier().then(() => result);
 					},
 				}),
 			}),

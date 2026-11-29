@@ -8,6 +8,7 @@ import {
 	normalizeSignInEmail,
 } from "@cap/database/auth/domain-utils";
 import { revokeAllCredentials } from "@cap/database/auth/revoke-credentials";
+import { getBrowserCredentialSession } from "@cap/database/auth/session";
 import {
 	decrypt,
 	encrypt,
@@ -96,6 +97,11 @@ import {
 	resolveMobileRequestOrigin,
 	resolveMobileWebResourceUrl,
 } from "@/lib/mobile-request-origin";
+import {
+	isMobileSessionApprovalRequest,
+	mobileSessionHeaders,
+	renderMobileSessionConsent,
+} from "@/lib/mobile-session-consent";
 import { createNotification, sendFirstViewEmail } from "@/lib/Notification";
 import { resolveDefaultPlaybackSpeed } from "@/lib/playback-speed";
 import { clientAddress, isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
@@ -562,12 +568,26 @@ const ensureAccountDeletionNotPending = Effect.fn(
 
 const createMobileApiKey = Effect.fn("Mobile.createMobileApiKey")(function* (
 	userId: User.UserId,
+	browserSessionVersion?: number,
 ) {
 	yield* ensureAccountDeletionNotPending({ userId });
 	const database = yield* Database;
 	const apiKey = crypto.randomUUID();
-	yield* database.use((db) =>
+	const minted = yield* database.use((db) =>
 		db.transaction(async (tx) => {
+			const [account] = await tx
+				.select({ authSessionVersion: Db.users.authSessionVersion })
+				.from(Db.users)
+				.where(eq(Db.users.id, userId))
+				.limit(1)
+				.for("update");
+			if (
+				!account ||
+				(browserSessionVersion !== undefined &&
+					account.authSessionVersion !== browserSessionVersion)
+			) {
+				return false;
+			}
 			await tx
 				.delete(Db.authApiKeys)
 				.where(
@@ -581,8 +601,10 @@ const createMobileApiKey = Effect.fn("Mobile.createMobileApiKey")(function* (
 				userId,
 				source: "mobile",
 			});
+			return true;
 		}),
 	);
+	if (!minted) return yield* Effect.fail(new HttpApiError.Forbidden());
 
 	return {
 		type: "api_key" as const,
@@ -3788,22 +3810,68 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 									);
 								}
 
-								const session = yield* createMobileApiKey(user.value.id);
-
-								if (urlParams.redirectUri) {
-									const redirectUrl = getMobileRedirectUrl(
-										urlParams.redirectUri,
+								return renderMobileSessionConsent(
+									user.value,
+									urlParams.redirectUri,
+								);
+							}),
+						),
+					)
+					.handle("approveSession", ({ request, payload }) =>
+						withMappedErrors(
+							Effect.gen(function* () {
+								if (
+									!isMobileSessionApprovalRequest(
+										request.headers,
+										getDeploymentOrigin(),
+									)
+								) {
+									return yield* Effect.fail(new HttpApiError.Forbidden());
+								}
+								yield* ensureNotTorExit(
+									"mobile-session",
+									toHeaders(request.headers),
+								);
+								const redirectUrl = payload.redirectUri
+									? getMobileRedirectUrl(payload.redirectUri)
+									: null;
+								if (payload.redirectUri && !redirectUrl) {
+									return yield* Effect.fail(new HttpApiError.BadRequest());
+								}
+								const user = yield* Effect.tryPromise(
+									getBrowserCredentialSession,
+								);
+								if (user?.id !== payload.accountId) {
+									const restartUrl = new URL(
+										"/api/mobile/session/request",
+										getDeploymentOrigin(),
 									);
-									if (!redirectUrl) {
-										return yield* Effect.fail(new HttpApiError.BadRequest());
+									if (payload.redirectUri) {
+										restartUrl.searchParams.set(
+											"redirectUri",
+											payload.redirectUri,
+										);
 									}
-
+									return HttpServerResponse.redirect(restartUrl, {
+										status: 303,
+									});
+								}
+								const session = yield* createMobileApiKey(
+									user.id,
+									user.authSessionVersion,
+								);
+								if (redirectUrl) {
 									redirectUrl.searchParams.set("api_key", session.apiKey);
-									redirectUrl.searchParams.set("user_id", user.value.id);
-									return HttpServerResponse.redirect(redirectUrl.toString());
+									redirectUrl.searchParams.set("user_id", user.id);
+									return HttpServerResponse.redirect(redirectUrl, {
+										status: 303,
+										headers: mobileSessionHeaders,
+									});
 								}
 
-								return session;
+								return HttpServerResponse.unsafeJson(session, {
+									headers: mobileSessionHeaders,
+								});
 							}),
 						),
 					)
