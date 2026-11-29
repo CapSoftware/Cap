@@ -34,7 +34,7 @@ import { unionAll } from "drizzle-orm/mysql-core";
 import { type Array, Effect } from "effect";
 import { redirect } from "next/navigation";
 import { CAP_KINDS, type CapKind } from "@/lib/cap-kind";
-import { capKindCondition } from "@/lib/cap-kind-query";
+import { capKindCondition, capKindIndexHint } from "@/lib/cap-kind-query";
 import { resolveDashboardPageSize } from "@/lib/dashboard-page-size";
 import { parsePageParam } from "@/lib/page-param";
 import { seedThumbnailUrls } from "@/lib/seeded-thumbnails";
@@ -185,7 +185,7 @@ export async function CapsPageView({
 					Number,
 				),
 		})
-		.from(videos)
+		.from(videos, capKindIndexHint)
 		.leftJoin(organizations, eq(videos.orgId, organizations.id))
 		.where(
 			and(
@@ -200,7 +200,7 @@ export async function CapsPageView({
 	const pageIds = (pageKind: CapKind | undefined, take: number, skip: number) =>
 		db()
 			.select({ id: videos.id })
-			.from(videos)
+			.from(videos, pageKind && !isArchivedView ? capKindIndexHint : undefined)
 			.leftJoin(organizations, eq(videos.orgId, organizations.id))
 			.where(
 				and(

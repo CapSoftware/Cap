@@ -30,7 +30,7 @@ import {
 import { Effect } from "effect";
 import { cache } from "react";
 import type { CapKind } from "@/lib/cap-kind";
-import { capKindCondition } from "@/lib/cap-kind-query";
+import { capKindCondition, capKindIndexHint } from "@/lib/cap-kind-query";
 import {
 	canManageOrganizationMembers,
 	canManageOrganizationProSeats,
@@ -387,12 +387,12 @@ async function loadActiveOrganizationData(
 			activeOrgInfo
 				? db()
 						.select({
-							value: sql<number>`COUNT(DISTINCT ${videos.id})`,
+							value: sql<number>`COUNT(*)`,
 							videos: listedKindCount("videos"),
 							images: listedKindCount("images"),
 							notes: listedKindCount("notes"),
 						})
-						.from(videos)
+						.from(videos, capKindIndexHint)
 						.where(
 							and(
 								eq(videos.orgId, activeOrgInfo.id),

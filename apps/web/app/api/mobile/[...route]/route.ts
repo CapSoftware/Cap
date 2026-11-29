@@ -1668,7 +1668,7 @@ const getCapLocations = Effect.fn("Mobile.getCapLocations")(function* ({
 				database.use((db) =>
 					db
 						.select({ id: Db.videos.id, folderId: Db.videos.folderId })
-						.from(Db.videos)
+						.from(Db.videos, { forceIndex: Db.VIDEOS_FOLDER_LIST_INDEX })
 						.leftJoin(
 							Db.organizations,
 							eq(Db.videos.orgId, Db.organizations.id),
