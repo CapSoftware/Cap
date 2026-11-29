@@ -16,7 +16,7 @@ services:
         "--default-authentication-plugin=mysql_native_password",
       ]
     ports:
-      - 3306:3306
+      - "127.0.0.1:3306:3306"
     volumes:
       - ps-mysql:/var/lib/mysql
 
@@ -38,8 +38,8 @@ services:
     image: "pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372"
     restart: unless-stopped
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     environment:
       MINIO_ROOT_USER: capS3root
       MINIO_ROOT_PASSWORD: capS3root

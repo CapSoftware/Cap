@@ -80,10 +80,11 @@ The fastest way to self-host Cap Web is Docker Compose:
 ```bash
 git clone https://github.com/CapSoftware/Cap.git
 cd Cap
+sh scripts/setup-self-hosting.sh
 docker compose up -d
 ```
 
-Cap will be available at `http://localhost:3000`.
+Cap will be available at `http://localhost:3000`. The setup script uses OpenSSL to generate per-installation credentials in `.env`. If you already have an `.env` file, set `DATABASE_ENCRYPTION_KEY`, `NEXTAUTH_SECRET`, `MEDIA_SERVER_WEBHOOK_SECRET`, `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, and `MINIO_ROOT_PASSWORD` there.
 
 Login links appear in the service logs when email is not configured:
 
@@ -101,7 +102,7 @@ docker compose logs cap-web
 
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template/PwpGcf)
 
-For production, configure public URLs and replace the default secrets before exposing the deployment to the internet:
+Web and MinIO ports bind to loopback. For production, configure an HTTPS reverse proxy for Web and the MinIO API, and set your public URLs.
 
 ```bash
 CAP_URL=https://cap.yourdomain.com
