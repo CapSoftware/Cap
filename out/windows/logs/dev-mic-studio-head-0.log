@@ -1,0 +1,96 @@
+2026-11-29T12:11:43.311188Z  INFO cap_gpui::startup: Cap starting version="0.6.3" pid=1756 executable=D:\a\_temp\apps\head\bin\cap-gpui.exe
+2026-11-29T12:11:43.596627Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0
+2026-11-29T12:11:43.596932Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1
+2026-11-29T12:11:43.597387Z  INFO cap_gpui: main window opened number=262306
+2026-11-29T12:11:43.835835Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=2
+2026-11-29T12:11:43.841746Z  INFO cap_recording::feeds::microphone: 🎤 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)
+2026-11-29T12:11:43.841953Z  INFO cap_recording::feeds::microphone: 🎤 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)
+2026-11-29T12:11:43.985487Z  INFO cap_recording::feeds::microphone: 🎤 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100
+2026-11-29T12:11:44.167560Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)
+2026-11-29T12:11:45.601863Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)
+2026-11-29T12:11:47.103463Z  INFO cap_gpui::main_window: auto-record start requested
+2026-11-29T12:11:47.122782Z  INFO cap_gpui::app_windows: content protection kind=Main hidden=true sharing=17
+2026-11-29T12:11:47.123297Z  INFO cap_gpui::app_windows: content protection kind=Controls hidden=true sharing=17
+2026-11-29T12:11:47.123532Z  INFO cap_gpui::app_windows: main window hidden
+2026-11-29T12:11:47.126101Z  INFO cap_gpui::recording: starting recording dir=C:\Users\RUNNER~1\AppData\Local\Temp\rc064-gh8p4_ss\dev-mic-studio-head-0\recordings\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap
+2026-11-29T12:11:47.156691Z  INFO studio_recording:segment{index=0}: cap_recording::sources::screen_capture: Screen capture configured crop_bounds=None display_physical_size=Some(PhysicalSize { width: 1024.0, height: 768.0 }) native_output_width=1024.0 native_output_height=768.0 output_width=1024.0 output_height=768.0
+2026-11-29T12:11:47.185930Z  INFO studio_recording:segment{index=0}: cap_recording::sources::screen_capture::windows: Windows capture pacing keeps the frame-interval update interval fps=60 refresh_hz=64.0 reason=NoMinUpdateInterval
+2026-11-29T12:11:47.224404Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=true dock_visible=false show=true policy=-1
+2026-11-29T12:11:47.252157Z  INFO studio_recording:segment{index=0}:screen-out: cap_recording::output_pipeline::win_fragmented_m4s: Started Windows M4S fragmented video encoder path=C:\Users\RUNNER~1\AppData\Local\Temp\rc064-gh8p4_ss\dev-mic-studio-head-0\recordings\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap\content\segments\segment-0\display
+2026-11-29T12:11:47.252456Z  INFO studio_recording:segment{index=0}:screen-out: cap_recording::output_pipeline::core: Built pipeline for output C:\Users\RUNNER~1\AppData\Local\Temp\rc064-gh8p4_ss\dev-mic-studio-head-0\recordings\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap\content\segments\segment-0\display
+2026-11-29T12:11:47.345252Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)
+2026-11-29T12:11:47.354850Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::output_pipeline::core: Built pipeline for output C:\Users\RUNNER~1\AppData\Local\Temp\rc064-gh8p4_ss\dev-mic-studio-head-0\recordings\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap\content\segments\segment-0\audio-input.m4a
+2026-11-29T12:11:47.355067Z  INFO studio_recording:segment{index=0}: cap_recording::studio_recording: pipeline playing
+2026-11-29T12:11:47.355708Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source→target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)
+2026-11-29T12:11:47.356180Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing
+2026-11-29T12:11:47.945853Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=1350.5240000000001 renderer_ms=None
+2026-11-29T12:11:47.976114Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=619
+2026-11-29T12:11:47.976163Z  INFO cap_recording::output_pipeline::start_gate: Recording start gate armed primed_for_ms=856
+2026-11-29T12:11:47.976400Z  INFO cap_gpui::session: recording started dir=C:\Users\RUNNER~1\AppData\Local\Temp\rc064-gh8p4_ss\dev-mic-studio-head-0\recordings\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap
+2026-11-29T12:11:47.987536Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: Start gate admitted first video frame held_frames=43 admitted_after_arm_ms=11.733699999999999
+2026-11-29T12:11:47.994358Z  INFO studio_recording:segment{index=0}:mic-out:{task="mux-audio"}: cap_recording::output_pipeline::core: Start gate admitted first audio frame at the arm point held_frames=65 trimmed_samples=97
+2026-11-29T12:11:47.995476Z  INFO cap_recording::cursor: Saved cursor image path=C:\Users\RUNNER~1\AppData\Local\Temp\rc064-gh8p4_ss\dev-mic-studio-head-0\recordings\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap\content\cursors\cursor_0.png
+2026-11-29T12:11:48.101473Z  INFO cap_gpui::app_windows: shared wgpu device ready elapsed_ms=124.78960000000001 software=true
+2026-11-29T12:12:10.692791Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.
+2026-11-29T12:12:10.786422Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000
+2026-11-29T12:12:11.119829Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence
+2026-11-29T12:12:12.364168Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2335 dropped=0 silence_frames=6 drop_pct="0.0%" is_wireless=false
+2026-11-29T12:12:12.812989Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=1 backoff_secs=2 stall_secs=2
+2026-11-29T12:12:12.814410Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound
+2026-11-29T12:12:16.872705Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=2 backoff_secs=4 stall_secs=4
+2026-11-29T12:12:16.874151Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound
+2026-11-29T12:12:17.366157Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2335 dropped=0 silence_frames=42 drop_pct="0.0%" is_wireless=false
+2026-11-29T12:12:18.150053Z  INFO cap_recording::feeds::microphone: 🎤 Rebuilding stream (id 3, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)
+2026-11-29T12:12:18.150288Z  INFO cap_recording::feeds::microphone: 🎤 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)
+2026-11-29T12:12:18.158276Z  INFO cap_gpui::session::input_watch: recording microphone reconnected
+2026-11-29T12:12:18.179404Z  INFO cap_recording::feeds::microphone: 🎤 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100
+2026-11-29T12:12:18.208515Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=1335 reconnect_attempts=2
+2026-11-29T12:12:18.208704Z  INFO studio_recording:segment{index=0}:mic-out:{task="mux-audio"}: cap_recording::output_pipeline::core: Long audio gap; filling with silence gap_ms=6554
+2026-11-29T12:12:18.208765Z  WARN studio_recording:segment{index=0}:mic-out:{task="mux-audio"}: cap_recording::output_pipeline::core: Audio gap detected, inserting silence gap_ms=6554 total_silence_ms=6554 insertion_count=1 threshold_ms=70
+2026-11-29T12:12:22.367086Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2754 dropped=0 silence_frames=46 drop_pct="0.0%" is_wireless=false
+2026-11-29T12:12:27.369100Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=3254 dropped=0 silence_frames=46 drop_pct="0.0%" is_wireless=false
+2026-11-29T12:12:32.370149Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=3756 dropped=0 silence_frames=46 drop_pct="0.0%" is_wireless=false
+2026-11-29T12:12:37.370901Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=4256 dropped=0 silence_frames=46 drop_pct="0.0%" is_wireless=false
+2026-11-29T12:12:42.373002Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=4756 dropped=0 silence_frames=46 drop_pct="0.0%" is_wireless=false
+2026-11-29T12:12:47.105218Z  INFO cap_gpui::main_window: auto-record main window while recording visible=false minimized=false
+2026-11-29T12:12:47.105279Z  INFO cap_gpui::main_window: auto-record stop requested
+2026-11-29T12:12:47.105764Z  INFO cap_recording::studio_recording: pipeline shutting down
+2026-11-29T12:12:47.105964Z  INFO studio_recording:segment{index=0}:mic-out:{task="mux-audio"}: cap_recording::output_pipeline::core: Padded audio tail with silence padding_ms=16 samples=782 audio_end_ms=59112 track_target_ms=59129 target_ms=59949
+2026-11-29T12:12:47.106001Z  INFO studio_recording:segment{index=0}:mic-out:{task="mux-audio"}: cap_recording::output_pipeline::core: Audio gap tracking summary at finish silence_insertions=1 total_silence_ms=6554 overlap_events=0 overlap_dropped_frames=0 total_overlap_trimmed_ms=0 startup_overlap_trimmed_ms=0
+2026-11-29T12:12:47.106099Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: mux-video cancelled, draining remaining frames from channel
+2026-11-29T12:12:47.106109Z  INFO studio_recording:segment{index=0}:mic-out:{task="microphone-owned-producers"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-11-29T12:12:47.106206Z  INFO studio_recording:segment{index=0}:mic-out:{task="mux-audio"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-11-29T12:12:47.110190Z  INFO studio_recording:segment{index=0}:screen-out:{task="capture-video"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-11-29T12:12:47.110173Z  INFO studio_recording:segment{index=0}:screen-out:{task="d3d-capture-thread"}: cap_recording::output_pipeline::core: Task finished
+2026-11-29T12:12:47.110415Z  INFO studio_recording:segment{index=0}:screen-out:{task="d3d-capture"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-11-29T12:12:47.110429Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: mux-video finished after cancellation, total 3755 frames
+2026-11-29T12:12:47.110454Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-11-29T12:12:47.134096Z  INFO cap_recording::cursor: cursor recorder done
+2026-11-29T12:12:47.196401Z  INFO cap_recording::studio_recording: Studio capture pipelines stopped elapsed_ms=90.59530000000001
+2026-11-29T12:12:47.196481Z  INFO cap_recording::studio_recording: pipeline shutdown
+2026-11-29T12:12:47.211440Z  INFO cap_gpui::recording: Studio capture shutdown acknowledged; finalization starting
+2026-11-29T12:12:47.211692Z  INFO cap_gpui::session: Studio capture stopped; editor preparation can begin path=C:\Users\RUNNER~1\AppData\Local\Temp\rc064-gh8p4_ss\dev-mic-studio-head-0\recordings\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap
+2026-11-29T12:12:47.226624Z  INFO cap_recording::recording_finalization: Found 1 fragmented segments in "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-gh8p4_ss\\dev-mic-studio-head-0\\recordings\\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap" with estimated duration 0ns
+2026-11-29T12:12:47.241427Z  INFO cap_gpui::app_windows: editor window opened number=197208 path=\\?\C:\Users\runneradmin\AppData\Local\Temp\rc064-gh8p4_ss\dev-mic-studio-head-0\recordings\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap
+2026-11-29T12:12:47.241791Z  INFO cap_gpui::app_windows: preparing editor shell created path=\\?\C:\Users\runneradmin\AppData\Local\Temp\rc064-gh8p4_ss\dev-mic-studio-head-0\recordings\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap
+2026-11-29T12:12:47.242877Z  INFO cap_gpui::editor_preparing: GPUI preparing sources available elapsed_ms=0.9062
+2026-11-29T12:12:47.244219Z  INFO cap_gpui::app_windows: main window hidden
+2026-11-29T12:12:47.246064Z  INFO cap_gpui::app_windows: content protection kind=Main hidden=false sharing=0
+2026-11-29T12:12:47.246123Z  INFO cap_gpui::app_windows: content protection kind=Editor hidden=false sharing=0
+2026-11-29T12:12:47.247497Z  INFO cap_gpui::editor_preparing: GPUI preparing adapter ready elapsed_ms=5.5258
+2026-11-29T12:12:47.252198Z  INFO cap_editor::audio_output: Audio output stream ready device=Some("Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)")
+2026-11-29T12:12:47.299561Z  INFO cap_gpui::app_windows: preparing editor first frame cycle completed path=\\?\C:\Users\runneradmin\AppData\Local\Temp\rc064-gh8p4_ss\dev-mic-studio-head-0\recordings\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap
+2026-11-29T12:12:47.344040Z  INFO cap_recording::recording_finalization: Found 1 fragmented segments in "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-gh8p4_ss\\dev-mic-studio-head-0\\recordings\\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap\\.recovery-cf650c17-b491-45a6-85ee-aaff1a9018f5\\staged" with estimated duration 0ns
+2026-11-29T12:12:47.361212Z  INFO cap_recording::recording_finalization: Concatenating 16 M4S display segments with init to "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-gh8p4_ss\\dev-mic-studio-head-0\\recordings\\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap\\.recovery-cf650c17-b491-45a6-85ee-aaff1a9018f5\\staged\\content/segments\\segment-0\\display.mp4"
+2026-11-29T12:12:47.427064Z  INFO cap_recording::recording_finalization: Validating finalized display video: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-gh8p4_ss\\dev-mic-studio-head-0\\recordings\\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap\\.recovery-cf650c17-b491-45a6-85ee-aaff1a9018f5\\staged\\content/segments\\segment-0\\display.mp4"
+2026-11-29T12:12:47.443167Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1
+2026-11-29T12:12:47.776036Z  INFO cap_recording::recording_finalization: Created project configuration with timeline for finalized recording
+2026-11-29T12:12:47.776103Z  INFO cap_recording::recording_finalization: Successfully finalized fragmented recording at "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-gh8p4_ss\\dev-mic-studio-head-0\\recordings\\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap\\.recovery-cf650c17-b491-45a6-85ee-aaff1a9018f5\\staged"
+2026-11-29T12:12:48.058795Z  INFO cap_gpui::recording: bridged camera blur into the project config mode="off"
+2026-11-29T12:12:48.059780Z  INFO cap_gpui::recording: Studio stop remux complete elapsed_ms=848.2891999999999
+2026-11-29T12:12:48.084338Z  INFO cap_gpui::session: recording finished dir=C:\Users\RUNNER~1\AppData\Local\Temp\rc064-gh8p4_ss\dev-mic-studio-head-0\recordings\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap
+2026-11-29T12:12:48.084677Z  INFO cap_gpui::feeds: camera preview parked
+2026-11-29T12:12:48.084834Z  INFO cap_gpui::app_windows: content protection kind=Main hidden=false sharing=0
+2026-11-29T12:12:48.084854Z  INFO cap_gpui::app_windows: content protection kind=Editor hidden=false sharing=0
+2026-11-29T12:12:48.103139Z  INFO cap_gpui::recording: wrote recording thumbnail path=C:\Users\RUNNER~1\AppData\Local\Temp\rc064-gh8p4_ss\dev-mic-studio-head-0\recordings\Generic PnP Monitor (Display) 2026-11-29 12.11 PM.cap\screenshots\display.jpg
+2026-11-29T12:12:48.103168Z  INFO cap_gpui::recording: Studio stop thumbnail complete elapsed_ms=43.3138
