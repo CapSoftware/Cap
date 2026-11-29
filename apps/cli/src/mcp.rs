@@ -455,6 +455,29 @@ struct DeveloperTranscriptCreateInput {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct DemoSignalsInput {
+    /// Absolute path to the '.cap' project folder of a Studio recording
+    project_path: String,
+    /// Folder to write a JPEG of every moment into. Defaults to director/frames inside the project
+    #[serde(default)]
+    frames_dir: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct DemoApplyInput {
+    /// Absolute path to the '.cap' project folder of a Studio recording
+    project_path: String,
+    /// The beat sheet object, in the shape the guide from demo_signals describes
+    plan: Value,
+    /// Absolute path to a music file to lay under the demo
+    #[serde(default)]
+    music_path: Option<String>,
+    /// Font family for cards and captions
+    #[serde(default)]
+    font: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct DeveloperTranscriptInput {
     /// App id from developer_apps_list
     app_id: String,
@@ -4041,6 +4064,79 @@ impl CapMcpServer {
                 )
                 .await,
         )
+    }
+
+    #[tool(
+        name = "demo_signals",
+        description = "Read a local Studio recording as numbered moments (each click and run of typing with the screen area it happened in), write a JPEG of every moment, and return the guide for writing a beat sheet. First step of turning a recording into an edited demo: look at the frames, write the beat sheet, then call demo_apply. Reads local files only",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn demo_signals(
+        &self,
+        Parameters(input): Parameters<DemoSignalsInput>,
+    ) -> CallToolResult {
+        let project = std::path::PathBuf::from(&input.project_path);
+        let frames = input
+            .frames_dir
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| project.join("director").join("frames"));
+        let read = tokio::task::spawn_blocking(move || {
+            crate::demo::signals_value(&project, Some(&frames), false)
+        })
+        .await;
+        Self::result(match read {
+            Ok(Ok(mut value)) => {
+                value["guide"] = json!(cap_director::guide::PLANNER_GUIDE);
+                Ok(value)
+            }
+            Ok(Err(message)) => Err(Self::invalid(message)),
+            Err(_) => Err(Self::invalid("The recording could not be read")),
+        })
+    }
+
+    #[tool(
+        name = "demo_apply",
+        description = "Apply a beat sheet to a local Studio recording: cuts dead time, speeds up typing, frames every shot, adds the cards and writes an ordinary editable timeline. The timeline the recording had before is kept and `cap demo undo` restores it. Export afterwards with `cap export`. Call demo_signals first for the moments and the guide",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn demo_apply(&self, Parameters(input): Parameters<DemoApplyInput>) -> CallToolResult {
+        let sheet: cap_director::BeatSheet = match serde_json::from_value(input.plan) {
+            Ok(sheet) => sheet,
+            Err(error) => {
+                return Self::result(Err(Self::invalid(format!("Invalid beat sheet: {error}"))));
+            }
+        };
+        let project = std::path::PathBuf::from(&input.project_path);
+        let music = input.music_path.map(std::path::PathBuf::from);
+        let font = input.font;
+        let applied = tokio::task::spawn_blocking(move || {
+            crate::demo::apply_sheet(
+                &project,
+                &sheet,
+                crate::demo::Extras {
+                    music: music.as_deref(),
+                    font,
+                    ..Default::default()
+                },
+            )
+        })
+        .await;
+        Self::result(match applied {
+            Ok(Ok(applied)) => serde_json::to_value(applied)
+                .map_err(|_| Self::invalid("The result could not be represented")),
+            Ok(Err(message)) => Err(Self::invalid(message)),
+            Err(_) => Err(Self::invalid("The beat sheet could not be applied")),
+        })
     }
 }
 

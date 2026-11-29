@@ -8,6 +8,7 @@ mod automation;
 mod caps;
 mod confirmation;
 mod credentials;
+mod demo;
 mod developer_media;
 mod developers;
 mod doctor;
@@ -200,6 +201,8 @@ enum Commands {
     ExportPreview(ExportPreview),
     /// Inspect or validate a '.cap' project
     Project(ProjectArgs),
+    /// Turn a recording into an edited demo
+    Demo(demo::DemoArgs),
     /// Start a recording or list available capture targets and devices
     Record(RecordArgs),
     /// Capture a still screenshot of a screen or window
@@ -653,6 +656,7 @@ async fn run(cli: Cli) -> Result<(), CliFailure> {
         Commands::ExportPreview(e) => e.run().await,
         Commands::Selftest(args) => args.run(json).await,
         Commands::Project(args) => args.run(json),
+        Commands::Demo(args) => args.run(json).await,
         Commands::Record(RecordArgs { command, args }) => match command {
             Some(RecordCommands::Start(args)) => args.run(json).await,
             Some(RecordCommands::Stop(args)) => args.run(json).await,

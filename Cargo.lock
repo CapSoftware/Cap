@@ -1086,6 +1086,7 @@ dependencies = [
  "cap-automation",
  "cap-camera",
  "cap-cli-install",
+ "cap-director",
  "cap-editor",
  "cap-enc-ffmpeg",
  "cap-export",
@@ -1333,6 +1334,16 @@ version = "0.1.0"
 dependencies = [
  "tracing",
  "windows 0.60.0",
+ "workspace-hack",
+]
+
+[[package]]
+name = "cap-director"
+version = "0.1.0"
+dependencies = [
+ "cap-project",
+ "serde",
+ "serde_json",
  "workspace-hack",
 ]
 
