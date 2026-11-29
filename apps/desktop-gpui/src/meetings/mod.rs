@@ -158,6 +158,35 @@ fn no_mic_start(
     }
 }
 
+/// Whether a note holds nothing of the person's: still the automatic title,
+/// not in the trash, and no notes, transcript or attachments. Anything it
+/// cannot read counts as the person's.
+fn discardable(library: &Library, id: &str) -> bool {
+    let Ok(meta) = library.load(id) else {
+        return false;
+    };
+    let notes_empty = match library.read_notes(id) {
+        Ok(None) => true,
+        Ok(Some(notes)) => matches!(notes.trim(), "" | "null" | "{}" | "[]"),
+        Err(_) => false,
+    };
+    let transcript_empty =
+        library
+            .transcript_path(id)
+            .is_ok_and(|path| match std::fs::metadata(&path) {
+                Ok(file) => file.len() == 0,
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            });
+    let no_attachments = library
+        .list_attachments(id)
+        .is_ok_and(|names| names.is_empty());
+    meta.title_is_auto
+        && meta.trashed_at.is_none()
+        && notes_empty
+        && transcript_empty
+        && no_attachments
+}
+
 /// Test builds: `CAP_GPUI_TEST_NO_MIC` starts meetings as if no microphone
 /// were connected.
 fn test_no_mic() -> bool {
@@ -2902,14 +2931,37 @@ impl Meetings {
         .detach();
     }
 
-    /// Removes a note a start created when that start did not go ahead.
+    /// Moves a note a start created to the trash when that start did not go
+    /// ahead, once every queued save has landed, and only if nothing in it is
+    /// the person's (see [`discardable`]); otherwise it stays as it was. Never
+    /// deleted outright: the Notes window opens the note as the start begins,
+    /// and words typed into it in that moment may not be saved yet.
     fn discard_created(&mut self, doc_id: &str, cx: &mut Context<Self>) {
-        if let Some(library) = self.library().cloned()
-            && let Err(error) = library.delete_permanently(doc_id)
-        {
-            tracing::warn!(%error, "could not remove the note of a start that did not go ahead");
-        }
-        cx.emit(MeetingEvent::LibraryChanged);
+        let Some(library) = self.library().cloned() else {
+            return;
+        };
+        let id = doc_id.to_string();
+        cx.spawn(async move |this, cx| {
+            let trashed = crate::meetings_ui::documents::after_queued_saves(move || {
+                discardable(&library, &id).then(|| library.trash(&id, Utc::now()).is_ok())
+            })
+            .await
+            .flatten();
+            match trashed {
+                Some(true) => tracing::info!(
+                    "the empty note of a start that did not go ahead is in the trash"
+                ),
+                Some(false) => tracing::warn!(
+                    "could not move the empty note of a start that did not go ahead to the trash"
+                ),
+                None => tracing::info!(
+                    "the note of a start that did not go ahead holds the person's words; it stays"
+                ),
+            }
+            this.update(cx, |_, cx| cx.emit(MeetingEvent::LibraryChanged))
+                .ok();
+        })
+        .detach();
     }
 
     fn fail_start(&mut self, error: MeetingError, cx: &mut Context<Self>) {

@@ -2470,3 +2470,58 @@ fn d_a_start_with_no_microphone_goes_ahead_only_once_the_computer_audio_opens() 
     assert_eq!(no_mic_start(false, Some(Ok(())), "x"), Err(None));
     assert_eq!(no_mic_start(false, None, "x"), Err(None));
 }
+
+#[test]
+fn d_a_refused_no_mic_start_takes_away_only_a_note_with_nothing_of_the_person_in_it() {
+    use super::discardable;
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    // As the start makes it: an automatic title, nothing else.
+    let note = |n: u64| {
+        let mut meta = library.create(DocKind::Meeting, Utc::now(), n).unwrap();
+        meta.title_is_auto = true;
+        library.save(&meta).unwrap();
+        meta
+    };
+    let fresh = note(1);
+    assert!(discardable(&library, &fresh.id));
+
+    let typed = note(2);
+    library
+        .write_notes(
+            &typed.id,
+            r#"{"type":"doc","content":[{"text":"Agenda: budget"}]}"#,
+        )
+        .unwrap();
+    assert!(
+        !discardable(&library, &typed.id),
+        "notes typed before the refusal are kept"
+    );
+
+    let mut renamed = note(3);
+    renamed.title = "Budget review".into();
+    renamed.title_is_auto = false;
+    library.save(&renamed).unwrap();
+    assert!(
+        !discardable(&library, &renamed.id),
+        "a title the person gave is kept"
+    );
+
+    let heard = note(4);
+    std::fs::write(library.transcript_path(&heard.id).unwrap(), "{}\n").unwrap();
+    assert!(!discardable(&library, &heard.id), "a transcript is kept");
+
+    let attached = note(5);
+    library
+        .add_attachment(&attached.id, "slide.png", b"png")
+        .unwrap();
+    assert!(
+        !discardable(&library, &attached.id),
+        "an attachment is kept"
+    );
+
+    assert!(
+        !discardable(&library, "not-a-note"),
+        "what cannot be read is kept"
+    );
+}
