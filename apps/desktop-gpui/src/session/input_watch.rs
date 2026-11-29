@@ -10,8 +10,8 @@
 //!
 //! On Linux "default" is present only while the sound server's default source
 //! is a microphone, so it can read as missing from the start while its stream
-//! records (a monitor as the default source). There the warning is for a
-//! microphone this recording has seen present; the reopen is unchanged.
+//! records (a monitor as the default source). For "default" the warning is
+//! for a microphone this recording has seen present; the reopen is unchanged.
 
 use std::time::Duration;
 
@@ -60,10 +60,10 @@ struct Presence {
     camera: Option<bool>,
 }
 
-/// Whether a missing `watched` microphone is a disconnect. On Linux only one
-/// this recording has seen present is.
+/// Whether a missing `watched` microphone is a disconnect. On Linux "default"
+/// is one only once this recording has seen it present.
 fn microphone_warns(seen: Option<&str>, watched: Option<&str>, linux: bool) -> bool {
-    !linux || (watched.is_some() && seen == watched)
+    !linux || watched != Some("default") || seen == watched
 }
 
 /// What a poll means: which inputs are now gone, and which came back and
@@ -219,6 +219,7 @@ impl RecordingSession {
         let Some(label) = Feeds::global(cx).read(cx).microphone.clone() else {
             return;
         };
+        let reopened = label.clone();
         let actor = self
             .active
             .as_ref()
@@ -252,6 +253,12 @@ impl RecordingSession {
                     Ok(()) => {
                         tracing::info!("recording microphone reconnected");
                         this.input_watch.disconnected.microphone = false;
+                        if cfg!(target_os = "linux")
+                            && Feeds::global(cx).read(cx).microphone.as_ref() == Some(&reopened)
+                        {
+                            this.input_watch.microphone_seen = Some(reopened);
+                            this.input_watch.microphone_warns = true;
+                        }
                         cx.notify();
                     }
                     Err(error) => {
@@ -409,12 +416,13 @@ mod tests {
     }
 
     #[test]
-    fn on_linux_only_a_microphone_seen_present_warns_when_missing() {
+    fn on_linux_default_warns_only_once_seen_present() {
         assert!(microphone_warns(None, Some("default"), false));
         assert!(!microphone_warns(None, Some("default"), true));
         assert!(microphone_warns(Some("default"), Some("default"), true));
         assert!(!microphone_warns(Some("pulse"), Some("default"), true));
-        assert!(!microphone_warns(Some("default"), None, true));
+        assert!(microphone_warns(None, Some("pulse"), true));
+        assert!(microphone_warns(None, Some("USB Microphone"), true));
     }
 
     #[test]
