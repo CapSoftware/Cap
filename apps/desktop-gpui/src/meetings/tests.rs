@@ -319,6 +319,26 @@ fn the_sse_parser_handles_split_chunks_and_keep_alives() {
     );
 }
 
+#[test]
+fn generated_titles_and_notes_lose_control_and_override_characters() {
+    let mut parser = SseParser::default();
+    let events = parser.push(
+        "event: title\ndata: {\"title\":\"\\u202etxt.exe\\u202c Q3\\u0007\\u001b[31m review\\nnext\"}\n\n\
+         event: delta\ndata: {\"text\":\"- \\u202eexe.txt\\u202c \\u0007ok\\r\\n\\t- \\u05e9\\u05dc\\u05d5\\u05dd \\ud83d\\udc68\\u200d\\ud83d\\udc69\\n\"}\n\n"
+            .as_bytes(),
+    );
+    assert_eq!(
+        events,
+        vec![
+            SseEvent::Title("txt.exe\u{202c} Q3[31m review next".into()),
+            SseEvent::Delta(
+                "- exe.txt\u{202c} ok\n\t- \u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{1F468}\u{200D}\u{1F469}\n"
+                    .into()
+            ),
+        ]
+    );
+}
+
 fn meeting_meta(title_is_auto: bool) -> cap_meetings::library::DocMeta {
     let now = Utc.with_ymd_and_hms(2026, 11, 12, 9, 30, 0).unwrap();
     let mut meta = cap_meetings::library::DocMeta::new("doc-1".into(), DocKind::Meeting, now);
@@ -1262,6 +1282,8 @@ pub(crate) fn active_meeting() -> super::ActiveMeeting {
         engine: super::EngineStatus::default(),
         warning: None,
         resume_offer_until: None,
+        slept: false,
+        resumed_after_sleep: false,
         app_name: None,
         event_id: None,
         health: Vec::new(),
@@ -2408,6 +2430,193 @@ fn a_late_label_keeps_a_summary_edit_still_being_saved(cx: &mut gpui::TestAppCon
         "the label follows: {text}"
     );
     assert!(!text.contains("Person 2"), "{text}");
+}
+
+#[test]
+fn a_refused_microphone_reads_as_access_off() {
+    // What the microphone feed reports when Windows refuses to reopen it
+    // after microphone access was turned off in Privacy settings.
+    assert!(super::mic_access_denied(
+        "BuildStream: A backend-specific error has occurred: Access is denied. (0x80070005)"
+    ));
+    assert!(!super::mic_access_denied(
+        "BuildStream: The requested device is no longer available. For example, it has been unplugged."
+    ));
+}
+
+#[test]
+fn d_a_start_with_no_microphone_goes_ahead_only_once_the_computer_audio_opens() {
+    use super::{HealthIssue, MeetingError, no_mic_start};
+    let refused = |reason: &str| Err(Some(MeetingError::NoAudioSource(reason.into())));
+    assert_eq!(
+        no_mic_start(true, Some(Ok(())), "No microphone is connected"),
+        Ok(())
+    );
+    for first in [
+        None,
+        Some(Err(HealthIssue::DeviceNotOpening)),
+        Some(Err(HealthIssue::NoInputDevice)),
+        Some(Err(HealthIssue::Failed(
+            "Computer audio capture failed: x".into(),
+        ))),
+    ] {
+        assert_eq!(
+            no_mic_start(true, first.clone(), "No microphone is connected"),
+            refused("No microphone is connected"),
+            "{first:?}"
+        );
+    }
+    // Stopped or replaced while it waited: dropped quietly, whatever came.
+    assert_eq!(no_mic_start(false, Some(Ok(())), "x"), Err(None));
+    assert_eq!(no_mic_start(false, None, "x"), Err(None));
+}
+
+#[test]
+fn d_a_refused_no_mic_start_takes_away_only_a_note_with_nothing_of_the_person_in_it() {
+    use super::discardable;
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    // As the start makes it: an automatic title, nothing else.
+    let note = |n: u64| {
+        let mut meta = library.create(DocKind::Meeting, Utc::now(), n).unwrap();
+        meta.title_is_auto = true;
+        library.save(&meta).unwrap();
+        meta
+    };
+    let fresh = note(1);
+    assert!(discardable(&library, &fresh.id, &fresh.title));
+
+    let typed = note(2);
+    library
+        .write_notes(
+            &typed.id,
+            r#"{"type":"doc","content":[{"text":"Agenda: budget"}]}"#,
+        )
+        .unwrap();
+    assert!(
+        !discardable(&library, &typed.id, "Meeting"),
+        "notes typed before the refusal are kept"
+    );
+
+    let mut renamed = note(3);
+    renamed.title = "Budget review".into();
+    renamed.title_is_auto = false;
+    library.save(&renamed).unwrap();
+    assert!(
+        !discardable(&library, &renamed.id, "Meeting"),
+        "a title the person gave is kept"
+    );
+
+    let heard = note(4);
+    std::fs::write(library.transcript_path(&heard.id).unwrap(), "{}\n").unwrap();
+    assert!(
+        !discardable(&library, &heard.id, "Meeting"),
+        "a transcript is kept"
+    );
+
+    let attached = note(5);
+    library
+        .add_attachment(&attached.id, "slide.png", b"png")
+        .unwrap();
+    assert!(
+        !discardable(&library, &attached.id, "Meeting"),
+        "an attachment is kept"
+    );
+
+    assert!(
+        !discardable(&library, "not-a-note", ""),
+        "what cannot be read is kept"
+    );
+
+    // Started from a calendar event: the event's title, which is not the
+    // person's, until they change it.
+    let mut planned = note(6);
+    planned.title = "Planning".into();
+    planned.title_is_auto = false;
+    library.save(&planned).unwrap();
+    assert!(
+        discardable(&library, &planned.id, "Planning"),
+        "the event's own title is not the person's"
+    );
+    assert!(
+        !discardable(&library, &planned.id, "Standup"),
+        "a title other than the one the start gave is kept"
+    );
+}
+
+#[gpui::test]
+fn a_late_no_mic_refusal_is_told_and_lets_automatic_starts_come_again(
+    cx: &mut gpui::TestAppContext,
+) {
+    use cap_meetings::prompt::RecordingState;
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = cap_meetings::settings::MeetingSettings::default();
+    settings.enabled = true;
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    let failures = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _subscription = cx.update(|cx| {
+        let failures = failures.clone();
+        cx.subscribe(&meetings, move |_, event: &super::MeetingEvent, _| {
+            if let super::MeetingEvent::AutoStartFailed { error } = event {
+                failures.borrow_mut().push(error.clone());
+            }
+        })
+    });
+    // An automatic start is under way (the planner says so) when the
+    // computer's audio never opens.
+    meetings.update(cx, |m, cx| {
+        let actions = m
+            .planner
+            .set_recording(m.now_pair(), RecordingState::Starting { event_id: None });
+        m.apply_prompt_actions(actions, cx);
+        assert_eq!(
+            *m.planner.recording(),
+            RecordingState::Starting { event_id: None }
+        );
+        let refused = super::MeetingError::NoAudioSource("No microphone is connected".into());
+        m.refuse_late_start(Some(refused), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        failures.borrow().as_slice(),
+        &[super::MeetingError::NoAudioSource(
+            "No microphone is connected".into()
+        )],
+        "the refusal is told"
+    );
+    meetings.read_with(cx, |m, _| {
+        assert_eq!(
+            *m.planner.recording(),
+            RecordingState::Idle,
+            "an automatic start can come again"
+        );
+        assert!(m.recording.is_none());
+    });
+    // Stopped while it waited: nothing told, the planner idle too.
+    meetings.update(cx, |m, cx| {
+        let actions = m
+            .planner
+            .set_recording(m.now_pair(), RecordingState::Starting { event_id: None });
+        m.apply_prompt_actions(actions, cx);
+        m.refuse_late_start(None, cx);
+        assert_eq!(*m.planner.recording(), RecordingState::Idle);
+    });
+    // Stopped while it waited, and a newer start is under way when the old
+    // wait ends: the newer one keeps the planner.
+    meetings.update(cx, |m, cx| {
+        let newer = RecordingState::Starting {
+            event_id: Some("standup".into()),
+        };
+        let actions = m.planner.set_recording(m.now_pair(), newer.clone());
+        m.apply_prompt_actions(actions, cx);
+        m.starting_doc = Some("newer-note".into());
+        m.refuse_late_start(None, cx);
+        assert_eq!(*m.planner.recording(), newer, "the newer start is kept");
+        m.starting_doc = None;
+    });
+    cx.run_until_parked();
+    assert_eq!(failures.borrow().len(), 1);
 }
 
 #[test]

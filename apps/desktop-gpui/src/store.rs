@@ -667,6 +667,28 @@ fn set_aside_unparseable_store(path: &Path) -> bool {
 /// to what tauri-plugin-store writes, so a store the two apps take turns on
 /// does not churn.
 ///
+/// The store holds the sign-in, so on Unix only its owner may read it.
+fn write_owner_only(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        // A leftover temp file would keep its old mode if it were reopened.
+        let _ = std::fs::remove_file(path);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes)
+    }
+}
+
 /// Written to a sibling temp file and renamed, so a crash mid-write cannot
 /// leave a half-written store behind (the Tauri app would refuse to parse it,
 /// and the user would lose every setting).
@@ -687,8 +709,9 @@ fn write_store(path: &std::path::Path, store: &Value) -> bool {
     }
 
     let temp = path.with_extension("gpui-tmp");
-    if let Err(error) = std::fs::write(&temp, bytes) {
+    if let Err(error) = write_owner_only(&temp, &bytes) {
         tracing::warn!("writing the Tauri store: {error}");
+        let _ = std::fs::remove_file(&temp);
         return false;
     }
     if let Err(error) = std::fs::rename(&temp, path) {
@@ -2535,6 +2558,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_settings_write_replaces_the_file_each_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.gpui-tmp");
+        write_owner_only(&path, b"first").unwrap();
+        write_owner_only(&path, b"second").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
     fn tests_never_reach_the_real_cap_profile() {
         if std::env::var("CAP_GPUI_APP_DATA_DIR").is_ok_and(|dir| !dir.trim().is_empty()) {
             return;
@@ -2755,6 +2793,15 @@ mod tests {
         )));
         assert!(auth_snapshot().signed_in());
         assert!(auth_snapshot().is_upgraded());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(tauri_store_path())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "the store holds the sign-in");
+        }
 
         settle();
         assert!(set_auth(None));
