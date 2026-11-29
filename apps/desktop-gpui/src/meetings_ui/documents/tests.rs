@@ -2779,6 +2779,14 @@ fn stale_summary(
     (dir, id, pane, cx)
 }
 
+/// Waits for the save writer, since Write notes starts only once every
+/// queued save has landed.
+fn after_queued_saves(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    assert!(super::writer::flush_blocking(std::time::Duration::from_secs(5)));
+    cx.run_until_parked();
+}
+
 fn notes_started(id: &str, cx: &mut VisualTestContext) -> bool {
     cx.update(|_, cx| {
         crate::meetings::Meetings::global(cx)
@@ -2797,7 +2805,7 @@ fn update_notes_on_the_transcript_line_never_replaces_an_edited_summary_without_
         .debug_bounds("cap-ai-dock-action")
         .expect("the transcript updated line offers Update notes");
     cx.simulate_click(action.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
+    after_queued_saves(cx);
     assert!(
         !notes_started(&id, cx),
         "an edited summary is only replaced after the person confirms"
@@ -2811,6 +2819,6 @@ fn update_notes_on_the_transcript_line_still_writes_an_unedited_summary(cx: &mut
         .debug_bounds("cap-ai-dock-action")
         .expect("the transcript updated line offers Update notes");
     cx.simulate_click(action.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
+    after_queued_saves(cx);
     assert!(notes_started(&id, cx), "Update notes writes new notes");
 }
