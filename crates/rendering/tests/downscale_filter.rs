@@ -1,9 +1,12 @@
-use cap_rendering::composite_frame::{CompositeVideoFramePipeline, CompositeVideoFrameUniforms};
+use cap_rendering::composite_frame::{
+    CompositeVideoFramePipeline, CompositeVideoFrameUniforms, plain_pipeline_measured,
+};
 
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: CompositeVideoFramePipeline,
+    plain_measured: bool,
 }
 
 fn gpu() -> Option<Gpu> {
@@ -18,11 +21,13 @@ fn gpu() -> Option<Gpu> {
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
             .expect("create downscale filter test device");
-    let pipeline = CompositeVideoFramePipeline::new_for_export(&device);
+    let info = adapter.get_info();
+    let pipeline = CompositeVideoFramePipeline::new_for_export(&device, &info);
     Some(Gpu {
         device,
         queue,
         pipeline,
+        plain_measured: plain_pipeline_measured(&info),
     })
 }
 
@@ -101,6 +106,7 @@ fn render_with(
         device,
         queue,
         pipeline,
+        ..
     } = gpu;
     let frame = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -587,7 +593,8 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
                                 / uniforms.target_size[1],
                         );
                     let zoom_blur = uniforms.motion_blur_params[0] > 1.5;
-                    let filtered = zoom_blur || (shrink > 2.19 && !preserve_alpha);
+                    let filtered =
+                        !gpu.plain_measured || zoom_blur || (shrink > 2.19 && !preserve_alpha);
                     assert_eq!(
                         std::ptr::eq(chosen, gpu.pipeline.render_pipeline()),
                         filtered,
@@ -605,7 +612,10 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
             }
         }
     }
-    assert!(checked > 100, "{checked} draws compared");
+    assert!(
+        !gpu.plain_measured || checked > 100,
+        "{checked} draws compared"
+    );
 }
 
 #[test]

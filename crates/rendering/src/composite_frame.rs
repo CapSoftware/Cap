@@ -140,6 +140,79 @@ fn save_pipeline_cache(path: Option<&std::path::Path>, cache: &wgpu::PipelineCac
 }
 
 #[cfg(test)]
+mod plain_pipeline_gate_tests {
+    use super::plain_pipeline_measured;
+
+    fn adapter(
+        backend: wgpu::Backend,
+        device_type: wgpu::DeviceType,
+        vendor: u32,
+        name: &str,
+    ) -> wgpu::AdapterInfo {
+        wgpu::AdapterInfo {
+            name: name.to_string(),
+            vendor,
+            device: 0,
+            device_type,
+            driver: String::new(),
+            driver_info: String::new(),
+            backend,
+        }
+    }
+
+    #[test]
+    fn only_measured_adapters_get_the_plain_pipeline() {
+        use wgpu::{Backend::*, DeviceType::*};
+        let cases = [
+            (Dx12, Cpu, 0x1414, "Microsoft Basic Render Driver", true),
+            (
+                Vulkan,
+                Cpu,
+                0x10005,
+                "llvmpipe (LLVM 20.1.2, 256 bits)",
+                true,
+            ),
+            (Dx12, DiscreteGpu, 0x10de, "NVIDIA Tesla T4", true),
+            (
+                Metal,
+                IntegratedGpu,
+                0,
+                "Apple M4",
+                cfg!(target_arch = "aarch64"),
+            ),
+            (Vulkan, Cpu, 0x1ae0, "SwiftShader Device", false),
+            (
+                Dx12,
+                IntegratedGpu,
+                0x8086,
+                "Intel(R) UHD Graphics 770",
+                false,
+            ),
+            (Dx12, DiscreteGpu, 0x1002, "AMD Radeon PRO V710 MxGPU", true),
+            (Dx12, VirtualGpu, 0x1414, "Microsoft Hyper-V Video", false),
+            (
+                Vulkan,
+                DiscreteGpu,
+                0x10de,
+                "NVIDIA GeForce RTX 4090",
+                false,
+            ),
+            (Vulkan, DiscreteGpu, 0x1002, "AMD Radeon RX 7900 XTX", false),
+            (Vulkan, IntegratedGpu, 0x8086, "Intel(R) Arc", false),
+            (Gl, DiscreteGpu, 0x10de, "NVIDIA GeForce RTX 4090", false),
+            (Dx12, Other, 0x5143, "Qualcomm Adreno X1-85", false),
+        ];
+        for (backend, device_type, vendor, name, expected) in cases {
+            assert_eq!(
+                plain_pipeline_measured(&adapter(backend, device_type, vendor, name)),
+                expected,
+                "{name} on {backend:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod shader_cache_tests {
     use super::*;
 
@@ -674,6 +747,21 @@ impl CompositeVideoFrameUniforms {
     }
 }
 
+/// Adapters whose exports were measured byte-identical with the plain pipeline,
+/// and faster: WARP, lavapipe, NVIDIA and AMD on Direct3D 12 and Apple GPUs. Others keep
+/// the single full pipeline until they are measured.
+pub fn plain_pipeline_measured(adapter: &wgpu::AdapterInfo) -> bool {
+    const NVIDIA: u32 = 0x10de;
+    const AMD: u32 = 0x1002;
+    match (adapter.backend, adapter.device_type) {
+        (wgpu::Backend::Dx12, wgpu::DeviceType::Cpu) => true,
+        (wgpu::Backend::Vulkan, wgpu::DeviceType::Cpu) => adapter.name.contains("llvmpipe"),
+        (wgpu::Backend::Dx12, _) => adapter.vendor == NVIDIA || adapter.vendor == AMD,
+        (wgpu::Backend::Metal, _) => cfg!(target_arch = "aarch64"),
+        _ => false,
+    }
+}
+
 /// A layer's composite uniforms on the GPU and the pipeline their last write
 /// needs, so the layer always draws with the one that matches its buffer.
 pub struct CompositeUniformsBuffer {
@@ -779,11 +867,26 @@ impl CompositeVideoFramePipeline {
 
     /// For exports: adds a pipeline compiled without the layer filters, which
     /// draws the same pixels for less work when none applies, as in most
-    /// frames of most exports. The editor keeps [`Self::new`]: there the
-    /// second pipeline cost memory, and its worst playback frame got longer on
-    /// Apple GPUs.
-    pub fn new_for_export(device: &wgpu::Device) -> Self {
-        Self::build(device, true)
+    /// frames of most exports, on the adapters [`plain_pipeline_measured`]
+    /// accepts. Any other adapter gets exactly [`Self::new`]. The editor keeps
+    /// [`Self::new`]: there the second pipeline cost memory, and its worst
+    /// playback frame got longer on Apple GPUs.
+    pub fn new_for_export(device: &wgpu::Device, adapter: &wgpu::AdapterInfo) -> Self {
+        let plain = plain_pipeline_measured(adapter);
+        tracing::info!(
+            adapter = %adapter.name,
+            vendor = adapter.vendor,
+            backend = ?adapter.backend,
+            device_type = ?adapter.device_type,
+            plain,
+            "export composite pipelines: {}",
+            if plain {
+                "plain and full (adapter measured with the plain pipeline)"
+            } else {
+                "full only (adapter not measured with the plain pipeline)"
+            }
+        );
+        Self::build(device, plain)
     }
 
     fn build(device: &wgpu::Device, plain: bool) -> Self {
