@@ -107,9 +107,15 @@ function TurnList({ turns }: { turns: VideoNoteTranscriptTurn[] }) {
 	);
 }
 
-export function NoteTranscript({ videoId }: { videoId: Video.VideoId }) {
+export function NoteTranscript({
+	videoId,
+	version,
+}: {
+	videoId: Video.VideoId;
+	version: number;
+}) {
 	const { data, isPending, isFetching, refetch } = useQuery({
-		queryKey: ["noteTranscript", videoId],
+		queryKey: ["noteTranscript", videoId, version],
 		queryFn: async () => {
 			const result = await getNoteTranscript(videoId);
 			if (!result.success) throw new Error("Transcript unavailable");

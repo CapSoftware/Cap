@@ -950,6 +950,7 @@ async function AuthorizedContent({
 						),
 					participants: videoNotes.participants,
 					meetingStartedAt: videoNotes.meetingStartedAt,
+					updatedAt: videoNotes.updatedAt,
 				})
 				.from(videoNotes)
 				.where(eq(videoNotes.videoId, videoId))
@@ -1196,6 +1197,7 @@ async function AuthorizedContent({
 						)
 					}
 					hasTranscript={hasTranscript}
+					transcriptVersion={note?.updatedAt.getTime() ?? 0}
 					videoSettings={videoWithOrganizationInfo.settings}
 					comments={commentsPromise}
 					views={viewsPromise}

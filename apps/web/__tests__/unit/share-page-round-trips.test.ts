@@ -164,6 +164,7 @@ const noteContent = {
 	transcript: [{ speaker: "Sam", startMs: 0, text: TURN_TEXT }],
 	participants: ["Sam"],
 	meetingStartedAt: createdAt,
+	updatedAt: "2026-10-21 09:30:00",
 };
 
 function project(
@@ -283,6 +284,7 @@ function rowsFor(query: string) {
 				1,
 				noteContent.participants,
 				noteContent.meetingStartedAt,
+				noteContent.updatedAt,
 			],
 		];
 	if (query.includes("from `video_viewer_grants`")) return [[0]];
@@ -448,6 +450,7 @@ describe("share page note content", () => {
 			children: ReactElement<{
 				document: ReactElement;
 				hasTranscript: boolean;
+				transcriptVersion: number;
 			}>;
 		}>;
 		return content.props.children.props;
@@ -472,6 +475,15 @@ describe("share page note content", () => {
 		);
 		expect(shell.hasTranscript).toBe(true);
 		expect(JSON.stringify(shell)).not.toContain(TURN_TEXT);
+	});
+
+	it("gives the transcript tab the version of the note it was rendered from", async () => {
+		const first = await renderNote();
+		noteContent.updatedAt = "2026-10-22 14:00:00";
+		const second = await renderNote();
+
+		expect(first.transcriptVersion).toBeGreaterThan(0);
+		expect(second.transcriptVersion).toBeGreaterThan(first.transcriptVersion);
 	});
 
 	it("hides the transcript tab when the cap turns the transcript off", async () => {

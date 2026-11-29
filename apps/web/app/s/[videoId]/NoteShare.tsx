@@ -35,6 +35,7 @@ export function NoteShare({
 	header,
 	document: noteDocument,
 	hasTranscript,
+	transcriptVersion,
 	comments,
 	views,
 	videoSettings,
@@ -44,6 +45,7 @@ export function NoteShare({
 	header: ReactNode;
 	document: ReactNode;
 	hasTranscript: boolean;
+	transcriptVersion: number;
 	comments: MaybePromise<CommentWithAuthor[]>;
 	views: MaybePromise<number>;
 	videoSettings?: OrganizationSettings | null;
@@ -80,7 +82,7 @@ export function NoteShare({
 	const reactionsDisabled = isDisabled("disableReactions");
 	const shownTranscript =
 		hasTranscript && !isDisabled("disableTranscript") ? (
-			<NoteTranscript videoId={data.id} />
+			<NoteTranscript videoId={data.id} version={transcriptVersion} />
 		) : null;
 	const showRail = !commentsDisabled || shownTranscript !== null;
 
