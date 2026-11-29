@@ -2743,7 +2743,6 @@ fn stale_summary(
     });
     crate::meetings::persist::set_flag(&mut meta, crate::meetings::persist::NOTES_STALE_KEY, true);
     library.save(&meta).unwrap();
-    // Cap wrote the summary; an edited one also has a line the person typed.
     let markdown = if edited {
         "### Summary\n\nShip the deck on Friday\n\nAsk Sam about pricing\n"
     } else {
