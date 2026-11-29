@@ -2743,7 +2743,10 @@ fn stale_summary(
     });
     crate::meetings::persist::set_flag(&mut meta, crate::meetings::persist::NOTES_STALE_KEY, true);
     library.save(&meta).unwrap();
-    let summary = Document::from_markdown("### Summary\n\nShip the deck on Friday\n");
+    let mut summary = Document::from_markdown("### Summary\n\nShip the deck on Friday\n");
+    for block in &mut summary.blocks {
+        block.origin = cap_notes::Origin::Generated;
+    }
     library
         .write_enhanced(&meta.id, &summary.to_json())
         .unwrap();
