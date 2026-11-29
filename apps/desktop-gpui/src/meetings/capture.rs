@@ -1217,6 +1217,19 @@ impl WindowsLoopback {
 #[cfg(windows)]
 const REFUSED_RETRY: Duration = Duration::from_secs(30);
 
+/// The wait before a refused process loopback (reader-free or call-only) is
+/// tried again, by how many times in a row it was refused: once after a
+/// moment (an activation refused at once is often accepted a moment later),
+/// then as long as an output that would not open (`REFUSED_RETRY`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn refusal_wait(refusals: u32) -> Duration {
+    if refusals <= 1 {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_secs(30)
+    }
+}
+
 /// A process loopback (reader-free or call-only) that delivers only exact
 /// digital silence, or nothing at all, for this long...
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1467,11 +1480,11 @@ impl SystemPlatform {
         }
         // A screen reader running as the meeting starts: read everything
         // but its speech; if that cannot open, read the default as before.
-        let mut reader_refused: Option<(u32, Instant)> = None;
+        let mut reader_refused: Option<(u32, Instant, u32)> = None;
         // A refusal is logged once per meeting; retries after it stay quiet.
         let mut reader_told = false;
         // The same for a reader on a followed call's output, by (call, reader).
-        let mut call_only_refused: Option<((u32, u32), Instant)> = None;
+        let mut call_only_refused: Option<((u32, u32), Instant, u32)> = None;
         let mut call_only_told = false;
         if first.is_none()
             && !plain_only(remote, watch.is_some(), false)
@@ -1495,7 +1508,7 @@ impl SystemPlatform {
                 Err(error) => {
                     tracing::warn!(%error, "could not leave the screen reader's speech out of computer audio; recording as before");
                     reader_told = true;
-                    reader_refused = Some((reader, Instant::now()));
+                    reader_refused = Some((reader, Instant::now(), 1));
                 }
             }
         }
@@ -1620,15 +1633,11 @@ impl SystemPlatform {
                         // A screen reader matters only while the default
                         // output is read: a followed call's output does not
                         // carry the reader's speech.
-                        if reader_refused
-                            .as_ref()
-                            .is_some_and(|(_, at)| at.elapsed() >= REFUSED_RETRY)
-                        {
-                            reader_refused = None;
-                        }
                         let reader = if wanted.is_none() && !plain {
                             cap_meeting_platform::running_reader().filter(|pid| {
-                                reader_refused.as_ref().is_none_or(|(refused, _)| refused != pid)
+                                reader_refused.as_ref().is_none_or(|(refused, at, refusals)| {
+                                    refused != pid || at.elapsed() >= refusal_wait(*refusals)
+                                })
                             })
                         } else {
                             None
@@ -1636,12 +1645,6 @@ impl SystemPlatform {
                         // A followed output a screen reader plays to as well:
                         // only the call is read there. Otherwise following is
                         // as before.
-                        if call_only_refused
-                            .as_ref()
-                            .is_some_and(|(_, at)| at.elapsed() >= REFUSED_RETRY)
-                        {
-                            call_only_refused = None;
-                        }
                         let there = call_info
                             .as_ref()
                             .filter(|_| !plain)
@@ -1676,9 +1679,9 @@ impl SystemPlatform {
                             None => None,
                         }
                         .filter(|(call, pid, _, _)| {
-                            call_only_refused
-                                .as_ref()
-                                .is_none_or(|(refused, _)| *refused != (*call, *pid))
+                            call_only_refused.as_ref().is_none_or(|(refused, at, refusals)| {
+                                *refused != (*call, *pid) || at.elapsed() >= refusal_wait(*refusals)
+                            })
                         });
                         let reader = if others && call_only.is_none() { None } else { reader };
                         if let Some((call, pid, id, follows)) = call_only {
@@ -1691,19 +1694,38 @@ impl SystemPlatform {
                             {
                                 continue;
                             }
-                            match reader_free(
-                                pid,
-                                Some(call),
-                                tx.clone(),
-                                dropped.clone(),
-                                callbacks.clone(),
-                                failed.clone(),
-                                sound.clone(),
-                            ) {
+                            let open = || {
+                                reader_free(
+                                    pid,
+                                    Some(call),
+                                    tx.clone(),
+                                    dropped.clone(),
+                                    callbacks.clone(),
+                                    failed.clone(),
+                                    sound.clone(),
+                                )
+                            };
+                            let mut opened = open();
+                            // Two process loopbacks at once: the second is
+                            // refused (0x8000FFFF), so the running one stops
+                            // first and this one is tried once more.
+                            if opened.is_err()
+                                && matches!(
+                                    current,
+                                    Some(WindowsLoopback::ReaderFree(_) | WindowsLoopback::CallOnly(..))
+                                )
+                            {
+                                if let Some(old) = current.take() {
+                                    old.stop();
+                                }
+                                opened = open();
+                            }
+                            match opened {
                                 Ok(loopback) => {
                                     if let Some(old) = current.take() {
                                         old.stop();
                                     }
+                                    call_only_refused = None;
                                     restarts.fetch_add(1, Ordering::Relaxed);
                                     if follows {
                                         tracing::info!(output = %id, "a screen reader plays to the call's output; only the call is read there");
@@ -1723,7 +1745,11 @@ impl SystemPlatform {
                                         tracing::warn!(%error, "could not leave the screen reader's speech out of the call's output; recording as before");
                                         call_only_told = true;
                                     }
-                                    call_only_refused = Some(((call, pid), Instant::now()));
+                                    let refusals = call_only_refused
+                                        .as_ref()
+                                        .filter(|(key, _, _)| *key == (call, pid))
+                                        .map_or(1, |(_, _, refusals)| refusals + 1);
+                                    call_only_refused = Some(((call, pid), Instant::now(), refusals));
                                 }
                             }
                         }
@@ -1764,19 +1790,35 @@ impl SystemPlatform {
                                 // A reader runs: the reader-free loopback
                                 // opens before what runs now stops; if it
                                 // cannot open, what runs now goes on.
-                                match reader_free(
-                                    pid,
-                                    None,
-                                    tx.clone(),
-                                    dropped.clone(),
-                                    callbacks.clone(),
-                                    failed.clone(),
-                                    sound.clone(),
-                                ) {
+                                let open = || {
+                                    reader_free(
+                                        pid,
+                                        None,
+                                        tx.clone(),
+                                        dropped.clone(),
+                                        callbacks.clone(),
+                                        failed.clone(),
+                                        sound.clone(),
+                                    )
+                                };
+                                let mut opened = open();
+                                if opened.is_err()
+                                    && matches!(
+                                        current,
+                                        Some(WindowsLoopback::ReaderFree(_) | WindowsLoopback::CallOnly(..))
+                                    )
+                                {
+                                    if let Some(old) = current.take() {
+                                        old.stop();
+                                    }
+                                    opened = open();
+                                }
+                                match opened {
                                     Ok(loopback) => {
                                         if let Some(old) = current.take() {
                                             old.stop();
                                         }
+                                        reader_refused = None;
                                         restarts.fetch_add(1, Ordering::Relaxed);
                                         current = Some(WindowsLoopback::ReaderFree(loopback));
                                         tracing::info!("a screen reader is running; its speech is left out of computer audio");
@@ -1792,7 +1834,11 @@ impl SystemPlatform {
                                             tracing::warn!(%error, "could not leave the screen reader's speech out of computer audio; recording as before");
                                             reader_told = true;
                                         }
-                                        reader_refused = Some((pid, Instant::now()));
+                                        let refusals = reader_refused
+                                            .as_ref()
+                                            .filter(|(refused, _, _)| *refused == pid)
+                                            .map_or(1, |(_, _, refusals)| refusals + 1);
+                                        reader_refused = Some((pid, Instant::now(), refusals));
                                         if matches!(current, Some(WindowsLoopback::Default(_)))
                                             && !errored
                                         {
@@ -2497,6 +2543,16 @@ mod tests {
         assert!(!working.observe(7_000, 6_500, 13));
         assert!(!working.observe(14_000, 6_500, 14));
         assert!(working.observe(14_500, 6_500, 15));
+    }
+
+    #[test]
+    fn a_refused_process_loopback_is_tried_again_soon_once_then_after_the_long_wait() {
+        assert_eq!(refusal_wait(1), Duration::from_secs(2));
+        assert_eq!(refusal_wait(2), Duration::from_secs(30));
+        assert_eq!(refusal_wait(9), Duration::from_secs(30));
+        // A count of 0 cannot happen (the first refusal is 1); it waits the
+        // short time too.
+        assert_eq!(refusal_wait(0), Duration::from_secs(2));
     }
 
     #[test]
