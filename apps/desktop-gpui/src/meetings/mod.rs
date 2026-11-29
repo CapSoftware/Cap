@@ -2916,13 +2916,25 @@ impl Meetings {
                             this.restore_microphone(previous, ours, cx);
                         }
                         match error {
-                            Some(error) => this.fail_start(error, cx),
+                            Some(error) => {
+                                // The start already answered, so it is told the
+                                // way a failed automatic start is.
+                                cx.emit(MeetingEvent::AutoStartFailed {
+                                    error: error.clone(),
+                                });
+                                this.fail_start(error, cx);
+                            }
                             None if this.session.state() == SessionState::Stopping => {
                                 let actions = this.session.on_capture_stopped(this.now(), 0);
                                 this.apply_session_actions(actions, cx);
                             }
                             None => {}
                         }
+                        // Nothing records: an automatic start can come again.
+                        let actions = this
+                            .planner
+                            .set_recording(this.now_pair(), RecordingState::Idle);
+                        this.apply_prompt_actions(actions, cx);
                     }
                 }
             })
