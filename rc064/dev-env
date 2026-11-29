@@ -1,2 +1,3 @@
-GATE_SIDES=base,head,pre4506
-FOCUS_ROUNDS=2
+GATE_SIDES=base,head,s2b
+DEV_ROUNDS=2
+DEV_NOOP=1
