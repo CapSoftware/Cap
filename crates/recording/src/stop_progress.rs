@@ -236,6 +236,11 @@ fn watch(
         "Late Studio stop progress"
     );
     if outcome == "stalled" {
+        tracing::warn!(
+            path = %recording_dir.display(),
+            window_ms = window.as_millis() as u64,
+            "Studio tracks showed no progress; no longer waiting for them"
+        );
         let _ = stalled_tx.send(());
     }
 }
