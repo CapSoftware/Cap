@@ -1,0 +1,38 @@
+name: gate064 Notes draw bisect inside #4506
+# Scratch (deleted after use): Notes window draw bench on builds along #4506's first-parent history plus main before
+# #4506 (e60daf4209) and 98fb6a55bc, rotated, on a CI Mac with no AX client. Nothing ships.
+
+on:
+  push:
+    branches: [ci/gate064-draw2]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  draw:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apps
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          G="$RUNNER_TEMP/g"; mkdir -p "$G/apps"
+          get() { gh run download "$1" -R "$GITHUB_REPOSITORY" -n "app-macos-$2" -D "$RUNNER_TEMP/dl-$3"; mkdir -p "$G/apps/$3"; tar -xzf "$RUNNER_TEMP/dl-$3/app-macos-$2.tgz" -C "$G/apps/$3"; codesign --force -s - "$G/apps/$3/bin/cap-gpui" || true; echo "$3 $(cat "$G/apps/$3/commit.txt")"; }
+          get 46249526432 pre4506 pre4506
+          get 46249526432 head s2a
+          for n in i0 i1 i2 i3 i4 i5 i6 i7 i8 i9 i10; do get 46257058875 $n $n; done
+          pgrep -fl VoiceOver || echo "no VoiceOver process"
+      - name: Notes draw bench, 13 sides rotated, 8 rounds
+        run: |
+          DRAW_ROOT="$RUNNER_TEMP/g" DRAW_SIDES="pre4506,i0,i1,i2,i3,i4,i5,i6,i7,i8,i9,i10,s2a" python3 -u .gate/drawbench.py "$RUNNER_TEMP/out/notes" 8 notes
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: draw2
+          path: ${{ runner.temp }}/out
+          retention-days: 3
