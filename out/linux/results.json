@@ -1,0 +1,197 @@
+{
+  "os": "Linux",
+  "flows": {
+    "stoplen": {
+      "base": [
+        {
+          "label": "stop60studio",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 60,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 56,
+            "cpu_mean_pct": 8.0,
+            "cpu_p95_pct": 9.0,
+            "rss_mean_mb": 334.2,
+            "rss_peak_mb": 334.6,
+            "rss_end_mb": 334.6
+          },
+          "stop_to_complete_s": 0.0,
+          "stop_to_idle_s": 2.11,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 3557,
+              "secs": 59.28,
+              "fps": 60.0,
+              "size": "900x500"
+            }
+          },
+          "rep": 0
+        },
+        {
+          "label": "stop300studio",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 300,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 296,
+            "cpu_mean_pct": 7.8,
+            "cpu_p95_pct": 9.0,
+            "rss_mean_mb": 320.4,
+            "rss_peak_mb": 320.5,
+            "rss_end_mb": 320.5
+          },
+          "stop_to_complete_s": 0.1,
+          "stop_to_idle_s": 2.21,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 17976,
+              "secs": 299.6,
+              "fps": 60.0,
+              "size": "900x500"
+            }
+          },
+          "rep": 0
+        },
+        {
+          "label": "stop1200studio",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 1200,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 1195,
+            "cpu_mean_pct": 7.6,
+            "cpu_p95_pct": 9.0,
+            "rss_mean_mb": 316.4,
+            "rss_peak_mb": 316.8,
+            "rss_end_mb": 316.8
+          },
+          "stop_to_complete_s": 0.2,
+          "stop_to_idle_s": 2.21,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 71976,
+              "secs": 1199.6,
+              "fps": 60.0,
+              "size": "900x500"
+            }
+          },
+          "rep": 0
+        }
+      ],
+      "head": [
+        {
+          "label": "stop60studio",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 60,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 56,
+            "cpu_mean_pct": 7.9,
+            "cpu_p95_pct": 10.0,
+            "rss_mean_mb": 337.3,
+            "rss_peak_mb": 337.5,
+            "rss_end_mb": 337.5
+          },
+          "stop_to_complete_s": 0.1,
+          "stop_to_idle_s": 2.11,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 3576,
+              "secs": 59.6,
+              "fps": 60.0,
+              "size": "900x500"
+            }
+          },
+          "rep": 0
+        },
+        {
+          "label": "stop300studio",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 300,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 296,
+            "cpu_mean_pct": 7.8,
+            "cpu_p95_pct": 10.0,
+            "rss_mean_mb": 332.0,
+            "rss_peak_mb": 332.3,
+            "rss_end_mb": 332.3
+          },
+          "stop_to_complete_s": 0.1,
+          "stop_to_idle_s": 2.21,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 17976,
+              "secs": 299.6,
+              "fps": 60.0,
+              "size": "900x500"
+            }
+          },
+          "rep": 0
+        },
+        {
+          "label": "stop1200studio",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 1200,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 1195,
+            "cpu_mean_pct": 8.0,
+            "cpu_p95_pct": 10.0,
+            "rss_mean_mb": 336.8,
+            "rss_peak_mb": 337.3,
+            "rss_end_mb": 337.3
+          },
+          "stop_to_complete_s": 0.3,
+          "stop_to_idle_s": 2.41,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 71976,
+              "secs": 1199.6,
+              "fps": 60.0,
+              "size": "900x500"
+            }
+          },
+          "rep": 0
+        }
+      ]
+    }
+  }
+}
