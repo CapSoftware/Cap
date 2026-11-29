@@ -1274,6 +1274,14 @@ fn plain_only(remote: bool, netted: bool, gone_silent: bool) -> bool {
     remote || !netted || gone_silent
 }
 
+/// Windows: whether the call output watch may run: never in a remote desktop
+/// session (whose audio is redirected; main's capture has no watch), and not
+/// again in a meeting once it was stopped for one.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn watch_allowed(remote: bool, stopped_for_remote: bool) -> bool {
+    !remote && !stopped_for_remote
+}
+
 /// The meeting runs in a remote desktop session. Test builds:
 /// `CAP_GPUI_TEST_REMOTE_SESSION=<path>` makes it one while that file exists.
 #[cfg(windows)]
@@ -1437,10 +1445,20 @@ impl SystemPlatform {
         let failed = Arc::new(AtomicBool::new(false));
         let followed = Arc::new(std::sync::Mutex::new(None));
 
+        let remote = remote_session();
+        if remote {
+            tracing::info!(
+                "a remote desktop session: computer audio is read from the default output as before"
+            );
+        }
         let (target_tx, target_rx) = flume::unbounded::<Option<String>>();
-        let watch = cap_meeting_platform::CallOutputWatch::start(Duration::from_secs(2), target_tx)
-            .inspect_err(|error| tracing::warn!(%error, "could not look for a call's output; computer audio is read from the default output as before"))
-            .ok();
+        let watch = watch_allowed(remote, false)
+            .then(|| {
+                cap_meeting_platform::CallOutputWatch::start(Duration::from_secs(2), target_tx)
+                    .inspect_err(|error| tracing::warn!(%error, "could not look for a call's output; computer audio is read from the default output as before"))
+                    .ok()
+            })
+            .flatten();
         // The first look decides where a meeting that starts mid-call reads
         // from; it takes a few milliseconds.
         let mut target = if watch.is_some() {
@@ -1453,12 +1471,6 @@ impl SystemPlatform {
         };
         let mut refused: Option<(String, Instant)> = None;
         let mut first = None;
-        let remote = remote_session();
-        if remote {
-            tracing::info!(
-                "a remote desktop session: computer audio is read from the default output as before"
-            );
-        }
         let sound = Arc::new(LastSound::new());
         if !remote && let Some(id) = target.as_deref() {
             match follower(
@@ -1544,6 +1556,9 @@ impl SystemPlatform {
         let audible_looks = watch
             .as_ref()
             .map(cap_meeting_platform::CallOutputWatch::audible_looks);
+        let watch_stop = watch
+            .as_ref()
+            .map(cap_meeting_platform::CallOutputWatch::stopper);
         let (stop_tx, stop_rx) = flume::bounded::<()>(1);
         let thread = std::thread::Builder::new()
             .name("cap-meeting-loopback".into())
@@ -1563,6 +1578,7 @@ impl SystemPlatform {
                     let mut current = Some(first);
                     let mut name = device_name();
                     let mut was_remote = remote;
+                    let mut watch_stopped = false;
                     let mut net = SilenceNet::default();
                     let mut gone_silent = false;
                     loop {
@@ -1593,6 +1609,13 @@ impl SystemPlatform {
                                 tracing::info!("the remote desktop session ended");
                             }
                         }
+                        if watching && !watch_stopped && !watch_allowed(remote, watch_stopped) {
+                            watch_stopped = true;
+                            if let Some(stop) = &watch_stop {
+                                stop.store(true, Ordering::Release);
+                            }
+                            tracing::info!("the call output watch stops for the rest of the meeting");
+                        }
                         // A process loopback that stays silent while what it
                         // reads plays: the default output for the rest of the
                         // meeting.
@@ -1622,7 +1645,7 @@ impl SystemPlatform {
                             gone_silent = true;
                             tracing::warn!("computer audio stayed silent while the meeting played; the default output is read as before for the rest of the meeting");
                         }
-                        let plain = plain_only(remote, watching, gone_silent);
+                        let plain = plain_only(remote, watching && !watch_stopped, gone_silent);
                         if refused
                             .as_ref()
                             .is_some_and(|(id, at)| Some(id) != target.as_ref() || at.elapsed() >= REFUSED_RETRY)
@@ -2543,6 +2566,20 @@ mod tests {
         assert!(!working.observe(7_000, 6_500, 13));
         assert!(!working.observe(14_000, 6_500, 14));
         assert!(working.observe(14_500, 6_500, 15));
+    }
+
+    #[test]
+    fn the_call_output_watch_never_runs_in_a_remote_session() {
+        // A console session: it runs.
+        assert!(watch_allowed(false, false));
+        // A remote session from the start: never started.
+        assert!(!watch_allowed(true, false));
+        // Console, then a remote session mid-meeting: stopped...
+        assert!(!watch_allowed(true, false));
+        // ...and back on the console it stays stopped for that meeting, so
+        // the meeting reads only the default output from the flip on.
+        assert!(!watch_allowed(false, true));
+        assert!(plain_only(false, false, false));
     }
 
     #[test]

@@ -343,6 +343,11 @@ impl CallOutputWatch {
     pub fn audible_looks(&self) -> Arc<AtomicU64> {
         self.audible.clone()
     }
+
+    /// Set to stop the watch from elsewhere; it ends at its next look.
+    pub fn stopper(&self) -> Arc<AtomicBool> {
+        self.stop.clone()
+    }
 }
 
 impl Drop for CallOutputWatch {
