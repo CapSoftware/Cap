@@ -1796,7 +1796,11 @@ impl SystemPlatform {
                     // The same for a reader on a followed call's output, by (call, reader).
                     let mut call_only_refused: Option<((u32, u32), Instant, u32)> = None;
                     let mut call_only_told = false;
+                    // Not when the call's output is already held: the audio system
+                    // is stuck, and the default output must open within the
+                    // start's wait. The meeting loop tries it once that is read.
                     if first.is_none()
+                        && held.is_none()
                         && !plain_only(remote, watch.is_some(), false)
                         && let Some(reader) = cap_meeting_platform::running_reader()
                     {

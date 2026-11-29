@@ -26,6 +26,17 @@ pub use macos::tcc::{
     AudioCapturePermission, audio_capture_permission, request_audio_capture_permission,
 };
 
+/// A screen-reader-free capture whose activation did not complete in time, or
+/// whose earlier activations are still held: the audio system is stuck there.
+pub const READER_FREE_HELD: &str = "the reader-free loopback did not open in time";
+
+/// Whether a failed screen-reader-free open is worth an immediate retry. A held
+/// one is not: each retry waits as long again, while the default output, the
+/// fallback, waits behind it.
+pub fn retries_reader_free(error: &str) -> bool {
+    error != READER_FREE_HELD
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BrowserProbe {
     pub urls: Vec<String>,
@@ -242,4 +253,15 @@ impl MicWatcher {
 
 pub fn snapshot_now() -> MicSnapshot {
     platform::mic_clients::snapshot_now()
+}
+
+#[cfg(test)]
+mod reader_free_retry_tests {
+    use super::*;
+
+    #[test]
+    fn a_held_reader_free_open_is_not_tried_again_at_once() {
+        assert!(!retries_reader_free(READER_FREE_HELD));
+        assert!(retries_reader_free("AUDCLNT_E_DEVICE_INVALIDATED"));
+    }
 }

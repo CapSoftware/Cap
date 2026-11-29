@@ -219,6 +219,7 @@ impl ReaderFreeLoopback {
                 failed.clone(),
             ) {
                 Ok(loopback) => return Ok(loopback),
+                Err(error) if !crate::retries_reader_free(&error) => return Err(error),
                 Err(error) => last = error,
             }
         }
@@ -232,7 +233,7 @@ impl ReaderFreeLoopback {
         failed: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         let Some(watch) = super::follow::OpenWatch::start() else {
-            return Err("earlier screen-reader captures are still held".into());
+            return Err(crate::READER_FREE_HELD.into());
         };
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = flume::bounded::<Result<(), String>>(1);
@@ -293,7 +294,7 @@ impl ReaderFreeLoopback {
             Err(_) => {
                 if watch.give_up() {
                     stop.store(true, Ordering::Release);
-                    return Err("the reader-free loopback did not open in time".into());
+                    return Err(crate::READER_FREE_HELD.into());
                 }
                 // It returned just now: its answer is on the way.
                 match ready_rx.recv_timeout(Duration::from_millis(500)) {
@@ -309,7 +310,7 @@ impl ReaderFreeLoopback {
                     }
                     Err(_) => {
                         stop.store(true, Ordering::Release);
-                        Err("the reader-free loopback did not open in time".into())
+                        Err(crate::READER_FREE_HELD.into())
                     }
                 }
             }
