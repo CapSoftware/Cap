@@ -37,6 +37,12 @@ generic dependency calls over large data — `imageops::resize`, image encoders,
 that instantiates it, at that crate's opt-level. Put the call in `kernels/`
 behind a plain-slice function and call that from the app.
 
+### Signing in to a self-hosted server
+
+Desktop browser sign-in requires the server to return the sign-in state in its
+callback. If a self-hosted deployment cannot complete browser sign-in, upgrade
+its Cap web server and start a new sign-in from the desktop app.
+
 ### The dev loop
 
 ```sh
