@@ -20,14 +20,20 @@ jobs:
             runner: blacksmith-6vcpu-macos-15
             target: aarch64-apple-darwin
         side:
-          - name: p4459
-            ref: 897c446d68d5f488e92f35be9823c99f65ddc250
-          - name: p4275
-            ref: c9fafab19900bd3560a5fed192d372bd3cfe5748
-          - name: p4508
-            ref: 9df9f836bd70eb0919d20531034749a8fb56bfb5
-          - name: p4366
-            ref: 065f6d8e06c902c079dafbbf711e85dd4d961468
+          - name: a4366
+            ref: f1eff6522cd44565e86600225581d722e2bbbd40
+          - name: b4385
+            ref: f0d5767c16e1a309d521bec7d224f94107dd463a
+          - name: a4385
+            ref: a22f7d24ed60c9488f16bb38ba406dfb2fae0be4
+          - name: b4332
+            ref: 5b07a0ba15bb95911a6d3635ababfea733a1dc06
+          - name: a4332
+            ref: ee4b9717a996af15151323d200f99e300a078355
+          - name: b4398
+            ref: 9badfb11c6a0c22f7ee7ac17f838b3a0d6a2507b
+          - name: a4398
+            ref: 0b5171276ba19ee3974489016de18308b933c690
     runs-on: ${{ matrix.os.runner }}
     timeout-minutes: 120
     env:
