@@ -56,7 +56,11 @@ def one(name, cap, mode, rep, work, out, plain=False):
     os.makedirs(wd)
     project = os.path.join(wd, f"{tag}.cap")
     r = {"side": name, "mode": mode, "rep": rep}
-    screens = json.loads(subprocess.run([cap, "targets", "screens", "--json"], capture_output=True, text=True, timeout=60).stdout)
+    sc = subprocess.run([cap, "targets", "screens", "--json"], capture_output=True, text=True, timeout=60)
+    try:
+        screens = json.loads(sc.stdout)
+    except ValueError:
+        raise SystemExit(f"targets screens failed rc={sc.returncode} out={sc.stdout[-300:]} err={sc.stderr[-600:]}")
     st = run_tmp([cap, "record", "start", "--screen", str(screens[0]["id"]), "--mode", mode, "--path", project, "--json", "--detach"], 180)
     r["start_secs"] = st["secs"]
     started = next((json.loads(l) for l in st["out"].splitlines() if '"started"' in l), None)
