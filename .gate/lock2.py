@@ -49,7 +49,7 @@ def media(project, mode):
     return None
 
 
-def one(name, cap, mode, rep, work, out):
+def one(name, cap, mode, rep, work, out, plain=False):
     tag = f"{name}-{mode}-{rep}"
     wd = os.path.join(work, tag)
     shutil.rmtree(wd, ignore_errors=True)
@@ -64,7 +64,11 @@ def one(name, cap, mode, rep, work, out):
         r["start_failed"] = st
         return r
     rid = started["recordingId"]
+    r["plain"] = plain
     time.sleep(6)
+    if plain:
+        time.sleep(3)
+        return finish(r, cap, rid, project, mode, wd)
     mp4 = os.path.join(wd, "concurrent.mp4")
     cmd = [cap, "export", project, "--output", mp4, "--json"]
     if mode == "studio":
@@ -79,6 +83,10 @@ def one(name, cap, mode, rep, work, out):
     if s2:
         run_tmp([cap, "record", "stop", "--id", s2["recordingId"], "--json", "--timeout", "120"], 180)
     time.sleep(3)
+    return finish(r, cap, rid, project, mode, wd)
+
+
+def finish(r, cap, rid, project, mode, wd):
     wall = time.time()
     sp = run_tmp([cap, "record", "stop", "--id", rid, "--json", "--timeout", "300"], 400)
     r["stop"] = {"code": sp["code"], "secs": sp["secs"], "out": sp["out"][-300:]}
@@ -101,15 +109,17 @@ def main():
     a.add_argument("--out", required=True)
     a.add_argument("--reps", type=int, default=3)
     a.add_argument("--modes", default="studio,instant")
+    a.add_argument("--timing-reps", type=int, default=0)
     args = a.parse_args()
     os.makedirs(args.out, exist_ok=True)
     sides = [s.split("=", 1) for s in args.side]
     rows = open(os.path.join(args.out, "lock2.jsonl"), "a")
-    for rep in range(args.reps):
+    plan = [(rep, False) for rep in range(args.reps)] + [(100 + rep, True) for rep in range(args.timing_reps)]
+    for rep, plain in plan:
         order = sides if rep % 2 == 0 else sides[::-1]
         for mode in args.modes.split(","):
             for name, cap in order:
-                r = one(name, cap, mode, rep, args.dir, args.out)
+                r = one(name, cap, mode, rep, args.dir, args.out, plain)
                 rows.write(json.dumps(r) + "\n"); rows.flush()
                 ce = r.get("concurrent_export") or {}
                 print("LOCK2", name, mode, rep, "start", r.get("start_secs"), "export", ce.get("code"), (ce.get("mp4") or {}).get("duration"),

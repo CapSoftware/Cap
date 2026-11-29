@@ -52,10 +52,11 @@ jobs:
           done
           ffplay -loglevel error -f lavfi -i "color=c=gray:s=960x540:r=60,noise=alls=100:allf=t+u" -fs -an -window_title capnoise > /dev/null 2>&1 &
           sleep 3
-          python3 .gate/lock2.py --side "v063=$RUNNER_TEMP/063/bin/cap" --side "main=$RUNNER_TEMP/main/bin/cap" --dir "$RUNNER_TEMP/w" --out "$RUNNER_TEMP/out" --reps 4
+          python3 .gate/lock2.py --side "v063=$RUNNER_TEMP/063/bin/cap" --side "main=$RUNNER_TEMP/main/bin/cap" --dir "$RUNNER_TEMP/w" --out "$RUNNER_TEMP/out" --reps 4 --timing-reps 8
       - name: Linux setup
         if: runner.os == 'Linux'
         run: |
+          sudo apt-get update -qq > /dev/null
           sudo apt-get install -y -qq xvfb openbox ffmpeg dbus pulseaudio > /dev/null
           unset WAYLAND_DISPLAY
           export DISPLAY=:78 XDG_SESSION_TYPE=x11
@@ -69,7 +70,7 @@ jobs:
             printf '#!/bin/bash\nLD_LIBRARY_PATH="%s/lib" exec "%s/bin/cap" "$@"\n' "$RUNNER_TEMP/$n" "$RUNNER_TEMP/$n" > "$RUNNER_TEMP/cap-$n"
             chmod +x "$RUNNER_TEMP/cap-$n"
           done
-          dbus-run-session -- python3 .gate/lock2.py --side "v063=$RUNNER_TEMP/cap-063" --side "main=$RUNNER_TEMP/cap-main" --dir "$RUNNER_TEMP/w" --out "$RUNNER_TEMP/out" --reps 4
+          dbus-run-session -- python3 .gate/lock2.py --side "v063=$RUNNER_TEMP/cap-063" --side "main=$RUNNER_TEMP/cap-main" --dir "$RUNNER_TEMP/w" --out "$RUNNER_TEMP/out" --reps 4 --timing-reps 8
       - uses: actions/upload-artifact@v4
         if: always()
         with:
