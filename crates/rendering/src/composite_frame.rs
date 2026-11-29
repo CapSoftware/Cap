@@ -4,8 +4,9 @@ use wgpu::{include_wgsl, util::DeviceExt};
 
 pub struct CompositeVideoFramePipeline {
     pub bind_group_layout: wgpu::BindGroupLayout,
-    pub render_pipeline: wgpu::RenderPipeline,
     plain_pipeline: wgpu::RenderPipeline,
+    full_pipeline: std::sync::OnceLock<wgpu::RenderPipeline>,
+    full_pipeline_build: std::sync::Mutex<Option<std::thread::JoinHandle<wgpu::RenderPipeline>>>,
     sampler: wgpu::Sampler,
     no_enhancement: wgpu::TextureView,
 }
@@ -116,6 +117,10 @@ fn validation_error(device: &wgpu::Device) -> Option<String> {
 }
 
 fn save_pipeline_cache(device: &wgpu::Device, cache: &wgpu::PipelineCache) {
+    static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _saving = SAVING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(path) = cache_path_for(device) else {
         return;
     };
@@ -694,7 +699,7 @@ impl CompositeUniformsBuffer {
         pipeline: &'a CompositeVideoFramePipeline,
     ) -> &'a wgpu::RenderPipeline {
         if self.layer_filters {
-            &pipeline.render_pipeline
+            pipeline.render_pipeline()
         } else {
             &pipeline.plain_pipeline
         }
@@ -707,6 +712,59 @@ impl CompositeUniformsBuffer {
 //     pub uniforms_buffer: wgpu::Buffer,
 //     pub sampler: wgpu::Sampler,
 // }
+
+fn create_composite_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    cache: Option<&wgpu::PipelineCache>,
+    label: &'static str,
+    layer_filters: bool,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[],
+                zero_initialize_workgroup_memory: false,
+            },
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[("LAYER_FILTERS", if layer_filters { 1.0 } else { 0.0 })],
+                zero_initialize_workgroup_memory: false,
+            },
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(wgpu::Face::Back),
+            polygon_mode: wgpu::PolygonMode::Fill,
+            unclipped_depth: false,
+            conservative: false,
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState {
+            count: 1,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview: None,
+        cache,
+    })
+}
 
 impl CompositeVideoFramePipeline {
     pub fn new(device: &wgpu::Device) -> Self {
@@ -721,62 +779,50 @@ impl CompositeVideoFramePipeline {
             push_constant_ranges: &[],
         });
 
-        let create_pipeline = |label, layer_filters: f64| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[],
-                        zero_initialize_workgroup_memory: false,
-                    },
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[("LAYER_FILTERS", layer_filters)],
-                        zero_initialize_workgroup_memory: false,
-                    },
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: Some(wgpu::Face::Back),
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    unclipped_depth: false,
-                    conservative: false,
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState {
-                    count: 1,
-                    mask: !0,
-                    alpha_to_coverage_enabled: false,
-                },
-                multiview: None,
-                cache: pipeline_cache.as_ref(),
-            })
+        let plain_pipeline = create_composite_pipeline(
+            device,
+            &pipeline_layout,
+            &shader,
+            pipeline_cache.as_ref(),
+            "Composite Render Pipeline (plain sample)",
+            false,
+        );
+        // Layers without a filter to apply, the usual case, draw with the plain
+        // pipeline, so the full one compiles off the startup path: on a software
+        // adapter its compile is a noticeable part of a short export. The first
+        // draw that needs it waits for the rest of that compile.
+        let build_full = {
+            let device = device.clone();
+            let layout = pipeline_layout.clone();
+            let shader = shader.clone();
+            let cache = pipeline_cache.clone();
+            move || {
+                let pipeline = create_composite_pipeline(
+                    &device,
+                    &layout,
+                    &shader,
+                    cache.as_ref(),
+                    "Composite Render Pipeline",
+                    true,
+                );
+                if let Some(cache) = &cache {
+                    save_pipeline_cache(&device, cache);
+                }
+                pipeline
+            }
         };
-        // Compiled side by side so the second pipeline adds no startup time:
-        // on a software adapter each compile is a noticeable part of a short
-        // export.
-        let (render_pipeline, plain_pipeline) = std::thread::scope(|scope| {
-            let full = scope.spawn(|| create_pipeline("Composite Render Pipeline", 1.0));
-            let plain = create_pipeline("Composite Render Pipeline (plain sample)", 0.0);
-            let full = full
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            (full, plain)
-        });
+        let full_pipeline = std::sync::OnceLock::new();
+        let full_pipeline_build = match std::thread::Builder::new()
+            .name("composite-pipeline".into())
+            .spawn(build_full.clone())
+        {
+            Ok(build) => Some(build),
+            Err(error) => {
+                tracing::warn!(%error, "compiling the composite pipeline on this thread");
+                let _ = full_pipeline.set(build_full());
+                None
+            }
+        };
 
         if let Some(cache) = &pipeline_cache {
             save_pipeline_cache(device, cache);
@@ -811,11 +857,25 @@ impl CompositeVideoFramePipeline {
 
         Self {
             bind_group_layout,
-            render_pipeline,
             plain_pipeline,
+            full_pipeline,
+            full_pipeline_build: std::sync::Mutex::new(full_pipeline_build),
             sampler,
             no_enhancement,
         }
+    }
+
+    /// The full pipeline, which renders every layer filter.
+    pub fn render_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.full_pipeline.get_or_init(|| {
+            self.full_pipeline_build
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+                .expect("composite pipeline build runs once")
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
     }
 
     /// The pipeline to draw a layer with these uniforms: the full one when a
@@ -823,7 +883,7 @@ impl CompositeVideoFramePipeline {
     /// them, which renders the same pixels for less work per pixel.
     pub fn pipeline_for(&self, uniforms: &CompositeVideoFrameUniforms) -> &wgpu::RenderPipeline {
         if uniforms.uses_layer_filters() {
-            &self.render_pipeline
+            self.render_pipeline()
         } else {
             &self.plain_pipeline
         }
@@ -940,5 +1000,18 @@ impl CompositeVideoFramePipeline {
                 view_formats: &[],
             }),
         )
+    }
+}
+
+impl Drop for CompositeVideoFramePipeline {
+    fn drop(&mut self) {
+        let build = self
+            .full_pipeline_build
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(build) = build {
+            let _ = build.join();
+        }
     }
 }

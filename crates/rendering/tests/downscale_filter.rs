@@ -88,7 +88,7 @@ fn uniforms_for(source: &Source, draw: &Draw) -> CompositeVideoFrameUniforms {
 }
 
 fn render(gpu: &Gpu, source: &Source, draw: &Draw) -> Vec<u8> {
-    render_with(gpu, source, draw, &gpu.pipeline.render_pipeline)
+    render_with(gpu, source, draw, gpu.pipeline.render_pipeline())
 }
 
 fn render_with(
@@ -534,7 +534,7 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
                     let chosen = gpu.pipeline.pipeline_for(&uniforms);
                     let filtered = ratio > 2.19 && !preserve_alpha;
                     assert_eq!(
-                        std::ptr::eq(chosen, &gpu.pipeline.render_pipeline),
+                        std::ptr::eq(chosen, gpu.pipeline.render_pipeline()),
                         filtered,
                         "ratio {ratio} preserve_alpha {preserve_alpha}"
                     );
@@ -567,13 +567,13 @@ fn enhance_quality_keeps_the_full_pipeline() {
         );
         assert!(std::ptr::eq(
             gpu.pipeline.pipeline_for(&detail),
-            &gpu.pipeline.render_pipeline
+            gpu.pipeline.render_pipeline()
         ));
         let mut upscale = uniforms_for(&source, &shrunk_draw(&source, ratio));
         upscale.enhance_params[0] = 0.4;
         assert!(std::ptr::eq(
             gpu.pipeline.pipeline_for(&upscale),
-            &gpu.pipeline.render_pipeline
+            gpu.pipeline.render_pipeline()
         ));
     }
     let mut broken = uniforms_for(&source, &shrunk_draw(&source, 1.0));
