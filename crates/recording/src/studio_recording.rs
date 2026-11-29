@@ -508,7 +508,7 @@ impl LateStop {
 /// growing its files or working through its storage stages; one that moves
 /// nothing for this long is not expected to finish.
 #[cfg(windows)]
-pub const STUDIO_FINISH_STALL: Duration = Duration::from_secs(20);
+pub const STUDIO_FINISH_STALL: Duration = Duration::from_secs(5);
 
 /// Completes a stop that returned while its tracks were still finishing.
 #[cfg(windows)]
