@@ -239,6 +239,7 @@ jobs:
             (cd "$RUNNER_TEMP/cli" && tar -xzf cli-linux.tgz)
             LD_LIBRARY_PATH="$RUNNER_TEMP/cli/lib" "$RUNNER_TEMP/cli/bin/cap" record mics --json | tee "$RUNNER_TEMP/mics.json" || true
             mic=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); items=d if isinstance(d,list) else (d.get("data") or d.get("mics") or d.get("microphones") or []); names=[(i.get("name") if isinstance(i,dict) else str(i)) for i in items]; pick=[n for n in names if "capmic" in n.lower() or "cap" in n.lower()] or [n for n in names if "pulse" in n.lower()] or [n for n in names if "default" in n.lower()] or names; print(pick[0] if pick else "")' "$RUNNER_TEMP/mics.json" || true)
+            if [ -f rc064/dev-linux-mic-name ]; then mic=$(cat rc064/dev-linux-mic-name); fi
             echo "picked mic: $mic"
             {
               echo "DEV_MIC=$mic"

@@ -1426,6 +1426,7 @@ def perf_record(side, label, mode, fps, secs, mic, cam=False):
                     break
                 time.sleep(0.25)
     entry["log_errors"] = tail(proc, 8, grep=["ERROR", "panicked"])
+    entry["input_watch"] = tail(proc, 8, grep=["input_watch", "disconnected"])
     kill(proc)
     if stim:
         kill(stim)
@@ -1869,12 +1870,14 @@ def flow_devices():
                     entry["started"] = t_start is not None
                     if t_start:
                         time.sleep(max(0, t_start + 20 - time.monotonic()))
-                        entry["unplug"] = shell(os.environ.get("DEV_MIC_UNPLUG" if kind == "mic" else "DEV_CAM_UNPLUG"))
+                        noop = os.environ.get("DEV_NOOP") == "1"
+                        entry["noop"] = noop
+                        entry["unplug"] = None if noop else shell(os.environ.get("DEV_MIC_UNPLUG" if kind == "mic" else "DEV_CAM_UNPLUG"))
                         time.sleep(4)
                         if rnd == 0:
                             entry["shot_unplugged"] = screenshot(f"dev-{kind}-{mode}-unplugged-{side}")
                         time.sleep(max(0, t_start + 30 - time.monotonic()))
-                        entry["replug"] = shell(os.environ.get("DEV_MIC_REPLUG" if kind == "mic" else "DEV_CAM_REPLUG"))
+                        entry["replug"] = None if noop else shell(os.environ.get("DEV_MIC_REPLUG" if kind == "mic" else "DEV_CAM_REPLUG"))
                         time.sleep(6)
                         if rnd == 0:
                             entry["shot_replugged"] = screenshot(f"dev-{kind}-{mode}-replugged-{side}")
@@ -1897,7 +1900,8 @@ def flow_devices():
                         pass
                     if stim:
                         kill(stim)
-                    shell(os.environ.get("DEV_MIC_REPLUG" if kind == "mic" else "DEV_CAM_REPLUG"))
+                    if os.environ.get("DEV_NOOP") != "1":
+                        shell(os.environ.get("DEV_MIC_REPLUG" if kind == "mic" else "DEV_CAM_REPLUG"))
                     if server:
                         server.finish()
                     projects = sb.projects()
