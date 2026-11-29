@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 	access: "allowed" as "allowed" | "private" | "password",
 	ownerIsPro: true,
 	overLinkLimit: false,
+	transcriptOff: false,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -149,6 +150,7 @@ const recording = {
 };
 
 const NOTE_TEXT = "NOTE-TEXT-acquisition-of-initech";
+const TURN_TEXT = "TURN-TEXT-the-board-has-not-been-told";
 const sharedNote = {
 	...recording,
 	isNote: 1,
@@ -159,7 +161,7 @@ const sharedNote = {
 const noteContent = {
 	summaryMarkdown: `## Summary\n\n${NOTE_TEXT}`,
 	notesMarkdown: NOTE_TEXT,
-	transcript: [{ speaker: "Sam", startMs: 0, text: NOTE_TEXT }],
+	transcript: [{ speaker: "Sam", startMs: 0, text: TURN_TEXT }],
 	participants: ["Sam"],
 	meetingStartedAt: createdAt,
 };
@@ -186,7 +188,14 @@ function rowsFor(query: string) {
 	) {
 		return [
 			project(query, {
-				videos: mocks.note ? sharedNote : recording,
+				videos: mocks.note
+					? {
+							...sharedNote,
+							settings: mocks.transcriptOff
+								? { disableTranscript: true }
+								: null,
+						}
+					: recording,
 				users: { id: "owner", name: "Owner", email: "owner@example.com" },
 				organizations: organization,
 				shared_videos: { organizationId: "shared-org" },
@@ -271,7 +280,7 @@ function rowsFor(query: string) {
 			[
 				noteContent.summaryMarkdown,
 				noteContent.notesMarkdown,
-				noteContent.transcript,
+				1,
 				noteContent.participants,
 				noteContent.meetingStartedAt,
 			],
@@ -317,6 +326,7 @@ beforeEach(() => {
 	mocks.access = "allowed";
 	mocks.ownerIsPro = true;
 	mocks.overLinkLimit = false;
+	mocks.transcriptOff = false;
 });
 
 describe("share page database round trips", () => {
@@ -435,7 +445,10 @@ describe("share page note content", () => {
 		const content = (await (
 			authorized.type as (props: unknown) => Promise<unknown>
 		)(authorized.props)) as ReactElement<{
-			children: ReactElement<{ document: ReactElement; transcript: unknown }>;
+			children: ReactElement<{
+				document: ReactElement;
+				hasTranscript: boolean;
+			}>;
 		}>;
 		return content.props.children.props;
 	};
@@ -445,7 +458,29 @@ describe("share page note content", () => {
 
 		expect(noteQueries()).toHaveLength(1);
 		expect(JSON.stringify(shell.document.props)).toContain(NOTE_TEXT);
-		expect(shell.transcript).not.toBeNull();
+		expect(shell.hasTranscript).toBe(true);
+	});
+
+	it("learns that a transcript exists without reading its turns", async () => {
+		const shell = await renderNote();
+		const [query = ""] = noteQueries();
+		const selected = query.slice(7, query.indexOf(" from "));
+
+		expect(selected).toContain("JSON_LENGTH(");
+		expect(selected.replace(/JSON_LENGTH\([^)]*\)/g, "")).not.toContain(
+			"transcript",
+		);
+		expect(shell.hasTranscript).toBe(true);
+		expect(JSON.stringify(shell)).not.toContain(TURN_TEXT);
+	});
+
+	it("hides the transcript tab when the cap turns the transcript off", async () => {
+		mocks.transcriptOff = true;
+
+		const shell = await renderNote();
+
+		expect(shell.hasTranscript).toBe(false);
+		expect(JSON.stringify(shell.document.props)).toContain(NOTE_TEXT);
 	});
 
 	it("holds back a note that is over the owner's free link allowance", async () => {
@@ -455,7 +490,7 @@ describe("share page note content", () => {
 		const shell = await renderNote();
 
 		expect(shell.document.props).toEqual({ isOwner: false });
-		expect(shell.transcript).toBeNull();
+		expect(shell.hasTranscript).toBe(false);
 		expect(JSON.stringify(shell)).not.toContain(NOTE_TEXT);
 	});
 });

@@ -40,6 +40,7 @@ describe("who reads shared note content", () => {
 	it("is only the share page, signed-in library lists and the note's own lifecycle", () => {
 		expect(readers).toEqual([
 			"apps/web/actions/spaces/get-user-videos.ts",
+			"apps/web/actions/videos/get-note-transcript.ts",
 			"apps/web/app/(org)/dashboard/caps/caps-page-data.tsx",
 			"apps/web/app/(org)/dashboard/spaces/[spaceId]/page.tsx",
 			"apps/web/app/s/[videoId]/page.tsx",
@@ -53,19 +54,39 @@ describe("who reads shared note content", () => {
 		]);
 	});
 
-	it("returns the full note from the share page alone", () => {
+	it("returns the note document from the share page alone", () => {
 		expect(
 			readers.filter((path) =>
-				/videoNotes\.(summaryMarkdown|notesMarkdown|transcript|participants)\b/.test(
+				/videoNotes\.(summaryMarkdown|notesMarkdown|participants)\b/.test(
 					readFileSync(join(repo, path), "utf8"),
 				),
 			),
 		).toEqual(["apps/web/app/s/[videoId]/page.tsx"]);
 	});
 
+	it("returns transcript turns from the share page's transcript loader alone", () => {
+		const selectsTurns = (path: string) =>
+			/transcript: videoNotes\.transcript\b/.test(
+				readFileSync(join(repo, path), "utf8"),
+			);
+
+		expect(readers.filter(selectsTurns)).toEqual([
+			"apps/web/actions/videos/get-note-transcript.ts",
+		]);
+		expect(
+			readers.filter((path) =>
+				/videoNotes\.transcript\b/.test(readFileSync(join(repo, path), "utf8")),
+			),
+		).toEqual([
+			"apps/web/actions/videos/get-note-transcript.ts",
+			"apps/web/app/s/[videoId]/page.tsx",
+		]);
+	});
+
 	it("lists an excerpt only on signed-in library pages", () => {
 		expect(readers.filter(readsText)).toEqual([
 			"apps/web/actions/spaces/get-user-videos.ts",
+			"apps/web/actions/videos/get-note-transcript.ts",
 			"apps/web/app/(org)/dashboard/caps/caps-page-data.tsx",
 			"apps/web/app/(org)/dashboard/spaces/[spaceId]/page.tsx",
 			"apps/web/app/s/[videoId]/page.tsx",

@@ -4,9 +4,6 @@ import {
 	comments,
 	organizationMembers,
 	organizations,
-	sharedVideos,
-	spaces,
-	spaceVideos,
 	users,
 	videoEdits,
 	videoNotes,
@@ -21,14 +18,12 @@ import {
 	Database,
 	ImageUploads,
 	provideOptionalAuth,
-	resolveEffectiveVideoRules,
 	Videos,
 } from "@cap/web-backend";
 import {
 	getCustomThumbnailKey,
 	getCustomThumbnailVersion,
 } from "@cap/web-backend/src/Storage/custom-thumbnail";
-import { VideosPolicy } from "@cap/web-backend/src/Videos/VideosPolicy";
 import { Comment, type ImageUpload, type Policy, Video } from "@cap/web-domain";
 import { and, eq, type InferSelectModel, isNull, sql } from "drizzle-orm";
 import { Effect, Option } from "effect";
@@ -36,7 +31,7 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { after } from "next/server";
-import { cache, type JSX } from "react";
+import type { JSX } from "react";
 import {
 	getDashboardSpacesData,
 	type OrganizationSettings,
@@ -82,11 +77,17 @@ import {
 	buildShareVideoMetadata,
 } from "@/lib/share-video-metadata";
 import {
+	canShowNoteTranscript,
+	getSharedSpacesForVideo,
+	isShareOverLinkLimit,
+	resolveShareVideoRules,
+	viewableShareVideo,
+} from "@/lib/share-view-access";
+import {
 	resolveForeignShareRedirect,
 	resolveRestrictedShareRedirect,
 	resolveShareWebUrl,
 } from "@/lib/share-web-url";
-import { isVideoOverShareableLinkLimit } from "@/lib/shareable-link-quota";
 import {
 	isIframelyCrawlerUserAgent,
 	isSocialCrawlerUserAgent,
@@ -113,7 +114,6 @@ import {
 	SignInRequiredState,
 } from "./_components/AccessStates";
 import { NoteDocument } from "./_components/note/NoteDocument";
-import { NoteTranscript } from "./_components/note/NoteTranscript";
 import { PasswordGate } from "./_components/PasswordGate";
 import { PendingRecordingShare } from "./_components/PendingRecordingShare";
 import { ShareHeader } from "./_components/ShareHeader";
@@ -176,78 +176,6 @@ function resolveWithin<T>(promise: Promise<T>, ms: number): Promise<T | null> {
 		);
 	});
 }
-
-const getSharedSpacesForVideo = cache(async function getSharedSpacesForVideo(
-	videoId: Video.VideoId,
-) {
-	// Space-level and organization-level sharing are independent queries.
-	const [spaceSharing, orgSharing] = await Promise.all([
-		db()
-			.select({
-				id: spaces.id,
-				name: spaces.name,
-				organizationId: spaces.organizationId,
-				iconUrl: spaces.iconUrl,
-				settings: spaces.settings,
-				hasPassword: sql`${spaces.password} IS NOT NULL`.mapWith(Boolean),
-			})
-			.from(spaceVideos)
-			.innerJoin(spaces, eq(spaceVideos.spaceId, spaces.id))
-			.innerJoin(organizations, eq(spaces.organizationId, organizations.id))
-			.where(eq(spaceVideos.videoId, videoId)),
-		db()
-			.select({
-				id: organizations.id,
-				name: organizations.name,
-				organizationId: organizations.id,
-				iconUrl: organizations.iconUrl,
-			})
-			.from(sharedVideos)
-			.innerJoin(
-				organizations,
-				eq(sharedVideos.organizationId, organizations.id),
-			)
-			.where(eq(sharedVideos.videoId, videoId)),
-	]);
-
-	const sharedSpaces: Array<{
-		id: string;
-		name: string;
-		organizationId: string;
-		iconUrl?: string;
-		settings?: OrganizationSettings | null;
-		hasPassword?: boolean;
-	}> = [];
-
-	// Add space-level sharing
-	spaceSharing.forEach((space) => {
-		sharedSpaces.push({
-			id: space.id,
-			name: space.name,
-			organizationId: space.organizationId,
-			iconUrl: space.iconUrl || undefined,
-			settings: space.settings,
-			hasPassword: space.hasPassword,
-		});
-	});
-
-	// Add organization-level sharing
-	orgSharing.forEach((org) => {
-		sharedSpaces.push({
-			id: org.id,
-			name: org.name,
-			organizationId: org.organizationId,
-			iconUrl: org.iconUrl || undefined,
-			settings: null,
-			hasPassword: false,
-		});
-	});
-
-	return {
-		sharedSpaces,
-		sharedOrganizations: orgSharing.map(({ id, name }) => ({ id, name })),
-	};
-});
 
 function PolicyDeniedView({
 	reason,
@@ -439,7 +367,6 @@ export default async function ShareVideoPage(props: PageProps<"/s/[videoId]">) {
 
 	const loadedKind: LoadedKind = { isNote: false };
 	const page = await Effect.gen(function* () {
-		const videosPolicy = yield* VideosPolicy;
 		const loadVideo = () =>
 			db()
 				.select({
@@ -496,15 +423,10 @@ export default async function ShareVideoPage(props: PageProps<"/s/[videoId]">) {
 				.where(eq(videos.id, videoId));
 		const [row] = yield* Effect.promise(loadVideo);
 
-		if (row) {
-			loadedKind.isNote = row.isNote;
-			yield* videosPolicy.canViewLoaded(row, Option.fromNullable(row.password));
-		}
+		if (row) loadedKind.isNote = row.isNote;
 
-		return Option.fromNullable(
-			row && row.organizationTombstoneAt === null
-				? withoutCreatorClient(toShareVideo(row))
-				: null,
+		return Option.map(yield* viewableShareVideo(row), (video) =>
+			withoutCreatorClient(toShareVideo(video)),
 		);
 	}).pipe(
 		Effect.flatten,
@@ -668,21 +590,15 @@ async function AuthorizedContent({
 
 	const ownerIsPro = userIsPro(video.owner);
 
-	// Fail-open: a broken count must never take the share page down.
-	const overShareLimitPromise = ownerIsPro
-		? Promise.resolve(false)
-		: isVideoOverShareableLinkLimit({
-				id: videoId,
-				ownerId: video.owner.id,
-				createdAt: video.createdAt,
-				isScreenshot: video.isScreenshot,
-			}).catch((error) => {
-				console.error(
-					`[ShareVideoPage] Shareable link quota check failed for ${videoId}:`,
-					error,
-				);
-				return false;
-			});
+	const overShareLimitPromise = isShareOverLinkLimit(
+		{
+			id: videoId,
+			ownerId: video.owner.id,
+			createdAt: video.createdAt,
+			isScreenshot: video.isScreenshot,
+		},
+		ownerIsPro,
+	);
 	const firstViewKey =
 		user?.id !== video.owner.id &&
 		!video.isScreenshot &&
@@ -1028,7 +944,10 @@ async function AuthorizedContent({
 				.select({
 					summaryMarkdown: videoNotes.summaryMarkdown,
 					notesMarkdown: videoNotes.notesMarkdown,
-					transcript: videoNotes.transcript,
+					hasTranscript:
+						sql`COALESCE(JSON_LENGTH(${videoNotes.transcript}), 0) > 0`.mapWith(
+							Boolean,
+						),
 					participants: videoNotes.participants,
 					meetingStartedAt: videoNotes.meetingStartedAt,
 				})
@@ -1077,10 +996,10 @@ async function AuthorizedContent({
 		viewNotificationPromise,
 	]);
 
-	const rules = resolveEffectiveVideoRules({
+	const rules = resolveShareVideoRules({
 		videoSettings: video.videoSettings,
 		organizationSettings: video.orgSettings,
-		spaces: sharedSpaces.filter((space) => space.id !== space.organizationId),
+		sharedSpaces,
 	});
 	const env = serverEnv();
 	const transcriptionGenerationAvailable =
@@ -1250,12 +1169,11 @@ async function AuthorizedContent({
 	);
 
 	if (video.isNote) {
-		const noteTurns =
-			!ownerIsOverShareLimit &&
-			!rules.settings.disableTranscript &&
-			Array.isArray(note?.transcript)
-				? note.transcript
-				: [];
+		const hasTranscript =
+			canShowNoteTranscript({
+				overShareLimit: ownerIsOverShareLimit,
+				settings: rules.settings,
+			}) && note?.hasTranscript === true;
 		return (
 			<div className="flex flex-col flex-1 min-h-0">
 				<NoteShareLoader
@@ -1277,9 +1195,7 @@ async function AuthorizedContent({
 							/>
 						)
 					}
-					transcript={
-						noteTurns.length > 0 ? <NoteTranscript turns={noteTurns} /> : null
-					}
+					hasTranscript={hasTranscript}
 					videoSettings={videoWithOrganizationInfo.settings}
 					comments={commentsPromise}
 					views={viewsPromise}

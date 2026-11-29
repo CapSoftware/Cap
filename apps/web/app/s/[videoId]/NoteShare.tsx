@@ -18,6 +18,7 @@ import {
 	useState,
 } from "react";
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
+import { NoteTranscript } from "./_components/note/NoteTranscript";
 import { Sidebar } from "./_components/Sidebar";
 import { Toolbar } from "./_components/Toolbar";
 import { trackVideoView } from "./_components/track-video-view";
@@ -33,7 +34,7 @@ export function NoteShare({
 	data,
 	header,
 	document: noteDocument,
-	transcript,
+	hasTranscript,
 	comments,
 	views,
 	videoSettings,
@@ -42,7 +43,7 @@ export function NoteShare({
 	data: VideoData;
 	header: ReactNode;
 	document: ReactNode;
-	transcript: ReactNode | null;
+	hasTranscript: boolean;
 	comments: MaybePromise<CommentWithAuthor[]>;
 	views: MaybePromise<number>;
 	videoSettings?: OrganizationSettings | null;
@@ -77,7 +78,10 @@ export function NoteShare({
 		videoSettings?.[setting] ?? data.orgSettings?.[setting] ?? false;
 	const commentsDisabled = isDisabled("disableComments");
 	const reactionsDisabled = isDisabled("disableReactions");
-	const shownTranscript = isDisabled("disableTranscript") ? null : transcript;
+	const shownTranscript =
+		hasTranscript && !isDisabled("disableTranscript") ? (
+			<NoteTranscript videoId={data.id} />
+		) : null;
 	const showRail = !commentsDisabled || shownTranscript !== null;
 
 	const handleOptimisticComment = useCallback(
