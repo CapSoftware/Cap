@@ -532,11 +532,14 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
                     };
                     let uniforms = uniforms_for(&source, &draw);
                     let chosen = gpu.pipeline.pipeline_for(&uniforms);
-                    let filtered = ratio > 2.19 && !preserve_alpha;
+                    let shrink = (uniforms.frame_size[0] / uniforms.target_size[0])
+                        .max(uniforms.frame_size[1] / uniforms.target_size[1]);
+                    let zoom_blur = uniforms.motion_blur_params[0] > 1.5;
+                    let filtered = zoom_blur || (shrink > 2.19 && !preserve_alpha);
                     assert_eq!(
                         std::ptr::eq(chosen, gpu.pipeline.render_pipeline()),
                         filtered,
-                        "ratio {ratio} preserve_alpha {preserve_alpha}"
+                        "ratio {ratio} preserve_alpha {preserve_alpha} zoom blur {zoom_blur}"
                     );
                     if filtered {
                         continue;
@@ -554,7 +557,7 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
 }
 
 #[test]
-fn enhance_quality_keeps_the_full_pipeline() {
+fn enhance_quality_and_zoom_blur_keep_the_full_pipeline() {
     let Some(gpu) = gpu() else { return };
     let source = text_like(440, 220);
     for ratio in [0.5, 1.0, 1.5, 2.5] {
@@ -582,4 +585,9 @@ fn enhance_quality_keeps_the_full_pipeline() {
     broken = uniforms_for(&source, &shrunk_draw(&source, 1.0));
     broken.enhance_params[0] = f32::NAN;
     assert!(broken.uses_layer_filters());
+    let mut zooming = uniforms_for(&source, &shrunk_draw(&source, 1.0));
+    zooming.motion_blur_params = [2.0, 1.0, 0.05, 0.0];
+    assert!(zooming.uses_layer_filters());
+    zooming.motion_blur_params = [1.0, 1.0, 0.0, 0.0];
+    assert!(!zooming.uses_layer_filters());
 }

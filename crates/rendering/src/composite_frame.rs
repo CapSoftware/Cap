@@ -647,9 +647,14 @@ impl CompositeVideoFrameUniforms {
     /// tests in shrink_ring(), detail_amount() and sample_texture(), written
     /// so NaN counts as in use, and keeps the full pipeline from a 2.19x
     /// shrink up so the GPU's rounding of the ratio can't cross 2.2.
+    ///
+    /// Zoom blur draws keep the full pipeline too: its taps are dithered by a
+    /// sin() hash that amplifies the last bit, and the two compiles of that
+    /// same maths left some pixels one level apart on WARP and NVIDIA.
     pub fn uses_layer_filters(&self) -> bool {
         let plain_sample = self.enhance_params[0] <= 0.0 && self.enhance_params[1] < 0.5;
-        if !plain_sample {
+        let no_zoom_blur = self.motion_blur_params[0] < 1.5 || self.motion_blur_params[1] < 0.001;
+        if !plain_sample || !no_zoom_blur {
             return true;
         }
         if self.preserve_source_alpha > 0.5 {
