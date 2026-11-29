@@ -48,6 +48,16 @@ impl FrameTiming {
     }
 }
 
+const MAX_METRIC_SAMPLES: usize = 4096;
+
+fn push_bounded_sample(samples: &mut Vec<u64>, value: u64) {
+    if samples.len() >= MAX_METRIC_SAMPLES {
+        let drop_count = samples.len() - MAX_METRIC_SAMPLES + 1;
+        samples.drain(..drop_count);
+    }
+    samples.push(value);
+}
+
 #[derive(Default)]
 pub struct PipelineMetrics {
     pub frames_received: AtomicU64,
@@ -82,22 +92,22 @@ impl PipelineMetrics {
 
     pub fn record_frame_converted(&self, duration: Duration) {
         self.frames_converted.fetch_add(1, Ordering::Relaxed);
-        self.conversion_times_ns
-            .write()
-            .unwrap()
-            .push(duration.as_nanos() as u64);
+        push_bounded_sample(
+            &mut self.conversion_times_ns.write().unwrap(),
+            duration.as_nanos() as u64,
+        );
     }
 
     pub fn record_frame_encoded(&self, encode_duration: Duration, pipeline_latency: Duration) {
         self.frames_encoded.fetch_add(1, Ordering::Relaxed);
-        self.encode_times_ns
-            .write()
-            .unwrap()
-            .push(encode_duration.as_nanos() as u64);
-        self.pipeline_latencies_ns
-            .write()
-            .unwrap()
-            .push(pipeline_latency.as_nanos() as u64);
+        push_bounded_sample(
+            &mut self.encode_times_ns.write().unwrap(),
+            encode_duration.as_nanos() as u64,
+        );
+        push_bounded_sample(
+            &mut self.pipeline_latencies_ns.write().unwrap(),
+            pipeline_latency.as_nanos() as u64,
+        );
     }
 
     pub fn record_dropped_input(&self) {
@@ -481,4 +491,28 @@ fn detect_windows_encoder() -> (String, Option<String>) {
         }
     }
     ("libx264".to_string(), None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pipeline_metrics_bounds_sample_buffers_for_long_recordings() {
+        let metrics = PipelineMetrics::new();
+        for i in 0..50_000u64 {
+            metrics.record_frame_converted(Duration::from_micros(i % 1000));
+            metrics.record_frame_encoded(
+                Duration::from_micros((i + 1) % 1000),
+                Duration::from_millis(5),
+            );
+        }
+
+        let snap = metrics.snapshot();
+        assert_eq!(snap.frames_converted, 50_000);
+        assert_eq!(snap.frames_encoded, 50_000);
+        assert_eq!(snap.conversion_times_ns.len(), MAX_METRIC_SAMPLES);
+        assert_eq!(snap.encode_times_ns.len(), MAX_METRIC_SAMPLES);
+        assert_eq!(snap.pipeline_latencies_ns.len(), MAX_METRIC_SAMPLES);
+    }
 }
