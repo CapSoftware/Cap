@@ -1579,6 +1579,8 @@ title = "Aufnahmemodus wählen"
 
 [dialog.saving]
 in_background = "Ihre Aufnahme wird noch gespeichert und erscheint in Ihrer Bibliothek, sobald sie fertig ist. Sie können jetzt eine neue Aufnahme starten."
+stalled = "Beim Speichern Ihrer Aufnahme ging es nicht mehr voran. Es wurde nichts gelöscht. Falls sie nicht in Ihrer Bibliothek erscheint, bietet Cap beim nächsten Start an, sie wiederherzustellen. Sie können jetzt eine neue Aufnahme starten."
+stalled_title = "Noch nicht gespeichert"
 title = "Wird noch gespeichert"
 
 [dialog.storage]
