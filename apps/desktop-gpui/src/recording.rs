@@ -739,6 +739,7 @@ async fn finish_late_studio_stop(
     let tracks = finishing.clone();
     let mut save = tokio::spawn(async move {
         let _in_progress = in_progress;
+        let _finishing = finishing.clone();
         finish_after_capture_stop(
             async move {
                 let outcome = finishing.wait().await;

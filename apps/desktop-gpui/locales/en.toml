@@ -1162,6 +1162,7 @@ title = "Incomplete Recording"
 [main.recovery.error]
 nothing_saved = { text = "No video was saved before this recording stopped, so there is nothing to recover. Its files are still in {path}.", context = "{path} is a folder path." }
 rebuild_failed = { text = "Cap could not rebuild this recording ({error}). Nothing was deleted, and the original files are in {path}.", context = "{error} is a technical error message, usually in English. {path} is a folder path." }
+still_recording = { text = "Another Cap process is still recording this. Try again when that recording stops.", context = "Shown when the Cap command line or another copy of Cap is recording into this project." }
 storage = { text = "There is not enough free space to recover this recording ({error}). Free up some space and press Recover again. Nothing was deleted, and the files are in {path}.", context = "{error} is a technical error message, usually in English. {path} is a folder path." }
 
 [main.sign_in]
@@ -1945,6 +1946,7 @@ failed = "Upload needs attention"
 paused = "Upload paused"
 prepared = "Upload prepared"
 processing = "Processing upload"
+replaced = "Replaced on the web"
 retrying = "Upload will retry"
 sign_in = "Sign in to retry upload"
 uploaded = "Uploaded"
@@ -3551,6 +3553,7 @@ offline = { text = "offline", context = "Shown under a recording whose upload is
 authentication_expired = "Authentication expired"
 no_audio_intent_review = "This older recording has no saved audio intent; review it before retrying"
 legacy_no_account = "This older upload has no saved account and audio intent. Its local recording is preserved."
+replaced_on_web = "Replaced on the web. Your recording is still on this computer."
 verification_timed_out = "Cloud verification timed out; the local recording is preserved"
 verification_failed_retry = "Cloud verification failed; the saved recording will upload again"
 must_save_first = "Recording must be saved locally before its upload can resume"
@@ -4292,6 +4295,7 @@ calendar_settings = "Calendar settings"
 empty_title = "Your notes will appear here"
 empty_body = "Press Start notes when a meeting begins. Cap listens and writes it up when you stop."
 just_you = "Just you"
+people = { one = "{count} person", other = "{count} people", context = "Notes list, a meeting note with no call app and no names: how many people the transcript heard (two or more)." }
 note = "Note"
 start_notes = { text = "Start notes", context = "Primary button on the notes home: starts recording a new meeting note right away." }
 

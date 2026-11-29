@@ -32,6 +32,7 @@ use crate::output_pipeline::{
     WindowsFragmentedM4SCameraMuxerConfig,
 };
 use anyhow::{Context as _, anyhow, bail};
+use cap_enc_ffmpeg::h264::VideoEncoderChoice;
 use cap_media_info::VideoInfo;
 use cap_project::{
     CursorEvents, KeyboardEvents, MultipleSegment, MultipleSegments, Platform, RecordingMeta,
@@ -245,6 +246,7 @@ struct StudioLifecycleInner {
     terminal: tokio::sync::Mutex<Option<(StudioStopIntent, StudioStopReport)>>,
     terminal_started: std::sync::atomic::AtomicBool,
     runtime: std::sync::Mutex<Option<tokio::runtime::Handle>>,
+    recording_lock: crate::recovery::RecordingLockHolder,
 }
 
 #[cfg(target_os = "linux")]
@@ -258,6 +260,7 @@ impl StudioLifecycle {
             terminal: tokio::sync::Mutex::new(None),
             terminal_started: std::sync::atomic::AtomicBool::new(false),
             runtime: std::sync::Mutex::new(tokio::runtime::Handle::try_current().ok()),
+            recording_lock: Default::default(),
         }))
     }
 
@@ -379,6 +382,7 @@ struct WindowsStudioTerminal {
     late_stop: LateStop,
     #[cfg(windows)]
     stop_cut: crate::output_pipeline::StopCut,
+    _recording_lock: crate::recovery::RecordingLockHolder,
 }
 
 #[cfg(windows)]
@@ -2832,6 +2836,7 @@ pub struct ActorBuilder {
     use_oop_muxer: bool,
     max_fps: u32,
     quality: crate::StudioQuality,
+    video_encoder: VideoEncoderChoice,
     video_bitrate: Option<u32>,
     #[cfg(target_os = "macos")]
     excluded_windows: Vec<scap_targets::WindowId>,
@@ -2859,6 +2864,7 @@ impl ActorBuilder {
             use_oop_muxer: false,
             max_fps: 60,
             quality: crate::StudioQuality::Balanced,
+            video_encoder: VideoEncoderChoice::Automatic,
             video_bitrate: None,
             #[cfg(target_os = "macos")]
             excluded_windows: Vec::new(),
@@ -2926,6 +2932,11 @@ impl ActorBuilder {
         self
     }
 
+    pub fn with_video_encoder(mut self, video_encoder: VideoEncoderChoice) -> Self {
+        self.video_encoder = video_encoder;
+        self
+    }
+
     pub fn with_video_bitrate(mut self, video_bitrate: Option<u32>) -> Self {
         self.video_bitrate = video_bitrate.map(|bitrate| {
             bitrate.clamp(
@@ -2969,6 +2980,10 @@ impl ActorBuilder {
         {
             *lifecycle.0.runtime.lock().unwrap() = Some(tokio::runtime::Handle::current());
         }
+        #[cfg(target_os = "linux")]
+        let recording_lock = lifecycle.0.recording_lock.clone();
+        #[cfg(not(target_os = "linux"))]
+        let recording_lock = crate::recovery::RecordingLockHolder::default();
         let startup = spawn_studio_recording_actor(
             #[cfg(target_os = "linux")]
             self.lifetime,
@@ -2991,8 +3006,10 @@ impl ActorBuilder {
             self.use_oop_muxer && !audio_only,
             self.max_fps,
             self.quality,
+            self.video_encoder,
             self.video_bitrate,
             self.pretty_name,
+            recording_lock.clone(),
         );
         #[cfg(windows)]
         {
@@ -3052,8 +3069,10 @@ async fn spawn_studio_recording_actor(
     use_oop_muxer: bool,
     max_fps: u32,
     quality: crate::StudioQuality,
+    video_encoder: VideoEncoderChoice,
     video_bitrate: Option<u32>,
     pretty_name: Option<String>,
+    recording_lock: crate::recovery::RecordingLockHolder,
 ) -> anyhow::Result<ActorHandle> {
     use cap_utils::operation_diagnostics::{Field, Operation};
     let mut diagnostic = Operation::start(
@@ -3100,6 +3119,7 @@ async fn spawn_studio_recording_actor(
     }
     diagnostic.stage("initializing_capture");
     ensure_dir(&recording_dir)?;
+    recording_lock.hold(&recording_dir);
 
     trace!("creating recording actor");
 
@@ -3135,6 +3155,7 @@ async fn spawn_studio_recording_actor(
         video_bitrate,
         completion_tx.clone(),
     );
+    segment_pipeline_factory.video_encoder = video_encoder;
 
     if fragmented || cfg!(any(target_os = "linux", windows)) {
         write_in_progress_meta_for(
@@ -3205,11 +3226,15 @@ async fn spawn_studio_recording_actor(
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         recording_dir: actor_recording_dir,
         #[cfg(target_os = "macos")]
-        terminal: Arc::new(WindowsStudioTerminal::default()),
+        terminal: Arc::new(WindowsStudioTerminal {
+            _recording_lock: recording_lock,
+            ..Default::default()
+        }),
         #[cfg(windows)]
         terminal: Arc::new(WindowsStudioTerminal {
             late_stop,
             stop_cut,
+            _recording_lock: recording_lock,
             ..Default::default()
         }),
         actor_ref,
@@ -3821,6 +3846,7 @@ struct SegmentPipelineFactory {
     use_oop_muxer: bool,
     max_fps: u32,
     quality: crate::StudioQuality,
+    video_encoder: VideoEncoderChoice,
     video_bitrate: Option<u32>,
     index: u32,
     completion_tx: watch::Sender<Option<Result<(), PipelineDoneError>>>,
@@ -3865,6 +3891,7 @@ impl SegmentPipelineFactory {
             use_oop_muxer,
             max_fps,
             quality,
+            video_encoder: VideoEncoderChoice::Automatic,
             video_bitrate,
             index: 0,
             completion_tx,
@@ -3913,6 +3940,7 @@ impl SegmentPipelineFactory {
             self.use_oop_muxer,
             self.max_fps,
             self.quality,
+            self.video_encoder,
             self.video_bitrate,
             segment_start_time,
             #[cfg(windows)]
@@ -3956,6 +3984,7 @@ impl SegmentPipelineFactory {
                 self.use_oop_muxer,
                 self.max_fps,
                 self.quality,
+                self.video_encoder,
                 self.video_bitrate,
                 Timestamps::now(),
                 #[cfg(windows)]
@@ -4109,6 +4138,7 @@ async fn create_segment_pipeline(
     use_oop_muxer: bool,
     max_fps: u32,
     quality: crate::StudioQuality,
+    video_encoder: VideoEncoderChoice,
     video_bitrate: Option<u32>,
     start_time: Timestamps,
     #[cfg(windows)] encoder_preferences: crate::capture_pipeline::EncoderPreferences,
@@ -4311,6 +4341,12 @@ async fn create_segment_pipeline(
             start_time = Timestamps::now();
         }
         #[cfg(target_os = "macos")]
+        let video_encoder = if screen_frames.switched_to_software() {
+            VideoEncoderChoice::Automatic
+        } else {
+            video_encoder
+        };
+        #[cfg(target_os = "macos")]
         screen_frames.register(capture_source.frame_accounting());
 
         let screen = ScreenCaptureMethod::make_studio_mode_pipeline(
@@ -4323,6 +4359,7 @@ async fn create_segment_pipeline(
             shared_pause_state.clone(),
             output_size,
             quality,
+            video_encoder,
             video_bitrate,
             #[cfg(windows)]
             encoder_preferences.clone(),
