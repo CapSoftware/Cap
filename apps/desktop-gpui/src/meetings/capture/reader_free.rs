@@ -536,7 +536,8 @@ mod platform {
                 }
                 std::thread::sleep(Duration::from_millis(30));
             }
-            link(output)?;
+            // Subscribed before the first look at the graph, so a stream that
+            // appears meanwhile still wakes a look.
             let mut events = Command::new("pactl")
                 .arg("subscribe")
                 .env("LC_ALL", "C")
@@ -547,6 +548,7 @@ mod platform {
                 .map_err(|e| e.to_string())?;
             let stdout = events.stdout.take();
             made.events = Some(events);
+            link(output)?;
             let current = made.output.clone();
             // A stream that appears or changes (moved to another output, or
             // only its volume) wakes one look at the graph; a burst of
@@ -569,6 +571,9 @@ mod platform {
                     }
                 })
                 .ok();
+            // One look once both are running, for a stream that appeared
+            // before the subscription took effect.
+            let _ = wake.try_send(());
             made.thread = stdout.and_then(|stdout| {
                 std::thread::Builder::new()
                     .name("cap-meeting-reader-free-links".into())
