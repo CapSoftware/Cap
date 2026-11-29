@@ -1,0 +1,618 @@
+diff --git a/crates/gpui/Cargo.toml b/crates/gpui/Cargo.toml
+index 0702650..1ee5ea8 100644
+--- a/crates/gpui/Cargo.toml
++++ b/crates/gpui/Cargo.toml
+@@ -147,6 +147,7 @@ windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Powe
+ 
+ 
+ [dev-dependencies]
++accesskit_consumer = "0.35"
+ backtrace.workspace = true
+ collections = { workspace = true, features = ["test-support"] }
+ env_logger.workspace = true
+diff --git a/crates/gpui/src/view.rs b/crates/gpui/src/view.rs
+index d2afa33..913fa37 100644
+--- a/crates/gpui/src/view.rs
++++ b/crates/gpui/src/view.rs
+@@ -392,7 +392,11 @@ impl<V: View> Element for ViewElement<V> {
+                             && element_state.cache_key.text_style == text_style
+                             && !window.dirty_views.contains(&entity_id)
+                             && !window.refreshing
+-                            && (element_state.a11y.is_some() || !window.a11y.is_active())
++                            && (!window.a11y.is_active()
++                                || element_state
++                                    .a11y
++                                    .as_ref()
++                                    .is_some_and(|cached| window.a11y.can_replay(cached)))
+                         {
+                             let prepaint_start = window.prepaint_index();
+                             window.reuse_prepaint(element_state.prepaint_range.clone());
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 91821ee..33b63b3 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1554,6 +1554,7 @@ impl Window {
+ 
+         let accessibility_force_disabled = cx.accessibility_force_disabled;
+         let a11y_active_flag = Arc::new(AtomicBool::new(false));
++        let a11y_activations = Arc::new(AtomicUsize::new(0));
+ 
+         #[cfg(not(target_family = "wasm"))]
+         if !accessibility_force_disabled {
+@@ -1575,8 +1576,10 @@ impl Window {
+             platform_window.a11y_init(crate::A11yCallbacks {
+                 activation: {
+                     let active_flag = a11y_active_flag.clone();
++                    let activations = a11y_activations.clone();
+                     Box::new(move || {
+                         log::info!("Accessibility activated");
++                        activations.fetch_add(1, SeqCst);
+                         active_flag.store(true, SeqCst);
+                         activation_sender.send_blocking(()).log_err();
+                         Some(initial_tree.clone())
+@@ -1974,6 +1977,7 @@ impl Window {
+             inspector: None,
+             a11y: A11y::new(
+                 a11y_active_flag,
++                a11y_activations,
+                 accessibility_force_disabled,
+                 initial_window_title,
+             ),
+@@ -3188,7 +3192,9 @@ impl Window {
+         self.a11y.sync_active_flag();
+         let a11y_active_end_of_frame = self.a11y.is_active();
+ 
+-        let should_send_a11y_update = a11y_active_start_of_frame && a11y_active_end_of_frame;
++        let should_send_a11y_update = a11y_active_start_of_frame
++            && a11y_active_end_of_frame
++            && !self.a11y.activated_this_frame();
+ 
+         if a11y_active_start_of_frame {
+             // Harvest frame metadata for the debug dump while the live window
+@@ -3207,6 +3213,8 @@ impl Window {
+                     tree_update.nodes.len()
+                 );
+                 self.platform_window.a11y_tree_update(tree_update);
++            } else {
++                self.a11y.forget_cached_views();
+             }
+         }
+     }
+diff --git a/crates/gpui/src/window/a11y.rs b/crates/gpui/src/window/a11y.rs
+index 8504ee2..4412f1c 100644
+--- a/crates/gpui/src/window/a11y.rs
++++ b/crates/gpui/src/window/a11y.rs
+@@ -109,7 +109,7 @@ use smallvec::SmallVec;
+ use std::hash::{Hash, Hasher};
+ use std::sync::{
+     Arc,
+-    atomic::{AtomicBool, Ordering},
++    atomic::{AtomicBool, AtomicUsize, Ordering},
+ };
+ 
+ /// The fixed AccessKit node ID used for the root of every window's a11y tree.
+@@ -127,10 +127,13 @@ pub(crate) struct A11yMark {
+ /// itself out. A frame that reuses the view's prepaint builds no nodes for it,
+ /// so without this its whole subtree would drop out of the tree for that frame
+ /// and come back on the next, and screen readers would be told about every
+-/// one of those changes.
++/// one of those changes. The platform adapter keeps the nodes themselves from
++/// the update that first sent them, so a reuse only lists the subtree's top
++/// nodes under its parent again.
+ pub(crate) struct CachedA11y {
++    generation: u64,
+     children: Vec<NodeId>,
+-    nodes: Vec<(NodeId, accesskit::Node)>,
++    ids: Vec<NodeId>,
+     focus_ids: Vec<(NodeId, FocusId)>,
+     bounds: Vec<(NodeId, Bounds<Pixels>)>,
+     focus: Option<NodeId>,
+@@ -155,6 +158,13 @@ pub(crate) struct A11y {
+     /// Updated by AccessKit using callbacks provided to the adapter. Can change
+     /// halfway through a frame.
+     active_flag: Arc<AtomicBool>,
++    /// Bumped each time the platform adapter asks for its initial tree, which
++    /// drops every node sent before.
++    activations: Arc<AtomicUsize>,
++    seen_activations: usize,
++    /// Changes whenever the adapter may no longer hold nodes sent earlier, so
++    /// cached views captured before then lay themselves out again.
++    generation: u64,
+     /// Whether a11y features are active for *this specific frame*.
+     ///
+     /// At the start of each frame, we load [`Self::active_flag`] (using
+@@ -191,12 +201,16 @@ pub(crate) struct A11y {
+ impl A11y {
+     pub(crate) fn new(
+         active_flag: Arc<AtomicBool>,
++        activations: Arc<AtomicUsize>,
+         force_disabled: bool,
+         window_title: Option<SharedString>,
+     ) -> Self {
+         Self {
+             force_disabled,
+             active_flag,
++            activations,
++            seen_activations: 0,
++            generation: 0,
+             active_this_frame: false,
+             nodes: A11yNodeBuilder::new(),
+             focus_ids: FxHashMap::default(),
+@@ -295,12 +309,33 @@ impl A11y {
+ 
+     /// Clear per-frame state and push the root node to start a new frame.
+     pub(crate) fn begin_frame(&mut self) {
++        let activations = self.activations.load(Ordering::SeqCst);
++        if activations != self.seen_activations {
++            self.seen_activations = activations;
++            self.forget_cached_views();
++        }
+         self.focus_ids.clear();
+         self.node_bounds.clear();
+-        self.prev_action_listeners = std::mem::take(&mut self.action_listeners);
++        std::mem::swap(&mut self.prev_action_listeners, &mut self.action_listeners);
++        self.action_listeners.clear();
+         self.nodes.begin_frame(self.window_title.as_ref());
+     }
+ 
++    /// Whether the adapter asked for its initial tree since this frame began.
++    pub(crate) fn activated_this_frame(&self) -> bool {
++        self.activations.load(Ordering::SeqCst) != self.seen_activations
++    }
++
++    /// Called when a built tree does not reach the adapter: cached views lay
++    /// themselves out again rather than point at nodes it never got.
++    pub(crate) fn forget_cached_views(&mut self) {
++        self.generation += 1;
++    }
++
++    pub(crate) fn can_replay(&self, cached: &CachedA11y) -> bool {
++        cached.generation == self.generation
++    }
++
+     /// Where the tree stands before a cached view lays itself out, so what the
+     /// view adds can be kept for frames that reuse it. `None` while inactive.
+     pub(crate) fn mark(&self) -> Option<A11yMark> {
+@@ -321,18 +356,21 @@ impl A11y {
+ 
+     /// What a cached view added to the tree since `mark`.
+     pub(crate) fn capture(&self, mark: A11yMark) -> CachedA11y {
+-        let nodes = self.nodes.all_nodes[mark.nodes.min(self.nodes.all_nodes.len())..].to_vec();
++        let ids: Vec<NodeId> = self.nodes.all_nodes[mark.nodes.min(self.nodes.all_nodes.len())..]
++            .iter()
++            .map(|(id, _)| *id)
++            .collect();
+         let children = self
+             .nodes
+             .nodes_stack
+             .last()
+             .map(|n| n.children().get(mark.children..).unwrap_or(&[]).to_vec())
+             .unwrap_or_default();
+-        let ids: FxHashSet<NodeId> = nodes.iter().map(|(id, _)| *id).collect();
+         let inside = |id: Option<NodeId>, before: Option<NodeId>| {
+             id.filter(|id| before != Some(*id) && ids.contains(id))
+         };
+         CachedA11y {
++            generation: self.generation,
+             focus_ids: ids
+                 .iter()
+                 .filter_map(|id| self.focus_ids.get(id).map(|f| (*id, *f)))
+@@ -344,7 +382,7 @@ impl A11y {
+             focus: inside(self.nodes.focus, mark.focus),
+             active_descendant: inside(self.nodes.active_descendant, mark.active_descendant),
+             children,
+-            nodes,
++            ids,
+         }
+     }
+ 
+@@ -354,11 +392,7 @@ impl A11y {
+         if !self.is_active() {
+             return;
+         }
+-        for (id, node) in &cached.nodes {
+-            if self.nodes.seen_ids.insert(*id) {
+-                self.nodes.all_nodes.push((*id, node.clone()));
+-            }
+-        }
++        self.nodes.seen_ids.extend(cached.ids.iter().copied());
+         if let Some(parent) = self.nodes.nodes_stack.last_mut() {
+             for id in &cached.children {
+                 parent.push_child(*id);
+@@ -381,7 +415,10 @@ impl A11y {
+     /// Keeps last frame's action listeners for a cached view that reuses its
+     /// paint this frame (which registers none).
+     pub(crate) fn reuse_action_listeners(&mut self, cached: &CachedA11y) {
+-        for (id, _) in &cached.nodes {
++        if !self.is_active() {
++            return;
++        }
++        for id in &cached.ids {
+             if let Some(listeners) = self.prev_action_listeners.remove(id) {
+                 self.action_listeners
+                     .entry(*id)
+@@ -695,16 +732,18 @@ impl A11yNodeBuilder {
+             focus,
+         };
+ 
+-        Self::repair_tree_update(update)
++        Self::repair_tree_update(update, &self.seen_ids)
+     }
+ 
+     /// Accesskit panics on invalid [`TreeUpdate`]s. This function defensively
+     /// checks invariants that accesskit panics on, and tries to fix them.
+-    fn repair_tree_update(mut update: TreeUpdate) -> TreeUpdate {
+-        let node_ids: FxHashSet<NodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
++    /// `seen_ids` holds every node in this frame's tree besides the root,
++    /// including reused ones the adapter already has.
++    fn repair_tree_update(mut update: TreeUpdate, seen_ids: &FxHashSet<NodeId>) -> TreeUpdate {
++        let in_tree = |id: &NodeId| *id == ROOT_NODE_ID || seen_ids.contains(id);
+ 
+         // Focus must point to a node in the tree.
+-        if !node_ids.contains(&update.focus) {
++        if !in_tree(&update.focus) {
+             log::error!(
+                 "a11y: Focused node {:?} is not in the tree ({} nodes). \
+                  Falling back to root. This is a bug in the a11y tree builder.",
+@@ -716,15 +755,12 @@ impl A11yNodeBuilder {
+ 
+         // Every child reference must point to a node in the update.
+         for (id, node) in &mut update.nodes {
+-            let has_invalid_child = node
+-                .children()
+-                .iter()
+-                .any(|child_id| !node_ids.contains(child_id));
++            let has_invalid_child = node.children().iter().any(|child_id| !in_tree(child_id));
+             if has_invalid_child {
+                 let children = node.children();
+                 let invalid_count = children
+                     .iter()
+-                    .filter(|child_id| !node_ids.contains(child_id))
++                    .filter(|child_id| !in_tree(child_id))
+                     .count();
+                 log::error!(
+                     "a11y: Node {:?} references {} children not present in the tree. \
+@@ -735,7 +771,7 @@ impl A11yNodeBuilder {
+                 let valid: Vec<NodeId> = children
+                     .iter()
+                     .copied()
+-                    .filter(|child_id| node_ids.contains(child_id))
++                    .filter(|child_id| in_tree(child_id))
+                     .collect();
+                 node.set_children(valid);
+             }
+@@ -765,7 +801,12 @@ mod tests {
+     }
+ 
+     fn new_a11y() -> A11y {
+-        let mut a11y = A11y::new(Arc::new(AtomicBool::new(true)), false, None);
++        let mut a11y = A11y::new(
++            Arc::new(AtomicBool::new(true)),
++            Default::default(),
++            false,
++            None,
++        );
+         a11y.begin_frame();
+         a11y
+     }
+@@ -1002,21 +1043,83 @@ mod tests {
+         assert_eq!(update.focus, a);
+     }
+ 
++    /// The platform adapter's side: each update applied to an AccessKit tree
++    /// that starts as the initial tree a window hands out on activation.
++    struct Adapter(accesskit_consumer::Tree);
++
++    impl Adapter {
++        fn new() -> Self {
++            Self(accesskit_consumer::Tree::new(
++                accesskit::TreeUpdate {
++                    nodes: vec![(ROOT_NODE_ID, accesskit::Node::new(Role::Window))],
++                    tree: Some(accesskit::Tree::new(ROOT_NODE_ID)),
++                    tree_id: accesskit::TreeId::ROOT,
++                    focus: ROOT_NODE_ID,
++                },
++                true,
++            ))
++        }
++
++        /// How many changes a screen reader would be told about.
++        fn apply(&mut self, update: accesskit::TreeUpdate) -> usize {
++            struct Count(usize);
++            impl accesskit_consumer::TreeChangeHandler for Count {
++                fn node_added(&mut self, _: &accesskit_consumer::Node) {
++                    self.0 += 1;
++                }
++                fn node_updated(
++                    &mut self,
++                    _: &accesskit_consumer::Node,
++                    _: &accesskit_consumer::Node,
++                ) {
++                    self.0 += 1;
++                }
++                fn focus_moved(
++                    &mut self,
++                    _: Option<&accesskit_consumer::Node>,
++                    _: Option<&accesskit_consumer::Node>,
++                ) {
++                    self.0 += 1;
++                }
++                fn node_removed(&mut self, _: &accesskit_consumer::Node) {
++                    self.0 += 1;
++                }
++            }
++            let mut count = Count(0);
++            self.0.update_and_process_changes(update, &mut count);
++            count.0
++        }
++
++        fn tree(&self) -> (Vec<(NodeId, Vec<NodeId>)>, NodeId) {
++            let state = self.0.state();
++            let mut nodes = Vec::new();
++            let mut stack = vec![state.root()];
++            while let Some(node) = stack.pop() {
++                nodes.push((node.locate().0, node.data().children().to_vec()));
++                stack.extend(node.children());
++            }
++            nodes.sort_by_key(|(id, _)| id.0);
++            (nodes, state.focus_in_tree().locate().0)
++        }
++    }
++
+     /// A frame that reuses a cached view's prepaint builds no nodes for it; the
+     /// nodes, the parent's children and the focus it recorded come back as
+-    /// they were, so the tree a screen reader sees does not flicker.
++    /// they were, so the tree a screen reader sees does not flicker. The nodes
++    /// themselves are not sent again, and its action listeners stay.
+     #[test]
+     fn a_reused_cached_view_keeps_its_nodes_and_focus() {
+         let page = NodeId(1);
+         let button = NodeId(2);
+         let label = NodeId(3);
+         let frame = |a11y: &mut A11y, fresh: Option<&super::CachedA11y>| {
+-            a11y.begin_frame();
+             a11y.sync_active_flag();
++            a11y.begin_frame();
+             assert!(a11y.nodes.push(page, test_node()));
+             let cached = match fresh {
+                 Some(cached) => {
+                     a11y.replay(cached);
++                    a11y.reuse_action_listeners(cached);
+                     None
+                 }
+                 None => {
+@@ -1026,31 +1129,73 @@ mod tests {
+                     a11y.set_focus(button);
+                     assert!(a11y.nodes.push_leaf(label, test_node()));
+                     a11y.nodes.pop();
+-                    Some(a11y.capture(mark))
++                    let cached = a11y.capture(mark);
++                    let listener: super::A11yActionListener = Box::new(|_, _, _| {});
++                    a11y.action_listeners
++                        .entry(button)
++                        .or_default()
++                        .push((accesskit::Action::Click, listener));
++                    Some(cached)
+                 }
+             };
+             a11y.nodes.pop();
+-            let update = a11y.end_frame(Default::default());
+-            let mut nodes: Vec<_> = update
+-                .nodes
+-                .iter()
+-                .map(|(id, node)| (*id, node.children().to_vec()))
+-                .collect();
+-            nodes.sort_by_key(|(id, _)| id.0);
+-            (cached, nodes, update.focus)
++            (cached, a11y.end_frame(Default::default()))
+         };
+         let mut a11y = new_a11y();
+-        let (cached, fresh_nodes, fresh_focus) = frame(&mut a11y, None);
++        let mut adapter = Adapter::new();
++        let (cached, update) = frame(&mut a11y, None);
+         let cached = cached.expect("captured");
+-        let (_, reused_nodes, reused_focus) = frame(&mut a11y, Some(&cached));
+-        assert_eq!(fresh_nodes, reused_nodes);
+-        assert_eq!(fresh_focus, button);
+-        assert_eq!(reused_focus, button);
++        adapter.apply(update);
++        let fresh = adapter.tree();
++        assert_eq!(fresh.1, button);
++        for _ in 0..2 {
++            let (_, update) = frame(&mut a11y, Some(&cached));
++            assert_eq!(update.focus, button);
++            assert!(
++                update
++                    .nodes
++                    .iter()
++                    .all(|(id, _)| ![button, label].contains(id))
++            );
++            assert_eq!(adapter.apply(update), 0);
++            assert_eq!(adapter.tree(), fresh);
++            assert!(a11y.action_listeners.contains_key(&button));
++        }
++    }
++
++    /// After the adapter starts over, or a built tree never reaches it, a
++    /// cached view lays itself out again instead of pointing at nodes the
++    /// adapter no longer has.
++    #[test]
++    fn a_fresh_adapter_tree_makes_cached_views_lay_out_again() {
++        let mut a11y = new_a11y();
++        a11y.sync_active_flag();
++        let mark = a11y.mark().expect("active");
++        assert!(a11y.nodes.push_leaf(NodeId(1), test_node()));
++        let cached = a11y.capture(mark);
++        assert!(a11y.can_replay(&cached));
++        a11y.activations
++            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
++        assert!(a11y.activated_this_frame());
++        a11y.begin_frame();
++        assert!(!a11y.activated_this_frame());
++        assert!(!a11y.can_replay(&cached));
++
++        let mark = a11y.mark().expect("active");
++        assert!(a11y.nodes.push_leaf(NodeId(1), test_node()));
++        let cached = a11y.capture(mark);
++        a11y.forget_cached_views();
++        assert!(!a11y.can_replay(&cached));
+     }
+ 
+     #[test]
+     fn nothing_is_kept_while_inactive() {
+-        let a11y = A11y::new(Arc::new(AtomicBool::new(false)), false, None);
++        let a11y = A11y::new(
++            Arc::new(AtomicBool::new(false)),
++            Default::default(),
++            false,
++            None,
++        );
+         assert!(a11y.mark().is_none());
+     }
+ }
+diff --git a/crates/gpui/src/window/a11y/debug.rs b/crates/gpui/src/window/a11y/debug.rs
+index ae98aa5..0f066e2 100644
+--- a/crates/gpui/src/window/a11y/debug.rs
++++ b/crates/gpui/src/window/a11y/debug.rs
+@@ -1,12 +1,12 @@
+ //! Developer tooling for inspecting the accessibility tree.
+ //!
+-//! [`A11yDebug`] retains the last [`TreeUpdate`] sent to the platform adapter so
+-//! it can be serialized on demand (see
++//! [`A11yDebug`] lays each [`TreeUpdate`] over the last, as the platform
++//! adapter does, so the whole tree can be serialized on demand (see
+ //! [`crate::Window::debug_a11y_tree_json`]). In `cfg(debug_assertions)` builds,
+ //! we capture extra info.
+ 
+ use accesskit::{Action, NodeId, TreeUpdate};
+-use collections::FxHashMap;
++use collections::{FxHashMap, FxHashSet};
+ 
+ use crate::{Pixels, SharedString, Size};
+ 
+@@ -21,7 +21,6 @@ struct CapturedFrame {
+     rendered_at: String,
+     frame_number: u64,
+     window_title: Option<SharedString>,
+-    node_count: usize,
+     tab_stop_count: usize,
+     viewport_size: Size<Pixels>,
+     scale_factor: f32,
+@@ -55,7 +54,10 @@ pub(crate) struct NodeCreator {
+ 
+ #[derive(Default)]
+ pub(crate) struct A11yDebug {
+-    last_tree_update: Option<TreeUpdate>,
++    nodes: FxHashMap<NodeId, accesskit::Node>,
++    root: Option<NodeId>,
++    /// How many nodes the tree held when `nodes` was last pruned.
++    reachable: usize,
+     last_gpui_focus: Option<NodeId>,
+     last_active_descendant: Option<NodeId>,
+     /// Monotonic counter incremented on each captured frame, so a re-dump makes
+@@ -76,7 +78,19 @@ impl A11yDebug {
+         window_title: Option<&SharedString>,
+         frame: FrameDebugInfo,
+     ) {
+-        self.last_tree_update = Some(update.clone());
++        if let Some(tree) = &update.tree {
++            self.root = Some(tree.root);
++        }
++        self.nodes
++            .extend(update.nodes.iter().map(|(id, node)| (*id, node.clone())));
++        if self.nodes.len() > 2 * self.reachable + 64 {
++            let order = self.tree_order();
++            let keep: FxHashSet<NodeId> = order.iter().copied().collect();
++            self.nodes.retain(|id, _| keep.contains(id));
++            #[cfg(debug_assertions)]
++            self.last_node_info.retain(|id, _| keep.contains(id));
++            self.reachable = order.len();
++        }
+         self.last_gpui_focus = gpui_focus;
+         self.last_active_descendant = active_descendant;
+         self.frame_number += 1;
+@@ -84,7 +98,6 @@ impl A11yDebug {
+             rendered_at: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
+             frame_number: self.frame_number,
+             window_title: window_title.cloned(),
+-            node_count: update.nodes.len(),
+             tab_stop_count: frame.tab_stop_count,
+             viewport_size: frame.viewport_size,
+             scale_factor: frame.scale_factor,
+@@ -93,21 +106,49 @@ impl A11yDebug {
+ 
+     #[cfg(debug_assertions)]
+     pub(crate) fn capture_node_info(&mut self, node_info: &FxHashMap<NodeId, NodeDebugInfo>) {
+-        self.last_node_info = node_info.clone();
++        self.last_node_info
++            .extend(node_info.iter().map(|(id, info)| (*id, info.clone())));
++    }
++
++    /// The ids of the nodes in the tree, children before their parent.
++    fn tree_order(&self) -> Vec<NodeId> {
++        let mut order = Vec::new();
++        let Some(root) = self.root.filter(|root| self.nodes.contains_key(root)) else {
++            return order;
++        };
++        let mut seen = FxHashSet::default();
++        seen.insert(root);
++        let mut stack = vec![(root, 0)];
++        while let Some(&(id, index)) = stack.last() {
++            let child = self.nodes[&id].children().get(index).copied();
++            if let Some(child) = child {
++                if let Some(top) = stack.last_mut() {
++                    top.1 += 1;
++                }
++                if self.nodes.contains_key(&child) && seen.insert(child) {
++                    stack.push((child, 0));
++                }
++            } else {
++                stack.pop();
++                order.push(id);
++            }
++        }
++        order
+     }
+ 
+-    /// Serialize the last tree update to a readable JSON string. Node ids are
++    /// Serialize the tree to a readable JSON string. Node ids are
+     /// replaced with short ephemeral ids (`a`, `b`, ..., `z`, `aa`, ...).
+     pub(crate) fn to_json(&self) -> Option<String> {
+-        let update = self.last_tree_update.as_ref()?;
++        self.root?;
++        let order = self.tree_order();
+ 
+         let mut ephemeral: FxHashMap<NodeId, String> = FxHashMap::default();
+-        for (index, (id, _)) in update.nodes.iter().enumerate() {
++        for (index, id) in order.iter().enumerate() {
+             ephemeral.insert(*id, ephemeral_id(index));
+         }
+ 
+         let mut nodes = serde_json::Map::new();
+-        for (id, node) in &update.nodes {
++        for (id, node) in order.iter().map(|id| (id, &self.nodes[id])) {
+             let key = ephemeral
+                 .get(id)
+                 .cloned()
+@@ -136,7 +177,7 @@ impl A11yDebug {
+                 "rendered_at": frame.rendered_at,
+                 "frame_number": frame.frame_number,
+                 "window_title": frame.window_title.as_ref().map(|title| title.to_string()),
+-                "node_count": frame.node_count,
++                "node_count": order.len(),
+                 "tab_stop_count": frame.tab_stop_count,
+                 "viewport_size": {
+                     "width": frame.viewport_size.width.0,
+@@ -146,11 +187,7 @@ impl A11yDebug {
+             })
+         });
+ 
+-        let root = update
+-            .tree
+-            .as_ref()
+-            .map(|tree| tree.root)
+-            .and_then(|id| ephemeral.get(&id).cloned());
++        let root = self.root.and_then(|id| ephemeral.get(&id).cloned());
+ 
+         let value = serde_json::json!({
+             "root": root,
