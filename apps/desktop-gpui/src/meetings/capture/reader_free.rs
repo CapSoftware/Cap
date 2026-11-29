@@ -240,6 +240,8 @@ mod platform {
 
     /// 20 ms at the monitor's rate.
     const CHUNK: usize = super::super::MONITOR_RATE as usize / 50;
+    /// How often the reader-free capture's links are looked at without an event.
+    const RECONCILE_EVERY: Duration = Duration::from_secs(5);
 
     /// Test builds only: `CAP_GPUI_TEST_READER_EXCLUDE_FAIL` makes the
     /// reader-free capture fail to start, to prove the fallback.
@@ -558,7 +560,14 @@ mod platform {
             made.reconciler = std::thread::Builder::new()
                 .name("cap-meeting-reader-free-reconcile".into())
                 .spawn(move || {
-                    while woken.recv().is_ok() {
+                    loop {
+                        // An event wakes a look at once; a look also comes
+                        // every few seconds, for a stream whose event came
+                        // before the subscription was listening.
+                        match woken.recv_timeout(RECONCILE_EVERY) {
+                            Ok(()) | Err(flume::RecvTimeoutError::Timeout) => {}
+                            Err(flume::RecvTimeoutError::Disconnected) => break,
+                        }
                         // A new or moved stream reaches its output a moment
                         // after the event.
                         std::thread::sleep(Duration::from_millis(30));
@@ -571,8 +580,8 @@ mod platform {
                     }
                 })
                 .ok();
-            // One look once both are running, for a stream that appeared
-            // before the subscription took effect.
+            // One look at once, for a stream that appeared before the
+            // subscription took effect (and one every RECONCILE_EVERY).
             let _ = wake.try_send(());
             made.thread = stdout.and_then(|stdout| {
                 std::thread::Builder::new()
