@@ -1,0 +1,50 @@
+2026-11-29T12:30:59.650261Z  INFO cap_gpui::linux_portal_id: the portals did not take Cap's app id error=ZBus Error: org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.portal.Desktop was not provided by any .service files attempt=1
+2026-11-29T12:31:00.204235Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0
+2026-11-29T12:31:00.204332Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=false show=true policy=-1
+2026-11-29T12:31:00.206181Z  INFO cap_gpui: main window opened
+2026-11-29T12:31:00.270539Z  INFO cap_gpui::main_window: enumerated capture devices cameras=1 microphones=2 displays=1 windows=1
+2026-11-29T12:31:00.275910Z  INFO cap_recording::feeds::microphone: 🎤 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default
+2026-11-29T12:31:00.550204Z  INFO cap_recording::sources::screen_capture::linux: X11 capture using MIT-SHM bytes=8294464
+2026-11-29T12:31:00.722753Z  INFO cap_recording::sources::screen_capture::linux: X11 capture using MIT-SHM bytes=1800064
+2026-11-29T12:31:01.863813Z  INFO cap_recording::feeds::microphone: 🎤 First audio callback - data size: 4504 bytes, frames: 1126, format: I32, rate: 44100
+2026-11-29T12:31:02.219976Z  INFO cap_gpui::main_window: auto-record microphone mic=default
+2026-11-29T12:31:03.224739Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=19.862163 renderer_ms=None
+2026-11-29T12:31:03.723308Z  INFO cap_gpui::main_window: auto window target app=xmessage title=xmessage
+2026-11-29T12:31:04.194481Z  INFO cap_gpui::main_window: auto window target app=xmessage title=xmessage
+2026-11-29T12:31:04.639509Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=true dock_visible=false show=true policy=-1
+2026-11-29T12:31:05.789558Z  INFO cap_gpui::main_window: auto-record start requested
+2026-11-29T12:31:05.801710Z  INFO cap_gpui::target_overlay: overlay start pressed target="Window"
+2026-11-29T12:31:06.299431Z  INFO cap_gpui::recording: starting recording dir=/tmp/rc064-7h3qp04j/dev-mic-instant-base-1/recordings/xmessage (Window) 2026-11-29 12.31 PM.cap
+2026-11-29T12:31:06.315354Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=true dock_visible=false show=true policy=-1
+2026-11-29T12:31:06.316623Z  INFO instant_recording: cap_recording::sources::screen_capture: Screen capture configured crop_bounds=Some(PhysicalBounds { position: PhysicalPosition { x: 501.0, y: 320.0 }, size: PhysicalSize { width: 900.0, height: 500.0 } }) display_physical_size=Some(PhysicalSize { width: 1920.0, height: 1080.0 }) native_output_width=900.0 native_output_height=500.0 output_width=900.0 output_height=500.0
+2026-11-29T12:31:06.318752Z  INFO instant_recording: cap_recording::output_pipeline::core: Built pipeline for output /tmp/rc064-7h3qp04j/dev-mic-instant-base-1/recordings/xmessage (Window) 2026-11-29 12.31 PM.cap/content/display
+2026-11-29T12:31:06.318845Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)
+2026-11-29T12:31:06.318927Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source→target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)
+2026-11-29T12:31:06.320808Z  INFO instant_recording:{task="x11-capture-thread"}: cap_recording::sources::screen_capture::linux: X11 capture using MIT-SHM bytes=1800064
+2026-11-29T12:31:06.323782Z  INFO instant_recording: cap_recording::output_pipeline::core: Built pipeline for output /tmp/rc064-7h3qp04j/dev-mic-instant-base-1/recordings/xmessage (Window) 2026-11-29 12.31 PM.cap/content/audio
+2026-11-29T12:31:06.329231Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing
+2026-11-29T12:31:06.634770Z  WARN cap_gpui::app_sounds::recording_start_sound: Recording start sound unavailable error=the output device is not playing
+2026-11-29T12:31:06.634843Z  INFO cap_recording::output_pipeline::start_gate: Recording start gate armed primed_for_ms=438
+2026-11-29T12:31:06.635812Z  INFO cap_gpui::session: recording started dir=/tmp/rc064-7h3qp04j/dev-mic-instant-base-1/recordings/xmessage (Window) 2026-11-29 12.31 PM.cap
+2026-11-29T12:31:06.647027Z  INFO instant_recording:{task="mux-audio"}: cap_recording::output_pipeline::core: Start gate admitted first audio frame held_frames=13 admitted_after_arm_ms=12.074711
+2026-11-29T12:31:06.647075Z  INFO instant_recording:{task="mux-audio"}: cap_recording::output_pipeline::core: Anchoring audio track at pipeline epoch; filling head with silence up to first captured frame head_ms=12 samples=580
+2026-11-29T12:31:06.656327Z  INFO instant_recording:{task="mux-video"}: cap_recording::output_pipeline::core: Start gate admitted first video frame held_frames=10 admitted_after_arm_ms=21.453509999999998
+2026-11-29T12:31:06.668200Z  INFO instant_recording:{task="mux-video"}: cap_recording::output_pipeline::ffmpeg: Started segmented video encoder path=/tmp/rc064-7h3qp04j/dev-mic-instant-base-1/recordings/xmessage (Window) 2026-11-29 12.31 PM.cap/content/display
+2026-11-29T12:32:05.812810Z  INFO cap_gpui::main_window: auto-record main window while recording visible=false minimized=false
+2026-11-29T12:32:05.812861Z  INFO cap_gpui::main_window: auto-record stop requested
+2026-11-29T12:32:05.813772Z  INFO instant_recording:{task="mux-video"}: cap_recording::output_pipeline::core: mux-video cancelled, draining remaining frames from channel
+2026-11-29T12:32:05.813816Z  INFO instant_recording:{task="capture-video"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-11-29T12:32:05.817130Z  INFO instant_recording:{task="mux-audio"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-11-29T12:32:05.820900Z  INFO instant_recording:{task="x11-capture-thread"}: cap_recording::sources::screen_capture::linux: Linux X11 capture stopped sent=1785 dropped=0 elapsed_ms=59500
+2026-11-29T12:32:05.822527Z  INFO instant_recording:{task="x11-capture-thread"}: cap_recording::output_pipeline::core: Task finished
+2026-11-29T12:32:05.823730Z  INFO instant_recording:{task="mux-video"}: cap_recording::output_pipeline::core: mux-video finished after cancellation, total 1775 frames
+2026-11-29T12:32:05.823755Z  INFO instant_recording:{task="mux-video"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-11-29T12:32:05.848283Z  INFO cap_recording::recording_finalization: Concatenating 20 M4S display segments with init to "/tmp/rc064-7h3qp04j/dev-mic-instant-base-1/recordings/xmessage (Window) 2026-11-29 12.31 PM.cap/.recovery-8ac52b25-cd2e-45fa-a5e5-50cf5ddaa3bf/content/output.video.mp4"
+2026-11-29T12:32:05.870948Z  INFO cap_recording::recording_finalization: Validating finalized display video: "/tmp/rc064-7h3qp04j/dev-mic-instant-base-1/recordings/xmessage (Window) 2026-11-29 12.31 PM.cap/.recovery-8ac52b25-cd2e-45fa-a5e5-50cf5ddaa3bf/content/output.video.mp4"
+2026-11-29T12:32:05.905331Z  INFO cap_recording::recording_finalization: Concatenating 20 M4S audio segments with init to "/tmp/rc064-7h3qp04j/dev-mic-instant-base-1/recordings/xmessage (Window) 2026-11-29 12.31 PM.cap/.recovery-8ac52b25-cd2e-45fa-a5e5-50cf5ddaa3bf/content/output.audio.mp4"
+2026-11-29T12:32:05.948083Z  INFO cap_recording::recording_finalization: Validating finalized display video: "/tmp/rc064-7h3qp04j/dev-mic-instant-base-1/recordings/xmessage (Window) 2026-11-29 12.31 PM.cap/.recovery-8ac52b25-cd2e-45fa-a5e5-50cf5ddaa3bf/content/output.merged.mp4"
+2026-11-29T12:32:06.100715Z  INFO cap_gpui::recording: wrote recording thumbnail path=/tmp/rc064-7h3qp04j/dev-mic-instant-base-1/recordings/xmessage (Window) 2026-11-29 12.31 PM.cap/screenshots/display.jpg
+2026-11-29T12:32:06.105090Z  INFO cap_gpui::session: recording finished dir=/tmp/rc064-7h3qp04j/dev-mic-instant-base-1/recordings/xmessage (Window) 2026-11-29 12.31 PM.cap
+2026-11-29T12:32:06.112838Z  INFO cap_gpui::app_windows: showing the main window
+2026-11-29T12:32:06.215899Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=false show=true policy=-1
+2026-11-29T12:32:08.127806Z  INFO cap_gpui::main_window: auto-record main window after the recording visible=false minimized=false
