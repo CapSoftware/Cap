@@ -2945,6 +2945,11 @@ impl Meetings {
             }
             None => {}
         }
+        // A meeting started since (recording, or waiting for its own first
+        // open) owns the planner now; only a start nothing replaced goes idle.
+        if self.recording.is_some() || self.starting_doc.is_some() {
+            return;
+        }
         let actions = self
             .planner
             .set_recording(self.now_pair(), RecordingState::Idle);

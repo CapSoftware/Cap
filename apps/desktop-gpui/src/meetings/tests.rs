@@ -2602,6 +2602,19 @@ fn a_late_no_mic_refusal_is_told_and_lets_automatic_starts_come_again(
         m.refuse_late_start(None, cx);
         assert_eq!(*m.planner.recording(), RecordingState::Idle);
     });
+    // Stopped while it waited, and a newer start is under way when the old
+    // wait ends: the newer one keeps the planner.
+    meetings.update(cx, |m, cx| {
+        let newer = RecordingState::Starting {
+            event_id: Some("standup".into()),
+        };
+        let actions = m.planner.set_recording(m.now_pair(), newer.clone());
+        m.apply_prompt_actions(actions, cx);
+        m.starting_doc = Some("newer-note".into());
+        m.refuse_late_start(None, cx);
+        assert_eq!(*m.planner.recording(), newer, "the newer start is kept");
+        m.starting_doc = None;
+    });
     cx.run_until_parked();
     assert_eq!(failures.borrow().len(), 1);
 }
