@@ -12,6 +12,7 @@ use crate::{
     stop_progress::StopProgress,
 };
 use anyhow::{Context, anyhow};
+use cap_enc_ffmpeg::StorageCall;
 use cap_enc_ffmpeg::h264::{H264EncoderBuilder, H264Preset};
 use cap_enc_ffmpeg::segmented_stream::{
     DiskSpaceCallback, QueueFrameError, SegmentedVideoEncoder, SegmentedVideoEncoderConfig,
@@ -173,13 +174,13 @@ impl EncoderFinishWait {
         }
     }
 
-    fn watch(wait: Option<&Self>, encoder: &mut SegmentedVideoEncoder) {
-        if let Some(wait) = wait {
-            wait.progress
-                .watch_packets(encoder.packets_written_counter());
-            wait.progress
-                .watch_storage_calls(encoder.watch_storage_calls());
-        }
+    fn watch(wait: Option<&Self>, encoder: &mut SegmentedVideoEncoder) -> Option<StorageCall> {
+        let wait = wait?;
+        wait.progress
+            .watch_packets(encoder.packets_written_counter());
+        let storage_call = encoder.watch_storage_calls();
+        wait.progress.watch_storage_calls(storage_call.clone());
+        Some(storage_call)
     }
 }
 
@@ -516,7 +517,7 @@ impl WindowsFragmentedM4SMuxer {
         if let Some(tx) = self.segment_tx.take() {
             encoder.set_segment_callback(tx);
         }
-        EncoderFinishWait::watch(self.finish_wait.as_ref(), &mut encoder);
+        let storage_call = EncoderFinishWait::watch(self.finish_wait.as_ref(), &mut encoder);
         let encoder = Arc::new(Mutex::new(encoder));
         let encoder_clone = encoder.clone();
 
@@ -543,6 +544,9 @@ impl WindowsFragmentedM4SMuxer {
                 let mut total_frames = 0u64;
                 let mut duplicated_frames = 0u64;
                 let mut disk_monitor = DiskSpaceMonitor::new();
+                if let Some(storage_call) = storage_call {
+                    disk_monitor.report_query_to(storage_call);
+                }
                 let mut disk_exhausted = false;
                 const SLOW_THRESHOLD_MS: u128 = 5;
                 let encode_failures = Cell::new(0u64);
@@ -996,7 +1000,7 @@ impl WindowsFragmentedM4SCameraMuxer {
         {
             warn!(%error, "Camera segment bookkeeping thread unavailable, keeping it on the encoder thread");
         }
-        EncoderFinishWait::watch(self.finish_wait.as_ref(), &mut encoder);
+        let storage_call = EncoderFinishWait::watch(self.finish_wait.as_ref(), &mut encoder);
         let encoder = Arc::new(Mutex::new(encoder));
         let encoder_clone = encoder.clone();
 
@@ -1025,6 +1029,9 @@ impl WindowsFragmentedM4SCameraMuxer {
                 let mut total_frames = 0u64;
                 let mut duplicated_frames = 0u64;
                 let mut disk_monitor = DiskSpaceMonitor::new();
+                if let Some(storage_call) = storage_call {
+                    disk_monitor.report_query_to(storage_call);
+                }
                 let mut disk_exhausted = false;
                 let mut mjpeg_decoder = MjpegDecoder::default();
                 const SLOW_THRESHOLD_MS: u128 = 5;
