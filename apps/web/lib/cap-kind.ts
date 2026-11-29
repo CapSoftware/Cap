@@ -10,6 +10,9 @@ export const CAP_KIND_LABEL: Record<CapKind, string> = {
 	notes: "Notes",
 };
 
+export const capCountLabel = (count: number) =>
+	`${count} ${count === 1 ? "Cap" : "Caps"}`;
+
 export const capKindHref = (kind: CapKind) => `/dashboard/caps/${kind}`;
 
 type KindFlags = { isScreenshot?: boolean | null; isNote?: boolean | null };

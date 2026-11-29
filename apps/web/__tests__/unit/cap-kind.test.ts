@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	capCountLabel,
 	capIdsInKindOrder,
 	capKindCountsFromTotals,
 	capKindOf,
@@ -47,6 +48,10 @@ describe("cap kinds", () => {
 				shiftKey: true,
 			}).selected,
 		).toEqual(["video-1", "video-2"]);
+	});
+
+	it("counts a folder's contents as Caps", () => {
+		expect([0, 1, 5].map(capCountLabel)).toEqual(["0 Caps", "1 Cap", "5 Caps"]);
 	});
 
 	it("derives video counts from the totals", () => {
