@@ -1,0 +1,136 @@
+name: gate064 delta release-profile builds
+
+on:
+  push:
+    branches: ["ci/gate064-cli2a"]
+
+permissions:
+  contents: read
+
+jobs:
+  cli:
+    name: cli ${{ matrix.os.slug }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - slug: macos
+            runner: blacksmith-6vcpu-macos-15
+            target: aarch64-apple-darwin
+          - slug: windows
+            runner: blacksmith-8vcpu-windows-2025
+            target: x86_64-pc-windows-msvc
+          - slug: linux
+            runner: blacksmith-8vcpu-ubuntu-2404
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os.runner }}
+    timeout-minutes: 150
+    env:
+      TARGET: ${{ matrix.os.target }}
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: ${{ matrix.os.target }}
+      - name: Native deps
+        shell: bash
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.os.target }}
+        run: env -u PSModulePath node scripts/setup.js
+      - name: Build release CLI and muxer (as desktop-release.yml)
+        shell: bash
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          cargo build --release -p cap-muxer --target "$TARGET"
+          cargo build --release -p cap --target "$TARGET"
+          echo "build seconds $(( $(date +%s) - start ))"
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg="$RUNNER_TEMP/pkg"
+          mkdir -p "$pkg/bin"
+          rel="target/$TARGET/release"
+          git rev-parse HEAD > "$pkg/commit.txt"
+          case "$RUNNER_OS" in
+            macOS)
+              cp "$rel/cap" "$rel/cap-muxer" "$pkg/bin/"
+              mkdir -p "$pkg/Frameworks"
+              cp -RL target/Frameworks/Spacedrive.framework "$pkg/Frameworks/Spacedrive.framework"
+              ;;
+            Windows)
+              cp "$rel/cap.exe" "$rel/cap-muxer.exe" "$pkg/bin/"
+              for d in target/ffmpeg/bin target/native-deps/dxc target/native-deps/onnxruntime/lib target/native-deps/vcruntime "$rel"; do
+                if [ -d "$d" ]; then find "$d" -maxdepth 1 -iname '*.dll' -exec cp {} "$pkg/bin/" \; ; fi
+              done
+              ;;
+            Linux)
+              cp "$rel/cap" "$rel/cap-muxer" "$pkg/bin/"
+              mkdir -p "$pkg/lib"
+              cp -a target/native-deps/lib/. "$pkg/lib/"
+              ;;
+          esac
+          (cd "$pkg" && tar -czf "../cli-${{ matrix.os.slug }}.tgz" .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.os.slug }}
+          path: ${{ runner.temp }}/cli-${{ matrix.os.slug }}.tgz
+          retention-days: 5
+
+  appwin:
+    name: app windows release profile
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 150
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Setup
+        shell: bash
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+        run: |
+          set -euo pipefail
+          env -u PSModulePath node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Build release app (default release profile)
+        shell: bash
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          cargo +1.95.0 build --release --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          echo "build seconds $(( $(date +%s) - start ))"
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg="$RUNNER_TEMP/pkg"
+          mkdir -p "$pkg/bin"
+          rel="apps/desktop-gpui/target/$TARGET/release"
+          git rev-parse HEAD > "$pkg/commit.txt"
+          cp "$rel/cap-gpui.exe" "$pkg/bin/"
+          for d in target/ffmpeg/bin target/native-deps/dxc target/native-deps/onnxruntime/lib target/native-deps/vcruntime "$rel"; do
+            if [ -d "$d" ]; then find "$d" -maxdepth 1 -iname '*.dll' -exec cp {} "$pkg/bin/" \; ; fi
+          done
+          (cd "$pkg" && tar -czf "../appwin-release.tgz" .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appwin-release
+          path: ${{ runner.temp }}/appwin-release.tgz
+          retention-days: 5
