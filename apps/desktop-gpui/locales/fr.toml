@@ -1578,6 +1578,8 @@ title = "Choisir le mode d'enregistrement"
 
 [dialog.saving]
 in_background = "Votre enregistrement est encore en cours de sauvegarde et apparaîtra dans votre bibliothèque une fois terminé. Vous pouvez lancer un nouvel enregistrement dès maintenant."
+stalled = "La sauvegarde de votre enregistrement a cessé de progresser. Rien n'a été supprimé, et Cap vous proposera de le récupérer à son prochain démarrage. Vous pouvez lancer un nouvel enregistrement dès maintenant."
+stalled_title = "Pas encore sauvegardé"
 title = "Sauvegarde en cours"
 
 [dialog.storage]

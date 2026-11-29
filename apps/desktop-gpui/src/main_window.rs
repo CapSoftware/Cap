@@ -1242,6 +1242,17 @@ impl MainWindow {
                 debug_assert!(!still_saving);
                 #[cfg(windows)]
                 if still_saving {
+                    let (title, message) = if session.read(cx).recording_save_stalled {
+                        (
+                            tr::dialog::saving::stalled_title(),
+                            tr::dialog::saving::stalled(),
+                        )
+                    } else {
+                        (
+                            tr::dialog::saving::title(),
+                            tr::dialog::saving::in_background(),
+                        )
+                    };
                     // Shown in the window: a native dialog can stall the
                     // window while the earlier recording is still being written.
                     let main = cx.global::<app_windows::AppWindows>().main;
@@ -1250,12 +1261,7 @@ impl MainWindow {
                             app_windows::show_main_window(cx);
                             cx.activate(true);
                             main.update(cx, |_, window, cx| {
-                                crate::editor_modal::informational_alert(
-                                    &tr::dialog::saving::title(),
-                                    &tr::dialog::saving::in_background(),
-                                    window,
-                                    cx,
-                                )
+                                crate::editor_modal::informational_alert(title, message, window, cx)
                             })
                         });
                         if let Ok(response) = response {
