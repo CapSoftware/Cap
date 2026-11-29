@@ -1,3 +1,2 @@
-GATE_SIDES=base,pin,head
+GATE_SIDES=base,head
 DEV_ROUNDS=2
-DEV_NOOP=1

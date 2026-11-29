@@ -111,6 +111,8 @@ for item in "$@"; do
       $G/hold.sh 1800 /bin/zsh -c "export PATH=/opt/homebrew/bin:/usr/bin:/bin PB_AA=1; python3 -u $G/pbmini.py $O/pbaa 10" ;;
     unprio)
       rm -f $G/PRIORITY ;;
+    exab8)
+      $G/go.sh 1800 $O/exab8 exportab GATE_SIDES=base,head GATE_EXPORT_ROUNDS=8 ;;
     idled)
       $G/go.sh 1800 $O/idled idle60,memmap ;;
   esac
