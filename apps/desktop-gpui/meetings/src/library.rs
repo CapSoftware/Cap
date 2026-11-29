@@ -511,7 +511,10 @@ impl Library {
             .unwrap_or_default();
         let audio = recovered_audio(&dir.join(AUDIO_DIR));
         let transcript_chars = fs::metadata(dir.join(TRANSCRIPT_FILE)).map_or(0, |m| m.len());
-        let kind = if transcript_chars > 0 || !audio.is_empty() {
+        // Only meetings have a summary, so one on disk makes this a meeting
+        // even when its audio wasn't kept and nobody spoke.
+        let has_enhanced = dir.join(ENHANCED_FILE).exists();
+        let kind = if transcript_chars > 0 || !audio.is_empty() || has_enhanced {
             DocKind::Meeting
         } else {
             DocKind::Note
@@ -523,7 +526,7 @@ impl Library {
             meeting.audio = audio;
             // A summary on disk stays the meeting's summary, so it is shown
             // and never written over as if the meeting had none.
-            meeting.has_enhanced = dir.join(ENHANCED_FILE).exists();
+            meeting.has_enhanced = has_enhanced;
         }
         meta.extra.insert(DAMAGED_KEY.into(), Value::Bool(true));
         Ok(meta)

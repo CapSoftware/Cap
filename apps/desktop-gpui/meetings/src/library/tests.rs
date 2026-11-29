@@ -1042,6 +1042,14 @@ fn a_recovered_meeting_keeps_its_summary() {
         "the clean details written on save still show the summary"
     );
 
+    // A summary but no speech or kept audio is still a meeting with a summary.
+    fs::remove_file(lib.transcript_path(id).unwrap()).unwrap();
+    fs::write(dir.join(DOC_FILE), b"").unwrap();
+    let summary_only = lib.load_or_recover(id).unwrap();
+    assert_eq!(summary_only.kind, DocKind::Meeting);
+    assert!(summary_only.meeting.unwrap().has_enhanced);
+
+    fs::write(lib.transcript_path(id).unwrap(), "{\"op\":\"upsert\"}\n").unwrap();
     fs::remove_file(dir.join(ENHANCED_FILE)).unwrap();
     fs::write(dir.join(DOC_FILE), b"").unwrap();
     let without = lib.load_or_recover(id).unwrap();
