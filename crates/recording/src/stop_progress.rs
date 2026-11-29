@@ -33,6 +33,7 @@ struct Inner {
     packets: Mutex<Vec<Arc<AtomicU64>>>,
     storage_held: Mutex<Vec<(String, Duration)>>,
     tracks_finished: AtomicBool,
+    stop_began: AtomicBool,
 }
 
 /// Held while a track's finish writes out what its encoder still holds and
@@ -84,6 +85,11 @@ impl StopProgress {
         }
     }
 
+    /// From here on, an audio frame a track still muxes counts as progress.
+    pub(crate) fn stop_began(&self) {
+        self.0.stop_began.store(true, Ordering::Release);
+    }
+
     pub(crate) fn tracks_finished(&self) {
         self.0.tracks_finished.store(true, Ordering::Release);
     }
@@ -132,9 +138,11 @@ impl StopProgress {
     }
 }
 
-/// Reports the finish of the muxer it wraps as a storage stage. The audio
-/// muxers write on the thread that finishes them, so their finish is the one
-/// part of an audio track's stop that has no limit of its own.
+/// Reports the finish of the muxer it wraps as a storage stage, and the audio
+/// frames it muxes once the stop has begun as steps. The audio muxers write
+/// on the thread that finishes them, so their finish has no limit of its own,
+/// and what a track still drains after the stop reaches the folder only once
+/// per fragment.
 pub(crate) struct StopReportingMuxer<M> {
     inner: M,
     progress: StopProgress,
@@ -194,7 +202,11 @@ where
     M::Config: Send,
 {
     fn send_audio_frame(&mut self, frame: AudioFrame, timestamp: Duration) -> anyhow::Result<()> {
-        self.inner.send_audio_frame(frame, timestamp)
+        let sent = self.inner.send_audio_frame(frame, timestamp);
+        if self.progress.0.stop_began.load(Ordering::Relaxed) {
+            self.progress.step();
+        }
+        sent
     }
 }
 
@@ -607,6 +619,92 @@ mod tests {
         assert_ne!(before, after);
 
         assert!(FolderSample::read(&temp.path().join("missing")).is_none());
+    }
+
+    #[derive(Default)]
+    struct Calls {
+        stops: AtomicU32,
+        finishes: AtomicU32,
+        health_senders: AtomicU32,
+        audio_frames: AtomicU32,
+    }
+
+    struct CountingMuxer(Arc<Calls>);
+
+    impl Muxer for CountingMuxer {
+        type Config = Arc<Calls>;
+
+        async fn setup(
+            calls: Self::Config,
+            _: PathBuf,
+            _: Option<VideoInfo>,
+            _: Option<AudioInfo>,
+            _: Arc<AtomicBool>,
+            _: &mut TaskPool,
+        ) -> anyhow::Result<Self> {
+            Ok(Self(calls))
+        }
+
+        fn stop(&mut self) {
+            self.0.stops.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn finish(&mut self, _: Duration) -> anyhow::Result<anyhow::Result<()>> {
+            self.0.finishes.fetch_add(1, Ordering::Relaxed);
+            Ok(Ok(()))
+        }
+
+        fn set_health_sender(&mut self, _: HealthSender) {
+            self.0.health_senders.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    impl AudioMuxer for CountingMuxer {
+        fn send_audio_frame(&mut self, _: AudioFrame, _: Duration) -> anyhow::Result<()> {
+            self.0.audio_frames.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn late_stop_reporting_muxer_forwards_every_call_and_steps_only_once_the_stop_began() {
+        let calls = Arc::new(Calls::default());
+        let progress = StopProgress::default();
+        let mut muxer = StopReportingMuxer::<CountingMuxer>::setup(
+            (calls.clone(), progress.clone()),
+            PathBuf::from("content/segments/segment-0/audio-input.m4a"),
+            None,
+            None,
+            Arc::new(AtomicBool::new(false)),
+            &mut TaskPool::default(),
+        )
+        .await
+        .unwrap();
+        let frame = || {
+            AudioFrame::new(
+                ffmpeg::frame::Audio::empty(),
+                cap_timestamp::Timestamp::Instant(Instant::now()),
+            )
+        };
+
+        muxer.set_health_sender(tokio::sync::mpsc::channel(1).0);
+        muxer.send_audio_frame(frame(), Duration::ZERO).unwrap();
+        muxer.send_audio_frame(frame(), Duration::ZERO).unwrap();
+        assert_eq!(progress.sample(), in_process(0, 0));
+
+        progress.stop_began();
+        muxer.send_audio_frame(frame(), Duration::ZERO).unwrap();
+        assert_eq!(progress.sample(), in_process(0, 1));
+
+        muxer.stop();
+        muxer.finish(Duration::ZERO).unwrap().unwrap();
+        assert_eq!(progress.sample(), in_process(0, 2));
+        assert_eq!(progress.storage_held()[0].0, "audio-input.m4a");
+
+        assert_eq!(calls.stops.load(Ordering::Relaxed), 1);
+        assert_eq!(calls.finishes.load(Ordering::Relaxed), 1);
+        assert_eq!(calls.health_senders.load(Ordering::Relaxed), 1);
+        assert_eq!(calls.audio_frames.load(Ordering::Relaxed), 3);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

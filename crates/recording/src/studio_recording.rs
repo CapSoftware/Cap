@@ -473,6 +473,7 @@ impl LateStop {
     /// this stop already follows one.
     fn follow(&self, progress: &crate::stop_progress::StopProgress) {
         let _ = self.0.progress.set(progress.clone());
+        self.progress().stop_began();
     }
 
     fn progress(&self) -> &crate::stop_progress::StopProgress {
