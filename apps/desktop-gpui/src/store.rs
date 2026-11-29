@@ -669,19 +669,24 @@ fn set_aside_unparseable_store(path: &Path) -> bool {
 ///
 /// The store holds the sign-in, so on Unix only its owner may read it.
 fn write_owner_only(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-
-    // A leftover temp file would keep its old mode if it were reopened.
-    let _ = std::fs::remove_file(path);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
     #[cfg(unix)]
     {
+        use std::io::Write as _;
         use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
+
+        // A leftover temp file would keep its old mode if it were reopened.
+        let _ = std::fs::remove_file(path);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(bytes)
     }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes)
+    }
 }
 
 /// Written to a sibling temp file and renamed, so a crash mid-write cannot
@@ -2551,6 +2556,21 @@ pub fn preset_names() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_settings_write_replaces_the_file_each_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.gpui-tmp");
+        write_owner_only(&path, b"first").unwrap();
+        write_owner_only(&path, b"second").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
 
     #[test]
     fn tests_never_reach_the_real_cap_profile() {
