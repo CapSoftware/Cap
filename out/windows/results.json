@@ -1,0 +1,958 @@
+{
+  "os": "Windows",
+  "flows": {
+    "devices": {
+      "base": [
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": "atus  FriendlyName\n------  ------------\nUnknown Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)\nOK      CABLE Output (VB-Audio Virtual Cable)\nOK      Speakers (Scream (WDM))\nUnknown Speakers (VB-Audio Hi-Fi Cable)\nOK      CABLE In 16 Ch (VB-Audio Virtual Cable)\nOK      Speakers (VB-Audio Virtual Cable)\n\n\n"
+          },
+          "shot_unplugged": "shots/dev-mic-studio-unplugged-base.png",
+          "replug": {
+            "rc": 0,
+            "out": "tus FriendlyName\n------ ------------\nOK     Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)\nOK     CABLE Output (VB-Audio Virtual Cable)\nOK     Speakers (Scream (WDM))\nOK     Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)\nOK     CABLE In 16 Ch (VB-Audio Virtual Cable)\nOK     Speakers (VB-Audio Virtual Cable)\n\n\n"
+          },
+          "shot_replugged": "shots/dev-mic-studio-replugged-base.png",
+          "stop_seen": true,
+          "stop_to_complete_s": null,
+          "device_log": [
+            "2026-11-29T10:04:22.818257Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T10:04:23.440112Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=621",
+            "2026-11-29T10:04:52.546044Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged."
+          ],
+          "log_errors": [
+            "2026-11-29T10:04:52.546044Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.",
+            "2026-11-29T10:04:52.630709Z ERROR studio_recording:segment{index=0}:mic-out:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed",
+            "2026-11-29T10:04:52.631918Z ERROR cap_gpui::session: recording pipeline failed error=Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed",
+            "2026-11-29T10:04:52.789063Z ERROR cap_gpui::session: Capture cleanup is unconfirmed; retaining Stop control error=Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; cleanup: Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed",
+            "2026-11-29T10:05:22.614253Z ERROR cap_gpui::session: Capture cleanup is unconfirmed; retaining Stop control error=Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; cleanup: Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed. Studio shutdown remains unconfirmed; recording and files retained.; cleanup: Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed"
+          ],
+          "t_start_mono": 294.875,
+          "input_watch": [
+            "2026-11-29T10:04:19.576610Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=2",
+            "2026-11-29T10:04:19.581449Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T10:04:19.583969Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T10:04:20.156320Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T10:04:21.109503Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)",
+            "2026-11-29T10:04:22.813307Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T10:04:22.817808Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u00e2\u2020\u2019target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T10:04:52.546044Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.",
+            "2026-11-29T10:04:52.630447Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T10:04:52.630709Z ERROR studio_recording:segment{index=0}:mic-out:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed",
+            "2026-11-29T10:04:52.631918Z ERROR cap_gpui::session: recording pipeline failed error=Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed",
+            "2026-11-29T10:04:52.789063Z ERROR cap_gpui::session: Capture cleanup is unconfirmed; retaining Stop control error=Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; cleanup: Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed",
+            "2026-11-29T10:05:22.614253Z ERROR cap_gpui::session: Capture cleanup is unconfirmed; retaining Stop control error=Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; cleanup: Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed. Studio shutdown remains unconfirmed; recording and files retained.; cleanup: Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed"
+          ],
+          "status": {
+            "status": "Failed",
+            "error": "Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed"
+          },
+          "media": {
+            "content\\segments\\segment-0\\display/(joined)": {
+              "duration": 29.205211,
+              "streams": [
+                [
+                  "video",
+                  "29.205211",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\segments\\segment-0\\audio-input.m4a": {
+              "duration": 29.099292,
+              "streams": [
+                [
+                  "audio",
+                  "29.099292",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\segments\\segment-0\\audio-input.m4a": [
+              -91.3,
+              -27.2,
+              -120.0,
+              -28.9,
+              -120.0,
+              -28.3,
+              -120.0,
+              -27.1,
+              -120.0,
+              -27.0,
+              -120.0,
+              -37.9,
+              -120.0,
+              -27.4,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.9,
+              -120.0,
+              -37.9,
+              -120.0,
+              -37.9,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": "endlyName\n------  ------------\nUnknown Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)\nOK      CABLE Output (VB-Audio Virtual Cable)\nOK      Speakers (Scream (WDM))\nUnknown Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)\nOK      CABLE In 16 Ch (VB-Audio Virtual Cable)\nOK      Speakers (VB-Audio Virtual Cable)\n\n\n"
+          },
+          "shot_unplugged": "shots/dev-mic-instant-unplugged-base.png",
+          "replug": {
+            "rc": 0,
+            "out": "tus FriendlyName\n------ ------------\nOK     Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)\nOK     CABLE Output (VB-Audio Virtual Cable)\nOK     Speakers (Scream (WDM))\nOK     Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)\nOK     CABLE In 16 Ch (VB-Audio Virtual Cable)\nOK     Speakers (VB-Audio Virtual Cable)\n\n\n"
+          },
+          "shot_replugged": "shots/dev-mic-instant-replugged-base.png",
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T10:08:35.978679Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T10:08:36.600168Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=621",
+            "2026-11-29T10:08:56.780873Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged."
+          ],
+          "log_errors": [
+            "2026-11-29T10:08:56.780873Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.",
+            "2026-11-29T10:08:56.878937Z ERROR instant_recording:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed",
+            "2026-11-29T10:09:35.943187Z ERROR cap_gpui::session: recording failed to stop cleanly: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed"
+          ],
+          "t_start_mono": 548.093,
+          "input_watch": [
+            "2026-11-29T10:08:32.374190Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=2",
+            "2026-11-29T10:08:32.379202Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T10:08:32.380779Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T10:08:32.426028Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T10:08:34.363752Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)",
+            "2026-11-29T10:08:35.958657Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T10:08:35.965381Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u00e2\u2020\u2019target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T10:08:56.780873Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.",
+            "2026-11-29T10:08:56.878747Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T10:08:56.878937Z ERROR instant_recording:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed",
+            "2026-11-29T10:09:35.943187Z ERROR cap_gpui::session: recording failed to stop cleanly: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed"
+          ],
+          "status": null,
+          "media": {
+            "content\\audio/(joined)": {
+              "duration": 20.186229,
+              "streams": [
+                [
+                  "audio",
+                  "20.186229",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\display/(joined)": {
+              "duration": 59.299778,
+              "streams": [
+                [
+                  "video",
+                  "59.299778",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 1,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": "endlyName\n------  ------------\nUnknown Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)\nOK      CABLE Output (VB-Audio Virtual Cable)\nOK      Speakers (Scream (WDM))\nUnknown Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)\nOK      CABLE In 16 Ch (VB-Audio Virtual Cable)\nOK      Speakers (VB-Audio Virtual Cable)\n\n\n"
+          },
+          "replug": {
+            "rc": 0,
+            "out": "tus FriendlyName\n------ ------------\nOK     Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)\nOK     CABLE Output (VB-Audio Virtual Cable)\nOK     Speakers (Scream (WDM))\nOK     Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)\nOK     CABLE In 16 Ch (VB-Audio Virtual Cable)\nOK     Speakers (VB-Audio Virtual Cable)\n\n\n"
+          },
+          "stop_seen": true,
+          "stop_to_complete_s": null,
+          "device_log": [
+            "2026-11-29T10:12:36.072787Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T10:12:36.695723Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=622",
+            "2026-11-29T10:12:56.896960Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged."
+          ],
+          "log_errors": [
+            "2026-11-29T10:12:56.896960Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.",
+            "2026-11-29T10:12:56.983957Z ERROR studio_recording:segment{index=0}:mic-out:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed",
+            "2026-11-29T10:12:56.984940Z ERROR cap_gpui::session: recording pipeline failed error=Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed",
+            "2026-11-29T10:12:57.072840Z ERROR cap_gpui::session: Capture cleanup is unconfirmed; retaining Stop control error=Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; cleanup: Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed",
+            "2026-11-29T10:13:35.979187Z ERROR cap_gpui::session: Capture cleanup is unconfirmed; retaining Stop control error=Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; cleanup: Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed. Studio shutdown remains unconfirmed; recording and files retained.; cleanup: Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed"
+          ],
+          "t_start_mono": 788.187,
+          "input_watch": [
+            "2026-11-29T10:12:32.498871Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=2",
+            "2026-11-29T10:12:32.507866Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T10:12:32.510378Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T10:12:32.552327Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T10:12:34.474905Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)",
+            "2026-11-29T10:12:36.069286Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T10:12:36.072477Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u00e2\u2020\u2019target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T10:12:56.896960Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.",
+            "2026-11-29T10:12:56.983779Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T10:12:56.983957Z ERROR studio_recording:segment{index=0}:mic-out:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed",
+            "2026-11-29T10:12:56.984940Z ERROR cap_gpui::session: recording pipeline failed error=Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed",
+            "2026-11-29T10:12:57.072840Z ERROR cap_gpui::session: Capture cleanup is unconfirmed; retaining Stop control error=Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; cleanup: Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed",
+            "2026-11-29T10:13:35.979187Z ERROR cap_gpui::session: Capture cleanup is unconfirmed; retaining Stop control error=Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; cleanup: Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed. Studio shutdown remains unconfirmed; recording and files retained.; cleanup: Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed"
+          ],
+          "status": {
+            "status": "Failed",
+            "error": "Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed"
+          },
+          "media": {
+            "content\\segments\\segment-0\\display/(joined)": {
+              "duration": 20.298956,
+              "streams": [
+                [
+                  "video",
+                  "20.298956",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\segments\\segment-0\\audio-input.m4a": {
+              "duration": 20.197625,
+              "streams": [
+                [
+                  "audio",
+                  "20.197625",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\segments\\segment-0\\audio-input.m4a": [
+              -37.5,
+              -120.0,
+              -28.5,
+              -120.0,
+              -27.8,
+              -120.0,
+              -27.0,
+              -120.0,
+              -37.5,
+              -120.0,
+              -28.6,
+              -120.0,
+              -27.9,
+              -120.0,
+              -37.5,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 1,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": "endlyName\n------  ------------\nUnknown Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)\nOK      CABLE Output (VB-Audio Virtual Cable)\nOK      Speakers (Scream (WDM))\nUnknown Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)\nOK      CABLE In 16 Ch (VB-Audio Virtual Cable)\nOK      Speakers (VB-Audio Virtual Cable)\n\n\n"
+          },
+          "replug": {
+            "rc": 0,
+            "out": "tus FriendlyName\n------ ------------\nOK     Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)\nOK     CABLE Output (VB-Audio Virtual Cable)\nOK     Speakers (Scream (WDM))\nOK     Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)\nOK     CABLE In 16 Ch (VB-Audio Virtual Cable)\nOK     Speakers (VB-Audio Virtual Cable)\n\n\n"
+          },
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T10:17:09.194073Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T10:17:09.813070Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=618",
+            "2026-11-29T10:17:29.960303Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged."
+          ],
+          "log_errors": [
+            "2026-11-29T10:17:29.960303Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.",
+            "2026-11-29T10:17:30.053818Z ERROR instant_recording:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed",
+            "2026-11-29T10:18:09.171946Z ERROR cap_gpui::session: recording failed to stop cleanly: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed"
+          ],
+          "t_start_mono": 1061.281,
+          "input_watch": [
+            "2026-11-29T10:17:05.603989Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=2",
+            "2026-11-29T10:17:05.616894Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T10:17:05.626970Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T10:17:05.670309Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T10:17:07.579076Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)",
+            "2026-11-29T10:17:09.175469Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T10:17:09.181224Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u00e2\u2020\u2019target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T10:17:29.960303Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.",
+            "2026-11-29T10:17:30.053649Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T10:17:30.053818Z ERROR instant_recording:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed",
+            "2026-11-29T10:18:09.171946Z ERROR cap_gpui::session: recording failed to stop cleanly: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed"
+          ],
+          "status": null,
+          "media": {
+            "content\\audio/(joined)": {
+              "duration": 20.149229,
+              "streams": [
+                [
+                  "audio",
+                  "20.149229",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\display/(joined)": {
+              "duration": 59.301189,
+              "streams": [
+                [
+                  "video",
+                  "59.301189",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          }
+        }
+      ],
+      "head": [
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": "endlyName\n------  ------------\nUnknown Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)\nOK      CABLE Output (VB-Audio Virtual Cable)\nOK      Speakers (Scream (WDM))\nUnknown Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)\nOK      CABLE In 16 Ch (VB-Audio Virtual Cable)\nOK      Speakers (VB-Audio Virtual Cable)\n\n\n"
+          },
+          "shot_unplugged": "shots/dev-mic-studio-unplugged-head.png",
+          "replug": {
+            "rc": 0,
+            "out": "tus FriendlyName\n------ ------------\nOK     Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)\nOK     CABLE Output (VB-Audio Virtual Cable)\nOK     Speakers (Scream (WDM))\nOK     Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)\nOK     CABLE In 16 Ch (VB-Audio Virtual Cable)\nOK     Speakers (VB-Audio Virtual Cable)\n\n\n"
+          },
+          "shot_replugged": "shots/dev-mic-studio-replugged-head.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 0.83,
+          "device_log": [
+            "2026-11-29T10:07:28.624390Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T10:07:29.254101Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=629",
+            "2026-11-29T10:07:49.418043Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.",
+            "2026-11-29T10:07:50.371725Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T10:07:51.544071Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=1 backoff_secs=2 stall_secs=2",
+            "2026-11-29T10:07:51.545544Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound",
+            "2026-11-29T10:07:55.611419Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=2 backoff_secs=4 stall_secs=4",
+            "2026-11-29T10:07:55.612736Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound",
+            "2026-11-29T10:08:00.413159Z  INFO cap_gpui::session::input_watch: recording microphone reconnected",
+            "2026-11-29T10:08:00.473183Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=4861 reconnect_attempts=2"
+          ],
+          "log_errors": [
+            "2026-11-29T10:07:49.418043Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged."
+          ],
+          "t_start_mono": 480.718,
+          "input_watch": [
+            "2026-11-29T10:07:49.418043Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.",
+            "2026-11-29T10:07:49.510968Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T10:07:50.371725Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T10:07:51.544071Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=1 backoff_secs=2 stall_secs=2",
+            "2026-11-29T10:07:51.545544Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound",
+            "2026-11-29T10:07:53.626501Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2079 dropped=0 silence_frames=22 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:07:55.611419Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=2 backoff_secs=4 stall_secs=4",
+            "2026-11-29T10:07:55.612736Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound",
+            "2026-11-29T10:07:58.627514Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2079 dropped=0 silence_frames=62 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:08:00.407865Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Rebuilding stream (id 3, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T10:08:00.408090Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T10:08:00.413159Z  INFO cap_gpui::session::input_watch: recording microphone reconnected",
+            "2026-11-29T10:08:00.433807Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T10:08:00.473183Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=4861 reconnect_attempts=2",
+            "2026-11-29T10:08:03.629804Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2400 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:08:08.631391Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2900 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:08:13.633772Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=3400 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:08:18.636328Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=3901 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:08:23.637586Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=4400 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:08:28.479284Z  INFO studio_recording:segment{index=0}:mic-out:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task finished successfully"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 59.236456,
+              "streams": [
+                [
+                  "video",
+                  "59.236456",
+                  "3721"
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\segments\\segment-0\\audio-input.m4a": {
+              "duration": 59.264,
+              "streams": [
+                [
+                  "audio",
+                  "59.264000",
+                  "2778"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\segments\\segment-0\\audio-input.m4a": [
+              -27.9,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -27.0,
+              -120.0,
+              -27.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -28.6,
+              -120.0,
+              -27.2,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -28.1,
+              -120.0,
+              -27.6,
+              -120.0,
+              -37.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -29.0,
+              -120.0,
+              -37.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -29.0,
+              -120.0,
+              -37.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -29.0,
+              -120.0,
+              -27.0
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": "endlyName\n------  ------------\nUnknown Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)\nOK      CABLE Output (VB-Audio Virtual Cable)\nOK      Speakers (Scream (WDM))\nUnknown Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)\nOK      CABLE In 16 Ch (VB-Audio Virtual Cable)\nOK      Speakers (VB-Audio Virtual Cable)\n\n\n"
+          },
+          "shot_unplugged": "shots/dev-mic-instant-unplugged-head.png",
+          "replug": {
+            "rc": 0,
+            "out": "tus FriendlyName\n------ ------------\nOK     Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)\nOK     CABLE Output (VB-Audio Virtual Cable)\nOK     Speakers (Scream (WDM))\nOK     Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)\nOK     CABLE In 16 Ch (VB-Audio Virtual Cable)\nOK     Speakers (VB-Audio Virtual Cable)\n\n\n"
+          },
+          "shot_replugged": "shots/dev-mic-instant-replugged-head.png",
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T10:10:02.037990Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T10:10:02.653508Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=615",
+            "2026-11-29T10:10:22.820497Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.",
+            "2026-11-29T10:10:23.773843Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T10:10:24.936954Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=1 backoff_secs=2 stall_secs=2",
+            "2026-11-29T10:10:24.938127Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound",
+            "2026-11-29T10:10:29.003042Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=2 backoff_secs=4 stall_secs=4",
+            "2026-11-29T10:10:29.004358Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound",
+            "2026-11-29T10:10:33.809730Z  INFO cap_gpui::session::input_watch: recording microphone reconnected",
+            "2026-11-29T10:10:33.870528Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=4867 reconnect_attempts=2"
+          ],
+          "log_errors": [
+            "2026-11-29T10:10:22.820497Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged."
+          ],
+          "t_start_mono": 634.125,
+          "input_watch": [
+            "2026-11-29T10:10:22.820497Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.",
+            "2026-11-29T10:10:22.907381Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T10:10:23.773843Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T10:10:24.936954Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=1 backoff_secs=2 stall_secs=2",
+            "2026-11-29T10:10:24.938127Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound",
+            "2026-11-29T10:10:27.025462Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2079 dropped=0 silence_frames=22 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:10:29.003042Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=2 backoff_secs=4 stall_secs=4",
+            "2026-11-29T10:10:29.004358Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound",
+            "2026-11-29T10:10:32.027744Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2079 dropped=0 silence_frames=62 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:10:33.805563Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Rebuilding stream (id 3, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T10:10:33.805763Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T10:10:33.809730Z  INFO cap_gpui::session::input_watch: recording microphone reconnected",
+            "2026-11-29T10:10:33.830441Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T10:10:33.870528Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=4867 reconnect_attempts=2",
+            "2026-11-29T10:10:37.030191Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2400 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:10:42.031002Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2901 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:10:47.033127Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=3401 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:10:52.034002Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=3901 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:10:57.036611Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=4401 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:11:01.919301Z  INFO instant_recording:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task finished successfully"
+          ],
+          "status": null,
+          "media": {
+            "content\\output.mp4": {
+              "duration": 59.279656,
+              "streams": [
+                [
+                  "video",
+                  "59.279656",
+                  "1770"
+                ],
+                [
+                  "audio",
+                  "59.264000",
+                  "2779"
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\audio/(joined)": {
+              "duration": 59.285146,
+              "streams": [
+                [
+                  "audio",
+                  "59.285146",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\display/(joined)": {
+              "duration": 59.279656,
+              "streams": [
+                [
+                  "video",
+                  "59.279656",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\output.mp4": [
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -27.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -27.8,
+              -120.0,
+              -33.6,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -33.6,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.2,
+              -120.0,
+              -27.6
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 1,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": "endlyName\n------  ------------\nUnknown Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)\nOK      CABLE Output (VB-Audio Virtual Cable)\nOK      Speakers (Scream (WDM))\nUnknown Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)\nOK      CABLE In 16 Ch (VB-Audio Virtual Cable)\nOK      Speakers (VB-Audio Virtual Cable)\n\n\n"
+          },
+          "replug": {
+            "rc": 0,
+            "out": "tus FriendlyName\n------ ------------\nOK     Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)\nOK     CABLE Output (VB-Audio Virtual Cable)\nOK     Speakers (Scream (WDM))\nOK     Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)\nOK     CABLE In 16 Ch (VB-Audio Virtual Cable)\nOK     Speakers (VB-Audio Virtual Cable)\n\n\n"
+          },
+          "stop_seen": true,
+          "stop_to_complete_s": 0.72,
+          "device_log": [
+            "2026-11-29T10:11:28.926254Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T10:11:29.544011Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=617",
+            "2026-11-29T10:11:49.745583Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.",
+            "2026-11-29T10:11:50.658758Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T10:11:51.879874Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=1 backoff_secs=2 stall_secs=2",
+            "2026-11-29T10:11:51.881261Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound",
+            "2026-11-29T10:11:55.946689Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=2 backoff_secs=4 stall_secs=4",
+            "2026-11-29T10:11:55.947990Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound",
+            "2026-11-29T10:12:00.701307Z  INFO cap_gpui::session::input_watch: recording microphone reconnected",
+            "2026-11-29T10:12:00.761512Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=4814 reconnect_attempts=2"
+          ],
+          "log_errors": [
+            "2026-11-29T10:11:49.745583Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged."
+          ],
+          "t_start_mono": 721.046,
+          "input_watch": [
+            "2026-11-29T10:11:49.745583Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.",
+            "2026-11-29T10:11:49.842251Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T10:11:50.658758Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T10:11:51.879874Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=1 backoff_secs=2 stall_secs=2",
+            "2026-11-29T10:11:51.881261Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound",
+            "2026-11-29T10:11:53.925573Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2083 dropped=0 silence_frames=22 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:11:55.946689Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=2 backoff_secs=4 stall_secs=4",
+            "2026-11-29T10:11:55.947990Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound",
+            "2026-11-29T10:11:58.927429Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2083 dropped=0 silence_frames=62 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:12:00.696965Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Rebuilding stream (id 3, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T10:12:00.697173Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T10:12:00.701307Z  INFO cap_gpui::session::input_watch: recording microphone reconnected",
+            "2026-11-29T10:12:00.722203Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T10:12:00.761512Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=4814 reconnect_attempts=2",
+            "2026-11-29T10:12:03.929469Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2405 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:12:08.930946Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2904 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:12:13.932593Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=3406 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:12:18.933450Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=3906 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:12:23.936143Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=4405 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:12:28.827394Z  INFO studio_recording:segment{index=0}:mic-out:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task finished successfully"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 59.283333,
+              "streams": [
+                [
+                  "video",
+                  "59.283333",
+                  "3729"
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\segments\\segment-0\\audio-input.m4a": {
+              "duration": 59.285333,
+              "streams": [
+                [
+                  "audio",
+                  "59.285333",
+                  "2779"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\segments\\segment-0\\audio-input.m4a": [
+              -27.1,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -27.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -27.1,
+              -120.0,
+              -26.8,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.7,
+              -120.0,
+              -27.2,
+              -120.0,
+              -27.1,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.7,
+              -120.0,
+              -27.2,
+              -120.0,
+              -27.1,
+              -120.0,
+              -26.8,
+              -120.0,
+              -28.7,
+              -120.0,
+              -27.2,
+              -120.0,
+              -27.1
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 1,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": "endlyName\n------  ------------\nUnknown Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)\nOK      CABLE Output (VB-Audio Virtual Cable)\nOK      Speakers (Scream (WDM))\nUnknown Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)\nOK      CABLE In 16 Ch (VB-Audio Virtual Cable)\nOK      Speakers (VB-Audio Virtual Cable)\n\n\n"
+          },
+          "replug": {
+            "rc": 0,
+            "out": "tus FriendlyName\n------ ------------\nOK     Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)\nOK     CABLE Output (VB-Audio Virtual Cable)\nOK     Speakers (Scream (WDM))\nOK     Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)\nOK     CABLE In 16 Ch (VB-Audio Virtual Cable)\nOK     Speakers (VB-Audio Virtual Cable)\n\n\n"
+          },
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T10:15:41.938413Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T10:15:42.555581Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=617",
+            "2026-11-29T10:16:02.769741Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.",
+            "2026-11-29T10:16:03.671117Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T10:16:04.884622Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=1 backoff_secs=2 stall_secs=2",
+            "2026-11-29T10:16:04.885942Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound",
+            "2026-11-29T10:16:08.947753Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=2 backoff_secs=4 stall_secs=4",
+            "2026-11-29T10:16:08.949103Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound",
+            "2026-11-29T10:16:13.708062Z  INFO cap_gpui::session::input_watch: recording microphone reconnected",
+            "2026-11-29T10:16:13.758540Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=4810 reconnect_attempts=2"
+          ],
+          "log_errors": [
+            "2026-11-29T10:16:02.769741Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged."
+          ],
+          "t_start_mono": 974.015,
+          "input_watch": [
+            "2026-11-29T10:16:02.769741Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.",
+            "2026-11-29T10:16:02.850581Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T10:16:03.671117Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T10:16:04.884622Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=1 backoff_secs=2 stall_secs=2",
+            "2026-11-29T10:16:04.885942Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound",
+            "2026-11-29T10:16:06.928147Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2085 dropped=0 silence_frames=22 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:16:08.947753Z  WARN cap_recording::sources::microphone: Microphone stalled, attempting reconnect attempt=2 backoff_secs=4 stall_secs=4",
+            "2026-11-29T10:16:08.949103Z  WARN cap_recording::sources::microphone: Microphone reconnect stream failed: DeviceNotFound",
+            "2026-11-29T10:16:11.929815Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2085 dropped=0 silence_frames=62 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:16:13.703888Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Rebuilding stream (id 3, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)",
+            "2026-11-29T10:16:13.704083Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)",
+            "2026-11-29T10:16:13.708062Z  INFO cap_gpui::session::input_watch: recording microphone reconnected",
+            "2026-11-29T10:16:13.718756Z  INFO cap_recording::feeds::microphone: \u00f0\u0178\u017d\u00a4 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100",
+            "2026-11-29T10:16:13.758540Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=4810 reconnect_attempts=2",
+            "2026-11-29T10:16:16.931548Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2407 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:16:21.933431Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=2907 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:16:26.935830Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=3407 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:16:31.937182Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=3907 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:16:36.938328Z  WARN cap_recording::sources::microphone: Microphone audio stats captured=4406 dropped=0 silence_frames=80 drop_pct=\"0.0%\" is_wireless=false",
+            "2026-11-29T10:16:41.823794Z  INFO instant_recording:{task=\"microphone-owned-producers\"}: cap_recording::output_pipeline::core: Task finished successfully"
+          ],
+          "status": null,
+          "media": {
+            "content\\output.mp4": {
+              "duration": 59.307011,
+              "streams": [
+                [
+                  "video",
+                  "59.307011",
+                  "1779"
+                ],
+                [
+                  "audio",
+                  "59.285000",
+                  "2780"
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\audio/(joined)": {
+              "duration": 59.288208,
+              "streams": [
+                [
+                  "audio",
+                  "59.288208",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content\\display/(joined)": {
+              "duration": 59.307011,
+              "streams": [
+                [
+                  "video",
+                  "59.307011",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content\\output.mp4": [
+              -43.3,
+              -120.0,
+              -27.3,
+              -120.0,
+              -27.1,
+              -120.0,
+              -26.9,
+              -120.0,
+              -43.3,
+              -120.0,
+              -27.3,
+              -120.0,
+              -27.2,
+              -120.0,
+              -26.9,
+              -120.0,
+              -43.2,
+              -120.0,
+              -27.3,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -120.0,
+              -26.8,
+              -120.0,
+              -41.5,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -27.3,
+              -120.0,
+              -41.5,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.8,
+              -120.0,
+              -41.5,
+              -120.0,
+              -26.8,
+              -120.0,
+              -26.9,
+              -120.0,
+              -26.8,
+              -120.0,
+              -41.5
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
