@@ -1,4 +1,4 @@
-name: gate064 app build (cap-v0.6.3 vs 2bffa46a4d)
+name: gate064 app build (cap-v0.6.3 vs candidate)
 
 on:
   push:
@@ -29,7 +29,7 @@ jobs:
           - name: base
             ref: cap-v0.6.3
           - name: head
-            ref: 2bffa46a4de88647354bc162e730e2bce0a12792
+            ref: 9cc0a4122f8fddc2632a2c9ed6fe27a466de4df4
           - name: v062
             ref: cap-v0.6.2
     runs-on: ${{ matrix.os.runner }}
@@ -276,3 +276,74 @@ jobs:
           name: harness-${{ matrix.os.slug }}
           path: ${{ runner.temp }}/harness-${{ matrix.os.slug }}.tgz
           retention-days: 5
+
+  verifyarch:
+    name: verify archive macos ${{ matrix.side.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        side:
+          - name: base
+            ref: cap-v0.6.3
+          - name: head
+            ref: 9cc0a4122f8fddc2632a2c9ed6fe27a466de4df4
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CAP_VERIFY_CARGO_PROFILE: ci-verify
+      CAP_VERIFY_NEXTEST_PROFILE: ci
+      CAP_VERIFY_LOCKED: "1"
+    steps:
+      - name: Gate
+        id: gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sides=$(gh api "repos/${{ github.repository }}/contents/rc064/build-sides?ref=${{ github.sha }}" -H "Accept: application/vnd.github.raw" 2>/dev/null || echo "")
+          if echo "$sides" | grep -qw varch; then echo "go=true" >> "$GITHUB_OUTPUT"; else echo "go=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.go == 'true'
+        with:
+          ref: ${{ matrix.side.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+        if: steps.gate.outputs.go == 'true'
+        with:
+          targets: aarch64-apple-darwin
+      - uses: taiki-e/install-action@v2
+        if: steps.gate.outputs.go == 'true'
+        with:
+          tool: cargo-nextest@0.9.148
+      - name: Setup
+        if: steps.gate.outputs.go == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.side.ref }}" = cap-v0.6.3 ]; then
+            gh api "repos/${{ github.repository }}/contents/rc064/setup-base.js?ref=${{ github.sha }}" -H "Accept: application/vnd.github.raw" > scripts/setup.js
+          fi
+          node scripts/setup.js
+      - name: Build archive
+        if: steps.gate.outputs.go == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD > "$RUNNER_TEMP/commit.txt"
+          scripts/verify/run.sh full --suites export --archive "$RUNNER_TEMP/verify-export.tar.zst"
+          ls -la "$RUNNER_TEMP/verify-export.tar.zst"
+          (cd target && tar -czf "$RUNNER_TEMP/native-deps.tgz" native-deps)
+          ls -la "$RUNNER_TEMP/native-deps.tgz"
+      - uses: actions/upload-artifact@v4
+        if: steps.gate.outputs.go == 'true'
+        with:
+          name: verifyarch-macos-${{ matrix.side.name }}
+          path: |
+            ${{ runner.temp }}/verify-export.tar.zst
+            ${{ runner.temp }}/native-deps.tgz
+            ${{ runner.temp }}/commit.txt
+          retention-days: 5
+          compression-level: 0

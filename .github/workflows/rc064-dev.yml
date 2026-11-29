@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v4
         if: runner.os == 'Linux' && steps.gate.outputs.go == 'true'
         with:
-          ref: 2bffa46a4de88647354bc162e730e2bce0a12792
+          ref: 9cc0a4122f8fddc2632a2c9ed6fe27a466de4df4
           path: cap
           persist-credentials: false
           sparse-checkout: .github
@@ -57,9 +57,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/dl2"
           TARFLAGS=""
           if [ "$RUNNER_OS" = "Windows" ]; then TARFLAGS="--force-local"; fi
-          for name in app-${{ matrix.os.slug }}-base app-${{ matrix.os.slug }}-head harness-${{ matrix.os.slug }}; do
-            gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n "$name" -D "$RUNNER_TEMP/dl2/$name"
-          done
+          base_run=$(cat rc064/build-run-id-base 2>/dev/null || echo "$run_id")
+          head_run=$(cat rc064/build-run-id-head 2>/dev/null || echo "$run_id")
+          echo "base from $base_run, head from $head_run, harness from $base_run"
+          gh run download "$base_run" -R "$GITHUB_REPOSITORY" -n "app-${{ matrix.os.slug }}-base" -D "$RUNNER_TEMP/dl2/app-${{ matrix.os.slug }}-base"
+          gh run download "$head_run" -R "$GITHUB_REPOSITORY" -n "app-${{ matrix.os.slug }}-head" -D "$RUNNER_TEMP/dl2/app-${{ matrix.os.slug }}-head"
+          gh run download "$base_run" -R "$GITHUB_REPOSITORY" -n "harness-${{ matrix.os.slug }}" -D "$RUNNER_TEMP/dl2/harness-${{ matrix.os.slug }}"
           if [ -f rc064/build-run-id-v062 ]; then
             gh run download "$(cat rc064/build-run-id-v062)" -R "$GITHUB_REPOSITORY" -n app-${{ matrix.os.slug }}-v062 -D "$RUNNER_TEMP/dl2/app-${{ matrix.os.slug }}-v062"
             mkdir -p "$RUNNER_TEMP/apps/v062"
