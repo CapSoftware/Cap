@@ -98,7 +98,7 @@ export const Activity = Object.assign(
 				<div className="flex flex-col h-full">
 					{user && props.isOwnerOrMember && (
 						<div className="flex flex-row items-center p-4 h-12 border-b border-gray-200">
-							{props.analytics}
+							<div>{props.analytics}</div>
 						</div>
 					)}
 
