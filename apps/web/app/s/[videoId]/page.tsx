@@ -119,12 +119,15 @@ import {
 	SignInRequiredState,
 } from "./_components/AccessStates";
 import { NoteDocument } from "./_components/note/NoteDocument";
-import { NoteLinkLimit } from "./_components/note/NoteLinkLimit";
 import { NoteTranscript } from "./_components/note/NoteTranscript";
 import { PasswordGate } from "./_components/PasswordGate";
 import { PendingRecordingShare } from "./_components/PendingRecordingShare";
 import { ShareHeader } from "./_components/ShareHeader";
-import { NoteShareLoader, ShareLoader } from "./ShareLoader";
+import {
+	NoteLinkLimitLoader,
+	NoteShareLoader,
+	ShareLoader,
+} from "./ShareLoader";
 
 const VIEW_NOTIFICATION_DELAY_MS = 2 * 60 * 1000;
 const VIDEO_ID_PATTERN = /^[0-9abcdefghjkmnpqrstvwxyz]+$/;
@@ -675,18 +678,18 @@ async function AuthorizedContent({
 	// Fail-open: a broken count must never take the share page down.
 	const overShareLimitPromise = ownerIsPro
 		? Promise.resolve(false)
-			: isVideoOverShareableLinkLimit({
-					id: videoId,
-					ownerId: video.owner.id,
-					createdAt: video.createdAt,
-					isScreenshot: video.isScreenshot,
-				}).catch((error) => {
-					console.error(
-						`[ShareVideoPage] Shareable link quota check failed for ${videoId}:`,
-						error,
-					);
-					return false;
-				});
+		: isVideoOverShareableLinkLimit({
+				id: videoId,
+				ownerId: video.owner.id,
+				createdAt: video.createdAt,
+				isScreenshot: video.isScreenshot,
+			}).catch((error) => {
+				console.error(
+					`[ShareVideoPage] Shareable link quota check failed for ${videoId}:`,
+					error,
+				);
+				return false;
+			});
 	const firstViewKey =
 		user?.id !== video.owner.id &&
 		!video.isScreenshot &&
@@ -1316,7 +1319,7 @@ async function AuthorizedContent({
 					data={videoWithOrganizationInfo}
 					document={
 						ownerIsOverShareLimit ? (
-							<NoteLinkLimit isOwner={user?.id === video.owner.id} />
+							<NoteLinkLimitLoader isOwner={user?.id === video.owner.id} />
 						) : (
 							<NoteDocument
 								summaryMarkdown={note?.summaryMarkdown ?? null}

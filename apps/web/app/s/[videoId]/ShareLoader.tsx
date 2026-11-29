@@ -9,3 +9,9 @@ export const ShareLoader = dynamic(() =>
 export const NoteShareLoader = dynamic(() =>
 	import("./NoteShare").then((module) => module.NoteShare),
 );
+
+export const NoteLinkLimitLoader = dynamic(() =>
+	import("./_components/note/NoteLinkLimit").then(
+		(module) => module.NoteLinkLimit,
+	),
+);
