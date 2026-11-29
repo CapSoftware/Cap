@@ -650,8 +650,7 @@ where
 /// How long Stop stays in its stopping state once a Studio stop went past the
 /// stop limit, for the tracks to finish and the recording to be finalized.
 /// Late finishes measured 12 to 47 s past the limit; after this the app is
-/// handed back and the recording keeps saving. The app is handed back sooner
-/// once the tracks show no progress.
+/// handed back and the recording keeps saving.
 #[cfg(windows)]
 const STUDIO_FINISH_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
