@@ -1,0 +1,2117 @@
+{
+  "os": "Darwin",
+  "flows": {
+    "targets": {
+      "v062": [
+        {
+          "target": "display",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-display-recording-v062.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.5,
+            "cpu_p95_pct": 1.8,
+            "rss_mean_mb": 116.2,
+            "rss_peak_mb": 116.3,
+            "rss_end_mb": 116.1
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.34,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.3714,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1920,
+                  "height": 1200,
+                  "start_time": "0.000000",
+                  "duration": "11.371400",
+                  "nb_frames": "26"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0x13e606f90] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 1 >= 1",
+                  "    Last message repeated 5 times",
+                  "[null @ 0x13e606f90] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 26 >= 26"
+                ]
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.413333,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.413333",
+                  "nb_frames": "535"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-window-recording-v062.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.4,
+            "cpu_p95_pct": 1.5,
+            "rss_mean_mb": 118.3,
+            "rss_peak_mb": 118.3,
+            "rss_end_mb": 118.2
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.33,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.298811,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 660,
+                  "height": 432,
+                  "start_time": "0.000000",
+                  "duration": "11.298811",
+                  "nb_frames": "9"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0x154607100] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 62 >= 62"
+                ]
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.349333,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.349333",
+                  "nb_frames": "532"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-area-recording-v062.png",
+          "recording_resources": {
+            "samples": 7,
+            "cpu_mean_pct": 1.0,
+            "cpu_p95_pct": 1.0,
+            "rss_mean_mb": 119.9,
+            "rss_peak_mb": 120.0,
+            "rss_end_mb": 119.8
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.22,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.903233,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.903233",
+                  "nb_frames": "3"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.968,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.968000",
+                  "nb_frames": "561"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        },
+        {
+          "target": "display",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.4,
+            "cpu_p95_pct": 1.4,
+            "rss_mean_mb": 118.2,
+            "rss_peak_mb": 118.3,
+            "rss_end_mb": 118.1
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.22,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.293522,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1920,
+                  "height": 1200,
+                  "start_time": "0.000000",
+                  "duration": "11.293522",
+                  "nb_frames": "9"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0x143e07100] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 62 >= 62"
+                ]
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.349333,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.349333",
+                  "nb_frames": "532"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.3,
+            "cpu_p95_pct": 1.3,
+            "rss_mean_mb": 117.5,
+            "rss_peak_mb": 117.5,
+            "rss_end_mb": 117.3
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.24,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.306456,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 646,
+                  "height": 418,
+                  "start_time": "0.000000",
+                  "duration": "11.306456",
+                  "nb_frames": "9"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0x12af04e90] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 11 >= 11"
+                ]
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.328,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.328000",
+                  "nb_frames": "531"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 7,
+            "cpu_mean_pct": 1.2,
+            "cpu_p95_pct": 1.4,
+            "rss_mean_mb": 119.7,
+            "rss_peak_mb": 119.8,
+            "rss_end_mb": 119.6
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.24,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.661111,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.661111",
+                  "nb_frames": "3"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.733333,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.733333",
+                  "nb_frames": "550"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        }
+      ],
+      "base": [
+        {
+          "target": "display",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-display-recording-base.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.1,
+            "cpu_p95_pct": 1.2,
+            "rss_mean_mb": 119.2,
+            "rss_peak_mb": 119.2,
+            "rss_end_mb": 119.0
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.33,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.309022,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1920,
+                  "height": 1200,
+                  "start_time": "0.000000",
+                  "duration": "11.309022",
+                  "nb_frames": "9"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.370667,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.370667",
+                  "nb_frames": "533"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-window-recording-base.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 0.8,
+            "cpu_p95_pct": 0.9,
+            "rss_mean_mb": 119.1,
+            "rss_peak_mb": 119.1,
+            "rss_end_mb": 119.0
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.11,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.406367,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 646,
+                  "height": 418,
+                  "start_time": "0.000000",
+                  "duration": "11.406367",
+                  "nb_frames": "9"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0x15ae07100] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 227 >= 227"
+                ]
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.434667,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.434667",
+                  "nb_frames": "536"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-area-recording-base.png",
+          "recording_resources": {
+            "samples": 7,
+            "cpu_mean_pct": 0.8,
+            "cpu_p95_pct": 0.9,
+            "rss_mean_mb": 120.8,
+            "rss_peak_mb": 120.9,
+            "rss_end_mb": 120.7
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.11,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.875333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.875333",
+                  "nb_frames": "3"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.946667,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.946667",
+                  "nb_frames": "560"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        },
+        {
+          "target": "display",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 7,
+            "cpu_mean_pct": 1.4,
+            "cpu_p95_pct": 1.3,
+            "rss_mean_mb": 120.6,
+            "rss_peak_mb": 121.0,
+            "rss_end_mb": 121.0
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.22,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.3135,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1920,
+                  "height": 1200,
+                  "start_time": "0.000000",
+                  "duration": "11.313500",
+                  "nb_frames": "10"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0x125f04560] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 62 >= 62"
+                ]
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.349333,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.349333",
+                  "nb_frames": "532"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.4,
+            "cpu_p95_pct": 1.4,
+            "rss_mean_mb": 119.3,
+            "rss_peak_mb": 119.4,
+            "rss_end_mb": 119.1
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.23,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.307189,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 646,
+                  "height": 418,
+                  "start_time": "0.000000",
+                  "duration": "11.307189",
+                  "nb_frames": "9"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0x13d607100] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 73 >= 73"
+                ]
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.328,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.328000",
+                  "nb_frames": "531"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 7,
+            "cpu_mean_pct": 1.2,
+            "cpu_p95_pct": 1.4,
+            "rss_mean_mb": 121.2,
+            "rss_peak_mb": 121.2,
+            "rss_end_mb": 121.0
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.22,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.593589,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.593589",
+                  "nb_frames": "3"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.669333,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.669333",
+                  "nb_frames": "547"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        }
+      ],
+      "head": [
+        {
+          "target": "display",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-display-recording-head.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.4,
+            "cpu_p95_pct": 1.8,
+            "rss_mean_mb": 126.0,
+            "rss_peak_mb": 126.0,
+            "rss_end_mb": 125.7
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.22,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.408522,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1920,
+                  "height": 1200,
+                  "start_time": "0.000000",
+                  "duration": "11.408522",
+                  "nb_frames": "9"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0x15ae07100] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 6 >= 6",
+                  "[null @ 0x15ae07100] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 9 >= 9"
+                ]
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.413333,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.413333",
+                  "nb_frames": "535"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-window-recording-head.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.6,
+            "cpu_p95_pct": 2.0,
+            "rss_mean_mb": 125.9,
+            "rss_peak_mb": 125.9,
+            "rss_end_mb": 125.6
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.23,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.256511,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 646,
+                  "height": 418,
+                  "start_time": "0.000000",
+                  "duration": "11.256511",
+                  "nb_frames": "9"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0x11f607100] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 11 >= 11"
+                ]
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.306667,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.306667",
+                  "nb_frames": "530"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-area-recording-head.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.4,
+            "cpu_p95_pct": 1.9,
+            "rss_mean_mb": 127.2,
+            "rss_peak_mb": 127.2,
+            "rss_end_mb": 126.9
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.22,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.4541,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.454100",
+                  "nb_frames": "3"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.52,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.520000",
+                  "nb_frames": "540"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        },
+        {
+          "target": "display",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 7,
+            "cpu_mean_pct": 1.8,
+            "cpu_p95_pct": 1.9,
+            "rss_mean_mb": 126.2,
+            "rss_peak_mb": 126.3,
+            "rss_end_mb": 126.0
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.22,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.427144,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1920,
+                  "height": 1200,
+                  "start_time": "0.000000",
+                  "duration": "11.427144",
+                  "nb_frames": "9"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.477333,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.477333",
+                  "nb_frames": "538"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 7,
+            "cpu_mean_pct": 1.9,
+            "cpu_p95_pct": 1.9,
+            "rss_mean_mb": 125.7,
+            "rss_peak_mb": 126.1,
+            "rss_end_mb": 126.1
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.23,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.389511,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 646,
+                  "height": 418,
+                  "start_time": "0.000000",
+                  "duration": "11.389511",
+                  "nb_frames": "9"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0x127607100] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 51 >= 51"
+                ]
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.456,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.456000",
+                  "nb_frames": "537"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 7,
+            "cpu_mean_pct": 1.4,
+            "cpu_p95_pct": 1.6,
+            "rss_mean_mb": 126.0,
+            "rss_peak_mb": 126.1,
+            "rss_end_mb": 125.8
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.11,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 11.439189,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.439189",
+                  "nb_frames": "3"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 11.52,
+              "streams": [
+                {
+                  "codec_name": "aac",
+                  "codec_type": "audio",
+                  "sample_rate": "48000",
+                  "channels": 1,
+                  "start_time": "0.000000",
+                  "duration": "11.520000",
+                  "nb_frames": "540"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": []
+              }
+            }
+          }
+        }
+      ]
+    },
+    "perf": {
+      "v062": [
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.5,
+            "cpu_p95_pct": 0.5,
+            "rss_mean_mb": 101.1,
+            "rss_peak_mb": 101.2,
+            "rss_end_mb": 101.2
+          },
+          "stop_to_complete_s": 0.21,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 51,
+              "secs": 29.49,
+              "fps": 1.73,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio30-v062-1795924514/recordings/Apple Virtual (Display) 2026-11-29 03.55 AM.cap",
+          "round": 0
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.5,
+            "cpu_p95_pct": 0.6,
+            "rss_mean_mb": 98.9,
+            "rss_peak_mb": 99.2,
+            "rss_end_mb": 99.2
+          },
+          "stop_to_complete_s": 0.21,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 89,
+              "secs": 29.51,
+              "fps": 3.02,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio60-v062-1795924619/recordings/Apple Virtual (Display) 2026-11-29 03.57 AM.cap",
+          "round": 0,
+          "playback": {
+            "editor_window_s": 0.14,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 15.8,
+              "cpu_p95_pct": 16.7,
+              "rss_mean_mb": 124.4,
+              "rss_peak_mb": 124.6,
+              "rss_end_mb": 124.6
+            },
+            "frame_stats": [
+              "2026-11-29T03:57:53.679134Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=960 dropped=0 (rendered=961 rendered_fps=60.0 paints=951 convert_avg=0us over 16.03s painted_frames=951 paint_submitted_fps=59.3)"
+            ],
+            "log_errors": [
+              "2026-11-29T03:57:35.598329Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=3400 started=2026-11-29T03:56:59.811Z version=0.6.2"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": true,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.3,
+            "cpu_p95_pct": 1.4,
+            "rss_mean_mb": 104.3,
+            "rss_peak_mb": 104.7,
+            "rss_end_mb": 104.7
+          },
+          "stop_to_verified_s": 0.26,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content/output.mp4": {
+              "frames": 43,
+              "secs": 29.34,
+              "fps": 1.47,
+              "size": "1920x1200"
+            },
+            "content/display/(joined)": {
+              "frames": 0,
+              "secs": 29.36,
+              "fps": 0.0,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-instant60-v062-1795924785/recordings/Apple Virtual (Display) 2026-11-29 03.59 AM.cap",
+          "round": 0
+        },
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.4,
+            "cpu_p95_pct": 0.6,
+            "rss_mean_mb": 103.0,
+            "rss_peak_mb": 103.1,
+            "rss_end_mb": 103.1
+          },
+          "stop_to_complete_s": 0.32,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 51,
+              "secs": 29.41,
+              "fps": 1.73,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio30-v062-1795924960/recordings/Apple Virtual (Display) 2026-11-29 04.02 AM.cap",
+          "round": 1
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.6,
+            "cpu_p95_pct": 0.9,
+            "rss_mean_mb": 100.2,
+            "rss_peak_mb": 100.5,
+            "rss_end_mb": 100.5
+          },
+          "stop_to_complete_s": 0.22,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 61,
+              "secs": 29.36,
+              "fps": 2.08,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio60-v062-1795925106/recordings/Apple Virtual (Display) 2026-11-29 04.05 AM.cap",
+          "round": 1,
+          "playback": {
+            "editor_window_s": 0.143,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 25.3,
+              "cpu_p95_pct": 31.4,
+              "rss_mean_mb": 142.3,
+              "rss_peak_mb": 142.4,
+              "rss_end_mb": 142.4
+            },
+            "frame_stats": [
+              "2026-11-29T04:06:00.184797Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=960 dropped=0 (rendered=961 rendered_fps=60.0 paints=868 convert_avg=0us over 16.02s painted_frames=868 paint_submitted_fps=54.2)"
+            ],
+            "log_errors": [
+              "2026-11-29T04:05:42.097172Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=3608 started=2026-11-29T04:05:06.359Z version=0.6.2"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": true,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.8,
+            "cpu_p95_pct": 1.1,
+            "rss_mean_mb": 105.7,
+            "rss_peak_mb": 106.1,
+            "rss_end_mb": 106.1
+          },
+          "stop_to_verified_s": 0.52,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content/output.mp4": {
+              "frames": 42,
+              "secs": 29.57,
+              "fps": 1.42,
+              "size": "1920x1200"
+            },
+            "content/display/(joined)": {
+              "frames": 0,
+              "secs": 29.58,
+              "fps": 0.0,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-instant60-v062-1795925232/recordings/Apple Virtual (Display) 2026-11-29 04.07 AM.cap",
+          "round": 1
+        },
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.3,
+            "cpu_p95_pct": 0.6,
+            "rss_mean_mb": 99.7,
+            "rss_peak_mb": 99.9,
+            "rss_end_mb": 99.9
+          },
+          "stop_to_complete_s": 0.33,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 51,
+              "secs": 29.48,
+              "fps": 1.73,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio30-v062-1795925302/recordings/Apple Virtual (Display) 2026-11-29 04.08 AM.cap",
+          "round": 2
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.3,
+            "cpu_p95_pct": 0.4,
+            "rss_mean_mb": 100.5,
+            "rss_peak_mb": 100.8,
+            "rss_end_mb": 100.8
+          },
+          "stop_to_complete_s": 0.22,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 81,
+              "secs": 29.47,
+              "fps": 2.75,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio60-v062-1795925428/recordings/Apple Virtual (Display) 2026-11-29 04.10 AM.cap",
+          "round": 2,
+          "playback": {
+            "editor_window_s": 0.115,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 11.1,
+              "cpu_p95_pct": 11.3,
+              "rss_mean_mb": 141.7,
+              "rss_peak_mb": 141.8,
+              "rss_end_mb": 141.8
+            },
+            "frame_stats": [
+              "2026-11-29T04:11:22.111173Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=960 dropped=0 (rendered=961 rendered_fps=60.0 paints=950 convert_avg=0us over 16.02s painted_frames=950 paint_submitted_fps=59.3)"
+            ],
+            "log_errors": [
+              "2026-11-29T04:11:04.076430Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=3733 started=2026-11-29T04:10:28.322Z version=0.6.2"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": true,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.6,
+            "cpu_p95_pct": 1.9,
+            "rss_mean_mb": 105.8,
+            "rss_peak_mb": 106.2,
+            "rss_end_mb": 106.2
+          },
+          "stop_to_verified_s": 0.51,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content/output.mp4": {
+              "frames": 43,
+              "secs": 29.42,
+              "fps": 1.46,
+              "size": "1920x1200"
+            },
+            "content/display/(joined)": {
+              "frames": 0,
+              "secs": 29.44,
+              "fps": 0.0,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-instant60-v062-1795925574/recordings/Apple Virtual (Display) 2026-11-29 04.12 AM.cap",
+          "round": 2
+        }
+      ],
+      "base": [
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.5,
+            "cpu_p95_pct": 0.5,
+            "rss_mean_mb": 102.4,
+            "rss_peak_mb": 102.6,
+            "rss_end_mb": 102.6
+          },
+          "stop_to_complete_s": 0.22,
+          "stop_to_idle_s": 2.46,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 63,
+              "secs": 29.46,
+              "fps": 2.14,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio30-base-1795924550/recordings/Apple Virtual (Display) 2026-11-29 03.55 AM.cap",
+          "round": 0
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.6,
+            "cpu_p95_pct": 0.7,
+            "rss_mean_mb": 99.8,
+            "rss_peak_mb": 100.1,
+            "rss_end_mb": 100.1
+          },
+          "stop_to_complete_s": 0.21,
+          "stop_to_idle_s": 2.41,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 90,
+              "secs": 29.42,
+              "fps": 3.06,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio60-base-1795924675/recordings/Apple Virtual (Display) 2026-11-29 03.57 AM.cap",
+          "round": 0,
+          "playback": {
+            "editor_window_s": 0.135,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 14.8,
+              "cpu_p95_pct": 15.1,
+              "rss_mean_mb": 128.4,
+              "rss_peak_mb": 128.5,
+              "rss_end_mb": 128.5
+            },
+            "frame_stats": [
+              "2026-11-29T03:58:48.714327Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=954 convert_avg=0us over 16.01s painted_frames=954 paint_submitted_fps=59.6)"
+            ],
+            "log_errors": [
+              "2026-11-29T03:58:30.654058Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=3421 started=2026-11-29T03:57:55.762Z version=0.6.3"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": true,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.5,
+            "cpu_p95_pct": 1.8,
+            "rss_mean_mb": 107.3,
+            "rss_peak_mb": 107.9,
+            "rss_end_mb": 107.9
+          },
+          "stop_to_verified_s": 0.26,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content/output.mp4": {
+              "frames": 42,
+              "secs": 29.57,
+              "fps": 1.42,
+              "size": "1920x1200"
+            },
+            "content/display/(joined)": {
+              "frames": 0,
+              "secs": 29.57,
+              "fps": 0.0,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-instant60-base-1795924820/recordings/Apple Virtual (Display) 2026-11-29 04.00 AM.cap",
+          "round": 0
+        },
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.5,
+            "cpu_p95_pct": 0.6,
+            "rss_mean_mb": 104.9,
+            "rss_peak_mb": 105.1,
+            "rss_end_mb": 105.1
+          },
+          "stop_to_complete_s": 0.22,
+          "stop_to_idle_s": 2.45,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 50,
+              "secs": 29.42,
+              "fps": 1.7,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio30-base-1795924890/recordings/Apple Virtual (Display) 2026-11-29 04.01 AM.cap",
+          "round": 1
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.6,
+            "cpu_p95_pct": 0.7,
+            "rss_mean_mb": 104.5,
+            "rss_peak_mb": 104.8,
+            "rss_end_mb": 104.8
+          },
+          "stop_to_complete_s": 0.21,
+          "stop_to_idle_s": 2.47,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 84,
+              "secs": 29.44,
+              "fps": 2.85,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio60-base-1795924996/recordings/Apple Virtual (Display) 2026-11-29 04.03 AM.cap",
+          "round": 1,
+          "playback": {
+            "editor_window_s": 0.181,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 15.5,
+              "cpu_p95_pct": 18.1,
+              "rss_mean_mb": 130.3,
+              "rss_peak_mb": 130.3,
+              "rss_end_mb": 130.3
+            },
+            "frame_stats": [
+              "2026-11-29T04:04:09.200807Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=948 convert_avg=0us over 16.01s painted_frames=948 paint_submitted_fps=59.2)"
+            ],
+            "log_errors": [
+              "2026-11-29T04:03:51.161357Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=3567 started=2026-11-29T04:03:16.224Z version=0.6.3"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": true,
+          "started": true,
+          "recording_resources": {
+            "samples": 27,
+            "cpu_mean_pct": 1.1,
+            "cpu_p95_pct": 1.3,
+            "rss_mean_mb": 106.8,
+            "rss_peak_mb": 107.4,
+            "rss_end_mb": 107.4
+          },
+          "stop_to_verified_s": 0.51,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content/output.mp4": {
+              "frames": 43,
+              "secs": 29.8,
+              "fps": 1.44,
+              "size": "1920x1200"
+            },
+            "content/display/(joined)": {
+              "frames": 0,
+              "secs": 29.82,
+              "fps": 0.0,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-instant60-base-1795925162/recordings/Apple Virtual (Display) 2026-11-29 04.06 AM.cap",
+          "round": 1
+        },
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.4,
+            "cpu_p95_pct": 0.6,
+            "rss_mean_mb": 100.7,
+            "rss_peak_mb": 101.0,
+            "rss_end_mb": 101.0
+          },
+          "stop_to_complete_s": 0.11,
+          "stop_to_idle_s": 2.35,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 50,
+              "secs": 29.44,
+              "fps": 1.7,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio30-base-1795925338/recordings/Apple Virtual (Display) 2026-11-29 04.09 AM.cap",
+          "round": 2
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.3,
+            "cpu_p95_pct": 0.3,
+            "rss_mean_mb": 100.8,
+            "rss_peak_mb": 101.1,
+            "rss_end_mb": 101.1
+          },
+          "stop_to_complete_s": 0.21,
+          "stop_to_idle_s": 2.45,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 62,
+              "secs": 29.44,
+              "fps": 2.11,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio60-base-1795925484/recordings/Apple Virtual (Display) 2026-11-29 04.11 AM.cap",
+          "round": 2,
+          "playback": {
+            "editor_window_s": 0.12,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 14.1,
+              "cpu_p95_pct": 19.3,
+              "rss_mean_mb": 134.0,
+              "rss_peak_mb": 134.0,
+              "rss_end_mb": 134.0
+            },
+            "frame_stats": [
+              "2026-11-29T04:12:17.030859Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=958 convert_avg=0us over 16.01s painted_frames=958 paint_submitted_fps=59.8)"
+            ],
+            "log_errors": [
+              "2026-11-29T04:11:59.068024Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=3753 started=2026-11-29T04:11:24.249Z version=0.6.3"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": true,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.6,
+            "cpu_p95_pct": 1.9,
+            "rss_mean_mb": 107.2,
+            "rss_peak_mb": 107.7,
+            "rss_end_mb": 107.7
+          },
+          "stop_to_verified_s": 0.52,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content/output.mp4": {
+              "frames": 43,
+              "secs": 29.38,
+              "fps": 1.46,
+              "size": "1920x1200"
+            },
+            "content/display/(joined)": {
+              "frames": 0,
+              "secs": 29.39,
+              "fps": 0.0,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-instant60-base-1795925609/recordings/Apple Virtual (Display) 2026-11-29 04.13 AM.cap",
+          "round": 2
+        }
+      ],
+      "head": [
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.6,
+            "cpu_p95_pct": 0.6,
+            "rss_mean_mb": 104.5,
+            "rss_peak_mb": 104.8,
+            "rss_end_mb": 104.8
+          },
+          "stop_to_complete_s": 0.22,
+          "stop_to_idle_s": 2.39,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 65,
+              "secs": 29.43,
+              "fps": 2.21,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio30-head-1795924584/recordings/Apple Virtual (Display) 2026-11-29 03.56 AM.cap",
+          "round": 0
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.6,
+            "cpu_p95_pct": 0.7,
+            "rss_mean_mb": 104.6,
+            "rss_peak_mb": 104.9,
+            "rss_end_mb": 104.9
+          },
+          "stop_to_complete_s": 0.22,
+          "stop_to_idle_s": 2.44,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 67,
+              "secs": 29.47,
+              "fps": 2.27,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio60-head-1795924730/recordings/Apple Virtual (Display) 2026-11-29 03.58 AM.cap",
+          "round": 0,
+          "playback": {
+            "editor_window_s": 0.124,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 16.3,
+              "cpu_p95_pct": 17.1,
+              "rss_mean_mb": 167.7,
+              "rss_peak_mb": 167.8,
+              "rss_end_mb": 167.8
+            },
+            "frame_stats": [
+              "2026-11-29T03:59:43.747295Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=960 dropped=0 (rendered=960 rendered_fps=59.9 paints=955 convert_avg=0us over 16.02s painted_frames=955 paint_submitted_fps=59.6)"
+            ],
+            "log_errors": [
+              "2026-11-29T03:59:25.753285Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=3441 started=2026-11-29T03:58:50.867Z version=0.6.3"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": true,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.1,
+            "cpu_p95_pct": 1.4,
+            "rss_mean_mb": 112.4,
+            "rss_peak_mb": 112.9,
+            "rss_end_mb": 112.9
+          },
+          "stop_to_verified_s": 0.52,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content/output.mp4": {
+              "frames": 42,
+              "secs": 29.33,
+              "fps": 1.43,
+              "size": "1920x1200"
+            },
+            "content/display/(joined)": {
+              "frames": 0,
+              "secs": 29.35,
+              "fps": 0.0,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-instant60-head-1795924855/recordings/Apple Virtual (Display) 2026-11-29 04.00 AM.cap",
+          "round": 0
+        },
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.8,
+            "cpu_p95_pct": 0.9,
+            "rss_mean_mb": 105.9,
+            "rss_peak_mb": 106.2,
+            "rss_end_mb": 106.2
+          },
+          "stop_to_complete_s": 0.22,
+          "stop_to_idle_s": 2.48,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 51,
+              "secs": 29.42,
+              "fps": 1.73,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio30-head-1795924925/recordings/Apple Virtual (Display) 2026-11-29 04.02 AM.cap",
+          "round": 1
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.6,
+            "cpu_p95_pct": 1.0,
+            "rss_mean_mb": 109.7,
+            "rss_peak_mb": 110.0,
+            "rss_end_mb": 110.0
+          },
+          "stop_to_complete_s": 0.11,
+          "stop_to_idle_s": 2.34,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 63,
+              "secs": 29.48,
+              "fps": 2.14,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio60-head-1795925051/recordings/Apple Virtual (Display) 2026-11-29 04.04 AM.cap",
+          "round": 1,
+          "playback": {
+            "editor_window_s": 0.142,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 15.2,
+              "cpu_p95_pct": 20.0,
+              "rss_mean_mb": 159.3,
+              "rss_peak_mb": 159.4,
+              "rss_end_mb": 159.4
+            },
+            "frame_stats": [
+              "2026-11-29T04:05:04.283041Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=951 convert_avg=0us over 16.00s painted_frames=951 paint_submitted_fps=59.4)"
+            ],
+            "log_errors": [
+              "2026-11-29T04:04:46.262064Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=3588 started=2026-11-29T04:04:11.383Z version=0.6.3"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": true,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.1,
+            "cpu_p95_pct": 1.4,
+            "rss_mean_mb": 112.4,
+            "rss_peak_mb": 113.0,
+            "rss_end_mb": 113.0
+          },
+          "stop_to_verified_s": 0.52,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content/output.mp4": {
+              "frames": 43,
+              "secs": 29.39,
+              "fps": 1.46,
+              "size": "1920x1200"
+            },
+            "content/display/(joined)": {
+              "frames": 0,
+              "secs": 29.39,
+              "fps": 0.0,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-instant60-head-1795925197/recordings/Apple Virtual (Display) 2026-11-29 04.06 AM.cap",
+          "round": 1
+        },
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.3,
+            "cpu_p95_pct": 0.4,
+            "rss_mean_mb": 106.3,
+            "rss_peak_mb": 106.6,
+            "rss_end_mb": 106.6
+          },
+          "stop_to_complete_s": 0.11,
+          "stop_to_idle_s": 2.36,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 51,
+              "secs": 29.41,
+              "fps": 1.73,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio30-head-1795925267/recordings/Apple Virtual (Display) 2026-11-29 04.07 AM.cap",
+          "round": 2
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 0.5,
+            "cpu_p95_pct": 0.5,
+            "rss_mean_mb": 110.7,
+            "rss_peak_mb": 111.0,
+            "rss_end_mb": 111.0
+          },
+          "stop_to_complete_s": 0.1,
+          "stop_to_idle_s": 2.35,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 84,
+              "secs": 29.41,
+              "fps": 2.86,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-studio60-head-1795925373/recordings/Apple Virtual (Display) 2026-11-29 04.09 AM.cap",
+          "round": 2,
+          "playback": {
+            "editor_window_s": 0.135,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 13.5,
+              "cpu_p95_pct": 15.0,
+              "rss_mean_mb": 167.4,
+              "rss_peak_mb": 167.5,
+              "rss_end_mb": 167.4
+            },
+            "frame_stats": [
+              "2026-11-29T04:10:26.165849Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=60.0 paints=955 convert_avg=0us over 16.00s painted_frames=955 paint_submitted_fps=59.7)"
+            ],
+            "log_errors": [
+              "2026-11-29T04:10:08.164911Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=3713 started=2026-11-29T04:09:33.368Z version=0.6.3"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": true,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.7,
+            "cpu_p95_pct": 2.0,
+            "rss_mean_mb": 113.3,
+            "rss_peak_mb": 113.8,
+            "rss_end_mb": 113.8
+          },
+          "stop_to_verified_s": 0.51,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content/output.mp4": {
+              "frames": 42,
+              "secs": 29.28,
+              "fps": 1.43,
+              "size": "1920x1200"
+            },
+            "content/display/(joined)": {
+              "frames": 0,
+              "secs": 29.28,
+              "fps": 0.0,
+              "size": "1920x1200"
+            }
+          },
+          "project": "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-vyjs2mjl/perf-instant60-head-1795925539/recordings/Apple Virtual (Display) 2026-11-29 04.12 AM.cap",
+          "round": 2
+        }
+      ]
+    }
+  }
+}
