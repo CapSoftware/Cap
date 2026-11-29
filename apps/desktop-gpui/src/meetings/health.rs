@@ -22,6 +22,8 @@ pub enum Concern {
     /// A call is on but no audio comes from it.
     NotHearingApp(Option<String>),
     SystemFailed(String),
+    /// Computer audio could not be opened yet; Cap keeps trying.
+    SystemOpening,
     /// Audio or transcript could not be saved, or soon can't be.
     DiskFull,
     /// The cloud refused the sign-in; the audio waits for a new one.
@@ -61,16 +63,17 @@ impl Concern {
             Concern::SystemPermission => 3,
             Concern::NotHearingApp(_) => 4,
             Concern::SystemFailed(_) => 5,
-            Concern::DiskFull => 6,
-            Concern::SignIn => 7,
-            Concern::CloudCatchingUp => 8,
-            Concern::CloudLocal => 9,
-            Concern::CloudLimitWaiting => 10,
-            Concern::CloudLimitLocal => 11,
-            Concern::WordsMissing => 12,
-            Concern::MicSilent => 13,
-            Concern::NoModel => 14,
-            Concern::TapUnsupported => 15,
+            Concern::SystemOpening => 6,
+            Concern::DiskFull => 7,
+            Concern::SignIn => 8,
+            Concern::CloudCatchingUp => 9,
+            Concern::CloudLocal => 10,
+            Concern::CloudLimitWaiting => 11,
+            Concern::CloudLimitLocal => 12,
+            Concern::WordsMissing => 13,
+            Concern::MicSilent => 14,
+            Concern::NoModel => 15,
+            Concern::TapUnsupported => 16,
         }
     }
 
@@ -166,6 +169,7 @@ pub fn concerns_with(active: &ActiveMeeting, audio_missed: bool) -> Vec<Concern>
         SourceHealth::Error(HealthIssue::Failed(reason)) => {
             out.push(Concern::SystemFailed(reason.clone()))
         }
+        SourceHealth::Error(HealthIssue::DeviceNotOpening) => out.push(Concern::SystemOpening),
         _ => {}
     }
     if active.not_hearing {

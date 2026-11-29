@@ -63,6 +63,13 @@ impl Drop for ComGuard {
     }
 }
 
+/// Puts this thread in the process's multithreaded COM apartment for good
+/// (never uninitialized): audio objects opened here are used after the
+/// thread ends, so the apartment they were made in has to outlive it.
+pub fn join_mta() {
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+}
+
 fn device_id(device: &IMMDevice) -> Option<String> {
     let id = unsafe { device.GetId() }.ok()?;
     let text = unsafe { id.to_string() }.ok();

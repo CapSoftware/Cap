@@ -39,7 +39,7 @@ pub use call_output::{Followed, Meant};
 #[cfg(target_os = "macos")]
 pub use macos::browser_probe::{accessibility_trusted, probe_browser};
 #[cfg(windows)]
-pub use windows::follow::{CallOutputWatch, EndpointLoopback};
+pub use windows::follow::{CallOutputWatch, EndpointLoopback, join_mta};
 #[cfg(windows)]
 pub use windows::reader::{ReaderFreeLoopback, running_reader};
 #[cfg(windows)]

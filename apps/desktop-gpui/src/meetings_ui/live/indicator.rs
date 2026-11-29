@@ -114,6 +114,7 @@ pub fn health_text(active: &ActiveMeeting) -> Option<String> {
         Concern::NotHearingApp(Some(app)) => tr::meeting::health::not_hearing(app),
         Concern::NotHearingApp(None) => tr::meeting::health::system_no_audio().into(),
         Concern::SystemFailed(_) => tr::meeting::health::system_failed().into(),
+        Concern::SystemOpening => tr::meeting::health::system_opening().into(),
         Concern::TapUnsupported => tr::meeting::health::system_unsupported().into(),
         Concern::DiskFull => tr::meeting::health::disk_full().into(),
         Concern::SignIn => tr::meeting::health::sign_in().into(),

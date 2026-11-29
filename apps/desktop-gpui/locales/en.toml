@@ -3617,6 +3617,7 @@ system_permission = "Computer audio access is off"
 system_unsupported = "Computer audio isn't available here"
 system_no_audio = "No sound from the call"
 system_failed = "Computer audio stopped"
+system_opening = "Retrying computer audio"
 not_hearing = { text = "Not hearing {app}", context = "Short status in the recording indicator. {app} is the meeting app, like Zoom." }
 disk_full = "Disk almost full"
 sign_in = "Sign in to finish the transcript"
@@ -4240,6 +4241,7 @@ mic_silent = "Your microphone is silent. Check that it isn't muted."
 tap_unsupported = "This computer can't capture call audio, so only your microphone is recorded."
 no_call_audio = "No sound is arriving from the call."
 failed = { text = "Something went wrong with the audio: {reason}", context = "{reason} is a technical message, usually in English." }
+system_opening = { text = "Cap couldn't open the audio device and is trying again.", context = "Banner while recording a meeting on Windows: the computer audio device did not open in time." }
 no_model = "Download a transcription model to see a live transcript."
 open_settings = "Open settings"
 mic_not_working = { text = "Your microphone stopped sending sound. Check that it is still connected.", context = "Banner while recording a meeting." }

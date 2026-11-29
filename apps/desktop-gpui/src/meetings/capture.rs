@@ -81,6 +81,10 @@ pub enum HealthIssue {
     NoInputDevice,
     TapUnsupported,
     NoCallbacks,
+    /// The audio device did not open in time (a driver held the open); it is
+    /// tried again.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    DeviceNotOpening,
     Failed(String),
 }
 
@@ -95,6 +99,7 @@ impl HealthIssue {
                 "Capturing computer audio is not supported on this system".into()
             }
             HealthIssue::NoCallbacks => "No audio is arriving from this source".into(),
+            HealthIssue::DeviceNotOpening => "The audio device did not open in time".into(),
             HealthIssue::Failed(reason) => reason.clone(),
         }
     }
@@ -325,6 +330,10 @@ enum SystemChunk {
         synthetic: bool,
         received: Instant,
     },
+    /// Nothing could be opened to read from yet; the capture keeps trying.
+    /// Told until audio arrives.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Unavailable(HealthIssue),
 }
 
 impl MeetingCapture {
@@ -542,6 +551,9 @@ struct SourceWorker {
     mono: Vec<f32>,
     out: Vec<f32>,
     health: SourceHealth,
+    /// The capture said it could not open yet: its issue holds until audio
+    /// arrives.
+    unavailable: bool,
     started: Instant,
     last_data: Option<Instant>,
     last_sound: Instant,
@@ -572,6 +584,7 @@ impl SourceWorker {
             mono: Vec::new(),
             out: Vec::new(),
             health: SourceHealth::Off,
+            unavailable: false,
             started: now,
             last_data: None,
             last_sound: now,
@@ -650,7 +663,7 @@ impl SourceWorker {
         } else {
             SourceHealth::Ok
         };
-        if matches!(self.health, SourceHealth::Error(HealthIssue::Failed(_))) {
+        if self.unavailable || matches!(self.health, SourceHealth::Error(HealthIssue::Failed(_))) {
             return;
         }
         self.set_health(next);
@@ -686,12 +699,23 @@ impl SourceWorker {
     }
 
     fn on_system(&mut self, chunk: SystemChunk) {
-        let SystemChunk::Samples {
-            samples,
-            sample_rate,
-            synthetic,
-            received,
-        } = chunk;
+        let (samples, sample_rate, synthetic, received) = match chunk {
+            SystemChunk::Samples {
+                samples,
+                sample_rate,
+                synthetic,
+                received,
+            } => (samples, sample_rate, synthetic, received),
+            SystemChunk::Unavailable(issue) => {
+                self.unavailable = true;
+                self.set_health(SourceHealth::Error(issue));
+                return;
+            }
+        };
+        if !synthetic && self.unavailable {
+            self.unavailable = false;
+            self.set_health(SourceHealth::Starting);
+        }
         self.counters.batches.fetch_add(1, Ordering::Relaxed);
         if !synthetic {
             self.counters.real_chunks.fetch_add(1, Ordering::Relaxed);
@@ -1166,8 +1190,8 @@ impl SystemPlatform {
 struct SystemPlatform {
     stop: Option<flume::Sender<()>>,
     thread: Option<JoinHandle<()>>,
-    /// Looks for the output a call plays to.
-    watch: Option<cap_meeting_platform::CallOutputWatch>,
+    /// Disconnects as the capture's thread ends.
+    done: flume::Receiver<()>,
     /// The output a call was followed to; `None` while the default is read.
     followed: Arc<std::sync::Mutex<Option<String>>>,
     dropped: Arc<AtomicU64>,
@@ -1227,6 +1251,110 @@ fn refusal_wait(refusals: u32) -> Duration {
         Duration::from_secs(2)
     } else {
         Duration::from_secs(30)
+    }
+}
+
+/// How long opening an audio device may take before the meeting goes on
+/// without it and tries again.
+#[cfg_attr(not(windows), allow(dead_code))]
+const OPEN_WAIT: Duration = Duration::from_secs(5);
+/// An open still held this long no longer keeps another from starting...
+#[cfg_attr(not(windows), allow(dead_code))]
+const OPEN_HELD: Duration = Duration::from_secs(30);
+/// ...with at most this many held at once.
+#[cfg_attr(not(windows), allow(dead_code))]
+const OPEN_MOST: usize = 3;
+
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum Opened<T> {
+    Done(T),
+    /// Not done within the wait; it goes on, and a later ask returns it.
+    TimedOut,
+    /// An earlier open is still running; nothing new was started.
+    Busy,
+}
+
+/// Opens an audio device on a thread of its own and waits for it a bounded
+/// time: a driver can hold an open indefinitely (a remote desktop's audio, a
+/// Bluetooth or USB output reconnecting), and whoever asks must not be held
+/// with it. An open that finishes late is kept for the next ask. While one
+/// runs no other starts until it has been held `held` long, and never more
+/// than `most` at once, so a stuck driver costs a few threads, not one per
+/// retry.
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Opener<T> {
+    wait: Duration,
+    held: Duration,
+    most: usize,
+    pending: Option<(flume::Receiver<T>, Instant)>,
+    running: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// Counts an open as running until it returns (or never starts).
+#[cfg_attr(not(windows), allow(dead_code))]
+struct OpenRunning(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for OpenRunning {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl<T: Send + 'static> Opener<T> {
+    fn new(wait: Duration, held: Duration, most: usize) -> Self {
+        Self {
+            wait,
+            held,
+            most,
+            pending: None,
+            running: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }
+    }
+
+    fn open(&mut self, open: impl FnOnce() -> T + Send + 'static) -> Opened<T> {
+        if let Some((pending, since)) = self.pending.take() {
+            match pending.try_recv() {
+                Ok(late) => return Opened::Done(late),
+                Err(flume::TryRecvError::Empty) => {
+                    if since.elapsed() < self.held
+                        || self.running.load(Ordering::Acquire) >= self.most
+                    {
+                        self.pending = Some((pending, since));
+                        return Opened::Busy;
+                    }
+                    // Held too long: left to finish on its own, and what it
+                    // opens is closed.
+                }
+                Err(flume::TryRecvError::Disconnected) => {}
+            }
+        }
+        if self.running.load(Ordering::Acquire) >= self.most {
+            return Opened::Busy;
+        }
+        let (tx, rx) = flume::bounded(1);
+        self.running.fetch_add(1, Ordering::AcqRel);
+        let running = OpenRunning(self.running.clone());
+        let spawned = std::thread::Builder::new()
+            .name("cap-meeting-audio-open".into())
+            .spawn(move || {
+                let opened = open();
+                drop(running);
+                let _ = tx.send(opened);
+            });
+        if spawned.is_err() {
+            return Opened::TimedOut;
+        }
+        match rx.recv_timeout(self.wait) {
+            Ok(done) => Opened::Done(done),
+            Err(flume::RecvTimeoutError::Timeout) => {
+                self.pending = Some((rx, Instant::now()));
+                Opened::TimedOut
+            }
+            // The open panicked.
+            Err(flume::RecvTimeoutError::Disconnected) => Opened::TimedOut,
+        }
     }
 }
 
@@ -1369,6 +1497,96 @@ impl SystemPlatform {
             )
         }
 
+        /// Opens the default output's capture on a thread of its own (see
+        /// [`Opener`]), in the process's multithreaded COM apartment.
+        fn open_default(
+            opener: &mut Opener<Result<scap_cpal::Capturer, HealthIssue>>,
+            tx: &flume::Sender<SystemChunk>,
+            dropped: &Arc<AtomicU64>,
+            callbacks: &Arc<AtomicU64>,
+            failed: &Arc<AtomicBool>,
+        ) -> Opened<Result<scap_cpal::Capturer, HealthIssue>> {
+            let (tx, dropped, callbacks, failed) = (
+                tx.clone(),
+                dropped.clone(),
+                callbacks.clone(),
+                failed.clone(),
+            );
+            opener.open(move || {
+                cap_meeting_platform::join_mta();
+                #[cfg(debug_assertions)]
+                hold_open_for_test();
+                let capturer =
+                    capturer(tx, dropped, callbacks, failed).map_err(|error| match error {
+                        scap_cpal::CapturerError::NoDevice => HealthIssue::NoInputDevice,
+                        other => {
+                            HealthIssue::Failed(format!("Computer audio capture failed: {other}"))
+                        }
+                    })?;
+                capturer.play().map_err(|e| {
+                    HealthIssue::Failed(format!("Computer audio capture failed: {e}"))
+                })?;
+                Ok(capturer)
+            })
+        }
+
+        /// What came of opening the default output while nothing else is
+        /// read. A failure, or an open still held, is logged and told to the
+        /// meeting once until it opens; the loop tries again.
+        fn settle(
+            opened: Opened<Result<scap_cpal::Capturer, HealthIssue>>,
+            told: &mut Option<HealthIssue>,
+            tx: &flume::Sender<SystemChunk>,
+        ) -> Option<scap_cpal::Capturer> {
+            let issue = match opened {
+                Opened::Done(Ok(capturer)) => {
+                    if told.take().is_some() {
+                        tracing::info!("computer audio opened");
+                    }
+                    return Some(capturer);
+                }
+                Opened::Done(Err(issue)) => issue,
+                Opened::TimedOut => HealthIssue::DeviceNotOpening,
+                Opened::Busy => return None,
+            };
+            if told.as_ref() != Some(&issue) {
+                if issue == HealthIssue::DeviceNotOpening {
+                    tracing::warn!(
+                        "the audio device did not open within {} s; trying again",
+                        OPEN_WAIT.as_secs()
+                    );
+                } else {
+                    tracing::warn!(reason = %issue.describe(), "computer audio could not open; trying again");
+                }
+                let _ = tx.try_send(SystemChunk::Unavailable(issue.clone()));
+                *told = Some(issue);
+            }
+            None
+        }
+
+        /// Test builds: `CAP_GPUI_TEST_AUDIO_OPEN_HOLD=<ms>` holds the first
+        /// open of the default output that long, `never` for good, as a
+        /// driver holding the open would.
+        #[cfg(debug_assertions)]
+        fn hold_open_for_test() {
+            static HELD: AtomicBool = AtomicBool::new(false);
+            let Ok(hold) = std::env::var("CAP_GPUI_TEST_AUDIO_OPEN_HOLD") else {
+                return;
+            };
+            if HELD.swap(true, Ordering::Relaxed) {
+                return;
+            }
+            tracing::info!(%hold, "test: the audio device open is held");
+            if hold == "never" {
+                loop {
+                    std::thread::park();
+                }
+            }
+            if let Ok(ms) = hold.parse::<u64>() {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+        }
+
         fn follower(
             id: &str,
             tx: flume::Sender<SystemChunk>,
@@ -1445,121 +1663,11 @@ impl SystemPlatform {
         let failed = Arc::new(AtomicBool::new(false));
         let followed = Arc::new(std::sync::Mutex::new(None));
 
-        let remote = remote_session();
-        if remote {
-            tracing::info!(
-                "a remote desktop session: computer audio is read from the default output as before"
-            );
-        }
-        let (target_tx, target_rx) = flume::unbounded::<Option<String>>();
-        let watch = watch_allowed(remote, false)
-            .then(|| {
-                cap_meeting_platform::CallOutputWatch::start(Duration::from_secs(2), target_tx)
-                    .inspect_err(|error| tracing::warn!(%error, "could not look for a call's output; computer audio is read from the default output as before"))
-                    .ok()
-            })
-            .flatten();
-        // The first look decides where a meeting that starts mid-call reads
-        // from; it takes a few milliseconds.
-        let mut target = if watch.is_some() {
-            target_rx
-                .recv_timeout(Duration::from_millis(1500))
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-        let mut refused: Option<(String, Instant)> = None;
-        let mut first = None;
-        let sound = Arc::new(LastSound::new());
-        if !remote && let Some(id) = target.as_deref() {
-            match follower(
-                id,
-                tx.clone(),
-                dropped.clone(),
-                callbacks.clone(),
-                failed.clone(),
-            ) {
-                Ok(loopback) => {
-                    tracing::info!(output = %id, "meeting computer audio follows the call to another output");
-                    first = Some(WindowsLoopback::Call(loopback, id.to_string()));
-                }
-                Err(error) => {
-                    tracing::warn!(%error, output = %id, "could not read the call's output; reading the default output");
-                    refused = Some((id.to_string(), Instant::now()));
-                }
-            }
-        }
-        // A screen reader running as the meeting starts: read everything
-        // but its speech; if that cannot open, read the default as before.
-        let mut reader_refused: Option<(u32, Instant, u32)> = None;
-        // A refusal is logged once per meeting; retries after it stay quiet.
-        let mut reader_told = false;
-        // The same for a reader on a followed call's output, by (call, reader).
-        let mut call_only_refused: Option<((u32, u32), Instant, u32)> = None;
-        let mut call_only_told = false;
-        if first.is_none()
-            && !plain_only(remote, watch.is_some(), false)
-            && let Some(reader) = cap_meeting_platform::running_reader()
-        {
-            match reader_free(
-                reader,
-                None,
-                tx.clone(),
-                dropped.clone(),
-                callbacks.clone(),
-                failed.clone(),
-                sound.clone(),
-            ) {
-                Ok(loopback) => {
-                    tracing::info!(
-                        "a screen reader is running; its speech is left out of computer audio"
-                    );
-                    first = Some(WindowsLoopback::ReaderFree(loopback));
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "could not leave the screen reader's speech out of computer audio; recording as before");
-                    reader_told = true;
-                    reader_refused = Some((reader, Instant::now(), 1));
-                }
-            }
-        }
-        let first = match first {
-            Some(first) => first,
-            None => {
-                let first = capturer(
-                    tx.clone(),
-                    dropped.clone(),
-                    callbacks.clone(),
-                    failed.clone(),
-                )
-                .map_err(|error| match error {
-                    scap_cpal::CapturerError::NoDevice => HealthIssue::NoInputDevice,
-                    other => HealthIssue::Failed(format!("Computer audio capture failed: {other}")),
-                })?;
-                first.play().map_err(|e| {
-                    HealthIssue::Failed(format!("Computer audio capture failed: {e}"))
-                })?;
-                WindowsLoopback::Default(first)
-            }
-        };
-        if let Ok(mut slot) = followed.lock() {
-            *slot = first.followed();
-        }
-        let watching = watch.is_some();
-        let call_info = watch
-            .as_ref()
-            .map(cap_meeting_platform::CallOutputWatch::followed);
-        let meter = watch
-            .as_ref()
-            .map(cap_meeting_platform::CallOutputWatch::meter);
-        let audible_looks = watch
-            .as_ref()
-            .map(cap_meeting_platform::CallOutputWatch::audible_looks);
-        let watch_stop = watch
-            .as_ref()
-            .map(cap_meeting_platform::CallOutputWatch::stopper);
         let (stop_tx, stop_rx) = flume::bounded::<()>(1);
+        let (done_tx, done_rx) = flume::bounded::<()>(1);
+        // Everything that opens an audio device runs on this thread (or one
+        // it starts), never on the thread starting the meeting, which is the
+        // app's: a driver can hold an open indefinitely.
         let thread = std::thread::Builder::new()
             .name("cap-meeting-loopback".into())
             .spawn({
@@ -1569,13 +1677,122 @@ impl SystemPlatform {
                 let failed = failed.clone();
                 let followed = followed.clone();
                 move || {
+                    // Dropped as the thread ends, so a stop can tell.
+                    let _done = done_tx;
+                    let remote = remote_session();
+                    if remote {
+                        tracing::info!(
+                            "a remote desktop session: computer audio is read from the default output as before"
+                        );
+                    }
+                    let (target_tx, target_rx) = flume::unbounded::<Option<String>>();
+                    let watch = watch_allowed(remote, false)
+                        .then(|| {
+                            cap_meeting_platform::CallOutputWatch::start(Duration::from_secs(2), target_tx)
+                                .inspect_err(|error| tracing::warn!(%error, "could not look for a call's output; computer audio is read from the default output as before"))
+                                .ok()
+                        })
+                        .flatten();
+                    // The first look decides where a meeting that starts mid-call reads
+                    // from; it takes a few milliseconds.
+                    let mut target = if watch.is_some() {
+                        target_rx
+                            .recv_timeout(Duration::from_millis(1500))
+                            .ok()
+                            .flatten()
+                    } else {
+                        None
+                    };
+                    let mut refused: Option<(String, Instant)> = None;
+                    let mut first = None;
+                    let sound = Arc::new(LastSound::new());
+                    if !remote && let Some(id) = target.as_deref() {
+                        match follower(
+                            id,
+                            tx.clone(),
+                            dropped.clone(),
+                            callbacks.clone(),
+                            failed.clone(),
+                        ) {
+                            Ok(loopback) => {
+                                tracing::info!(output = %id, "meeting computer audio follows the call to another output");
+                                first = Some(WindowsLoopback::Call(loopback, id.to_string()));
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, output = %id, "could not read the call's output; reading the default output");
+                                refused = Some((id.to_string(), Instant::now()));
+                            }
+                        }
+                    }
+                    // A screen reader running as the meeting starts: read everything
+                    // but its speech; if that cannot open, read the default as before.
+                    let mut reader_refused: Option<(u32, Instant, u32)> = None;
+                    // A refusal is logged once per meeting; retries after it stay quiet.
+                    let mut reader_told = false;
+                    // The same for a reader on a followed call's output, by (call, reader).
+                    let mut call_only_refused: Option<((u32, u32), Instant, u32)> = None;
+                    let mut call_only_told = false;
+                    if first.is_none()
+                        && !plain_only(remote, watch.is_some(), false)
+                        && let Some(reader) = cap_meeting_platform::running_reader()
+                    {
+                        match reader_free(
+                            reader,
+                            None,
+                            tx.clone(),
+                            dropped.clone(),
+                            callbacks.clone(),
+                            failed.clone(),
+                            sound.clone(),
+                        ) {
+                            Ok(loopback) => {
+                                tracing::info!(
+                                    "a screen reader is running; its speech is left out of computer audio"
+                                );
+                                first = Some(WindowsLoopback::ReaderFree(loopback));
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "could not leave the screen reader's speech out of computer audio; recording as before");
+                                reader_told = true;
+                                reader_refused = Some((reader, Instant::now(), 1));
+                            }
+                        }
+                    }
+                    let mut opener = Opener::new(OPEN_WAIT, OPEN_HELD, OPEN_MOST);
+                    // What the meeting was last told about computer audio not opening;
+                    // cleared once it opens.
+                    let mut unavailable = None;
+                    if first.is_none() {
+                        first = settle(
+                            open_default(&mut opener, &tx, &dropped, &callbacks, &failed),
+                            &mut unavailable,
+                            &tx,
+                        )
+                        .map(WindowsLoopback::Default);
+                    }
+                    if let Ok(mut slot) = followed.lock() {
+                        *slot = first.as_ref().and_then(WindowsLoopback::followed);
+                    }
+                    let watching = watch.is_some();
+                    let call_info = watch
+                        .as_ref()
+                        .map(cap_meeting_platform::CallOutputWatch::followed);
+                    let meter = watch
+                        .as_ref()
+                        .map(cap_meeting_platform::CallOutputWatch::meter);
+                    let audible_looks = watch
+                        .as_ref()
+                        .map(cap_meeting_platform::CallOutputWatch::audible_looks);
+                    let watch_stop = watch
+                        .as_ref()
+                        .map(cap_meeting_platform::CallOutputWatch::stopper);
                     enum Woke {
                         Stop,
                         Target(Option<String>),
                         WatchGone,
                     }
                     let mut targets = watching.then_some(target_rx);
-                    let mut current = Some(first);
+                    let mut current = first;
                     let mut name = device_name();
                     let mut was_remote = remote;
                     let mut watch_stopped = false;
@@ -1598,6 +1815,10 @@ impl SystemPlatform {
                                 target = None;
                             }
                             Err(_) => {}
+                        }
+                        // Something opened (any way): a later failure is told again.
+                        if current.is_some() {
+                            unavailable = None;
                         }
                         let errored = failed.swap(false, Ordering::Relaxed);
                         let remote = remote_session();
@@ -1789,12 +2010,8 @@ impl SystemPlatform {
                                 // The reader quit: the default output opens
                                 // before the reader-free loopback stops. (Main's
                                 // capture only: the loopback stops first, below.)
-                                if let Ok(next) = capturer(
-                                    tx.clone(),
-                                    dropped.clone(),
-                                    callbacks.clone(),
-                                    failed.clone(),
-                                ) && next.play().is_ok()
+                                if let Opened::Done(Ok(next)) =
+                                    open_default(&mut opener, &tx, &dropped, &callbacks, &failed)
                                 {
                                     if let Some(old) = current.take() {
                                         old.stop();
@@ -1917,21 +2134,13 @@ impl SystemPlatform {
                                 name = device_name();
                                 tracing::info!("meeting computer audio is back on the default output");
                             }
-                            match capturer(
-                                tx.clone(),
-                                dropped.clone(),
-                                callbacks.clone(),
-                                failed.clone(),
+                            if let Some(next) = settle(
+                                open_default(&mut opener, &tx, &dropped, &callbacks, &failed),
+                                &mut unavailable,
+                                &tx,
                             ) {
-                                Ok(next) => {
-                                    if next.play().is_ok() {
-                                        restarts.fetch_add(1, Ordering::Relaxed);
-                                        current = Some(WindowsLoopback::Default(next));
-                                    }
-                                }
-                                Err(error) => {
-                                    tracing::warn!(%error, "meeting loopback restart failed");
-                                }
+                                restarts.fetch_add(1, Ordering::Relaxed);
+                                current = Some(WindowsLoopback::Default(next));
                             }
                         }
                         if let Ok(mut slot) = followed.lock() {
@@ -1948,7 +2157,7 @@ impl SystemPlatform {
             Self {
                 stop: Some(stop_tx),
                 thread: Some(thread),
-                watch,
+                done: done_rx,
                 followed,
                 dropped,
                 callbacks,
@@ -1973,14 +2182,24 @@ impl SystemPlatform {
     }
 }
 
+/// How long stopping a meeting waits for the Windows capture's thread. It
+/// answers a stop at once unless it is opening an output (each open is
+/// bounded); past this it ends on its own, so a stop never waits on a held
+/// audio device.
+#[cfg(windows)]
+const STOP_WAIT: Duration = Duration::from_secs(2);
+
 #[cfg(windows)]
 impl Drop for SystemPlatform {
     fn drop(&mut self) {
         drop(self.stop.take());
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            if let Err(flume::RecvTimeoutError::Timeout) = self.done.recv_timeout(STOP_WAIT) {
+                tracing::warn!("computer audio is still opening; it stops on its own");
+            } else {
+                let _ = thread.join();
+            }
         }
-        drop(self.watch.take());
     }
 }
 
@@ -2632,6 +2851,123 @@ mod tests {
                 noise * if i < RATE as usize { 0.002 } else { 0.5 }
             })
             .collect()
+    }
+
+    #[test]
+    fn d_an_open_that_is_held_never_holds_the_caller_and_is_kept_when_it_finishes_late() {
+        let mut opener = Opener::new(Duration::from_millis(500), Duration::from_secs(60), 3);
+        assert_eq!(opener.open(|| 1), Opened::Done(1));
+        let (release, held) = flume::bounded::<()>(1);
+        let asked = Instant::now();
+        assert_eq!(
+            opener.open(move || {
+                let _ = held.recv();
+                2
+            }),
+            Opened::TimedOut
+        );
+        assert!(
+            asked.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            asked.elapsed()
+        );
+        // Still held: nothing new starts.
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        assert_eq!(
+            opener.open(move || {
+                flag.store(true, Ordering::SeqCst);
+                3
+            }),
+            Opened::Busy
+        );
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let late = loop {
+            match opener.open(|| 4) {
+                Opened::Busy if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                other => break other,
+            }
+        };
+        assert_eq!(
+            late,
+            Opened::Done(2),
+            "the late open is returned, not a new one"
+        );
+        assert!(!ran.load(Ordering::SeqCst));
+        assert_eq!(opener.open(|| 5), Opened::Done(5));
+    }
+
+    #[test]
+    fn d_opens_that_never_return_cost_a_few_threads_not_one_per_retry() {
+        let mut opener = Opener::new(Duration::from_millis(500), Duration::ZERO, 2);
+        let (release, held) = flume::unbounded::<()>();
+        let (mut timed_out, mut busy) = (0, 0);
+        for _ in 0..6 {
+            let held = held.clone();
+            match opener.open(move || {
+                let _ = held.recv();
+                0
+            }) {
+                Opened::TimedOut => timed_out += 1,
+                Opened::Busy => busy += 1,
+                Opened::Done(_) => panic!("these opens never return"),
+            }
+        }
+        assert_eq!((timed_out, busy), (2, 4), "at most two held at once");
+        assert_eq!(opener.running.load(Ordering::SeqCst), 2);
+        drop(release);
+        let until = Instant::now() + Duration::from_secs(5);
+        while opener.running.load(Ordering::SeqCst) > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(opener.running.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            opener.open(|| 7),
+            Opened::Done(0),
+            "the last one held, finished late"
+        );
+        assert_eq!(opener.open(|| 7), Opened::Done(7));
+    }
+
+    #[test]
+    fn d_computer_audio_that_cannot_open_yet_is_told_until_audio_arrives() {
+        for issue in [
+            HealthIssue::DeviceNotOpening,
+            HealthIssue::Failed("Computer audio capture failed: x".into()),
+        ] {
+            let (events_tx, events) = flume::unbounded();
+            let mut shared = shared(flume::unbounded().0, flume::unbounded().0);
+            shared.events = events_tx;
+            let mut worker =
+                SourceWorker::new(Source::System, shared, Arc::new(SourceCounters::default()));
+            worker.on_system(SystemChunk::Unavailable(issue.clone()));
+            // Long past the stall time: still the issue told, not "no callbacks".
+            if let Some(earlier) = Instant::now().checked_sub(Duration::from_secs(60)) {
+                worker.started = earlier;
+            }
+            worker.check_health();
+            assert_eq!(worker.health, SourceHealth::Error(issue.clone()));
+            worker.on_system(SystemChunk::Samples {
+                samples: vec![0.1; 4_800],
+                sample_rate: 48_000,
+                synthetic: false,
+                received: Instant::now(),
+            });
+            worker.check_health();
+            assert_eq!(worker.health, SourceHealth::Ok, "{issue:?}");
+            let told: Vec<_> = events
+                .try_iter()
+                .filter_map(|event| match event {
+                    CaptureEvent::Health { health, .. } => Some(health),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(told.first(), Some(&SourceHealth::Error(issue)));
+            assert_eq!(told.last(), Some(&SourceHealth::Ok));
+        }
     }
 
     #[test]
