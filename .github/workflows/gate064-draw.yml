@@ -1,4 +1,4 @@
-name: gate064 Notes + editor draw bench (no AX client)
+name: gate064 Notes + editor draw bench (no AX client vs AX client)
 # Scratch (deleted after use): main before #4506 (e60daf4209) vs 98fb6a55bc, Notes window draw bench and editor
 # timeline bench on a CI Mac with no screen reader or other accessibility client. Nothing ships.
 
@@ -13,7 +13,7 @@ permissions:
 jobs:
   draw:
     runs-on: blacksmith-6vcpu-macos-15
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -40,12 +40,28 @@ jobs:
           echo "AX state:"; pgrep -fl VoiceOver || echo "no VoiceOver process"
           defaults read com.apple.universalaccess voiceOverOnOffKey 2>&1 || true
           system_profiler SPDisplaysDataType | grep -E "Resolution|Chipset" || true
-      - name: Notes draw bench (16 rounds)
+      - name: "Arm A: no AX client"
         run: |
-          DRAW_ROOT="$RUNNER_TEMP/g" DRAW_SRC="$GITHUB_WORKSPACE/src" python3 -u .gate/drawbench.py "$RUNNER_TEMP/out/notes" 16 notes
-      - name: Editor bench (6 rounds)
+          echo "AX clients granted (TCC kTCCServiceAccessibility):"
+          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select client from access where service='kTCCServiceAccessibility' and auth_value=2" || true
+          pgrep -fl -i "VoiceOver|axpoke|Accessibility Inspector" || echo "no VoiceOver / AX client process"
+          DRAW_ROOT="$RUNNER_TEMP/g" DRAW_SRC="$GITHUB_WORKSPACE/src" python3 -u .gate/drawbench.py "$RUNNER_TEMP/out/A-notes" 12 notes
+          DRAW_ROOT="$RUNNER_TEMP/g" DRAW_SRC="$GITHUB_WORKSPACE/src" python3 -u .gate/drawbench.py "$RUNNER_TEMP/out/A-editor" 6 editor || true
+      - name: "Arm B: AX client attached on purpose"
         run: |
-          DRAW_ROOT="$RUNNER_TEMP/g" DRAW_SRC="$GITHUB_WORKSPACE/src" python3 -u .gate/drawbench.py "$RUNNER_TEMP/out/editor" 6 editor || true
+          swiftc -O -o "$RUNNER_TEMP/axpoke" .gate/axpoke.swift
+          c="$RUNNER_TEMP/axpoke"
+          row="INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('kTCCServiceAccessibility','$c',1,2,4,1,'UNUSED',0,$(date +%s));"
+          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "$row" || true
+          sudo killall tccd 2>/dev/null || true; sleep 2
+          mkdir -p "$RUNNER_TEMP/out"
+          "$c" "$RUNNER_TEMP/out/axpoke.log" &
+          AX=$!
+          sleep 2
+          DRAW_ROOT="$RUNNER_TEMP/g" DRAW_SRC="$GITHUB_WORKSPACE/src" python3 -u .gate/drawbench.py "$RUNNER_TEMP/out/B-notes" 12 notes
+          DRAW_ROOT="$RUNNER_TEMP/g" DRAW_SRC="$GITHUB_WORKSPACE/src" python3 -u .gate/drawbench.py "$RUNNER_TEMP/out/B-editor" 6 editor || true
+          kill $AX || true
+          echo "axpoke attach log:"; head -3 "$RUNNER_TEMP/out/axpoke.log"; echo "pids attached: $(grep -c 'pid=' "$RUNNER_TEMP/out/axpoke.log")"; grep -c 'focused_err=0\|windows_err=0' "$RUNNER_TEMP/out/axpoke.log" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
