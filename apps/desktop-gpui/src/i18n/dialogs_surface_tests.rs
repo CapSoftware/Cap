@@ -303,7 +303,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::dialog::saving::stalled(),
-            "Your recording stopped making progress while it was saving. Nothing was deleted, and Cap will offer to recover it the next time it starts. You can start a new recording now.",
+            "Your recording stopped making progress while it was saving. Nothing was deleted. If it does not appear in your library, Cap will offer to recover it the next time it starts. You can start a new recording now.",
         ),
         (tr::dialog::saving::stalled_title(), "Not saved yet"),
         (tr::dialog::saving::title(), "Still saving"),
