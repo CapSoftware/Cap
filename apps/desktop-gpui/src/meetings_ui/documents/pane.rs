@@ -2707,34 +2707,39 @@ impl Pane {
             return;
         }
         if self.has_enhanced() && self.enhanced_edited {
-            let Some(window) = cx
-                .windows()
-                .into_iter()
-                .find(|w| Some(*w) == crate::meetings_ui::MeetingWindows::get(cx).documents)
-            else {
-                return;
-            };
-            let pane = cx.weak_entity();
-            window
-                .update(cx, |_, window, cx| {
-                    let answer = window.prompt(
-                        gpui::PromptLevel::Warning,
-                        tr::documents::confirm::replace_notes(),
-                        Some(tr::documents::confirm::replace_notes_detail()),
-                        &[
-                            gpui::PromptButton::ok(tr::documents::confirm::replace()),
-                            gpui::PromptButton::cancel(tr::common::cancel()),
-                        ],
-                        cx,
-                    );
-                    cx.spawn(async move |cx| {
-                        if answer.await.ok() == Some(0) {
-                            pane.update(cx, |pane, cx| pane.generate(options, cx)).ok();
-                        }
+            // Deferred: a click or menu action in the documents window is
+            // still dispatching there, and the window can't be updated from
+            // inside its own event.
+            cx.defer(move |_, cx| {
+                let Some(window) = cx
+                    .windows()
+                    .into_iter()
+                    .find(|w| Some(*w) == crate::meetings_ui::MeetingWindows::get(cx).documents)
+                else {
+                    return;
+                };
+                let pane = cx.weak_entity();
+                window
+                    .update(cx, |_, window, cx| {
+                        let answer = window.prompt(
+                            gpui::PromptLevel::Warning,
+                            tr::documents::confirm::replace_notes(),
+                            Some(tr::documents::confirm::replace_notes_detail()),
+                            &[
+                                gpui::PromptButton::ok(tr::documents::confirm::replace()),
+                                gpui::PromptButton::cancel(tr::common::cancel()),
+                            ],
+                            cx,
+                        );
+                        cx.spawn(async move |cx| {
+                            if answer.await.ok() == Some(0) {
+                                pane.update(cx, |pane, cx| pane.generate(options, cx)).ok();
+                            }
+                        })
+                        .detach();
                     })
-                    .detach();
-                })
-                .ok();
+                    .ok();
+            });
             return;
         }
         self.generate(options, cx);
