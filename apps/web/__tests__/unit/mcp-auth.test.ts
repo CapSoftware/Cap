@@ -10,6 +10,7 @@ const databaseState = vi.hoisted(() => ({
 	selected: null as Record<string, unknown> | null,
 	lockedToken: undefined as Record<string, unknown> | null | undefined,
 	lockedReads: [] as Array<[table: string, mode: string]>,
+	transactions: 0,
 	inserted: [] as Record<string, unknown>[],
 	updated: 0,
 	updatedParams: [] as unknown[][],
@@ -22,13 +23,21 @@ vi.mock("@cap/database/auth/domain-utils", () => ({
 }));
 vi.mock("@cap/database", () => ({
 	db: () => ({
+		select: () => ({
+			from: () => ({
+				where: () => ({
+					limit: async () => [databaseState.selected],
+				}),
+			}),
+		}),
 		insert: () => ({
 			values: async (row: Record<string, unknown>) => {
 				databaseState.inserted.push(row);
 			},
 		}),
-		transaction: async (callback: (tx: unknown) => Promise<unknown>) =>
-			callback({
+		transaction: async (callback: (tx: unknown) => Promise<unknown>) => {
+			databaseState.transactions += 1;
+			return callback({
 				select: () => ({
 					from: (table: unknown) => ({
 						where: () => ({
@@ -75,7 +84,8 @@ vi.mock("@cap/database", () => ({
 						return { onDuplicateKeyUpdate: async () => undefined };
 					},
 				}),
-			}),
+			});
+		},
 	}),
 }));
 
@@ -138,6 +148,7 @@ describe("MCP OAuth authorization", () => {
 		databaseState.selected = null;
 		databaseState.lockedToken = undefined;
 		databaseState.lockedReads = [];
+		databaseState.transactions = 0;
 		databaseState.inserted = [];
 		databaseState.updated = 0;
 		databaseState.updatedParams = [];
@@ -312,14 +323,20 @@ describe("MCP OAuth authorization", () => {
 		]);
 	});
 
-	it("takes the same account lock for explicit family revocation", async () => {
+	it("skips the transaction when revocation has no token or client match", async () => {
+		await revokeMcpToken(refreshToken, clientId);
 		databaseState.selected = storedRefreshToken();
-
 		await revokeMcpToken(refreshToken, "other-client");
+
+		expect(databaseState.transactions).toBe(0);
 		expect(databaseState.lockedReads).toEqual([]);
 		expect(databaseState.updatedParams).toEqual([]);
+	});
 
+	it("takes the same account lock for explicit family revocation", async () => {
+		databaseState.selected = storedRefreshToken();
 		await revokeMcpToken(refreshToken, clientId);
+		expect(databaseState.transactions).toBe(1);
 		expect(databaseState.lockedReads).toEqual([["account", "update"]]);
 		expect(databaseState.updatedParams).toEqual([["family"]]);
 	});

@@ -412,21 +412,22 @@ export const authenticateMcpBearer = async (authorization: string | null) => {
 
 export const revokeMcpToken = async (tokenValue: string, clientId: string) => {
 	const hash = hashAgentSecret(tokenValue);
-	await db().transaction(async (tx) => {
-		const [row] = await tx
-			.select({
-				userId: mcpOAuthTokens.userId,
-				familyId: mcpOAuthTokens.familyId,
-				clientId: mcpOAuthTokens.clientId,
-			})
-			.from(mcpOAuthTokens)
-			.where(
-				/^cap_mcp_refresh_/.test(tokenValue)
-					? eq(mcpOAuthTokens.refreshHash, hash)
-					: eq(mcpOAuthTokens.accessHash, hash),
-			)
-			.limit(1);
-		if (row?.clientId !== clientId) return;
+	const database = db();
+	const [row] = await database
+		.select({
+			userId: mcpOAuthTokens.userId,
+			familyId: mcpOAuthTokens.familyId,
+			clientId: mcpOAuthTokens.clientId,
+		})
+		.from(mcpOAuthTokens)
+		.where(
+			/^cap_mcp_refresh_/.test(tokenValue)
+				? eq(mcpOAuthTokens.refreshHash, hash)
+				: eq(mcpOAuthTokens.accessHash, hash),
+		)
+		.limit(1);
+	if (row?.clientId !== clientId) return;
+	await database.transaction(async (tx) => {
 		await lockAccount(tx, row.userId);
 		await revokeMcpFamily(tx, row.familyId);
 	});
