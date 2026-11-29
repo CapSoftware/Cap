@@ -725,7 +725,11 @@ impl Capturer {
                             }
                         }
 
-                        if !admit(frame.SystemRelativeTime()?) {
+                        // A frame whose time cannot be read goes on to the
+                        // callback, which reports that error as before.
+                        if let Ok(time) = frame.SystemRelativeTime()
+                            && !admit(time)
+                        {
                             return Ok(());
                         }
 
