@@ -66,6 +66,10 @@ jobs:
             ref: 6569a554b1b8848d627f7d1ac719a62a85c22f83
           - name: i10
             ref: 65653ee996b1cac4966786a53558e0735451b532
+          - name: m4506
+            ref: f35a2bd379abcb628fd66121aabce0674859f06d
+          - name: m4640
+            ref: 702dcd9ece2ac148ea838360ad21bb964ec766ac
     runs-on: ${{ matrix.os.runner }}
     timeout-minutes: 120
     env:
