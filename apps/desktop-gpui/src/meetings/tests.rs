@@ -2443,3 +2443,30 @@ fn a_refused_microphone_reads_as_access_off() {
         "BuildStream: The requested device is no longer available. For example, it has been unplugged."
     ));
 }
+
+#[test]
+fn d_a_start_with_no_microphone_goes_ahead_only_once_the_computer_audio_opens() {
+    use super::{HealthIssue, MeetingError, no_mic_start};
+    let refused = |reason: &str| Err(Some(MeetingError::NoAudioSource(reason.into())));
+    assert_eq!(
+        no_mic_start(true, Some(Ok(())), "No microphone is connected"),
+        Ok(())
+    );
+    for first in [
+        None,
+        Some(Err(HealthIssue::DeviceNotOpening)),
+        Some(Err(HealthIssue::NoInputDevice)),
+        Some(Err(HealthIssue::Failed(
+            "Computer audio capture failed: x".into(),
+        ))),
+    ] {
+        assert_eq!(
+            no_mic_start(true, first.clone(), "No microphone is connected"),
+            refused("No microphone is connected"),
+            "{first:?}"
+        );
+    }
+    // Stopped or replaced while it waited: dropped quietly, whatever came.
+    assert_eq!(no_mic_start(false, Some(Ok(())), "x"), Err(None));
+    assert_eq!(no_mic_start(false, None, "x"), Err(None));
+}

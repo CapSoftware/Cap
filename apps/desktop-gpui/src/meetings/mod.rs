@@ -137,6 +137,40 @@ pub enum StartSource {
 /// problem with the audio).
 pub const STILL_STARTING: &str = "a recording is still starting";
 
+/// How long a start with no microphone waits for the computer audio's first
+/// open: the call output's first look (1.5 s), a followed output (3 s) and
+/// the default output (5 s).
+const NO_MIC_WAIT: Duration = Duration::from_secs(10);
+
+/// Whether a start with no microphone goes ahead, from what came of the
+/// computer audio's first open (`None`: no answer in time). `wanted`: the
+/// start was not stopped or replaced meanwhile. `Err(None)`: it was, and is
+/// dropped quietly; `Err(Some)`: refused as when nothing can record.
+fn no_mic_start(
+    wanted: bool,
+    first: Option<Result<(), HealthIssue>>,
+    reason: &str,
+) -> Result<(), Option<MeetingError>> {
+    match (wanted, first) {
+        (false, _) => Err(None),
+        (true, Some(Ok(()))) => Ok(()),
+        (true, _) => Err(Some(MeetingError::NoAudioSource(reason.to_string()))),
+    }
+}
+
+/// Test builds: `CAP_GPUI_TEST_NO_MIC` starts meetings as if no microphone
+/// were connected.
+fn test_no_mic() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        std::env::var_os("CAP_GPUI_TEST_NO_MIC").is_some()
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        false
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MeetingError {
     Disabled,
@@ -656,6 +690,9 @@ pub struct Meetings {
     /// to the accept, not to a system notification.
     accepting: bool,
     pending_restore_mic: Option<(Option<String>, Option<String>)>,
+    /// A start waiting for the computer audio's first open (Windows, no
+    /// microphone): its note.
+    starting_doc: Option<String>,
     #[cfg(debug_assertions)]
     pub(crate) dev_mic: Option<flume::Receiver<capture::RawBatch>>,
 }
@@ -966,6 +1003,7 @@ impl Meetings {
             prompt_start_error: None,
             accepting: false,
             pending_restore_mic: None,
+            starting_doc: None,
             #[cfg(debug_assertions)]
             dev_mic: None,
         };
@@ -1614,6 +1652,9 @@ impl Meetings {
         self.pending_start = None;
         match &self.recording {
             Some(recording) => Ok(recording.doc_id.clone()),
+            None if self.starting_doc.is_some() => {
+                Ok(self.starting_doc.clone().unwrap_or_default())
+            }
             None => Err(self
                 .last_start_error
                 .take()
@@ -1622,6 +1663,8 @@ impl Meetings {
     }
 
     pub fn stop_recording(&mut self, reason: StopReason, cx: &mut Context<Self>) {
+        // A start still waiting for the computer's audio does not go ahead.
+        self.starting_doc = None;
         let actions = self.session.stop(self.now(), reason);
         self.apply_session_actions(actions, cx);
         self.rearm(cx);
@@ -2547,6 +2590,12 @@ impl Meetings {
                 actor: None,
                 own: None,
             },
+            None if test_no_mic() => AcquiredMic {
+                input: Err(HealthIssue::NoInputDevice),
+                sender: None,
+                actor: None,
+                own: None,
+            },
             None => self.acquire_mic(&doc_id, cx),
         };
         let AcquiredMic {
@@ -2585,7 +2634,7 @@ impl Meetings {
             }
         });
         let mic_issue = mic.as_ref().err().cloned();
-        let capture = MeetingCapture::start(CaptureConfig {
+        let mut capture = MeetingCapture::start(CaptureConfig {
             audio_dir: audio_dir.clone(),
             file_suffix: suffix.clone(),
             timeline_offset_samples: timeline::ms_to_samples(offset_ms),
@@ -2611,180 +2660,256 @@ impl Meetings {
             return;
         }
 
-        let lock = lock_meta();
-        // open_doc saved everything it changed; an edit made since is kept
-        if let Ok(saved) = library.load(&doc_id) {
-            meta = saved;
-        }
-        if let Some(meeting) = meta.meeting.as_mut() {
-            if offset_ms == 0 {
-                meeting.started_at = Some(capture.origin_wall());
-            }
-            if audio_dir.is_some() {
-                let key = if scratch {
-                    persist::SCRATCH_PARTS_KEY
-                } else {
-                    persist::AUDIO_PARTS_KEY
-                };
-                let mut parts = meeting
-                    .extra
-                    .get(key)
-                    .and_then(|v| v.as_array().cloned())
-                    .unwrap_or_default();
-                for source in [Source::Mic, Source::System] {
-                    if capture.has_source(source) {
-                        let name = capture::audio_file_name(source, &suffix);
-                        parts.push(json!({
-                            "file": if scratch { name } else { format!("{}/{name}", cap_meetings::library::AUDIO_DIR) },
-                            "source": source,
-                            "offsetMs": offset_ms,
-                        }));
-                    }
-                }
-                meeting.extra.insert(key.into(), serde_json::Value::Array(parts));
-                if scratch {
-                    meeting.extra.insert(persist::SCRATCH_KEY.into(), serde_json::Value::Bool(true));
-                }
-            }
-            meeting.engine = Some(match &mode {
-                EngineMode::Local(local) => format!("local:{}", local.model),
-                EngineMode::Cloud { .. } | EngineMode::Pending => "cloud".into(),
-                EngineMode::Unavailable(_) => "none".into(),
-            });
-        }
-        if let Err(error) = library.save(&meta) {
-            tracing::warn!(%error, "could not save the meeting before recording");
-        }
-        drop(lock);
-        for part in persist::audio_parts(&library, &meta) {
-            let _ = engine.send(EngineCommand::AudioPart(part));
-        }
-        let low_disk = health::free_bytes(&persist::documents_dir())
-            .is_some_and(|free| free < health::LOW_DISK_BYTES);
-        if low_disk {
-            tracing::warn!("starting a meeting with the disk almost full");
-        }
-        let health_tick = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(HEALTH_TICK).await;
-                if this.update(cx, |this, cx| this.health_tick(cx)).is_err() {
-                    break;
-                }
-            }
-        });
-
-        let started = Instant::now();
-        let started_at = meta
-            .meeting
-            .as_ref()
-            .and_then(|m| m.started_at)
-            .unwrap_or_else(Utc::now);
-        let mut active = ActiveMeeting {
-            doc_id: doc_id.clone(),
-            title: meta.title.clone(),
-            started_at,
-            started,
-            state: ActiveState::Recording,
-            mic: SourceState::default(),
-            system: SourceState::default(),
-            engine: EngineStatus::default(),
-            warning: None,
-            resume_offer_until: None,
-            slept: false,
-            resumed_after_sleep: after_sleep,
-            app_name: origin.app_name.clone(),
-            event_id: origin.event_id.clone(),
-            health: Vec::new(),
-            not_hearing: false,
-            audio_failed: false,
-            low_disk,
+        // Windows with no microphone: the note can hold only the computer's
+        // audio, which opens off this thread. The start waits for its first
+        // open (the session stays starting) and is refused, as when nothing
+        // can record, if it does not open.
+        let first_open = if capture.has_source(Source::Mic) {
+            None
+        } else {
+            capture.take_first_open()
         };
-        for source in [Source::Mic, Source::System] {
-            active.source_mut(source).health = if capture.has_source(source) {
-                SourceHealth::Starting
-            } else {
-                match (source, &mic_issue) {
-                    (Source::Mic, Some(issue)) => SourceHealth::Error(issue.clone()),
-                    (Source::System, _) if linux_monitor_missing() => {
-                        SourceHealth::Error(HealthIssue::TapUnsupported)
-                    }
-                    _ => SourceHealth::Error(HealthIssue::Failed("Could not start".into())),
+        let created = origin.resume_doc.is_none();
+        let refused_reason = mic_issue
+            .as_ref()
+            .map(|i| i.describe())
+            .unwrap_or_else(|| "no audio source is available".into());
+        let waited = doc_id.clone();
+        let rest = move |this: &mut Self,
+                         restore_mic: Option<(Option<String>, Option<String>)>,
+                         cx: &mut Context<Self>| {
+            let lock = lock_meta();
+            // open_doc saved everything it changed; an edit made since is kept
+            if let Ok(saved) = library.load(&doc_id) {
+                meta = saved;
+            }
+            if let Some(meeting) = meta.meeting.as_mut() {
+                if offset_ms == 0 {
+                    meeting.started_at = Some(capture.origin_wall());
                 }
-            };
-        }
-        self.active = Some(active);
-        self.recording = Some(Recording {
-            doc_id: doc_id.clone(),
-            started,
-            timeline_offset_ms: offset_ms,
-            capture: Some(capture),
-            engine,
-            engine_pump,
-            _capture_pump: capture_pump,
-            transcript,
-            echo: echo_periods::EchoPeriods::from(offset_ms),
-            output_watch: OutputWatch::default(),
-            mic_sender,
-            mic_actor,
-            mic_own,
-            mic_moved: None,
-            mic_watch: mic_watch::MicWatch::default(),
-            mic_return: mic_watch::OwnReturn::default(),
-            restore_mic,
-            awaiting_mode,
-            voices: live_voices,
-            audio_dir,
-            health: health::Hysteresis::default(),
-            watchdog: health::Watchdog::default(),
-            disk_checked: Instant::now(),
-            _awake: crate::power::StayAwake::hold("Cap is recording a meeting", cx),
-            padded_ms: [0, 0],
-            missed_ms: [0, 0],
-            missed_until: None,
-            voice_at: None,
-            line_at: None,
-            _health_tick: health_tick,
-        });
-        self.resume_doc = Some(doc_id.clone());
-        self.session_doc = Some(doc_id.clone());
-        if self.sleep_kept.as_deref() == Some(doc_id.as_str()) {
-            self.sleep_kept = None;
-        }
-        if after_sleep {
-            tracing::info!(doc_id, "the meeting resumed by itself after the sleep");
-            let shown = doc_id.clone();
-            self.resumed_line = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(RESUMED_LINE).await;
-                this.update(cx, |this, cx| {
-                    if let Some(active) = this.active.as_mut().filter(|a| a.doc_id == shown) {
-                        active.resumed_after_sleep = false;
-                        this.mark_active(cx);
+                if audio_dir.is_some() {
+                    let key = if scratch {
+                        persist::SCRATCH_PARTS_KEY
+                    } else {
+                        persist::AUDIO_PARTS_KEY
+                    };
+                    let mut parts = meeting
+                        .extra
+                        .get(key)
+                        .and_then(|v| v.as_array().cloned())
+                        .unwrap_or_default();
+                    for source in [Source::Mic, Source::System] {
+                        if capture.has_source(source) {
+                            let name = capture::audio_file_name(source, &suffix);
+                            parts.push(json!({
+                                "file": if scratch { name } else { format!("{}/{name}", cap_meetings::library::AUDIO_DIR) },
+                                "source": source,
+                                "offsetMs": offset_ms,
+                            }));
+                        }
                     }
-                })
-                .ok();
-            }));
-        }
-        let actions = self.session.on_capture_started(self.now());
-        self.apply_session_actions(actions, cx);
-        let actions = self.planner.set_recording(
-            self.now_pair(),
-            RecordingState::Recording {
-                event_id: origin.event_id.clone(),
-            },
-        );
-        self.apply_prompt_actions(actions, cx);
-        self.apply_lifecycle(cx);
-        self.watch_speaking(doc_id.clone(), cx);
-        cx.emit(MeetingEvent::RecordingStarted {
-            doc_id: doc_id.clone(),
-        });
-        cx.emit(MeetingEvent::LibraryChanged);
-        if origin.automatic && self.settings.automation.bring_up_window {
-            cx.emit(MeetingEvent::WantsAttention {
-                reason: AttentionReason::RecordingStarted { doc_id },
+                    meeting
+                        .extra
+                        .insert(key.into(), serde_json::Value::Array(parts));
+                    if scratch {
+                        meeting
+                            .extra
+                            .insert(persist::SCRATCH_KEY.into(), serde_json::Value::Bool(true));
+                    }
+                }
+                meeting.engine = Some(match &mode {
+                    EngineMode::Local(local) => format!("local:{}", local.model),
+                    EngineMode::Cloud { .. } | EngineMode::Pending => "cloud".into(),
+                    EngineMode::Unavailable(_) => "none".into(),
+                });
+            }
+            if let Err(error) = library.save(&meta) {
+                tracing::warn!(%error, "could not save the meeting before recording");
+            }
+            drop(lock);
+            for part in persist::audio_parts(&library, &meta) {
+                let _ = engine.send(EngineCommand::AudioPart(part));
+            }
+            let low_disk = health::free_bytes(&persist::documents_dir())
+                .is_some_and(|free| free < health::LOW_DISK_BYTES);
+            if low_disk {
+                tracing::warn!("starting a meeting with the disk almost full");
+            }
+            let health_tick = cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(HEALTH_TICK).await;
+                    if this.update(cx, |this, cx| this.health_tick(cx)).is_err() {
+                        break;
+                    }
+                }
             });
+
+            let started = Instant::now();
+            let started_at = meta
+                .meeting
+                .as_ref()
+                .and_then(|m| m.started_at)
+                .unwrap_or_else(Utc::now);
+            let mut active = ActiveMeeting {
+                doc_id: doc_id.clone(),
+                title: meta.title.clone(),
+                started_at,
+                started,
+                state: ActiveState::Recording,
+                mic: SourceState::default(),
+                system: SourceState::default(),
+                engine: EngineStatus::default(),
+                warning: None,
+                resume_offer_until: None,
+                slept: false,
+                resumed_after_sleep: after_sleep,
+                app_name: origin.app_name.clone(),
+                event_id: origin.event_id.clone(),
+                health: Vec::new(),
+                not_hearing: false,
+                audio_failed: false,
+                low_disk,
+            };
+            for source in [Source::Mic, Source::System] {
+                active.source_mut(source).health = if capture.has_source(source) {
+                    SourceHealth::Starting
+                } else {
+                    match (source, &mic_issue) {
+                        (Source::Mic, Some(issue)) => SourceHealth::Error(issue.clone()),
+                        (Source::System, _) if linux_monitor_missing() => {
+                            SourceHealth::Error(HealthIssue::TapUnsupported)
+                        }
+                        _ => SourceHealth::Error(HealthIssue::Failed("Could not start".into())),
+                    }
+                };
+            }
+            this.active = Some(active);
+            this.recording = Some(Recording {
+                doc_id: doc_id.clone(),
+                started,
+                timeline_offset_ms: offset_ms,
+                capture: Some(capture),
+                engine,
+                engine_pump,
+                _capture_pump: capture_pump,
+                transcript,
+                echo: echo_periods::EchoPeriods::from(offset_ms),
+                output_watch: OutputWatch::default(),
+                mic_sender,
+                mic_actor,
+                mic_own,
+                mic_moved: None,
+                mic_watch: mic_watch::MicWatch::default(),
+                mic_return: mic_watch::OwnReturn::default(),
+                restore_mic,
+                awaiting_mode,
+                voices: live_voices,
+                audio_dir,
+                health: health::Hysteresis::default(),
+                watchdog: health::Watchdog::default(),
+                disk_checked: Instant::now(),
+                _awake: crate::power::StayAwake::hold("Cap is recording a meeting", cx),
+                padded_ms: [0, 0],
+                missed_ms: [0, 0],
+                missed_until: None,
+                voice_at: None,
+                line_at: None,
+                _health_tick: health_tick,
+            });
+            this.resume_doc = Some(doc_id.clone());
+            this.session_doc = Some(doc_id.clone());
+            if this.sleep_kept.as_deref() == Some(doc_id.as_str()) {
+                this.sleep_kept = None;
+            }
+            if after_sleep {
+                tracing::info!(doc_id, "the meeting resumed by itself after the sleep");
+                let shown = doc_id.clone();
+                this.resumed_line = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(RESUMED_LINE).await;
+                    this.update(cx, |this, cx| {
+                        if let Some(active) = this.active.as_mut().filter(|a| a.doc_id == shown) {
+                            active.resumed_after_sleep = false;
+                            this.mark_active(cx);
+                        }
+                    })
+                    .ok();
+                }));
+            }
+            let actions = this.session.on_capture_started(this.now());
+            this.apply_session_actions(actions, cx);
+            let actions = this.planner.set_recording(
+                this.now_pair(),
+                RecordingState::Recording {
+                    event_id: origin.event_id.clone(),
+                },
+            );
+            this.apply_prompt_actions(actions, cx);
+            this.apply_lifecycle(cx);
+            this.watch_speaking(doc_id.clone(), cx);
+            cx.emit(MeetingEvent::RecordingStarted {
+                doc_id: doc_id.clone(),
+            });
+            cx.emit(MeetingEvent::LibraryChanged);
+            if origin.automatic && this.settings.automation.bring_up_window {
+                cx.emit(MeetingEvent::WantsAttention {
+                    reason: AttentionReason::RecordingStarted { doc_id },
+                });
+            }
+            this.mark_active(cx);
+        };
+        let Some(first_open) = first_open else {
+            rest(self, restore_mic, cx);
+            return;
+        };
+        tracing::info!("no microphone: the meeting starts once the computer's audio opens");
+        self.starting_doc = Some(waited.clone());
+        cx.spawn(async move |this, cx| {
+            let answer = first_open.recv_async();
+            let timer = cx.background_executor().timer(NO_MIC_WAIT);
+            futures_util::pin_mut!(answer, timer);
+            let outcome = match futures_util::future::select(answer, timer).await {
+                futures_util::future::Either::Left((Ok(outcome), _)) => Some(outcome),
+                _ => None,
+            };
+            this.update(cx, |this, cx| {
+                let wanted = this.starting_doc.as_deref() == Some(waited.as_str());
+                if wanted {
+                    this.starting_doc = None;
+                }
+                match no_mic_start(wanted, outcome, &refused_reason) {
+                    Ok(()) => rest(this, restore_mic, cx),
+                    Err(error) => {
+                        drop(rest);
+                        if created {
+                            this.discard_created(&waited, cx);
+                        }
+                        if let Some((previous, ours)) = restore_mic {
+                            this.restore_microphone(previous, ours, cx);
+                        }
+                        match error {
+                            Some(error) => this.fail_start(error, cx),
+                            None if this.session.state() == SessionState::Stopping => {
+                                let actions = this.session.on_capture_stopped(this.now(), 0);
+                                this.apply_session_actions(actions, cx);
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Removes a note a start created when that start did not go ahead.
+    fn discard_created(&mut self, doc_id: &str, cx: &mut Context<Self>) {
+        if let Some(library) = self.library().cloned()
+            && let Err(error) = library.delete_permanently(doc_id)
+        {
+            tracing::warn!(%error, "could not remove the note of a start that did not go ahead");
         }
-        self.mark_active(cx);
+        cx.emit(MeetingEvent::LibraryChanged);
     }
 
     fn fail_start(&mut self, error: MeetingError, cx: &mut Context<Self>) {
@@ -2812,6 +2937,7 @@ impl Meetings {
 
     fn end_capture(&mut self, reason: StopReason, cx: &mut Context<Self>) {
         let Some(mut recording) = self.recording.take() else {
+            self.starting_doc = None;
             return;
         };
         let summary = recording
