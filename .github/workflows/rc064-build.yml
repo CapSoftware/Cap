@@ -57,7 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sides=$(gh api "repos/${{ github.repository }}/contents/rc064/build-sides?ref=${{ github.sha }}" -H "Accept: application/vnd.github.raw" 2>/dev/null || echo "base head")
-          if grep -qw "${{ matrix.os.slug }}" "$RUNNER_TEMP/build-os.txt" && echo "$sides" | grep -qw "${{ matrix.side.name }}" && { [ "${{ matrix.side.name }}" != pre4506 ] || [ "${{ matrix.os.slug }}" = macos ]; }; then echo "go=true" >> "$GITHUB_OUTPUT"; else echo "go=false" >> "$GITHUB_OUTPUT"; fi
+          if grep -qw "${{ matrix.os.slug }}" "$RUNNER_TEMP/build-os.txt" && echo "$sides" | grep -qw "${{ matrix.side.name }}"; then echo "go=true" >> "$GITHUB_OUTPUT"; else echo "go=false" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v4
         if: steps.gate.outputs.go == 'true'
         with:
