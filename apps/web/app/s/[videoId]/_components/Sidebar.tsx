@@ -8,6 +8,7 @@ import { forwardRef, Suspense, useState } from "react";
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import type { VideoData } from "../types";
+import { shareTabPrefetch } from "./share-tab-prefetch";
 import { Activity } from "./tabs/Activity";
 import type { SummaryEditingState } from "./tabs/SummaryEditor";
 
@@ -23,11 +24,6 @@ const Transcript = dynamic(() => importTranscript().then((m) => m.Transcript));
 const Settings = dynamic(() =>
 	import("./tabs/Settings").then((m) => m.Settings),
 );
-
-const prefetchTab = (tabId: string) => {
-	if (tabId === "summary") void importSummary();
-	else if (tabId === "transcript") void importTranscript();
-};
 
 type TabType = "activity" | "transcript" | "summary" | "settings";
 
@@ -65,6 +61,7 @@ interface SidebarProps {
 	isScreenshot?: boolean;
 	isNote?: boolean;
 	noteTranscript?: React.ReactNode;
+	onPrefetchNoteTranscript?: () => void;
 	/** The owner just stopped this recording and landed here from the desktop
 	 * app — surface the transcript, which is the thing appearing live. */
 	recordingStopped?: boolean;
@@ -117,6 +114,7 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 			isScreenshot = false,
 			isNote = false,
 			noteTranscript = null,
+			onPrefetchNoteTranscript,
 			recordingStopped = false,
 			canRecordMedia = false,
 			onCollapse,
@@ -211,6 +209,13 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 
 			setPage([page + direction, direction]);
 			setActiveTab(tabId);
+		};
+
+		const prefetchTab = (tabId: string) => {
+			const target = shareTabPrefetch(tabId, isNote);
+			if (target === "summary") void importSummary();
+			else if (target === "transcript") void importTranscript();
+			else if (target === "noteTranscript") onPrefetchNoteTranscript?.();
 		};
 
 		const renderTabContent = () => {

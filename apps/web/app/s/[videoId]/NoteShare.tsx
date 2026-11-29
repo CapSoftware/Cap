@@ -3,6 +3,7 @@
 import type { comments as commentsSchema } from "@cap/database/schema";
 import type { ViewerSettingKey } from "@cap/web-backend";
 import type { ImageUpload } from "@cap/web-domain";
+import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { useReducedMotion } from "motion/react";
 import {
@@ -19,6 +20,7 @@ import {
 } from "react";
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
 import { NoteTranscript } from "./_components/note/NoteTranscript";
+import { prefetchNoteTranscript } from "./_components/note/note-transcript-query";
 import { Sidebar } from "./_components/Sidebar";
 import { Toolbar } from "./_components/Toolbar";
 import { trackVideoView } from "./_components/track-video-view";
@@ -85,6 +87,10 @@ export function NoteShare({
 			<NoteTranscript videoId={data.id} version={transcriptVersion} />
 		) : null;
 	const showRail = !commentsDisabled || shownTranscript !== null;
+	const queryClient = useQueryClient();
+	const prefetchTranscript = useCallback(() => {
+		prefetchNoteTranscript(queryClient, data.id, transcriptVersion);
+	}, [queryClient, data.id, transcriptVersion]);
 
 	const handleOptimisticComment = useCallback(
 		(comment: CommentType) => {
@@ -204,6 +210,7 @@ export function NoteShare({
 								videoId={data.id}
 								isNote
 								noteTranscript={shownTranscript}
+								onPrefetchNoteTranscript={prefetchTranscript}
 								onCollapse={toggleRail}
 								ref={activityRef}
 							/>

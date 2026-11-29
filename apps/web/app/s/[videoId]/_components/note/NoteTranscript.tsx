@@ -6,7 +6,7 @@ import type { Video } from "@cap/web-domain";
 import { useQuery } from "@tanstack/react-query";
 import { LoaderCircle, MessageSquare } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
-import { getNoteTranscript } from "@/actions/videos/get-note-transcript";
+import { noteTranscriptQuery } from "./note-transcript-query";
 
 const TURNS_PER_CHUNK = 200;
 const TURN_BASE_HEIGHT = 38;
@@ -114,19 +114,9 @@ export function NoteTranscript({
 	videoId: Video.VideoId;
 	version: number;
 }) {
-	const { data, isPending, isFetching, refetch } = useQuery({
-		queryKey: ["noteTranscript", videoId, version],
-		queryFn: async () => {
-			const result = await getNoteTranscript(videoId);
-			if (!result.success) throw new Error("Transcript unavailable");
-			return result.turns;
-		},
-		staleTime: Number.POSITIVE_INFINITY,
-		gcTime: Number.POSITIVE_INFINITY,
-		refetchOnWindowFocus: false,
-		refetchOnReconnect: false,
-		retry: false,
-	});
+	const { data, isPending, isFetching, refetch } = useQuery(
+		noteTranscriptQuery(videoId, version),
+	);
 
 	if (data) return <TurnList turns={data} />;
 
