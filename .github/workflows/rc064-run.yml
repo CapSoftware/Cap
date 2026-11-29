@@ -161,7 +161,7 @@ jobs:
           for _ in $(seq 40); do pactl info >/dev/null 2>&1 && break; sleep 0.25; done
           pactl set-default-sink cap_output
           pactl set-default-source cap_output.monitor
-          Xvfb :78 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          Xvfb :78 -screen 0 "$(cat rc064/xvfb-res 2>/dev/null || echo 1920x1080)x24" >/dev/null 2>&1 &
           sleep 1
           DISPLAY=:78 openbox >/dev/null 2>&1 &
           sleep 1
