@@ -90,7 +90,10 @@ const beatSheet = z.object({
 	title: z.string().trim().max(120).nullish(),
 	look: z
 		.object({
-			style: z.enum(["demo", "tutorial", "launch"]).catch("demo").default("demo"),
+			style: z
+				.enum(["demo", "tutorial", "launch"])
+				.catch("demo")
+				.default("demo"),
 			theme: z.enum(["light", "dark"]).catch("light").default("light"),
 			backdrop: z.tuple([hex, hex]).nullish().catch(undefined),
 			accent: hex.nullish().catch(undefined),
