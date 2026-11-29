@@ -76,7 +76,7 @@ export class ExtensionHttpApi extends HttpApiGroup.make("extension")
 			.setPayload(
 				Schema.Struct({
 					...ExtensionAuthStartParams.fields,
-					accountId: UserId,
+					accountId: Schema.optional(UserId),
 				}).pipe(HttpApiSchema.withEncoding({ kind: "UrlParams" })),
 			)
 			.addError(HttpApiError.BadRequest)
