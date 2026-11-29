@@ -1,0 +1,95 @@
+2026-11-29T04:50:31.272015Z  INFO cap_gpui::startup: Cap starting version="0.6.3" pid=3382 executable=/Users/runner/_work/_temp/apps/head/bin/cap-gpui
+2026-11-29T04:50:31.272950Z  INFO cap_gpui::platform::macos_exception_guard: guarded the Touch Bar finder's observation teardown
+2026-11-29T04:50:31.306608Z  INFO cap_gpui::platform::mac: dock icon set from_installed_app=false
+2026-11-29T04:50:31.330022Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0
+2026-11-29T04:50:31.330203Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIWindow
+2026-11-29T04:50:31.330254Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIPanel
+2026-11-29T04:50:31.330264Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIWindow
+2026-11-29T04:50:31.330268Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIPanel
+2026-11-29T04:50:31.330971Z  INFO cap_gpui: main window opened number=92
+2026-11-29T04:50:31.350758Z  INFO cap_gpui: installed main window material kind=Vibrancy
+2026-11-29T04:50:31.409581Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=1
+2026-11-29T04:50:31.438266Z  INFO cap_recording::feeds::microphone: 🎤 Building stream (id 0, label 'Cap Test Mic B') with config: rate=48000, channels=2, format=F32, buffer_size=1680 frames (~35.0ms)
+2026-11-29T04:50:31.493628Z  INFO cap_recording::feeds::microphone: 🎤 First audio callback - data size: 13440 bytes, frames: 1680, format: F32, rate: 48000
+2026-11-29T04:50:31.689426Z  INFO cap_gpui::platform::mac: kept the main window's borderless style mask mask=32777
+2026-11-29T04:50:33.485841Z  INFO cap_gpui::main_window: auto-record microphone mic=BlackHole 2ch
+2026-11-29T04:50:33.505353Z  INFO cap_recording::feeds::microphone: 🎤 Building stream (id 1, label 'BlackHole 2ch') with config: rate=48000, channels=2, format=F32, buffer_size=1680 frames (~35.0ms)
+2026-11-29T04:50:33.561688Z  INFO cap_recording::feeds::microphone: 🎤 First audio callback - data size: 13440 bytes, frames: 1680, format: F32, rate: 48000
+2026-11-29T04:50:34.351883Z  INFO cap_gpui::app_windows: shared wgpu device ready elapsed_ms=11.859207999999999 software=false
+2026-11-29T04:50:34.478402Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=7.805625 renderer_ms=Some(126.46091600000001)
+2026-11-29T04:50:35.084456Z  INFO cap_gpui::main_window: auto-record start requested
+2026-11-29T04:50:35.089948Z  INFO cap_gpui::app_windows: excluding a Cap window from the capture title="Cap" number=92
+2026-11-29T04:50:35.090127Z  WARN cap_gpui::app_windows: excluded Cap window is not visible to CGWindowList title="Cap Recording Controls" number=96
+2026-11-29T04:50:35.090631Z  INFO cap_gpui::recording: starting recording dir=/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap
+2026-11-29T04:50:35.090685Z  INFO cap_gpui::power::macos: holding off idle sleep while recording
+2026-11-29T04:50:35.093722Z  INFO cap_gpui::app_windows: content protection kind=Main hidden=true sharing=0
+2026-11-29T04:50:35.093748Z  INFO cap_gpui::app_windows: content protection kind=Controls hidden=false sharing=1
+2026-11-29T04:50:35.096337Z  INFO cap_gpui::app_windows: main window hidden
+2026-11-29T04:50:35.113210Z  INFO studio_recording:segment{index=0}: cap_recording::sources::screen_capture: Screen capture configured crop_bounds=None display_physical_size=Some(PhysicalSize { width: 1920.0, height: 1200.0 }) native_output_width=1920.0 native_output_height=1200.0 output_width=1920.0 output_height=1200.0
+2026-11-29T04:50:35.113248Z  INFO studio_recording:segment{index=0}: cap_recording::sources::screen_capture::macos: Mapped ScreenCaptureKit excluded windows capture_phase="initial" configured_excluded_windows=2 mapped_excluded_windows=2
+2026-11-29T04:50:35.114061Z  INFO studio_recording:segment{index=0}:screen-out: cap_recording::output_pipeline::core: Built pipeline for output /var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap/content/segments/segment-0/display
+2026-11-29T04:50:35.114113Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=BlackHole 2ch source_rate=48000 source_channels=2 source_format=F32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)
+2026-11-29T04:50:35.116695Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::output_pipeline::core: Built pipeline for output /var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap/content/segments/segment-0/audio-input.m4a
+2026-11-29T04:50:35.116730Z  INFO studio_recording:segment{index=0}: cap_recording::studio_recording: pipeline playing
+2026-11-29T04:50:35.131434Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source→target source_rate=48000 source_channels=2 source_format=F32 target_rate=48000 target_channels=1 target_format=F32(Packed)
+2026-11-29T04:50:35.169172Z  INFO cap_gpui::app_sounds::recording_start_sound::native: Recording start cue playing buffer_ms=456
+2026-11-29T04:50:35.790297Z  INFO cap_recording::output_pipeline::start_gate: Recording start gate armed primed_for_ms=700
+2026-11-29T04:50:35.790411Z  INFO cap_gpui::app_sounds::recording_start_sound::native: Recording start cue finished played_back_after_ms=650
+2026-11-29T04:50:35.801524Z  INFO cap_recording::cursor: Saved cursor image path=/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap/content/cursors/cursor_0.png
+2026-11-29T04:50:35.832398Z  INFO studio_recording:segment{index=0}:mic-out:{task="mux-audio"}: cap_recording::output_pipeline::core: Start gate admitted first audio frame at the arm point held_frames=20 trimmed_samples=1402
+2026-11-29T04:50:35.847263Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: Start gate released the frame on screen at the arm point held_frames=18
+2026-11-29T04:50:35.919189Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::macos_fragmented_m4s: Started M4S fragmented video encoder path=/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap/content/segments/segment-0/display encoder=h264_videotoolbox video_encoder=Automatic hw_input=true
+2026-11-29T04:50:36.142209Z  INFO cap_gpui::session: recording started dir=/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap
+2026-11-29T04:50:40.210697Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: Wall-clock-confirmed forward jump (gap in frame delivery), accepting new baseline stream="video" forward_secs=2.983333375 wall_clock_gap_secs="2.041" last_valid_ms=1451 current_ms=4434 resync_count=0 confirmed_jumps=1
+2026-11-29T04:50:46.184262Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: Wall-clock-confirmed forward jump (gap in frame delivery), accepting new baseline stream="video" forward_secs=2.000000001 wall_clock_gap_secs="1.976" last_valid_ms=7484 current_ms=9484 resync_count=0 confirmed_jumps=2
+2026-11-29T04:50:50.167462Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: Wall-clock-confirmed forward jump (gap in frame delivery), accepting new baseline stream="video" forward_secs=2.05 wall_clock_gap_secs="1.978" last_valid_ms=11434 current_ms=13484 resync_count=0 confirmed_jumps=3
+2026-11-29T04:51:04.181455Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: Wall-clock-confirmed forward jump (gap in frame delivery), accepting new baseline stream="video" forward_secs=2.05 wall_clock_gap_secs="1.990" last_valid_ms=25434 current_ms=27484 resync_count=0 confirmed_jumps=4
+2026-11-29T04:51:12.204433Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: Wall-clock-confirmed forward jump (gap in frame delivery), accepting new baseline stream="video" forward_secs=2.05 wall_clock_gap_secs="2.032" last_valid_ms=33434 current_ms=35484 resync_count=0 confirmed_jumps=5
+2026-11-29T04:51:16.209795Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: Wall-clock-confirmed forward jump (gap in frame delivery), accepting new baseline stream="video" forward_secs=2.05 wall_clock_gap_secs="2.058" last_valid_ms=37434 current_ms=39484 resync_count=0 confirmed_jumps=6
+2026-11-29T04:51:20.215314Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: Wall-clock-confirmed forward jump (gap in frame delivery), accepting new baseline stream="video" forward_secs=2.05 wall_clock_gap_secs="2.056" last_valid_ms=41434 current_ms=43484 resync_count=0 confirmed_jumps=7
+2026-11-29T04:51:28.209315Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: Wall-clock-confirmed forward jump (gap in frame delivery), accepting new baseline stream="video" forward_secs=2.0333333749999998 wall_clock_gap_secs="2.018" last_valid_ms=49451 current_ms=51484 resync_count=0 confirmed_jumps=8
+2026-11-29T04:51:32.209823Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: Wall-clock-confirmed forward jump (gap in frame delivery), accepting new baseline stream="video" forward_secs=2.05 wall_clock_gap_secs="2.050" last_valid_ms=53451 current_ms=55501 resync_count=0 confirmed_jumps=9
+2026-11-29T04:51:35.089966Z  INFO cap_gpui::main_window: auto-record main window while recording visible=false minimized=false
+2026-11-29T04:51:35.090022Z  INFO cap_gpui::main_window: auto-record stop requested
+2026-11-29T04:51:35.090147Z  INFO cap_recording::studio_recording: pipeline shutting down
+2026-11-29T04:51:35.090191Z  INFO studio_recording:segment{index=0}:screen-out:{task="screen-capture-monitor"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-11-29T04:51:35.090349Z  INFO studio_recording:segment{index=0}:screen-out:{task="screen-capture-stall-forwarder"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-11-29T04:51:35.090390Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: mux-video cancelled, draining remaining frames from channel
+2026-11-29T04:51:35.090524Z  INFO studio_recording:segment{index=0}:mic-out:{task="mux-audio"}: cap_recording::output_pipeline::core: Padded audio tail with silence padding_ms=39 samples=1885 audio_end_ms=59260 track_target_ms=59300 target_ms=59977
+2026-11-29T04:51:35.090566Z  INFO studio_recording:segment{index=0}:mic-out:{task="mux-audio"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-11-29T04:51:35.092284Z  INFO studio_recording:segment{index=0}:screen-out:{task="capture-video"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-11-29T04:51:35.092431Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: Timestamp anomaly statistics stream="video" anomaly_count=0 wall_clock_confirmed_jumps=9 total_backward_skew_secs="0.000" max_backward_skew_secs="0.000" total_forward_skew_secs="19.317" max_forward_skew_secs="2.983" resync_count=0 accumulated_compensation_secs="0.000"
+2026-11-29T04:51:35.092474Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: mux-video finished after cancellation, total 34 frames
+2026-11-29T04:51:35.092489Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-11-29T04:51:35.186270Z  INFO cap_recording::output_pipeline::macos_fragmented_m4s: Screen frame accounting path=/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap/content/segments/segment-0/display displayed=32 delivered=32 handed_to_encoder=32 written=32 lost=0 lost_pct="0.00%" lost_in_capture=0 lost_before_encoder=0 lost_in_encoder=0
+2026-11-29T04:51:35.186382Z  INFO cap_recording::studio_recording: Studio capture pipelines stopped elapsed_ms=96.226625
+2026-11-29T04:51:35.186416Z  INFO cap_recording::cursor: cursor recorder done
+2026-11-29T04:51:35.186511Z  INFO cap_recording::studio_recording: pipeline shutdown
+2026-11-29T04:51:35.197436Z  INFO cap_gpui::recording: Studio capture shutdown acknowledged; finalization starting
+2026-11-29T04:51:35.197555Z  INFO cap_gpui::session: Studio capture stopped; editor preparation can begin path=/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap
+2026-11-29T04:51:35.199274Z  INFO cap_recording::recording_finalization: Found 1 fragmented segments in "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap" with estimated duration 0ns
+2026-11-29T04:51:35.210393Z  INFO cap_recording::recording_finalization: Found 1 fragmented segments in "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap/.recovery-939cf547-76b5-41d0-8dfb-5b9866bdc597/staged" with estimated duration 0ns
+2026-11-29T04:51:35.210679Z  INFO cap_gpui::app_windows: editor window opened number=97 path=/private/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap
+2026-11-29T04:51:35.210745Z  INFO cap_gpui::app_windows: preparing editor shell created path=/private/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap
+2026-11-29T04:51:35.210836Z  INFO cap_gpui::editor_preparing: GPUI preparing sources available elapsed_ms=0.032
+2026-11-29T04:51:35.211865Z  INFO cap_gpui::editor_preparing: GPUI preparing adapter ready elapsed_ms=1.0604589999999998
+2026-11-29T04:51:35.224690Z  INFO cap_gpui::app_windows: main window hidden
+2026-11-29T04:51:35.233317Z  INFO cap_recording::recording_finalization: Concatenating 3 M4S display segments with init to "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap/.recovery-939cf547-76b5-41d0-8dfb-5b9866bdc597/staged/content/segments/segment-0/display.mp4"
+2026-11-29T04:51:35.245087Z  INFO cap_recording::recording_finalization: Validating finalized display video: "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap/.recovery-939cf547-76b5-41d0-8dfb-5b9866bdc597/staged/content/segments/segment-0/display.mp4"
+2026-11-29T04:51:35.247394Z  INFO cap_gpui::app_windows: content protection kind=Main hidden=false sharing=1
+2026-11-29T04:51:35.247438Z  INFO cap_gpui::app_windows: content protection kind=Editor hidden=false sharing=1
+2026-11-29T04:51:35.247434Z  INFO cap_editor::audio_output: Audio output stream ready device=Some("BlackHole 2ch")
+2026-11-29T04:51:35.291327Z  INFO cap_recording::recording_finalization: Created project configuration with timeline for finalized recording
+2026-11-29T04:51:35.291428Z  INFO cap_recording::recording_finalization: Successfully finalized fragmented recording at "/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap/.recovery-939cf547-76b5-41d0-8dfb-5b9866bdc597/staged"
+2026-11-29T04:51:35.293054Z  INFO cap_gpui::app_windows: preparing editor first frame cycle completed path=/private/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap
+2026-11-29T04:51:35.355461Z  INFO cap_gpui::recording: bridged camera blur into the project config mode="off"
+2026-11-29T04:51:35.355723Z  INFO cap_gpui::recording: Studio stop remux complete elapsed_ms=158.266667
+2026-11-29T04:51:35.355825Z  INFO cap_gpui::session: recording finished dir=/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap
+2026-11-29T04:51:35.355912Z  INFO cap_gpui::feeds: camera preview parked
+2026-11-29T04:51:35.356207Z  INFO cap_gpui::power::macos: released the idle sleep hold
+2026-11-29T04:51:35.357087Z  INFO cap_gpui::app_windows: content protection kind=Main hidden=false sharing=1
+2026-11-29T04:51:35.357109Z  INFO cap_gpui::app_windows: content protection kind=Editor hidden=false sharing=1
+2026-11-29T04:51:35.366416Z  INFO cap_gpui::app_windows: editor project validated path=/private/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap clips=1 duration="59.550" camera=false cursor=true
+2026-11-29T04:51:35.366453Z  INFO cap_gpui::app_windows: editor timeline model rows=2 track_height=44.0 total="59.550" clip=1 zoom=0 scene=0 three_d=0 text=0 mask=0 audio=0 caption=0 keyboard=0
+2026-11-29T04:51:35.373110Z  INFO cap_gpui::recording: wrote recording thumbnail path=/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-drh4iveu/dev-mic-studio-head-1/recordings/Apple Virtual (Display) 2026-11-29 04.50 AM.cap/screenshots/display.jpg
+2026-11-29T04:51:35.373131Z  INFO cap_gpui::recording: Studio stop thumbnail complete elapsed_ms=17.35425
