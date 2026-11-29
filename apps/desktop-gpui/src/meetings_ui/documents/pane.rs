@@ -2710,7 +2710,8 @@ impl Pane {
             // Deferred: a click or menu action in the documents window is
             // still dispatching there, and the window can't be updated from
             // inside its own event.
-            cx.defer(move |_, cx| {
+            let pane = cx.weak_entity();
+            cx.defer(move |cx| {
                 let Some(window) = cx
                     .windows()
                     .into_iter()
@@ -2718,7 +2719,6 @@ impl Pane {
                 else {
                     return;
                 };
-                let pane = cx.weak_entity();
                 window
                     .update(cx, |_, window, cx| {
                         let answer = window.prompt(
