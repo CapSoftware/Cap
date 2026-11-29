@@ -362,6 +362,40 @@ impl Chooser {
     }
 }
 
+/// How many looks in a row may reuse the previous look's read of who records
+/// (reading the microphone's users is a large part of a look).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const RECORDING_REUSE_LOOKS: u32 = 4;
+
+/// What plays in one look, to compare between looks: endpoint, process and
+/// whether its stream runs. Whether it was heard is left out: that follows the
+/// sound, not who plays.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn playing_key(playing: &[Session]) -> Vec<(String, u32, bool)> {
+    let mut key: Vec<_> = playing
+        .iter()
+        .map(|s| (s.endpoint.clone(), s.pid, s.active))
+        .collect();
+    key.sort();
+    key.dedup();
+    key
+}
+
+/// Whether a look may reuse the previous look's read of who records: only
+/// while that look recognised a call, what plays is the same, and the read was
+/// reused fewer than [`RECORDING_REUSE_LOOKS`] times in a row. With no call
+/// recognised the microphone's users are read every look, so a program that
+/// starts recording (a call joined after hold music) is seen at once.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn reuse_recording(
+    call_recognised: bool,
+    was: &[(String, u32, bool)],
+    now: &[(String, u32, bool)],
+    reused: u32,
+) -> bool {
+    call_recognised && was == now && reused < RECORDING_REUSE_LOOKS
+}
+
 /// [`Chooser::choose`] with nothing heard before.
 #[cfg(test)]
 pub fn choose(
@@ -377,6 +411,46 @@ pub fn choose(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_records_is_reused_only_while_a_call_is_recognised_and_nothing_changed() {
+        let session = |endpoint: &str, pid: u32, active: bool, heard: bool| Session {
+            endpoint: endpoint.into(),
+            pid,
+            active,
+            heard,
+        };
+        let a = playing_key(&[
+            session("out2", 7, true, true),
+            session("out1", 3, true, false),
+        ]);
+        // Only the sound changed: the same key.
+        let b = playing_key(&[
+            session("out1", 3, true, true),
+            session("out2", 7, true, false),
+        ]);
+        assert_eq!(a, b);
+        assert!(reuse_recording(true, &a, &b, 0));
+        assert!(reuse_recording(true, &a, &b, RECORDING_REUSE_LOOKS - 1));
+        assert!(
+            !reuse_recording(true, &a, &b, RECORDING_REUSE_LOOKS),
+            "read again after a few looks"
+        );
+        assert!(
+            !reuse_recording(false, &a, &b, 0),
+            "no call recognised: read every look"
+        );
+        let started = playing_key(&[
+            session("out1", 3, true, false),
+            session("out2", 9, true, false),
+        ]);
+        assert!(!reuse_recording(true, &a, &started, 0), "another program plays");
+        let stopped = playing_key(&[
+            session("out1", 3, false, false),
+            session("out2", 7, true, false),
+        ]);
+        assert!(!reuse_recording(true, &a, &stopped, 0), "a stream stopped");
+    }
 
     const SPEAKERS: &str = "{0.0.0.00000000}.{speakers}";
     const HEADSET: &str = "{0.0.0.00000000}.{headset}";

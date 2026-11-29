@@ -169,6 +169,17 @@ struct Managers {
     heard: Heard,
     epoch: Option<std::time::Instant>,
     procs: ProcsCache,
+    /// The last look's read of who records, kept while a call is recognised.
+    recording: Option<RecordingRead>,
+}
+
+/// One look's read of who records, what played then, whether that look
+/// recognised a call, and how many looks in a row reused it.
+struct RecordingRead {
+    playing: Vec<(String, u32, bool)>,
+    sessions: Vec<Session>,
+    call: bool,
+    reused: u32,
 }
 
 impl Managers {
@@ -252,6 +263,7 @@ fn look(
     managers.keep_only(&ids);
     if outputs.len() < 2 {
         chooser.reset();
+        managers.recording = None;
         return (None, None);
     }
     let default = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
@@ -268,15 +280,29 @@ fn look(
     let elsewhere = |s: &Session| s.active && s.pid != 0 && s.pid != ours;
     if !playing.iter().any(elsewhere) {
         chooser.reset();
+        managers.recording = None;
         return (None, None);
     }
     if let Some((id, device)) = outputs.iter().find(|(id, _)| Some(id) == default.as_ref()) {
         managers.sessions(id, device, true, &mut playing);
     }
-    let mut recording = Vec::new();
-    for (id, device) in active_endpoints(enumerator, eCapture) {
-        managers.sessions(&id, &device, false, &mut recording);
-    }
+    // Who records (a call holds the microphone) is read again every look,
+    // except while a call is recognised and what plays is unchanged.
+    let now = crate::call_output::playing_key(&playing);
+    let (recording, reused) = match managers.recording.take() {
+        Some(read)
+            if crate::call_output::reuse_recording(read.call, &read.playing, &now, read.reused) =>
+        {
+            (read.sessions, read.reused + 1)
+        }
+        _ => {
+            let mut recording = Vec::new();
+            for (id, device) in active_endpoints(enumerator, eCapture) {
+                managers.sessions(&id, &device, false, &mut recording);
+            }
+            (recording, 0)
+        }
+    };
     // Only when a program plays but does not itself record is the process
     // tree needed (a call app's helper playing for it).
     let helpers = playing
@@ -298,6 +324,12 @@ fn look(
         .as_deref()
         .or(default.as_deref())
         .map(|id| followed(id, &playing, &recording, procs, ours));
+    managers.recording = Some(RecordingRead {
+        playing: now,
+        sessions: recording,
+        call: there.as_ref().is_some_and(|f| f.call.is_some()),
+        reused,
+    });
     (choice, there)
 }
 
