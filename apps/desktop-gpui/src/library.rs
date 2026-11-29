@@ -4181,6 +4181,23 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn delete_right_after_a_stop_removes_the_recording_while_its_lock_is_held() {
+        let root = temp_dir("delete-locked");
+        let recordings = root.join("recordings");
+        std::fs::create_dir_all(&recordings).unwrap();
+        let dirs = vec![recordings.clone()];
+        let (project, _) = write_recorded_bundle(&recordings, "stopped");
+        let lock = cap_recording::recovery::RecordingLock::acquire(&project).unwrap();
+
+        assert_eq!(delete_recording_directory_in(&dirs, &project), Ok(()));
+        assert!(!project.exists());
+        drop(lock);
+        assert_eq!(names_in(&recordings), Vec::<String>::new());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// A folder that already has the holding folder's name is not Cap's to
     /// empty. The delete goes through it and removes only what it staged.
     #[test]
