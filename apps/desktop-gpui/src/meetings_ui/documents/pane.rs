@@ -3995,15 +3995,23 @@ impl Pane {
             return None;
         }
         let pane = cx.weak_entity();
-        if let Some(line) = super::bar::health_line::recovered(self.doc.as_ref(), &palette, move |cx| {
-            pane.update(cx, |p, cx| {
-                if let Some(doc) = p.doc.as_mut() {
-                    super::bar::health_line::forget(doc);
-                }
-                cx.notify();
-            })
-            .ok();
-        }) {
+        let writer = cx.weak_entity();
+        if let Some(line) = super::bar::health_line::recovered(
+            self.doc.as_ref(),
+            &palette,
+            move |cx| {
+                pane.update(cx, |p, cx| {
+                    if let Some(doc) = p.doc.as_mut() {
+                        super::bar::health_line::forget(doc);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            },
+            move |cx| {
+                writer.update(cx, |p, cx| p.write_notes(None, cx)).ok();
+            },
+        ) {
             return Some(line);
         }
         if self.too_short && !self.has_enhanced() {
