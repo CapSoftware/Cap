@@ -641,9 +641,10 @@ impl CompositeVideoFrameUniforms {
     /// its upscaled texture can change this draw. Mirrors the shader's own
     /// tests in shrink_ring(), detail_amount() and sample_texture(), written
     /// so NaN counts as in use, and keeps the full pipeline from a 2.19x
-    /// shrink so the GPU's rounding of the ratio can't cross 2.2.
+    /// shrink up so the GPU's rounding of the ratio can't cross 2.2.
     pub fn uses_layer_filters(&self) -> bool {
-        if !(self.enhance_params[0] <= 0.0) || !(self.enhance_params[1] < 0.5) {
+        let plain_sample = self.enhance_params[0] <= 0.0 && self.enhance_params[1] < 0.5;
+        if !plain_sample {
             return true;
         }
         if self.preserve_source_alpha > 0.5 {
@@ -654,7 +655,8 @@ impl CompositeVideoFrameUniforms {
                 - self.crop_bounds[axis] / self.frame_size[axis];
             self.frame_size[axis] * crop_uv / self.target_size[axis]
         };
-        !(ratio(0) <= 2.19 && ratio(1) <= 2.19)
+        let below_ring = ratio(0) <= 2.19 && ratio(1) <= 2.19;
+        !below_ring
     }
 
     pub fn write_to_buffer(&self, queue: &wgpu::Queue, buffer: &wgpu::Buffer) {
