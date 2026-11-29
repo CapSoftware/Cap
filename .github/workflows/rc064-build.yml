@@ -34,13 +34,17 @@ jobs:
             ref: e60daf4209717437f2d9c8dab58c47648a6c5d7d
           - name: v062
             ref: cap-v0.6.2
+          - name: s2adbg
+            ref: 98fb6a55bc6960e9eadf280a6434081edb07b131
+          - name: pre4506dbg
+            ref: e60daf4209717437f2d9c8dab58c47648a6c5d7d
     runs-on: ${{ matrix.os.runner }}
     timeout-minutes: 120
     env:
       TARGET: ${{ matrix.os.target }}
       CARGO_PROFILE_RELEASE_LTO: "off"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: ${{ matrix.os.slug == 'windows' && 'false' || 'true' }}
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: ${{ matrix.os.slug == 'windows' && !endsWith(matrix.side.name, 'dbg') && 'false' || 'true' }}
       CARGO_PROFILE_RELEASE_DEBUG: "0"
     steps:
       - name: Which OSes to build
