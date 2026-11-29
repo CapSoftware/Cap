@@ -1,0 +1,1872 @@
+{
+  "os": "Windows",
+  "flows": {
+    "targets": {
+      "v062": [
+        {
+          "target": "display",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-display-recording-v062.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.3,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 140.5,
+            "rss_peak_mb": 142.1,
+            "rss_end_mb": 142.0
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.51,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 10.844789,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "10.844789",
+                  "nb_frames": "525"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001c967142640] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 143 >= 143",
+                  "[null @ 000001c967142640] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 158 >= 158",
+                  "[null @ 000001c967142640] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 173 >= 173",
+                  "[null @ 000001c967142640] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 188 >= 188",
+                  "[null @ 000001c967142640] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 263 >= 263"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-window-recording-v062.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 0.8,
+            "cpu_p95_pct": 1.5,
+            "rss_mean_mb": 128.6,
+            "rss_peak_mb": 129.8,
+            "rss_end_mb": 127.8
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.3,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.243744,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 754,
+                  "height": 518,
+                  "start_time": "0.000000",
+                  "duration": "11.243744",
+                  "nb_frames": "524"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000023e57bfae80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 1 >= 1",
+                  "[null @ 0000023e57bfae80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 196 >= 196",
+                  "[null @ 0000023e57bfae80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 226 >= 226",
+                  "[null @ 0000023e57bfae80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 241 >= 241",
+                  "[null @ 0000023e57bfae80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 256 >= 256"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-area-recording-v062.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 3.3,
+            "cpu_p95_pct": 7.8,
+            "rss_mean_mb": 135.3,
+            "rss_peak_mb": 136.7,
+            "rss_end_mb": 135.2
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.33,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.258333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.258333",
+                  "nb_frames": "559"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000025e07c5a9c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 135 >= 135",
+                  "[null @ 0000025e07c5a9c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 150 >= 150",
+                  "[null @ 0000025e07c5a9c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 180 >= 180",
+                  "[null @ 0000025e07c5a9c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 195 >= 195",
+                  "[null @ 0000025e07c5a9c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 240 >= 240"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "display",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 0.2,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 140.8,
+            "rss_peak_mb": 142.1,
+            "rss_end_mb": 140.4
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.41,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.252089,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "11.252089",
+                  "nb_frames": "556"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000020b8e2a4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 129 >= 129",
+                  "[null @ 0000020b8e2a4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 144 >= 144",
+                  "[null @ 0000020b8e2a4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 189 >= 189",
+                  "[null @ 0000020b8e2a4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 204 >= 204",
+                  "[null @ 0000020b8e2a4040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 219 >= 219"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.0,
+            "cpu_p95_pct": 1.6,
+            "rss_mean_mb": 131.1,
+            "rss_peak_mb": 131.6,
+            "rss_end_mb": 131.5
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.3,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.251044,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 754,
+                  "height": 518,
+                  "start_time": "0.000000",
+                  "duration": "11.251044",
+                  "nb_frames": "546"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000002005557af80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 54 >= 54",
+                  "[null @ 000002005557af80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 128 >= 128",
+                  "[null @ 000002005557af80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 143 >= 143",
+                  "[null @ 000002005557af80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 233 >= 233",
+                  "[null @ 000002005557af80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 278 >= 278"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 2.1,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 138.6,
+            "rss_peak_mb": 139.7,
+            "rss_end_mb": 139.5
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.31,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.251044,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.251044",
+                  "nb_frames": "542"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000012ed481e540] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 1 >= 1",
+                  "[null @ 0000012ed481e540] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 158 >= 158",
+                  "[null @ 0000012ed481e540] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 173 >= 173",
+                  "[null @ 0000012ed481e540] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 218 >= 218",
+                  "[null @ 0000012ed481e540] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 308 >= 308"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "base": [
+        {
+          "target": "display",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-display-recording-base.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.5,
+            "cpu_p95_pct": 1.5,
+            "rss_mean_mb": 137.2,
+            "rss_peak_mb": 139.0,
+            "rss_end_mb": 138.1
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.44,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.239589,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "11.239589",
+                  "nb_frames": "514"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000013dd7fdd9c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 59 >= 59",
+                  "[null @ 0000013dd7fdd9c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 132 >= 132",
+                  "[null @ 0000013dd7fdd9c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 267 >= 267",
+                  "[null @ 0000013dd7fdd9c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 282 >= 282",
+                  "[null @ 0000013dd7fdd9c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 312 >= 312"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-window-recording-base.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.6,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 131.3,
+            "rss_peak_mb": 131.8,
+            "rss_end_mb": 131.6
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.31,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.248956,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 754,
+                  "height": 518,
+                  "start_time": "0.000000",
+                  "duration": "11.248956",
+                  "nb_frames": "549"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001d186dcdd00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 122 >= 122",
+                  "[null @ 000001d186dcdd00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 124 >= 124",
+                  "[null @ 000001d186dcdd00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 126 >= 126",
+                  "[null @ 000001d186dcdd00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 156 >= 156",
+                  "[null @ 000001d186dcdd00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 231 >= 231"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-area-recording-base.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.8,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 162.6,
+            "rss_peak_mb": 164.0,
+            "rss_end_mb": 164.0
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.31,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.282289,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.282289",
+                  "nb_frames": "537"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 00000228625fcdc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 1 >= 1",
+                  "[null @ 00000228625fcdc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 62 >= 62",
+                  "[null @ 00000228625fcdc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 119 >= 119",
+                  "[null @ 00000228625fcdc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 143 >= 143",
+                  "[null @ 00000228625fcdc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 173 >= 173"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "display",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 0.8,
+            "cpu_p95_pct": 1.6,
+            "rss_mean_mb": 140.1,
+            "rss_peak_mb": 141.6,
+            "rss_end_mb": 141.6
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.52,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.188544,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "11.188544",
+                  "nb_frames": "534"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001e359414040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 143 >= 143",
+                  "[null @ 000001e359414040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 158 >= 158",
+                  "[null @ 000001e359414040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 173 >= 173",
+                  "[null @ 000001e359414040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 203 >= 203",
+                  "[null @ 000001e359414040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 218 >= 218"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 0.3,
+            "cpu_p95_pct": 0.0,
+            "rss_mean_mb": 132.0,
+            "rss_peak_mb": 132.5,
+            "rss_end_mb": 132.5
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.2,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.266667,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 754,
+                  "height": 518,
+                  "start_time": "0.000000",
+                  "duration": "11.266667",
+                  "nb_frames": "524"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001bb2f70cf80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 59 >= 59",
+                  "[null @ 000001bb2f70cf80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 143 >= 143",
+                  "[null @ 000001bb2f70cf80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 203 >= 203",
+                  "[null @ 000001bb2f70cf80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 263 >= 263",
+                  "[null @ 000001bb2f70cf80] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 293 >= 293"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 4.6,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 162.4,
+            "rss_peak_mb": 164.0,
+            "rss_end_mb": 161.6
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.45,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.223956,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.223956",
+                  "nb_frames": "580"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000002720528acc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 60 >= 60",
+                  "[null @ 000002720528acc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 132 >= 132",
+                  "[null @ 000002720528acc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 162 >= 162",
+                  "[null @ 000002720528acc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 177 >= 177",
+                  "[null @ 000002720528acc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 192 >= 192"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "head": [
+        {
+          "target": "display",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-display-recording-head.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.8,
+            "cpu_p95_pct": 1.6,
+            "rss_mean_mb": 141.0,
+            "rss_peak_mb": 142.9,
+            "rss_end_mb": 140.7
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.31,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.283333,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "11.283333",
+                  "nb_frames": "519"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001fec1ddcdc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 1 >= 1",
+                  "[null @ 000001fec1ddcdc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 2 >= 2",
+                  "[null @ 000001fec1ddcdc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 5 >= 5",
+                  "[null @ 000001fec1ddcdc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 15 >= 15",
+                  "[null @ 000001fec1ddcdc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 22 >= 22"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-window-recording-head.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.8,
+            "cpu_p95_pct": 4.7,
+            "rss_mean_mb": 134.2,
+            "rss_peak_mb": 134.7,
+            "rss_end_mb": 134.7
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.31,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.282289,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 754,
+                  "height": 518,
+                  "start_time": "0.000000",
+                  "duration": "11.282289",
+                  "nb_frames": "535"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001575c7bd040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 2 >= 2",
+                  "    Last message repeated 1 times",
+                  "[null @ 000001575c7bd040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 119 >= 119",
+                  "[null @ 000001575c7bd040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 158 >= 158",
+                  "[null @ 000001575c7bd040] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 173 >= 173"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 0,
+          "started": true,
+          "shot_recording": "shots/target-area-recording-head.png",
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.8,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 166.6,
+            "rss_peak_mb": 167.9,
+            "rss_end_mb": 166.4
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.31,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.236456,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.236456",
+                  "nb_frames": "597"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 00000266cd87c0c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 1 >= 1",
+                  "[null @ 00000266cd87c0c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 4 >= 4",
+                  "[null @ 00000266cd87c0c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 18 >= 18",
+                  "[null @ 00000266cd87c0c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 25 >= 25",
+                  "[null @ 00000266cd87c0c0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 32 >= 32"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "display",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 3.1,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 146.3,
+            "rss_peak_mb": 147.7,
+            "rss_end_mb": 147.7
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.41,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.266667,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1024,
+                  "height": 768,
+                  "start_time": "0.000000",
+                  "duration": "11.266667",
+                  "nb_frames": "544"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 000001b4c6599ac0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 128 >= 128",
+                  "[null @ 000001b4c6599ac0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 203 >= 203",
+                  "[null @ 000001b4c6599ac0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 233 >= 233",
+                  "[null @ 000001b4c6599ac0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 263 >= 263",
+                  "[null @ 000001b4c6599ac0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 338 >= 338"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "window",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 1.6,
+            "cpu_p95_pct": 1.6,
+            "rss_mean_mb": 136.8,
+            "rss_peak_mb": 137.3,
+            "rss_end_mb": 137.3
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.7,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.184378,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 754,
+                  "height": 518,
+                  "start_time": "0.000000",
+                  "duration": "11.184378",
+                  "nb_frames": "535"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000025e55d66a40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 2 >= 2",
+                  "    Last message repeated 1 times",
+                  "[null @ 0000025e55d66a40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 139 >= 139",
+                  "[null @ 0000025e55d66a40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 169 >= 169",
+                  "[null @ 0000025e55d66a40] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 199 >= 199"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "target": "area",
+          "round": 1,
+          "started": true,
+          "recording_resources": {
+            "samples": 6,
+            "cpu_mean_pct": 2.3,
+            "cpu_p95_pct": 4.6,
+            "rss_mean_mb": 168.7,
+            "rss_peak_mb": 171.3,
+            "rss_end_mb": 169.9
+          },
+          "finished": true,
+          "stop_to_idle_s": 1.31,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "local_media": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "duration": 11.227089,
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "codec_type": "video",
+                  "width": 1000,
+                  "height": 600,
+                  "start_time": "0.000000",
+                  "duration": "11.227089",
+                  "nb_frames": "524"
+                }
+              ],
+              "decodes": {
+                "ok": true,
+                "errors": [
+                  "[null @ 0000022dd1e8e480] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 165 >= 165",
+                  "[null @ 0000022dd1e8e480] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 180 >= 180",
+                  "[null @ 0000022dd1e8e480] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 210 >= 210",
+                  "[null @ 0000022dd1e8e480] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 240 >= 240",
+                  "[null @ 0000022dd1e8e480] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 255 >= 255"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "perf": {
+      "v062": [
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 2.1,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 139.2,
+            "rss_peak_mb": 141.3,
+            "rss_end_mb": 139.1
+          },
+          "stop_to_complete_s": 0.41,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 876,
+              "secs": 29.27,
+              "fps": 29.93,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio30-v062-1795924424\\recordings\\Generic PnP Monitor (Display) 2026-11-29 03.53 AM.cap",
+          "round": 0
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.7,
+            "cpu_p95_pct": 4.6,
+            "rss_mean_mb": 137.8,
+            "rss_peak_mb": 140.4,
+            "rss_end_mb": 139.5
+          },
+          "stop_to_complete_s": 0.41,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 1390,
+              "secs": 29.19,
+              "fps": 47.62,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio60-v062-1795924531\\recordings\\Generic PnP Monitor (Display) 2026-11-29 03.55 AM.cap",
+          "round": 0,
+          "playback": {
+            "editor_window_s": 0.109,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 237.0,
+              "cpu_p95_pct": 381.2,
+              "rss_mean_mb": 302.4,
+              "rss_peak_mb": 307.7,
+              "rss_end_mb": 304.1
+            },
+            "frame_stats": [],
+            "log_errors": [
+              "2026-11-29T03:56:07.459487Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=5968 started=2026-11-29T03:55:31.286Z version=0.6.2"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 2.6,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 123.9,
+            "rss_peak_mb": 126.4,
+            "rss_end_mb": 125.4
+          },
+          "stop_to_verified_s": 0.5,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content\\output.mp4": {
+              "frames": 877,
+              "secs": 29.28,
+              "fps": 29.95,
+              "size": "1024x768"
+            },
+            "content\\display/(joined)": {
+              "frames": 0,
+              "secs": 29.28,
+              "fps": 0.0,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-instant60-v062-1795924703\\recordings\\Generic PnP Monitor (Display) 2026-11-29 03.58 AM.cap",
+          "round": 0
+        },
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.7,
+            "cpu_p95_pct": 4.6,
+            "rss_mean_mb": 139.9,
+            "rss_peak_mb": 141.8,
+            "rss_end_mb": 140.0
+          },
+          "stop_to_complete_s": 0.52,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 879,
+              "secs": 29.29,
+              "fps": 30.01,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio30-v062-1795924874\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.01 AM.cap",
+          "round": 1
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 2.4,
+            "cpu_p95_pct": 7.7,
+            "rss_mean_mb": 138.2,
+            "rss_peak_mb": 144.9,
+            "rss_end_mb": 143.1
+          },
+          "stop_to_complete_s": 0.52,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 1403,
+              "secs": 29.27,
+              "fps": 47.94,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio60-v062-1795925023\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.03 AM.cap",
+          "round": 1,
+          "playback": {
+            "editor_window_s": 0.11,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 231.1,
+              "cpu_p95_pct": 385.6,
+              "rss_mean_mb": 300.5,
+              "rss_peak_mb": 306.5,
+              "rss_end_mb": 306.5
+            },
+            "frame_stats": [],
+            "log_errors": [
+              "2026-11-29T04:04:19.894355Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=5736 started=2026-11-29T04:03:43.644Z version=0.6.2"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.8,
+            "cpu_p95_pct": 7.7,
+            "rss_mean_mb": 124.3,
+            "rss_peak_mb": 126.8,
+            "rss_end_mb": 124.6
+          },
+          "stop_to_verified_s": 0.5,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content\\output.mp4": {
+              "frames": 876,
+              "secs": 29.28,
+              "fps": 29.92,
+              "size": "1024x768"
+            },
+            "content\\display/(joined)": {
+              "frames": 0,
+              "secs": 29.28,
+              "fps": 0.0,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-instant60-v062-1795925148\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.05 AM.cap",
+          "round": 1
+        },
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.7,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 138.4,
+            "rss_peak_mb": 140.9,
+            "rss_end_mb": 138.9
+          },
+          "stop_to_complete_s": 0.61,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 878,
+              "secs": 29.29,
+              "fps": 29.98,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio30-v062-1795925217\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.06 AM.cap",
+          "round": 2
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 2.5,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 137.3,
+            "rss_peak_mb": 139.0,
+            "rss_end_mb": 136.8
+          },
+          "stop_to_complete_s": 0.5,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 1409,
+              "secs": 29.25,
+              "fps": 48.17,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio60-v062-1795925347\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.09 AM.cap",
+          "round": 2,
+          "playback": {
+            "editor_window_s": 0.109,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 204.0,
+              "cpu_p95_pct": 387.0,
+              "rss_mean_mb": 302.0,
+              "rss_peak_mb": 307.4,
+              "rss_end_mb": 304.0
+            },
+            "frame_stats": [],
+            "log_errors": [
+              "2026-11-29T04:09:44.251747Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=2720 started=2026-11-29T04:09:07.963Z version=0.6.2"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.7,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 122.8,
+            "rss_peak_mb": 124.9,
+            "rss_end_mb": 123.8
+          },
+          "stop_to_verified_s": 0.75,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content\\output.mp4": {
+              "frames": 877,
+              "secs": 29.28,
+              "fps": 29.95,
+              "size": "1024x768"
+            },
+            "content\\display/(joined)": {
+              "frames": 0,
+              "secs": 29.28,
+              "fps": 0.0,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-instant60-v062-1795925497\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.11 AM.cap",
+          "round": 2
+        }
+      ],
+      "base": [
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 2.4,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 138.8,
+            "rss_peak_mb": 141.1,
+            "rss_end_mb": 139.3
+          },
+          "stop_to_complete_s": 0.52,
+          "stop_to_idle_s": 2.66,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 879,
+              "secs": 29.27,
+              "fps": 30.03,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio30-base-1795924460\\recordings\\Generic PnP Monitor (Display) 2026-11-29 03.54 AM.cap",
+          "round": 0
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 2.5,
+            "cpu_p95_pct": 7.7,
+            "rss_mean_mb": 144.8,
+            "rss_peak_mb": 147.4,
+            "rss_end_mb": 143.8
+          },
+          "stop_to_complete_s": 0.5,
+          "stop_to_idle_s": 2.53,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 1420,
+              "secs": 29.26,
+              "fps": 48.53,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio60-base-1795924587\\recordings\\Generic PnP Monitor (Display) 2026-11-29 03.56 AM.cap",
+          "round": 0,
+          "playback": {
+            "editor_window_s": 0.125,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 384.6,
+              "cpu_p95_pct": 392.2,
+              "rss_mean_mb": 293.6,
+              "rss_peak_mb": 296.4,
+              "rss_end_mb": 293.4
+            },
+            "frame_stats": [
+              "2026-11-29T03:57:21.567970Z  INFO cap_gpui::editor_window: playback fps=6.4 frames=103 dropped=0 (rendered=104 rendered_fps=6.5 paints=103 convert_avg=1527us over 16.08s painted_frames=103 paint_submitted_fps=6.4)"
+            ],
+            "log_errors": [
+              "2026-11-29T03:57:03.145234Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=5772 started=2026-11-29T03:56:27.879Z version=0.6.3"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 2.5,
+            "cpu_p95_pct": 7.7,
+            "rss_mean_mb": 122.5,
+            "rss_peak_mb": 125.8,
+            "rss_end_mb": 122.9
+          },
+          "stop_to_verified_s": 0.5,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content\\output.mp4": {
+              "frames": 879,
+              "secs": 29.31,
+              "fps": 29.99,
+              "size": "1024x768"
+            },
+            "content\\display/(joined)": {
+              "frames": 0,
+              "secs": 29.31,
+              "fps": 0.0,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-instant60-base-1795924736\\recordings\\Generic PnP Monitor (Display) 2026-11-29 03.58 AM.cap",
+          "round": 0
+        },
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 2.3,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 137.4,
+            "rss_peak_mb": 138.6,
+            "rss_end_mb": 138.5
+          },
+          "stop_to_complete_s": 0.52,
+          "stop_to_idle_s": 2.56,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 877,
+              "secs": 29.29,
+              "fps": 29.95,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio30-base-1795924804\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.00 AM.cap",
+          "round": 1
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.9,
+            "cpu_p95_pct": 7.8,
+            "rss_mean_mb": 140.2,
+            "rss_peak_mb": 142.8,
+            "rss_end_mb": 140.7
+          },
+          "stop_to_complete_s": 0.52,
+          "stop_to_idle_s": 2.55,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 1396,
+              "secs": 29.27,
+              "fps": 47.7,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio60-base-1795924911\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.01 AM.cap",
+          "round": 1,
+          "playback": {
+            "editor_window_s": 0.109,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 385.1,
+              "cpu_p95_pct": 391.0,
+              "rss_mean_mb": 293.3,
+              "rss_peak_mb": 296.2,
+              "rss_end_mb": 292.4
+            },
+            "frame_stats": [
+              "2026-11-29T04:02:44.990658Z  INFO cap_gpui::editor_window: playback fps=6.4 frames=103 dropped=0 (rendered=104 rendered_fps=6.5 paints=103 convert_avg=2496us over 16.01s painted_frames=103 paint_submitted_fps=6.4)"
+            ],
+            "log_errors": [
+              "2026-11-29T04:02:26.534353Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=8024 started=2026-11-29T04:01:51.278Z version=0.6.3"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.2,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 122.6,
+            "rss_peak_mb": 125.0,
+            "rss_end_mb": 124.1
+          },
+          "stop_to_verified_s": 0.5,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content\\output.mp4": {
+              "frames": 878,
+              "secs": 29.3,
+              "fps": 29.96,
+              "size": "1024x768"
+            },
+            "content\\display/(joined)": {
+              "frames": 0,
+              "secs": 29.3,
+              "fps": 0.0,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-instant60-base-1795925080\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.04 AM.cap",
+          "round": 1
+        },
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 2.0,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 138.3,
+            "rss_peak_mb": 141.2,
+            "rss_end_mb": 139.3
+          },
+          "stop_to_complete_s": 0.61,
+          "stop_to_idle_s": 2.53,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 878,
+              "secs": 29.25,
+              "fps": 30.01,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio30-base-1795925253\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.07 AM.cap",
+          "round": 2
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.9,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 144.0,
+            "rss_peak_mb": 146.8,
+            "rss_end_mb": 143.7
+          },
+          "stop_to_complete_s": 0.5,
+          "stop_to_idle_s": 2.55,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 1423,
+              "secs": 29.22,
+              "fps": 48.69,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio60-base-1795925405\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.10 AM.cap",
+          "round": 2,
+          "playback": {
+            "editor_window_s": 0.125,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 386.4,
+              "cpu_p95_pct": 394.6,
+              "rss_mean_mb": 292.9,
+              "rss_peak_mb": 295.1,
+              "rss_end_mb": 294.7
+            },
+            "frame_stats": [
+              "2026-11-29T04:11:00.694653Z  INFO cap_gpui::editor_window: playback fps=6.6 frames=105 dropped=0 (rendered=106 rendered_fps=6.6 paints=105 convert_avg=1966us over 16.03s painted_frames=105 paint_submitted_fps=6.6)"
+            ],
+            "log_errors": [
+              "2026-11-29T04:10:40.990952Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=5884 started=2026-11-29T04:10:05.730Z version=0.6.3"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.8,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 121.8,
+            "rss_peak_mb": 123.9,
+            "rss_end_mb": 123.0
+          },
+          "stop_to_verified_s": 0.5,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content\\output.mp4": {
+              "frames": 878,
+              "secs": 29.25,
+              "fps": 30.01,
+              "size": "1024x768"
+            },
+            "content\\display/(joined)": {
+              "frames": 0,
+              "secs": 29.25,
+              "fps": 0.0,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-instant60-base-1795925531\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.12 AM.cap",
+          "round": 2
+        }
+      ],
+      "head": [
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 2.1,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 141.8,
+            "rss_peak_mb": 144.4,
+            "rss_end_mb": 142.5
+          },
+          "stop_to_complete_s": 0.61,
+          "stop_to_idle_s": 2.66,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 877,
+              "secs": 29.29,
+              "fps": 29.95,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio30-head-1795924496\\recordings\\Generic PnP Monitor (Display) 2026-11-29 03.54 AM.cap",
+          "round": 0
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 2.5,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 142.6,
+            "rss_peak_mb": 145.5,
+            "rss_end_mb": 141.1
+          },
+          "stop_to_complete_s": 0.41,
+          "stop_to_idle_s": 2.56,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 1397,
+              "secs": 29.27,
+              "fps": 47.73,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio60-head-1795924643\\recordings\\Generic PnP Monitor (Display) 2026-11-29 03.57 AM.cap",
+          "round": 0,
+          "playback": {
+            "editor_window_s": 0.125,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 384.1,
+              "cpu_p95_pct": 387.9,
+              "rss_mean_mb": 311.6,
+              "rss_peak_mb": 314.0,
+              "rss_end_mb": 312.9
+            },
+            "frame_stats": [
+              "2026-11-29T03:58:20.762400Z  INFO cap_gpui::editor_window: playback fps=7.0 frames=112 dropped=0 (rendered=113 rendered_fps=7.0 paints=111 convert_avg=142us over 16.07s painted_frames=111 paint_submitted_fps=6.9)"
+            ],
+            "log_errors": [
+              "2026-11-29T03:57:58.996817Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=2324 started=2026-11-29T03:57:23.709Z version=0.6.3"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.0,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 126.6,
+            "rss_peak_mb": 129.1,
+            "rss_end_mb": 127.6
+          },
+          "stop_to_verified_s": 0.5,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content\\output.mp4": {
+              "frames": 878,
+              "secs": 29.3,
+              "fps": 29.97,
+              "size": "1024x768"
+            },
+            "content\\display/(joined)": {
+              "frames": 0,
+              "secs": 29.3,
+              "fps": 0.0,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-instant60-head-1795924770\\recordings\\Generic PnP Monitor (Display) 2026-11-29 03.59 AM.cap",
+          "round": 0
+        },
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 2.3,
+            "cpu_p95_pct": 7.7,
+            "rss_mean_mb": 141.4,
+            "rss_peak_mb": 143.0,
+            "rss_end_mb": 142.9
+          },
+          "stop_to_complete_s": 0.52,
+          "stop_to_idle_s": 2.55,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 878,
+              "secs": 29.27,
+              "fps": 30.0,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio30-head-1795924839\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.00 AM.cap",
+          "round": 1
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.6,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 142.4,
+            "rss_peak_mb": 144.6,
+            "rss_end_mb": 142.9
+          },
+          "stop_to_complete_s": 0.5,
+          "stop_to_idle_s": 2.53,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 1381,
+              "secs": 29.27,
+              "fps": 47.19,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio60-head-1795924967\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.02 AM.cap",
+          "round": 1,
+          "playback": {
+            "editor_window_s": 0.125,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 383.0,
+              "cpu_p95_pct": 389.9,
+              "rss_mean_mb": 316.1,
+              "rss_peak_mb": 319.3,
+              "rss_end_mb": 315.9
+            },
+            "frame_stats": [
+              "2026-11-29T04:03:41.375778Z  INFO cap_gpui::editor_window: playback fps=6.8 frames=109 dropped=0 (rendered=109 rendered_fps=6.8 paints=107 convert_avg=133us over 16.03s painted_frames=107 paint_submitted_fps=6.7)"
+            ],
+            "log_errors": [
+              "2026-11-29T04:03:22.439367Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=5140 started=2026-11-29T04:02:47.264Z version=0.6.3"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.6,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 125.9,
+            "rss_peak_mb": 128.2,
+            "rss_end_mb": 127.9
+          },
+          "stop_to_verified_s": 0.5,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content\\output.mp4": {
+              "frames": 878,
+              "secs": 29.31,
+              "fps": 29.96,
+              "size": "1024x768"
+            },
+            "content\\display/(joined)": {
+              "frames": 0,
+              "secs": 29.31,
+              "fps": 0.0,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-instant60-head-1795925114\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.05 AM.cap",
+          "round": 1
+        },
+        {
+          "label": "studio30",
+          "mode": "studio",
+          "fps_setting": 30,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.3,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 142.9,
+            "rss_peak_mb": 145.2,
+            "rss_end_mb": 143.1
+          },
+          "stop_to_complete_s": 0.41,
+          "stop_to_idle_s": 2.45,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 876,
+              "secs": 29.25,
+              "fps": 29.94,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio30-head-1795925182\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.06 AM.cap",
+          "round": 2
+        },
+        {
+          "label": "studio60",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 2.0,
+            "cpu_p95_pct": 6.2,
+            "rss_mean_mb": 141.4,
+            "rss_peak_mb": 145.6,
+            "rss_end_mb": 143.4
+          },
+          "stop_to_complete_s": 0.5,
+          "stop_to_idle_s": 2.53,
+          "log_errors": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content\\segments\\segment-0\\display.mp4": {
+              "frames": 1418,
+              "secs": 29.25,
+              "fps": 48.48,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-studio60-head-1795925288\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.08 AM.cap",
+          "round": 2,
+          "playback": {
+            "editor_window_s": 0.11,
+            "playback_resources": {
+              "samples": 8,
+              "cpu_mean_pct": 387.5,
+              "cpu_p95_pct": 392.9,
+              "rss_mean_mb": 313.0,
+              "rss_peak_mb": 314.1,
+              "rss_end_mb": 313.1
+            },
+            "frame_stats": [
+              "2026-11-29T04:09:05.753245Z  INFO cap_gpui::editor_window: playback fps=6.4 frames=103 dropped=0 (rendered=104 rendered_fps=6.5 paints=103 convert_avg=92us over 16.03s painted_frames=103 paint_submitted_fps=6.4)"
+            ],
+            "log_errors": [
+              "2026-11-29T04:08:43.970935Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=7888 started=2026-11-29T04:08:08.789Z version=0.6.3"
+            ]
+          }
+        },
+        {
+          "label": "instant60",
+          "mode": "instant",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 1.4,
+            "cpu_p95_pct": 3.1,
+            "rss_mean_mb": 126.1,
+            "rss_peak_mb": 130.2,
+            "rss_end_mb": 127.3
+          },
+          "stop_to_verified_s": 0.5,
+          "log_errors": [],
+          "status": null,
+          "display": {
+            "content\\output.mp4": {
+              "frames": 877,
+              "secs": 29.29,
+              "fps": 29.94,
+              "size": "1024x768"
+            },
+            "content\\display/(joined)": {
+              "frames": 0,
+              "secs": 29.29,
+              "fps": 0.0,
+              "size": "1024x768"
+            }
+          },
+          "project": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-uylyy78a\\perf-instant60-head-1795925463\\recordings\\Generic PnP Monitor (Display) 2026-11-29 04.11 AM.cap",
+          "round": 2
+        }
+      ]
+    }
+  }
+}
