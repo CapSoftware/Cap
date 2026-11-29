@@ -1,4 +1,4 @@
-name: gate064 app run (cap-v0.6.3 vs 2bffa46a4d)
+name: gate064 app run (0.6.2 / 0.6.3 / candidate)
 
 on:
   push:
@@ -178,6 +178,7 @@ jobs:
         run: |
           set -uo pipefail
           PY=$(command -v python3 || command -v python)
+          if [ -f rc064/run-env ]; then set -a; . rc064/run-env; set +a; cat rc064/run-env; fi
           if [ "$RUNNER_OS" = "Linux" ]; then
             dbus-run-session -- env -u WAYLAND_DISPLAY "$PY" -u rc064/drive.py "$RUNNER_TEMP/apps" "$RUNNER_TEMP/harness" "$GITHUB_WORKSPACE/out/${{ matrix.os.slug }}" "$(cat rc064/flows-${{ matrix.os.slug }} 2>/dev/null || cat rc064/flows)"
           else

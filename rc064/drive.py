@@ -1393,7 +1393,7 @@ def perf_record(side, label, mode, fps, secs, mic, cam=False):
             t_stop = wait_log(proc, "auto-record stop requested", secs + 60)
         entry["recording_resources"] = s.summary()
         if mode == "studio":
-            done = wait_finalized(sb, 120)
+            done = wait_finalized(sb, int(os.environ.get("GATE_FINALIZE_TIMEOUT", "120")))
             if t_stop and done:
                 entry["stop_to_complete_s"] = round(done - t_stop, 2)
             idle = wait_log(proc, "auto-record main window after the recording", 3)
@@ -1750,6 +1750,27 @@ def flow_perf():
                 log("perf", label, side, rnd, rr.get("cpu_mean_pct"), rr.get("rss_mean_mb"), entry.get("stop_to_complete_s") or entry.get("stop_to_verified_s"))
 
 
+def flow_stoplen():
+    """Stop time by recording length (1/5/20 min), sides rotated; media deleted after each run."""
+    secs_list = [int(x) for x in os.environ.get("GATE_STOP_SECS", "60,300").split(",")]
+    modes = os.environ.get("GATE_STOP_MODES", "studio").split(",")
+    reps = int(os.environ.get("GATE_STOP_REPS", "1"))
+    os.environ.setdefault("GATE_FINALIZE_TIMEOUT", "900")
+    n = 0
+    for secs in secs_list:
+        for mode in modes:
+            for rep in range(reps):
+                order = SIDES[n % len(SIDES):] + SIDES[: n % len(SIDES)]
+                n += 1
+                for side in order:
+                    sb, entry = perf_record(side, f"stop{secs}{mode}", mode, 60, secs, False)
+                    entry["rep"] = rep
+                    entry.pop("project", None)
+                    record("stoplen", side, entry)
+                    log("stoplen", mode, secs, side, entry.get("stop_to_complete_s") or entry.get("stop_to_verified_s"), entry.get("status"))
+                    shutil.rmtree(sb.root, ignore_errors=True)
+
+
 def rms_per_second(path):
     """dBFS per whole second of the first audio stream (mono 16 kHz decode)."""
     import array
@@ -1894,6 +1915,7 @@ def main():
         "exportab": flow_exportab,
         "idle60": flow_idle60,
         "ax": flow_ax,
+        "stoplen": flow_stoplen,
     }
     for name, fn in flows.items():
         if "all" not in FLOWS and name not in FLOWS:
