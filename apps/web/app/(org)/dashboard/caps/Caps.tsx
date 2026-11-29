@@ -53,16 +53,16 @@ import { EmptyCapState } from "./components/EmptyCapState";
 import type { FolderDataType } from "./components/Folder";
 import { FoldersSection } from "./components/FoldersSection";
 import { NotesEmptyState } from "./components/NotesEmptyState";
+import { QuickActions } from "./components/QuickActions";
+import { useArchiveCaps, useLeavingCaps } from "./components/useArchiveCaps";
+import { useCapSelection } from "./components/useCapSelection";
+import { useCapsMoved } from "./components/useCapsMoved";
 import {
 	gridColumns,
 	OVERVIEW_ROWS,
 	overviewItemClass,
 	overviewShows,
 } from "./overview-grid";
-import { QuickActions } from "./components/QuickActions";
-import { useArchiveCaps, useLeavingCaps } from "./components/useArchiveCaps";
-import { useCapSelection } from "./components/useCapSelection";
-import { useCapsMoved } from "./components/useCapsMoved";
 import { useUploadingStatus } from "./UploadingContext";
 
 export type VideoData = {

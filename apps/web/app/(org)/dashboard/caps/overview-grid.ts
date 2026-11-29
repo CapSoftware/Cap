@@ -26,6 +26,7 @@ export const overviewShows = (index: number, rows: number, columns: number) =>
 
 export function gridColumns(matches: (query: string) => boolean) {
 	let columns = 1;
-	for (const step of GRID_STEPS) if (matches(step.query)) columns = step.columns;
+	for (const step of GRID_STEPS)
+		if (matches(step.query)) columns = step.columns;
 	return columns;
 }

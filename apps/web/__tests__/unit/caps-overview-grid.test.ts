@@ -24,7 +24,12 @@ describe("My Caps overview grid", () => {
 		for (const rows of [1, 2])
 			for (let columns = 1; columns <= 5; columns++)
 				for (let index = 0; index < 12; index++)
-					expect([rows, columns, index, overviewShows(index, rows, columns)]).toEqual([
+					expect([
+						rows,
+						columns,
+						index,
+						overviewShows(index, rows, columns),
+					]).toEqual([
 						rows,
 						columns,
 						index,
@@ -38,9 +43,13 @@ describe("My Caps overview grid", () => {
 				overviewShows(index, rows, columns),
 			).length;
 
-		expect([shown(2, 5), shown(2, 4), shown(2, 3), shown(2, 2), shown(2, 1)]).toEqual(
-			[10, 8, 6, 4, 3],
-		);
+		expect([
+			shown(2, 5),
+			shown(2, 4),
+			shown(2, 3),
+			shown(2, 2),
+			shown(2, 1),
+		]).toEqual([10, 8, 6, 4, 3]);
 		expect([shown(1, 5), shown(1, 3), shown(1, 1)]).toEqual([5, 3, 2]);
 	});
 

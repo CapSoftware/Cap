@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { meetingShareDocumentIdSchema } from "@/lib/meetings/schemas";
 import {
 	NOTE_EXCERPT_CHARS,
 	NOTE_TITLE_COLUMN_CHARS,
@@ -6,7 +7,6 @@ import {
 	noteTitle,
 	transferredNoteDocumentId,
 } from "@/lib/meetings/share-content";
-import { meetingShareDocumentIdSchema } from "@/lib/meetings/schemas";
 
 describe("note title", () => {
 	it("keeps a title as written, on one line", () => {
