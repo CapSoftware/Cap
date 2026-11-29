@@ -5,6 +5,7 @@ use wgpu::{include_wgsl, util::DeviceExt};
 pub struct CompositeVideoFramePipeline {
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub render_pipeline: wgpu::RenderPipeline,
+    plain_pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     no_enhancement: wgpu::TextureView,
 }
@@ -636,8 +637,65 @@ impl CompositeVideoFrameUniforms {
         )
     }
 
+    /// Whether the shader's shrink ring, Enhance quality's detail filter or
+    /// its upscaled texture can change this draw. Mirrors the shader's own
+    /// tests in shrink_ring(), detail_amount() and sample_texture(), written
+    /// so NaN counts as in use, and keeps the full pipeline from a 2.19x
+    /// shrink so the GPU's rounding of the ratio can't cross 2.2.
+    pub fn uses_layer_filters(&self) -> bool {
+        if !(self.enhance_params[0] <= 0.0) || !(self.enhance_params[1] < 0.5) {
+            return true;
+        }
+        if self.preserve_source_alpha > 0.5 {
+            return false;
+        }
+        let ratio = |axis: usize| {
+            let crop_uv = self.crop_bounds[axis + 2] / self.frame_size[axis]
+                - self.crop_bounds[axis] / self.frame_size[axis];
+            self.frame_size[axis] * crop_uv / self.target_size[axis]
+        };
+        !(ratio(0) <= 2.19 && ratio(1) <= 2.19)
+    }
+
     pub fn write_to_buffer(&self, queue: &wgpu::Queue, buffer: &wgpu::Buffer) {
         queue.write_buffer(buffer, 0, bytemuck::bytes_of(self));
+    }
+}
+
+/// A layer's composite uniforms on the GPU and the pipeline their last write
+/// needs, so the layer always draws with the one that matches its buffer.
+pub struct CompositeUniformsBuffer {
+    buffer: wgpu::Buffer,
+    layer_filters: bool,
+}
+
+impl CompositeUniformsBuffer {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let uniforms = CompositeVideoFrameUniforms::default();
+        Self {
+            buffer: uniforms.to_buffer(device),
+            layer_filters: uniforms.uses_layer_filters(),
+        }
+    }
+
+    pub fn write(&mut self, queue: &wgpu::Queue, uniforms: &CompositeVideoFrameUniforms) {
+        uniforms.write_to_buffer(queue, &self.buffer);
+        self.layer_filters = uniforms.uses_layer_filters();
+    }
+
+    pub fn buffer(&self) -> &wgpu::Buffer {
+        &self.buffer
+    }
+
+    pub fn pipeline<'a>(
+        &self,
+        pipeline: &'a CompositeVideoFramePipeline,
+    ) -> &'a wgpu::RenderPipeline {
+        if self.layer_filters {
+            &pipeline.render_pipeline
+        } else {
+            &pipeline.plain_pipeline
+        }
     }
 }
 
@@ -661,49 +719,53 @@ impl CompositeVideoFramePipeline {
             push_constant_ranges: &[],
         });
 
-        let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Composite Render Pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[],
-                    zero_initialize_workgroup_memory: false,
+        let create_pipeline = |label, layer_filters: f64| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[],
+                        zero_initialize_workgroup_memory: false,
+                    },
                 },
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[],
-                    zero_initialize_workgroup_memory: false,
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[("LAYER_FILTERS", layer_filters)],
+                        zero_initialize_workgroup_memory: false,
+                    },
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: Some(wgpu::Face::Back),
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    unclipped_depth: false,
+                    conservative: false,
                 },
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: 1,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview: None,
-            cache: pipeline_cache.as_ref(),
-        });
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState {
+                    count: 1,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview: None,
+                cache: pipeline_cache.as_ref(),
+            })
+        };
+        let render_pipeline = create_pipeline("Composite Render Pipeline", 1.0);
+        let plain_pipeline = create_pipeline("Composite Render Pipeline (plain sample)", 0.0);
 
         if let Some(cache) = &pipeline_cache {
             save_pipeline_cache(device, cache);
@@ -739,8 +801,20 @@ impl CompositeVideoFramePipeline {
         Self {
             bind_group_layout,
             render_pipeline,
+            plain_pipeline,
             sampler,
             no_enhancement,
+        }
+    }
+
+    /// The pipeline to draw a layer with these uniforms: the full one when a
+    /// layer filter can change its pixels, otherwise one compiled without
+    /// them, which renders the same pixels for less work per pixel.
+    pub fn pipeline_for(&self, uniforms: &CompositeVideoFrameUniforms) -> &wgpu::RenderPipeline {
+        if uniforms.uses_layer_filters() {
+            &self.render_pipeline
+        } else {
+            &self.plain_pipeline
         }
     }
 

@@ -56,9 +56,47 @@ struct Draw {
     motion_blur: [f32; 2],
     // Enhance quality's 8-tap filter (`enhance_params.y`).
     detail: bool,
+    adjust: fn(&mut CompositeVideoFrameUniforms),
+}
+
+fn uniforms_for(source: &Source, draw: &Draw) -> CompositeVideoFrameUniforms {
+    let [width, height] = draw.output;
+    let target_size = [
+        draw.target[2] - draw.target[0],
+        draw.target[3] - draw.target[1],
+    ];
+    let mut uniforms = CompositeVideoFrameUniforms {
+        output_size: [width as f32, height as f32],
+        frame_size: [source.width as f32, source.height as f32],
+        crop_bounds: draw.crop,
+        target_bounds: draw.target,
+        target_size,
+        rounding_px: 0.0,
+        corner_radii: [0.0; 4],
+        preserve_source_alpha: if draw.preserve_alpha { 1.0 } else { 0.0 },
+        motion_blur_vector: draw.motion_blur,
+        motion_blur_params: if draw.motion_blur == [0.0; 2] {
+            [0.0; 4]
+        } else {
+            [1.0, 1.0, 0.0, 0.0]
+        },
+        enhance_params: [0.0, if draw.detail { 1.0 } else { 0.0 }, 0.0, 0.0],
+        ..Default::default()
+    };
+    (draw.adjust)(&mut uniforms);
+    uniforms
 }
 
 fn render(gpu: &Gpu, source: &Source, draw: &Draw) -> Vec<u8> {
+    render_with(gpu, source, draw, &gpu.pipeline.render_pipeline)
+}
+
+fn render_with(
+    gpu: &Gpu,
+    source: &Source,
+    draw: &Draw,
+    render_pipeline: &wgpu::RenderPipeline,
+) -> Vec<u8> {
     let Gpu {
         device,
         queue,
@@ -94,28 +132,7 @@ fn render(gpu: &Gpu, source: &Source, draw: &Draw) -> Vec<u8> {
         frame.size(),
     );
     let [width, height] = draw.output;
-    let target_size = [
-        draw.target[2] - draw.target[0],
-        draw.target[3] - draw.target[1],
-    ];
-    let uniforms = CompositeVideoFrameUniforms {
-        output_size: [width as f32, height as f32],
-        frame_size: [source.width as f32, source.height as f32],
-        crop_bounds: draw.crop,
-        target_bounds: draw.target,
-        target_size,
-        rounding_px: 0.0,
-        corner_radii: [0.0; 4],
-        preserve_source_alpha: if draw.preserve_alpha { 1.0 } else { 0.0 },
-        motion_blur_vector: draw.motion_blur,
-        motion_blur_params: if draw.motion_blur == [0.0; 2] {
-            [0.0; 4]
-        } else {
-            [1.0, 1.0, 0.0, 0.0]
-        },
-        enhance_params: [0.0, if draw.detail { 1.0 } else { 0.0 }, 0.0, 0.0],
-        ..Default::default()
-    };
+    let uniforms = uniforms_for(source, draw);
     let frame_view = frame.create_view(&Default::default());
     let uniforms_buffer = uniforms.to_buffer(device);
     let bind_group = pipeline.bind_group(device, &uniforms_buffer, &frame_view);
@@ -158,7 +175,7 @@ fn render(gpu: &Gpu, source: &Source, draw: &Draw) -> Vec<u8> {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(&pipeline.render_pipeline);
+        pass.set_pipeline(render_pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -201,6 +218,7 @@ fn full_frame_draw(source: &Source, output: [u32; 2]) -> Draw {
         preserve_alpha: false,
         motion_blur: [0.0; 2],
         detail: false,
+        adjust: |_| {},
     }
 }
 
@@ -447,4 +465,121 @@ fn detail_filter_keeps_sharpness_when_motion_stops() {
         detail <= plain + 1,
         "largest difference {detail} levels with the filter, {plain} without"
     );
+}
+
+fn shrunk_draw(source: &Source, ratio: f32) -> Draw {
+    let output = [
+        (source.width as f32 / ratio).ceil() as u32,
+        (source.height as f32 / ratio).ceil() as u32,
+    ];
+    Draw {
+        target: [
+            0.0,
+            0.0,
+            source.width as f32 / ratio,
+            source.height as f32 / ratio,
+        ],
+        ..full_frame_draw(source, output)
+    }
+}
+
+#[test]
+fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
+    let Some(gpu) = gpu() else { return };
+    let source = text_like(440, 220);
+    let styled: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.target_bounds = [
+            6.0,
+            5.0,
+            uniforms.target_bounds[2] - 6.0,
+            uniforms.target_bounds[3] - 5.0,
+        ];
+        uniforms.target_size = [
+            uniforms.target_bounds[2] - uniforms.target_bounds[0],
+            uniforms.target_bounds[3] - uniforms.target_bounds[1],
+        ];
+        uniforms.rounding_px = 9.0;
+        uniforms.corner_radii = [1.0; 4];
+        uniforms.shadow = 40.0;
+        uniforms.shadow_size = 30.0;
+        uniforms.shadow_opacity = 60.0;
+        uniforms.shadow_blur = 50.0;
+        uniforms.border_enabled = 1.0;
+        uniforms.border_width = 2.0;
+        uniforms.border_color = [0.2, 0.4, 0.9, 1.0];
+        uniforms.mirror_x = 1.0;
+    };
+    let zoom_blur: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.motion_blur_params = [2.0, 1.0, 0.08, 0.0];
+        uniforms.motion_blur_zoom_center = [0.3, 0.6];
+    };
+    let mut checked = 0;
+    for ratio in [
+        0.45, 0.8, 1.0, 1.03, 1.5, 2.0, 2.17, 2.18, 2.2, 2.21, 2.5, 3.3,
+    ] {
+        for preserve_alpha in [false, true] {
+            for motion_blur in [[0.0; 2], [0.004, 0.0], [0.03, 0.01]] {
+                for adjust in [
+                    (|_| {}) as fn(&mut CompositeVideoFrameUniforms),
+                    styled,
+                    zoom_blur,
+                ] {
+                    let draw = Draw {
+                        preserve_alpha,
+                        motion_blur,
+                        adjust,
+                        ..shrunk_draw(&source, ratio)
+                    };
+                    let uniforms = uniforms_for(&source, &draw);
+                    let chosen = gpu.pipeline.pipeline_for(&uniforms);
+                    let filtered = ratio > 2.19 && !preserve_alpha;
+                    assert_eq!(
+                        std::ptr::eq(chosen, &gpu.pipeline.render_pipeline),
+                        filtered,
+                        "ratio {ratio} preserve_alpha {preserve_alpha}"
+                    );
+                    if filtered {
+                        continue;
+                    }
+                    assert!(
+                        render_with(&gpu, &source, &draw, chosen) == render(&gpu, &source, &draw),
+                        "ratio {ratio} preserve_alpha {preserve_alpha} blur {motion_blur:?}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 100, "{checked} draws compared");
+}
+
+#[test]
+fn enhance_quality_keeps_the_full_pipeline() {
+    let Some(gpu) = gpu() else { return };
+    let source = text_like(440, 220);
+    for ratio in [0.5, 1.0, 1.5, 2.5] {
+        let detail = uniforms_for(
+            &source,
+            &Draw {
+                detail: true,
+                ..shrunk_draw(&source, ratio)
+            },
+        );
+        assert!(std::ptr::eq(
+            gpu.pipeline.pipeline_for(&detail),
+            &gpu.pipeline.render_pipeline
+        ));
+        let mut upscale = uniforms_for(&source, &shrunk_draw(&source, ratio));
+        upscale.enhance_params[0] = 0.4;
+        assert!(std::ptr::eq(
+            gpu.pipeline.pipeline_for(&upscale),
+            &gpu.pipeline.render_pipeline
+        ));
+    }
+    let mut broken = uniforms_for(&source, &shrunk_draw(&source, 1.0));
+    broken.target_size = [0.0, 0.0];
+    assert!(broken.uses_layer_filters());
+    broken = uniforms_for(&source, &shrunk_draw(&source, 1.0));
+    broken.enhance_params[0] = f32::NAN;
+    assert!(broken.uses_layer_filters());
 }
