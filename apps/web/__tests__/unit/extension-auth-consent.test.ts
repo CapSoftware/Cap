@@ -71,14 +71,17 @@ const { handler, dispose } = HttpApiBuilder.api(Http.ApiContract).pipe(
 const authEndpoint = "https://cap.example/api/extension/auth";
 const redirectUri = "https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/";
 const state = "extension-state";
-const approve = () =>
-	handler(
+const approve = (accountId: string | null = "account-1") => {
+	const body = new URLSearchParams({ redirectUri, state });
+	if (accountId !== null) body.set("accountId", accountId);
+	return handler(
 		new Request(`${authEndpoint}/approve`, {
 			method: "POST",
 			headers: { "sec-fetch-site": "same-origin" },
-			body: new URLSearchParams({ accountId: "account-1", redirectUri, state }),
+			body,
 		}),
 	);
+};
 
 beforeEach(() => {
 	mocks.browserAccountId = "account-1";
@@ -106,9 +109,20 @@ describe("extension browser consent", () => {
 		);
 	});
 
-	it("redraws consent when the browser changed accounts", async () => {
-		mocks.browserAccountId = "account-2";
-		const response = await approve();
+	it.each([
+		{
+			reason: "a switched browser account",
+			accountId: "account-1",
+			browserAccountId: "account-2",
+		},
+		{
+			reason: "an older form without an account",
+			accountId: null,
+			browserAccountId: "account-1",
+		},
+	])("redraws consent for $reason", async ({ accountId, browserAccountId }) => {
+		mocks.browserAccountId = browserAccountId;
+		const response = await approve(accountId);
 		const next = new URL(response.headers.get("location") ?? "");
 
 		expect(response.status).toBe(303);
