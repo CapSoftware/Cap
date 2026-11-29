@@ -1,0 +1,78 @@
+name: gate064 recording lock (#4606) 0.6.3 vs main
+# Scratch (deleted after use): CLI release builds of 0.6.3 and main 98fb6a55bc; a second process exports
+# or records the project another process is still recording. Nothing ships.
+
+on:
+  push:
+    branches: [ci/gate064-lock]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  RUN063: "46251464823"
+  RUNMAIN: "46249557735"
+
+jobs:
+  lock:
+    name: lock ${{ matrix.os.slug }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - slug: macos
+            runner: macos-15
+          - slug: linux
+            runner: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ${{ matrix.os.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: CLIs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for p in "063:$RUN063" "main:$RUNMAIN"; do
+            n=${p%%:*}; r=${p#*:}
+            gh run download "$r" -R "$GITHUB_REPOSITORY" -n cli-${{ matrix.os.slug }} -D "$RUNNER_TEMP/dl-$n"
+            mkdir -p "$RUNNER_TEMP/$n" && tar -xzf "$RUNNER_TEMP/dl-$n/cli-${{ matrix.os.slug }}.tgz" -C "$RUNNER_TEMP/$n"
+            echo "$n $(cat "$RUNNER_TEMP/$n/commit.txt")"
+          done
+      - name: macOS setup
+        if: runner.os == 'macOS'
+        run: |
+          brew install ffmpeg > /dev/null
+          for n in 063 main; do
+            c="$RUNNER_TEMP/$n/bin/cap"
+            codesign --force -s - "$c" || true
+            row="INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('kTCCServiceScreenCapture','$c',1,2,4,1,'UNUSED',0,$(date +%s));"
+            sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "$row" || true
+          done
+          ffplay -loglevel error -f lavfi -i "color=c=gray:s=960x540:r=60,noise=alls=100:allf=t+u" -fs -an -window_title capnoise > /dev/null 2>&1 &
+          sleep 3
+          python3 .gate/lock2.py --side "v063=$RUNNER_TEMP/063/bin/cap" --side "main=$RUNNER_TEMP/main/bin/cap" --dir "$RUNNER_TEMP/w" --out "$RUNNER_TEMP/out" --reps 4
+      - name: Linux setup
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y -qq xvfb openbox ffmpeg dbus pulseaudio > /dev/null
+          unset WAYLAND_DISPLAY
+          export DISPLAY=:78 XDG_SESSION_TYPE=x11
+          Xvfb :78 -screen 0 1920x1080x24 -noreset > /dev/null 2>&1 &
+          sleep 1
+          openbox > /dev/null 2>&1 &
+          pulseaudio --start --exit-idle-time=-1 > /dev/null 2>&1 || true
+          ffplay -loglevel error -f lavfi -i "color=c=gray:s=960x540:r=60,noise=alls=100:allf=t+u" -x 1920 -y 1080 -left 0 -top 0 -noborder -an -window_title capnoise > /dev/null 2>&1 &
+          sleep 2
+          for n in 063 main; do
+            printf '#!/bin/bash\nLD_LIBRARY_PATH="%s/lib" exec "%s/bin/cap" "$@"\n' "$RUNNER_TEMP/$n" "$RUNNER_TEMP/$n" > "$RUNNER_TEMP/cap-$n"
+            chmod +x "$RUNNER_TEMP/cap-$n"
+          done
+          dbus-run-session -- python3 .gate/lock2.py --side "v063=$RUNNER_TEMP/cap-063" --side "main=$RUNNER_TEMP/cap-main" --dir "$RUNNER_TEMP/w" --out "$RUNNER_TEMP/out" --reps 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lock2-${{ matrix.os.slug }}
+          path: ${{ runner.temp }}/out
+          retention-days: 3
