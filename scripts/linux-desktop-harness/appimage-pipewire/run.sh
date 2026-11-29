@@ -39,10 +39,14 @@ FINALIZE="$repo/scripts/finalize-linux-appimage.mjs" APPDIR_FIXED="$work/fixed" 
   const { writeFile } = await import("node:fs/promises");
   const mirrored = (url) => url.replace("http://archive.ubuntu.com/", "http://azure.archive.ubuntu.com/");
   const download = async (url) => {
-    const response = await fetch(url, { signal: AbortSignal.timeout(30000) }).catch((error) => error);
-    if (response.ok) return response;
-    console.error("apt-install: " + url + " failed (" + (response.status ?? response.cause?.code ?? response.name) + "), falling back to " + mirrored(url));
-    return fetch(mirrored(url));
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      return new Response(await response.arrayBuffer());
+    } catch (error) {
+      console.error("apt-install: " + url + " failed (" + (error.cause?.code ?? error.message) + "), falling back to " + mirrored(url));
+      return fetch(mirrored(url));
+    }
   };
   const replacement = await fallbackLibvaDirectory(process.env.LIBVA_WORK, { download });
   const moved = await isolateBundledLibva(process.env.APPDIR_FIXED, { replacement });
