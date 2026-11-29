@@ -19,6 +19,12 @@ jobs:
           - slug: macos
             runner: blacksmith-6vcpu-macos-15
             target: aarch64-apple-darwin
+          - slug: windows
+            runner: blacksmith-8vcpu-windows-2025
+            target: x86_64-pc-windows-msvc
+          - slug: linux
+            runner: blacksmith-8vcpu-ubuntu-2404
+            target: x86_64-unknown-linux-gnu
         side:
           - name: a4366
             ref: f1eff6522cd44565e86600225581d722e2bbbd40
@@ -34,6 +40,10 @@ jobs:
             ref: 9badfb11c6a0c22f7ee7ac17f838b3a0d6a2507b
           - name: a4398
             ref: 0b5171276ba19ee3974489016de18308b933c690
+          - name: b4509
+            ref: da2591acf7ee38405478156f85b7356b31acaeda
+          - name: a4509
+            ref: c97e2df4544d7e01902e2f8c58261643cd68cb4c
     runs-on: ${{ matrix.os.runner }}
     timeout-minutes: 120
     env:
@@ -57,7 +67,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sides=$(gh api "repos/${{ github.repository }}/contents/rc064/build-sides?ref=${{ github.sha }}" -H "Accept: application/vnd.github.raw" 2>/dev/null || echo "base head")
-          if grep -qw "${{ matrix.os.slug }}" "$RUNNER_TEMP/build-os.txt" && true; then echo "go=true" >> "$GITHUB_OUTPUT"; else echo "go=false" >> "$GITHUB_OUTPUT"; fi
+          if grep -qw "${{ matrix.os.slug }}" "$RUNNER_TEMP/build-os.txt" && echo "$sides" | grep -qw "${{ matrix.side.name }}"; then echo "go=true" >> "$GITHUB_OUTPUT"; else echo "go=false" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v4
         if: steps.gate.outputs.go == 'true'
         with:
