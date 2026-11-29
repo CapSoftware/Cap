@@ -208,6 +208,7 @@ impl ReaderFreeLoopback {
                 std::thread::sleep(Duration::from_millis(150));
             }
             let sink = sink.clone();
+            let started = std::time::Instant::now();
             match Self::open(
                 reader,
                 call,
@@ -219,7 +220,9 @@ impl ReaderFreeLoopback {
                 failed.clone(),
             ) {
                 Ok(loopback) => return Ok(loopback),
-                Err(error) if !crate::retries_reader_free(&error) => return Err(error),
+                Err(error) if !crate::retries_reader_free(&error, started.elapsed()) => {
+                    return Err(error);
+                }
                 Err(error) => last = error,
             }
         }

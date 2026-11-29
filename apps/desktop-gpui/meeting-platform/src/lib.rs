@@ -30,11 +30,15 @@ pub use macos::tcc::{
 /// whose earlier activations are still held: the audio system is stuck there.
 pub const READER_FREE_HELD: &str = "the reader-free loopback did not open in time";
 
-/// Whether a failed screen-reader-free open is worth an immediate retry. A held
-/// one is not: each retry waits as long again, while the default output, the
-/// fallback, waits behind it.
-pub fn retries_reader_free(error: &str) -> bool {
-    error != READER_FREE_HELD
+/// The longest a failed screen-reader-free open may have taken and still be
+/// tried again at once.
+pub const READER_FREE_RETRY_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether a failed screen-reader-free open is worth an immediate retry: only
+/// one that failed fast. A held or slow one is not: each retry could wait as
+/// long again, while the default output, the fallback, waits behind it.
+pub fn retries_reader_free(error: &str, took: std::time::Duration) -> bool {
+    error != READER_FREE_HELD && took <= READER_FREE_RETRY_WITHIN
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -260,8 +264,20 @@ mod reader_free_retry_tests {
     use super::*;
 
     #[test]
-    fn a_held_reader_free_open_is_not_tried_again_at_once() {
-        assert!(!retries_reader_free(READER_FREE_HELD));
-        assert!(retries_reader_free("AUDCLNT_E_DEVICE_INVALIDATED"));
+    fn only_a_reader_free_open_that_failed_fast_is_tried_again_at_once() {
+        use std::time::Duration;
+        let fast = Duration::from_millis(40);
+        let slow = Duration::from_millis(3_800);
+        assert!(!retries_reader_free(READER_FREE_HELD, fast), "held");
+        assert!(!retries_reader_free(READER_FREE_HELD, slow), "held and slow");
+        assert!(
+            !retries_reader_free("AUDCLNT_E_DEVICE_INVALIDATED", slow),
+            "a real error that took seconds"
+        );
+        assert!(
+            retries_reader_free("AUDCLNT_E_DEVICE_INVALIDATED", fast),
+            "a fast transient error"
+        );
+        assert!(retries_reader_free("x", READER_FREE_RETRY_WITHIN), "at the bound");
     }
 }
