@@ -2,7 +2,10 @@
 
 import { db } from "@cap/database";
 import { revokeAllCredentials } from "@cap/database/auth/revoke-credentials";
-import { getCurrentUser } from "@cap/database/auth/session";
+import {
+	getBrowserCredentialSession,
+	getCurrentUser,
+} from "@cap/database/auth/session";
 import { nanoId } from "@cap/database/helpers";
 import {
 	agentApiKeys,
@@ -129,7 +132,7 @@ export async function createCliApiKey(input: {
 	profile: string;
 	expiresInDays: number;
 }): Promise<{ token: string; key: CliApiKeySummary }> {
-	const currentUser = await getCurrentUser();
+	const currentUser = await getBrowserCredentialSession();
 	if (!currentUser) throw new Error("Unauthorized");
 
 	const name = input.name.trim();
@@ -163,9 +166,16 @@ export async function createCliApiKey(input: {
 	);
 	const scopes = agentScopeProfiles[input.profile];
 	const id = nanoId();
-	await db()
-		.insert(agentApiKeys)
-		.values({
+	await db().transaction(async (tx) => {
+		const [account] = await tx
+			.select({ authSessionVersion: users.authSessionVersion })
+			.from(users)
+			.where(eq(users.id, currentUser.id))
+			.limit(1)
+			.for("update");
+		if (account?.authSessionVersion !== currentUser.authSessionVersion)
+			throw new Error("Session expired");
+		await tx.insert(agentApiKeys).values({
 			id,
 			userId: currentUser.id,
 			tokenHash: hashAgentSecret(token),
@@ -173,6 +183,7 @@ export async function createCliApiKey(input: {
 			scopes,
 			expiresAt,
 		});
+	});
 
 	revalidatePath("/dashboard/settings/account");
 	return {

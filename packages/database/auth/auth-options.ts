@@ -508,6 +508,12 @@ export const authOptions = (
 					session.user.name = token.name ?? null;
 					session.user.email = token.email ?? null;
 					session.user.image = token.picture ?? null;
+					Object.assign(session, {
+						authSessionVersion:
+							typeof token.sessionVersion === "number"
+								? token.sessionVersion
+								: 0,
+					});
 				}
 				if (typeof token?.authTime === "number") {
 					(session as { authTime?: number }).authTime = token.authTime;

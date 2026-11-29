@@ -12,16 +12,27 @@ export const getSession = async () => {
 	return session;
 };
 
+export async function getBrowserCredentialSession() {
+	const session = (await getSession()) as {
+		user?: { id?: string };
+		authSessionVersion?: number;
+	} | null;
+	const id = session?.user?.id;
+	const authSessionVersion = session?.authSessionVersion;
+	if (!id || typeof authSessionVersion !== "number") return null;
+	return { id: User.UserId.make(id), authSessionVersion };
+}
+
 export const getCurrentUser = cache(
 	async (): Promise<InferSelectModel<typeof users> | null> => {
 		const session = await getServerSession(authOptions());
-
-		if (!session) return null;
+		const id = (session?.user as { id?: string } | undefined)?.id;
+		if (!id) return null;
 
 		const [currentUser] = await db()
 			.select()
 			.from(users)
-			.where(eq(users.id, User.UserId.make(session.user.id)));
+			.where(eq(users.id, User.UserId.make(id)));
 
 		return currentUser ?? null;
 	},

@@ -1,6 +1,6 @@
 "use server";
 
-import { getCurrentUser } from "@cap/database/auth/session";
+import { getBrowserCredentialSession } from "@cap/database/auth/session";
 import { redirect } from "next/navigation";
 import {
 	createMcpAuthorizationCode,
@@ -11,7 +11,10 @@ import {
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 import { shouldRefuseTorExit } from "@/lib/tor-exit-gate";
 
-export async function authorizeMcpClient(formData: FormData) {
+export async function authorizeMcpClient(
+	expectedAccountId: string,
+	formData: FormData,
+) {
 	const params = new URLSearchParams();
 	for (const key of MCP_AUTHORIZATION_PARAMS) {
 		const value = formData.get(key);
@@ -19,10 +22,12 @@ export async function authorizeMcpClient(formData: FormData) {
 	}
 	const request = await validateMcpAuthorizationRequest(params);
 	if (!request) throw new Error("Invalid authorization request");
-	const user = await getCurrentUser();
-	if (!user) redirect("/login");
+	const consentPath = `/mcp/authorize?${params.toString()}`;
+	const user = await getBrowserCredentialSession();
+	if (!user) redirect(`/login?next=${encodeURIComponent(consentPath)}`);
 	const decisions = formData.getAll("decision");
 	const approved = decisions.length === 1 && decisions[0] === "approve";
+	if (approved && user.id !== expectedAccountId) redirect(consentPath);
 	if (approved && (await shouldRefuseTorExit("mcp-authorize")))
 		redirect("/login?error=SignupBlocked");
 	if (
