@@ -1,0 +1,1448 @@
+{
+  "os": "Darwin",
+  "flows": {
+    "ux": {
+      "v062": [
+        {
+          "what": "settings general light",
+          "shot": "shots/ux-settings-general-light-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings quality light",
+          "shot": "shots/ux-settings-quality-light-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings hotkeys light",
+          "shot": "shots/ux-settings-hotkeys-light-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings recordings light",
+          "shot": "shots/ux-settings-recordings-light-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings screenshots light",
+          "shot": "shots/ux-settings-screenshots-light-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings automations light",
+          "shot": "shots/ux-settings-automations-light-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings transcription light",
+          "shot": "shots/ux-settings-transcription-light-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings integrations light",
+          "shot": "shots/ux-settings-integrations-light-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings experimental light",
+          "shot": "shots/ux-settings-experimental-light-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings license light",
+          "shot": "shots/ux-settings-license-light-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings feedback light",
+          "shot": "shots/ux-settings-feedback-light-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings changelog light",
+          "shot": "shots/ux-settings-changelog-light-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "mode select light",
+          "shot": "shots/ux-mode-light-v062.png"
+        },
+        {
+          "what": "settings general dark",
+          "shot": "shots/ux-settings-general-dark-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings quality dark",
+          "shot": "shots/ux-settings-quality-dark-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings hotkeys dark",
+          "shot": "shots/ux-settings-hotkeys-dark-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings recordings dark",
+          "shot": "shots/ux-settings-recordings-dark-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings screenshots dark",
+          "shot": "shots/ux-settings-screenshots-dark-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings automations dark",
+          "shot": "shots/ux-settings-automations-dark-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings transcription dark",
+          "shot": "shots/ux-settings-transcription-dark-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings integrations dark",
+          "shot": "shots/ux-settings-integrations-dark-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings experimental dark",
+          "shot": "shots/ux-settings-experimental-dark-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings license dark",
+          "shot": "shots/ux-settings-license-dark-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings feedback dark",
+          "shot": "shots/ux-settings-feedback-dark-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings changelog dark",
+          "shot": "shots/ux-settings-changelog-dark-v062.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "mode select dark",
+          "shot": "shots/ux-mode-dark-v062.png"
+        },
+        {
+          "what": "editor editor light",
+          "shot": "shots/ux-editor-editor-light-v062.png",
+          "log_errors": []
+        },
+        {
+          "what": "editor export light",
+          "shot": "shots/ux-editor-export-light-v062.png",
+          "log_errors": [
+            "2026-11-29T03:55:59.577636Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4097 started=2026-11-29T03:55:52.227Z version=0.6.2"
+          ]
+        },
+        {
+          "what": "editor export-link light",
+          "shot": "shots/ux-editor-export-link-light-v062.png",
+          "log_errors": [
+            "2026-11-29T03:56:06.957325Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4106 started=2026-11-29T03:55:59.577Z version=0.6.2"
+          ]
+        },
+        {
+          "what": "editor captions light",
+          "shot": "shots/ux-editor-captions-light-v062.png",
+          "log_errors": [
+            "2026-11-29T03:56:14.328116Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4117 started=2026-11-29T03:56:06.957Z version=0.6.2"
+          ]
+        },
+        {
+          "what": "editor editor dark",
+          "shot": "shots/ux-editor-editor-dark-v062.png",
+          "log_errors": []
+        },
+        {
+          "what": "editor export dark",
+          "shot": "shots/ux-editor-export-dark-v062.png",
+          "log_errors": [
+            "2026-11-29T03:56:29.094820Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4135 started=2026-11-29T03:56:21.718Z version=0.6.2"
+          ]
+        },
+        {
+          "what": "editor export-link dark",
+          "shot": "shots/ux-editor-export-link-dark-v062.png",
+          "log_errors": [
+            "2026-11-29T03:56:36.550750Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4143 started=2026-11-29T03:56:29.094Z version=0.6.2"
+          ]
+        },
+        {
+          "what": "editor captions dark",
+          "shot": "shots/ux-editor-captions-dark-v062.png",
+          "log_errors": [
+            "2026-11-29T03:56:43.972294Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4154 started=2026-11-29T03:56:36.550Z version=0.6.2"
+          ]
+        }
+      ],
+      "base": [
+        {
+          "what": "settings general light",
+          "shot": "shots/ux-settings-general-light-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings quality light",
+          "shot": "shots/ux-settings-quality-light-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings hotkeys light",
+          "shot": "shots/ux-settings-hotkeys-light-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings recordings light",
+          "shot": "shots/ux-settings-recordings-light-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings screenshots light",
+          "shot": "shots/ux-settings-screenshots-light-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings automations light",
+          "shot": "shots/ux-settings-automations-light-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings transcription light",
+          "shot": "shots/ux-settings-transcription-light-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings integrations light",
+          "shot": "shots/ux-settings-integrations-light-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings experimental light",
+          "shot": "shots/ux-settings-experimental-light-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings license light",
+          "shot": "shots/ux-settings-license-light-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings feedback light",
+          "shot": "shots/ux-settings-feedback-light-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings changelog light",
+          "shot": "shots/ux-settings-changelog-light-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "mode select light",
+          "shot": "shots/ux-mode-light-base.png"
+        },
+        {
+          "what": "settings general dark",
+          "shot": "shots/ux-settings-general-dark-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings quality dark",
+          "shot": "shots/ux-settings-quality-dark-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings hotkeys dark",
+          "shot": "shots/ux-settings-hotkeys-dark-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings recordings dark",
+          "shot": "shots/ux-settings-recordings-dark-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings screenshots dark",
+          "shot": "shots/ux-settings-screenshots-dark-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings automations dark",
+          "shot": "shots/ux-settings-automations-dark-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings transcription dark",
+          "shot": "shots/ux-settings-transcription-dark-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings integrations dark",
+          "shot": "shots/ux-settings-integrations-dark-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings experimental dark",
+          "shot": "shots/ux-settings-experimental-dark-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings license dark",
+          "shot": "shots/ux-settings-license-dark-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings feedback dark",
+          "shot": "shots/ux-settings-feedback-dark-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings changelog dark",
+          "shot": "shots/ux-settings-changelog-dark-base.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "mode select dark",
+          "shot": "shots/ux-mode-dark-base.png"
+        },
+        {
+          "what": "editor editor light",
+          "shot": "shots/ux-editor-editor-light-base.png",
+          "log_errors": []
+        },
+        {
+          "what": "editor export light",
+          "shot": "shots/ux-editor-export-light-base.png",
+          "log_errors": [
+            "2026-11-29T03:57:16.299376Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4186 started=2026-11-29T03:57:08.933Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor export-link light",
+          "shot": "shots/ux-editor-export-link-light-base.png",
+          "log_errors": [
+            "2026-11-29T03:57:23.657035Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4195 started=2026-11-29T03:57:16.299Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor captions light",
+          "shot": "shots/ux-editor-captions-light-base.png",
+          "log_errors": [
+            "2026-11-29T03:57:31.031762Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4204 started=2026-11-29T03:57:23.657Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor editor dark",
+          "shot": "shots/ux-editor-editor-dark-base.png",
+          "log_errors": []
+        },
+        {
+          "what": "editor export dark",
+          "shot": "shots/ux-editor-export-dark-base.png",
+          "log_errors": [
+            "2026-11-29T03:57:45.844262Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4224 started=2026-11-29T03:57:38.447Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor export-link dark",
+          "shot": "shots/ux-editor-export-link-dark-base.png",
+          "log_errors": [
+            "2026-11-29T03:57:53.258900Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4234 started=2026-11-29T03:57:45.844Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor captions dark",
+          "shot": "shots/ux-editor-captions-dark-base.png",
+          "log_errors": [
+            "2026-11-29T03:58:00.640118Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4244 started=2026-11-29T03:57:53.258Z version=0.6.3"
+          ]
+        }
+      ],
+      "head": [
+        {
+          "what": "settings general light",
+          "shot": "shots/ux-settings-general-light-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings quality light",
+          "shot": "shots/ux-settings-quality-light-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings hotkeys light",
+          "shot": "shots/ux-settings-hotkeys-light-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings recordings light",
+          "shot": "shots/ux-settings-recordings-light-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings screenshots light",
+          "shot": "shots/ux-settings-screenshots-light-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings automations light",
+          "shot": "shots/ux-settings-automations-light-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings transcription light",
+          "shot": "shots/ux-settings-transcription-light-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings integrations light",
+          "shot": "shots/ux-settings-integrations-light-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings experimental light",
+          "shot": "shots/ux-settings-experimental-light-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings license light",
+          "shot": "shots/ux-settings-license-light-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings feedback light",
+          "shot": "shots/ux-settings-feedback-light-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings changelog light",
+          "shot": "shots/ux-settings-changelog-light-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings meetings light",
+          "shot": "shots/ux-settings-meetings-light-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "library home light",
+          "shot": "shots/ux-library-home-light-head.png",
+          "windows": [
+            [
+              370.0,
+              210.0,
+              1180.0,
+              780.0,
+              "Cap Library layer=0"
+            ]
+          ],
+          "log_errors": []
+        },
+        {
+          "what": "library recordings light",
+          "shot": "shots/ux-library-recordings-light-head.png",
+          "windows": [
+            [
+              370.0,
+              210.0,
+              1180.0,
+              780.0,
+              "Cap Library layer=0"
+            ]
+          ],
+          "log_errors": []
+        },
+        {
+          "what": "library notes light",
+          "shot": "shots/ux-library-notes-light-head.png",
+          "windows": [
+            [
+              370.0,
+              210.0,
+              1180.0,
+              780.0,
+              "Cap Library layer=0"
+            ]
+          ],
+          "log_errors": []
+        },
+        {
+          "what": "mode select light",
+          "shot": "shots/ux-mode-light-head.png"
+        },
+        {
+          "what": "settings general dark",
+          "shot": "shots/ux-settings-general-dark-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings quality dark",
+          "shot": "shots/ux-settings-quality-dark-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings hotkeys dark",
+          "shot": "shots/ux-settings-hotkeys-dark-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings recordings dark",
+          "shot": "shots/ux-settings-recordings-dark-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings screenshots dark",
+          "shot": "shots/ux-settings-screenshots-dark-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings automations dark",
+          "shot": "shots/ux-settings-automations-dark-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings transcription dark",
+          "shot": "shots/ux-settings-transcription-dark-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings integrations dark",
+          "shot": "shots/ux-settings-integrations-dark-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings experimental dark",
+          "shot": "shots/ux-settings-experimental-dark-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings license dark",
+          "shot": "shots/ux-settings-license-dark-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings feedback dark",
+          "shot": "shots/ux-settings-feedback-dark-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings changelog dark",
+          "shot": "shots/ux-settings-changelog-dark-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "settings meetings dark",
+          "shot": "shots/ux-settings-meetings-dark-head.png",
+          "windows": [
+            [
+              569.0,
+              183.0,
+              782.0,
+              776.0,
+              "Cap Settings layer=0"
+            ]
+          ]
+        },
+        {
+          "what": "library home dark",
+          "shot": "shots/ux-library-home-dark-head.png",
+          "windows": [
+            [
+              370.0,
+              210.0,
+              1180.0,
+              780.0,
+              "Cap Library layer=0"
+            ]
+          ],
+          "log_errors": []
+        },
+        {
+          "what": "library recordings dark",
+          "shot": "shots/ux-library-recordings-dark-head.png",
+          "windows": [
+            [
+              370.0,
+              210.0,
+              1180.0,
+              780.0,
+              "Cap Library layer=0"
+            ]
+          ],
+          "log_errors": []
+        },
+        {
+          "what": "library notes dark",
+          "shot": "shots/ux-library-notes-dark-head.png",
+          "windows": [
+            [
+              370.0,
+              210.0,
+              1180.0,
+              780.0,
+              "Cap Library layer=0"
+            ]
+          ],
+          "log_errors": []
+        },
+        {
+          "what": "mode select dark",
+          "shot": "shots/ux-mode-dark-head.png"
+        },
+        {
+          "what": "editor editor light",
+          "shot": "shots/ux-editor-editor-light-head.png",
+          "log_errors": []
+        },
+        {
+          "what": "editor export light",
+          "shot": "shots/ux-editor-export-light-head.png",
+          "log_errors": [
+            "2026-11-29T03:58:33.037036Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4276 started=2026-11-29T03:58:25.624Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor export-link light",
+          "shot": "shots/ux-editor-export-link-light-head.png",
+          "log_errors": [
+            "2026-11-29T03:58:40.446719Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4286 started=2026-11-29T03:58:33.037Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor captions light",
+          "shot": "shots/ux-editor-captions-light-head.png",
+          "log_errors": [
+            "2026-11-29T03:58:47.824494Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4296 started=2026-11-29T03:58:40.446Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor editor dark",
+          "shot": "shots/ux-editor-editor-dark-head.png",
+          "log_errors": []
+        },
+        {
+          "what": "editor export dark",
+          "shot": "shots/ux-editor-export-dark-head.png",
+          "log_errors": [
+            "2026-11-29T03:59:02.623865Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4314 started=2026-11-29T03:58:55.219Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor export-link dark",
+          "shot": "shots/ux-editor-export-link-dark-head.png",
+          "log_errors": [
+            "2026-11-29T03:59:09.979045Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4325 started=2026-11-29T03:59:02.623Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor captions dark",
+          "shot": "shots/ux-editor-captions-dark-head.png",
+          "log_errors": [
+            "2026-11-29T03:59:17.364926Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=4334 started=2026-11-29T03:59:09.979Z version=0.6.3"
+          ]
+        }
+      ]
+    },
+    "memmap": {
+      "v062": [
+        {
+          "round": 0,
+          "rss_mb": 84.2,
+          "threads": 13,
+          "children": [],
+          "footprint": "======================================================================\ncap-gpui [4353]: 64-bit    Footprint: 43 MB (16384 bytes per page)\n======================================================================\n\n  Dirty      Clean  Reclaimable    Regions    Category\n    ---        ---          ---        ---    ---\n  13 MB        0 B       768 KB         21    IOAccelerator (graphics)\n6752 KB        0 B       848 KB          6    MALLOC_MEDIUM\n4896 KB        0 B          0 B        673    __DATA_CONST\n4096 KB        0 B          0 B          7    MALLOC_SMALL\n3200 KB        0 B       384 KB          1    MALLOC_NANO\n2804 KB        0 B          0 B        654    __DATA\n1968 KB        0 B          0 B          8    IOSurface\n1520 KB        0 B          0 B         12    MALLOC_TINY\n1040 KB        0 B          0 B          1    CG image\n 667 KB        0 B          0 B        215    __DATA_DIRTY\n 626 KB        0 B          0 B          1    page table\n 592 KB        0 B        64 KB         26    stack\n 574 KB        0 B          0 B        455    __AUTH\n 528 KB        0 B          0 B         27    ColorSync\n 512 KB        0 B          0 B         37    untagged (VM_ALLOCATE)\n 387 KB        0 B          0 B       1457    unused dyld shared cache area\n 320 KB        0 B          0 B          4    CoreUI image data\n 320 KB        0 B          0 B         27    MALLOC metadata\n 144 KB        0 B          0 B          6    IOKit\n 128 KB        0 B          0 B          3    IOAccelerator\n 128 KB        0 B          0 B          1    Accelerate image backing stores\n  80 KB        0 B          0 B          6    CoreAnimation\n  80 KB        0 B          0 B          2    __TPRO_CONST\n  32 KB        0 B          0 B          1    Activity Tracing\n  32 KB        0 B          0 B          2    CoreGraphics\n  16 KB        0 B      1088 KB          3    MALLOC_LARGE\n  16 KB        0 B          0 B          1    os_alloc_once\n  16 KB        0 B          0 B          1    Foundation\n    0 B        0 B      1024 KB          2    ImageIO\n    0 B      22 MB          0 B        688    __TEXT\n    0 B    7952 KB          0 B         19    mapped file\n    0 B     560 KB          0 B         18    __LINKEDIT\n    0 B        0 B          0 B          1    __FONT_DATA\n    0 B        0 B          0 B          1    __INFO_FILTER\n    0 B        0 B          0 B          1    __CTF\n    0 B        0 B          0 B        652    __AUTH_CONST\n    ---        ---          ---        ---    ---\n  43 MB      30 MB      4176 KB       5042    TOTAL\n\nAuxiliary data:\n    phys_footprint: 43 MB\n    phys_footprint_peak: 45 MB\n\n",
+          "log_tail": [
+            "2026-11-29T03:59:24.756865Z  INFO cap_gpui::platform::macos_exception_guard: guarded the Touch Bar finder's observation teardown",
+            "2026-11-29T03:59:24.797755Z  INFO cap_gpui::platform::mac: dock icon set from_installed_app=false",
+            "2026-11-29T03:59:24.826848Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T03:59:24.827099Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIWindow",
+            "2026-11-29T03:59:24.827123Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIPanel",
+            "2026-11-29T03:59:24.827131Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIWindow",
+            "2026-11-29T03:59:24.827137Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIPanel",
+            "2026-11-29T03:59:24.828828Z  INFO cap_gpui: main window opened number=607",
+            "2026-11-29T03:59:24.856104Z  INFO cap_gpui: installed main window material kind=Vibrancy",
+            "2026-11-29T03:59:24.920137Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=1 displays=1 windows=0",
+            "2026-11-29T03:59:25.196594Z  INFO cap_gpui::platform::mac: kept the main window's borderless style mask mask=32777",
+            "2026-11-29T03:59:27.850281Z  INFO cap_gpui::app_windows: shared wgpu device ready elapsed_ms=13.788208999999998 software=false",
+            "2026-11-29T03:59:27.919051Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=8.780084 renderer_ms=Some(68.699125)"
+          ]
+        },
+        {
+          "round": 1,
+          "rss_mb": 84.6,
+          "threads": 13,
+          "children": [],
+          "footprint": "======================================================================\ncap-gpui [4394]: 64-bit    Footprint: 43 MB (16384 bytes per page)\n======================================================================\n\n  Dirty      Clean  Reclaimable    Regions    Category\n    ---        ---          ---        ---    ---\n  13 MB        0 B       768 KB         21    IOAccelerator (graphics)\n6768 KB        0 B      1232 KB          6    MALLOC_MEDIUM\n4896 KB        0 B          0 B        673    __DATA_CONST\n4064 KB        0 B          0 B          7    MALLOC_SMALL\n3264 KB        0 B       368 KB          1    MALLOC_NANO\n2804 KB        0 B          0 B        654    __DATA\n1968 KB        0 B          0 B          8    IOSurface\n1536 KB        0 B          0 B         12    MALLOC_TINY\n1040 KB        0 B          0 B          1    CG image\n 667 KB        0 B          0 B        215    __DATA_DIRTY\n 626 KB        0 B          0 B          1    page table\n 592 KB        0 B        64 KB         26    stack\n 574 KB        0 B          0 B        455    __AUTH\n 528 KB        0 B          0 B         27    ColorSync\n 512 KB        0 B          0 B         38    untagged (VM_ALLOCATE)\n 387 KB        0 B          0 B       1457    unused dyld shared cache area\n 320 KB        0 B          0 B          4    CoreUI image data\n 304 KB        0 B          0 B         27    MALLOC metadata\n 144 KB        0 B          0 B          6    IOKit\n 128 KB        0 B          0 B          3    IOAccelerator\n 128 KB        0 B          0 B          1    Accelerate image backing stores\n  80 KB        0 B          0 B          6    CoreAnimation\n  80 KB        0 B          0 B          2    __TPRO_CONST\n  32 KB        0 B          0 B          1    Activity Tracing\n  32 KB        0 B          0 B          2    CoreGraphics\n  16 KB        0 B      1088 KB          3    MALLOC_LARGE\n  16 KB        0 B          0 B          1    os_alloc_once\n  16 KB        0 B          0 B          1    Foundation\n    0 B        0 B      1024 KB          2    ImageIO\n    0 B      22 MB          0 B        688    __TEXT\n    0 B    7952 KB          0 B         19    mapped file\n    0 B     560 KB          0 B         18    __LINKEDIT\n    0 B        0 B          0 B          1    __FONT_DATA\n    0 B        0 B          0 B          1    __INFO_FILTER\n    0 B        0 B          0 B          1    __CTF\n    0 B        0 B          0 B        652    __AUTH_CONST\n    ---        ---          ---        ---    ---\n  43 MB      30 MB      4544 KB       5043    TOTAL\n\nAuxiliary data:\n    phys_footprint: 43 MB\n    phys_footprint_peak: 45 MB\n\n",
+          "log_tail": [
+            "2026-11-29T04:00:15.909180Z  INFO cap_gpui::platform::macos_exception_guard: guarded the Touch Bar finder's observation teardown",
+            "2026-11-29T04:00:15.959747Z  INFO cap_gpui::platform::mac: dock icon set from_installed_app=false",
+            "2026-11-29T04:00:15.988683Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T04:00:15.988950Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIWindow",
+            "2026-11-29T04:00:15.989001Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIPanel",
+            "2026-11-29T04:00:15.989011Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIWindow",
+            "2026-11-29T04:00:15.989016Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIPanel",
+            "2026-11-29T04:00:15.989842Z  INFO cap_gpui: main window opened number=627",
+            "2026-11-29T04:00:16.014085Z  INFO cap_gpui: installed main window material kind=Vibrancy",
+            "2026-11-29T04:00:16.082035Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=1 displays=1 windows=0",
+            "2026-11-29T04:00:16.352632Z  INFO cap_gpui::platform::mac: kept the main window's borderless style mask mask=32777",
+            "2026-11-29T04:00:19.016328Z  INFO cap_gpui::app_windows: shared wgpu device ready elapsed_ms=14.736 software=false",
+            "2026-11-29T04:00:19.086085Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=9.254916 renderer_ms=Some(69.685)"
+          ]
+        },
+        {
+          "round": 2,
+          "rss_mb": 84.6,
+          "threads": 13,
+          "children": [],
+          "footprint": "======================================================================\ncap-gpui [4410]: 64-bit    Footprint: 44 MB (16384 bytes per page)\n======================================================================\n\n  Dirty      Clean  Reclaimable    Regions    Category\n    ---        ---          ---        ---    ---\n  13 MB        0 B       768 KB         21    IOAccelerator (graphics)\n6816 KB        0 B       960 KB          6    MALLOC_MEDIUM\n4896 KB        0 B          0 B        673    __DATA_CONST\n4240 KB        0 B          0 B          7    MALLOC_SMALL\n3248 KB        0 B       352 KB          1    MALLOC_NANO\n2804 KB        0 B          0 B        654    __DATA\n1968 KB        0 B          0 B          8    IOSurface\n1552 KB        0 B          0 B         12    MALLOC_TINY\n1040 KB        0 B          0 B          1    CG image\n 667 KB        0 B          0 B        215    __DATA_DIRTY\n 626 KB        0 B          0 B          1    page table\n 592 KB        0 B        64 KB         26    stack\n 574 KB        0 B          0 B        455    __AUTH\n 528 KB        0 B          0 B         27    ColorSync\n 512 KB        0 B          0 B         37    untagged (VM_ALLOCATE)\n 387 KB        0 B          0 B       1457    unused dyld shared cache area\n 320 KB        0 B          0 B          4    CoreUI image data\n 304 KB        0 B          0 B         27    MALLOC metadata\n 144 KB        0 B          0 B          6    IOKit\n 128 KB        0 B          0 B          3    IOAccelerator\n 128 KB        0 B          0 B          1    Accelerate image backing stores\n  80 KB        0 B          0 B          6    CoreAnimation\n  80 KB        0 B          0 B          2    __TPRO_CONST\n  32 KB        0 B          0 B          1    Activity Tracing\n  32 KB        0 B          0 B          2    CoreGraphics\n  16 KB        0 B      1088 KB          3    MALLOC_LARGE\n  16 KB        0 B          0 B          1    os_alloc_once\n  16 KB        0 B          0 B          1    Foundation\n    0 B        0 B      1024 KB          2    ImageIO\n    0 B      22 MB          0 B        688    __TEXT\n    0 B    7952 KB          0 B         19    mapped file\n    0 B     560 KB          0 B         18    __LINKEDIT\n    0 B        0 B          0 B          1    __FONT_DATA\n    0 B        0 B          0 B          1    __INFO_FILTER\n    0 B        0 B          0 B          1    __CTF\n    0 B        0 B          0 B        652    __AUTH_CONST\n    ---        ---          ---        ---    ---\n  44 MB      30 MB      4256 KB       5042    TOTAL\n\nAuxiliary data:\n    phys_footprint: 44 MB\n    phys_footprint_peak: 45 MB\n\n",
+          "log_tail": [
+            "2026-11-29T04:00:36.373853Z  INFO cap_gpui::platform::macos_exception_guard: guarded the Touch Bar finder's observation teardown",
+            "2026-11-29T04:00:36.418995Z  INFO cap_gpui::platform::mac: dock icon set from_installed_app=false",
+            "2026-11-29T04:00:36.450650Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T04:00:36.450897Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIWindow",
+            "2026-11-29T04:00:36.450923Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIPanel",
+            "2026-11-29T04:00:36.450929Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIWindow",
+            "2026-11-29T04:00:36.450933Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIPanel",
+            "2026-11-29T04:00:36.452066Z  INFO cap_gpui: main window opened number=635",
+            "2026-11-29T04:00:36.476146Z  INFO cap_gpui: installed main window material kind=Vibrancy",
+            "2026-11-29T04:00:36.545087Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=1 displays=1 windows=0",
+            "2026-11-29T04:00:36.822838Z  INFO cap_gpui::platform::mac: kept the main window's borderless style mask mask=32777",
+            "2026-11-29T04:00:39.475771Z  INFO cap_gpui::app_windows: shared wgpu device ready elapsed_ms=13.823167000000002 software=false",
+            "2026-11-29T04:00:39.545162Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=8.772291999999998 renderer_ms=Some(69.32275)"
+          ]
+        }
+      ],
+      "base": [
+        {
+          "round": 0,
+          "rss_mb": 86.2,
+          "threads": 13,
+          "children": [],
+          "footprint": "======================================================================\ncap-gpui [4362]: 64-bit    Footprint: 44 MB (16384 bytes per page)\n======================================================================\n\n  Dirty      Clean  Reclaimable    Regions    Category\n    ---        ---          ---        ---    ---\n  13 MB        0 B       768 KB         21    IOAccelerator (graphics)\n6928 KB        0 B      1008 KB          5    MALLOC_MEDIUM\n5008 KB        0 B          0 B        673    __DATA_CONST\n4192 KB        0 B          0 B          7    MALLOC_SMALL\n3296 KB        0 B       432 KB          1    MALLOC_NANO\n2852 KB        0 B          0 B        654    __DATA\n1968 KB        0 B          0 B          8    IOSurface\n1552 KB        0 B          0 B         11    MALLOC_TINY\n1040 KB        0 B          0 B          1    CG image\n 667 KB        0 B          0 B        215    __DATA_DIRTY\n 656 KB        0 B        16 KB         26    stack\n 610 KB        0 B          0 B          1    page table\n 574 KB        0 B          0 B        455    __AUTH\n 528 KB        0 B          0 B         27    ColorSync\n 512 KB        0 B          0 B         38    untagged (VM_ALLOCATE)\n 387 KB        0 B          0 B       1457    unused dyld shared cache area\n 320 KB        0 B          0 B          4    CoreUI image data\n 304 KB        0 B          0 B         27    MALLOC metadata\n 144 KB        0 B          0 B          6    IOKit\n 128 KB        0 B          0 B          3    IOAccelerator\n 128 KB        0 B          0 B          1    Accelerate image backing stores\n  80 KB        0 B          0 B          6    CoreAnimation\n  80 KB        0 B          0 B          2    __TPRO_CONST\n  32 KB        0 B          0 B          1    Activity Tracing\n  32 KB        0 B          0 B          2    CoreGraphics\n  16 KB        0 B      1088 KB          3    MALLOC_LARGE\n  16 KB        0 B          0 B          1    Foundation\n  16 KB        0 B          0 B          1    os_alloc_once\n    0 B        0 B      1024 KB          2    ImageIO\n    0 B      23 MB          0 B        688    __TEXT\n    0 B    8080 KB          0 B         19    mapped file\n    0 B     560 KB          0 B         18    __LINKEDIT\n    0 B        0 B          0 B          1    __FONT_DATA\n    0 B        0 B          0 B          1    __INFO_FILTER\n    0 B        0 B          0 B          1    __CTF\n    0 B        0 B          0 B        652    __AUTH_CONST\n    ---        ---          ---        ---    ---\n  44 MB      31 MB      4336 KB       5041    TOTAL\n\nAuxiliary data:\n    phys_footprint: 44 MB\n    phys_footprint_peak: 45 MB\n\n",
+          "log_tail": [
+            "2026-11-29T03:59:34.983273Z  INFO cap_gpui::platform::macos_exception_guard: guarded the Touch Bar finder's observation teardown",
+            "2026-11-29T03:59:35.025420Z  INFO cap_gpui::platform::mac: dock icon set from_installed_app=false",
+            "2026-11-29T03:59:35.053244Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T03:59:35.053467Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIWindow",
+            "2026-11-29T03:59:35.053491Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIPanel",
+            "2026-11-29T03:59:35.053500Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIWindow",
+            "2026-11-29T03:59:35.053506Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIPanel",
+            "2026-11-29T03:59:35.055494Z  INFO cap_gpui: main window opened number=611",
+            "2026-11-29T03:59:35.081128Z  INFO cap_gpui: installed main window material kind=Vibrancy",
+            "2026-11-29T03:59:35.139446Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=1 displays=1 windows=0",
+            "2026-11-29T03:59:35.411333Z  INFO cap_gpui::platform::mac: kept the main window's borderless style mask mask=32777",
+            "2026-11-29T03:59:38.081910Z  INFO cap_gpui::app_windows: shared wgpu device ready elapsed_ms=14.259667 software=false",
+            "2026-11-29T03:59:38.151598Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=10.31925 renderer_ms=Some(69.620166)"
+          ]
+        },
+        {
+          "round": 1,
+          "rss_mb": 86.5,
+          "threads": 12,
+          "children": [],
+          "footprint": "======================================================================\ncap-gpui [4378]: 64-bit    Footprint: 44 MB (16384 bytes per page)\n======================================================================\n\n  Dirty      Clean  Reclaimable    Regions    Category\n    ---        ---          ---        ---    ---\n  13 MB        0 B       768 KB         21    IOAccelerator (graphics)\n6736 KB        0 B      1408 KB          6    MALLOC_MEDIUM\n5008 KB        0 B          0 B        673    __DATA_CONST\n4144 KB        0 B          0 B          7    MALLOC_SMALL\n3312 KB        0 B       448 KB          1    MALLOC_NANO\n2852 KB        0 B          0 B        654    __DATA\n1968 KB        0 B          0 B          8    IOSurface\n1664 KB        0 B          0 B         12    MALLOC_TINY\n1040 KB        0 B          0 B          1    CG image\n 688 KB        0 B        32 KB         24    stack\n 667 KB        0 B          0 B        215    __DATA_DIRTY\n 594 KB        0 B          0 B          1    page table\n 574 KB        0 B          0 B        455    __AUTH\n 528 KB        0 B          0 B         27    ColorSync\n 512 KB        0 B          0 B         37    untagged (VM_ALLOCATE)\n 387 KB        0 B          0 B       1457    unused dyld shared cache area\n 320 KB        0 B          0 B          4    CoreUI image data\n 304 KB        0 B          0 B         27    MALLOC metadata\n 144 KB        0 B          0 B          6    IOKit\n 128 KB        0 B          0 B          3    IOAccelerator\n 128 KB        0 B          0 B          1    Accelerate image backing stores\n  80 KB        0 B          0 B          6    CoreAnimation\n  80 KB        0 B          0 B          2    __TPRO_CONST\n  32 KB        0 B          0 B          1    Activity Tracing\n  32 KB        0 B          0 B          2    CoreGraphics\n  16 KB        0 B      1088 KB          3    MALLOC_LARGE\n  16 KB        0 B          0 B          1    os_alloc_once\n  16 KB        0 B          0 B          1    Foundation\n    0 B        0 B      1024 KB          2    ImageIO\n    0 B      23 MB          0 B        688    __TEXT\n    0 B    8080 KB          0 B         19    mapped file\n    0 B     560 KB          0 B         18    __LINKEDIT\n    0 B        0 B          0 B          1    __FONT_DATA\n    0 B        0 B          0 B          1    __INFO_FILTER\n    0 B        0 B          0 B          1    __CTF\n    0 B        0 B          0 B        652    __AUTH_CONST\n    ---        ---          ---        ---    ---\n  44 MB      31 MB      4768 KB       5040    TOTAL\n\nAuxiliary data:\n    phys_footprint: 44 MB\n    phys_footprint_peak: 45 MB\n\n",
+          "log_tail": [
+            "2026-11-29T03:59:55.440713Z  INFO cap_gpui::platform::macos_exception_guard: guarded the Touch Bar finder's observation teardown",
+            "2026-11-29T03:59:55.482693Z  INFO cap_gpui::platform::mac: dock icon set from_installed_app=false",
+            "2026-11-29T03:59:55.511129Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T03:59:55.511431Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIWindow",
+            "2026-11-29T03:59:55.511464Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIPanel",
+            "2026-11-29T03:59:55.511472Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIWindow",
+            "2026-11-29T03:59:55.511477Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIPanel",
+            "2026-11-29T03:59:55.512610Z  INFO cap_gpui: main window opened number=619",
+            "2026-11-29T03:59:55.539093Z  INFO cap_gpui: installed main window material kind=Vibrancy",
+            "2026-11-29T03:59:55.601762Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=1 displays=1 windows=0",
+            "2026-11-29T03:59:55.878685Z  INFO cap_gpui::platform::mac: kept the main window's borderless style mask mask=32777",
+            "2026-11-29T03:59:58.535471Z  INFO cap_gpui::app_windows: shared wgpu device ready elapsed_ms=13.740917 software=false",
+            "2026-11-29T03:59:58.605901Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=8.779042 renderer_ms=Some(70.367167)"
+          ]
+        },
+        {
+          "round": 2,
+          "rss_mb": 85.7,
+          "threads": 12,
+          "children": [],
+          "footprint": "======================================================================\ncap-gpui [4419]: 64-bit    Footprint: 44 MB (16384 bytes per page)\n======================================================================\n\n  Dirty      Clean  Reclaimable    Regions    Category\n    ---        ---          ---        ---    ---\n  13 MB        0 B       768 KB         21    IOAccelerator (graphics)\n6832 KB        0 B       800 KB          6    MALLOC_MEDIUM\n5008 KB        0 B          0 B        673    __DATA_CONST\n4096 KB        0 B          0 B          7    MALLOC_SMALL\n3248 KB        0 B       416 KB          1    MALLOC_NANO\n2852 KB        0 B          0 B        654    __DATA\n1968 KB        0 B          0 B          8    IOSurface\n1552 KB        0 B          0 B         12    MALLOC_TINY\n1040 KB        0 B          0 B          1    CG image\n 667 KB        0 B          0 B        215    __DATA_DIRTY\n 656 KB        0 B        32 KB         24    stack\n 594 KB        0 B          0 B          1    page table\n 574 KB        0 B          0 B        455    __AUTH\n 528 KB        0 B          0 B         27    ColorSync\n 512 KB        0 B          0 B         38    untagged (VM_ALLOCATE)\n 387 KB        0 B          0 B       1457    unused dyld shared cache area\n 320 KB        0 B          0 B          4    CoreUI image data\n 304 KB        0 B          0 B         27    MALLOC metadata\n 144 KB        0 B          0 B          6    IOKit\n 128 KB        0 B          0 B          3    IOAccelerator\n 128 KB        0 B          0 B          1    Accelerate image backing stores\n  80 KB        0 B          0 B          6    CoreAnimation\n  80 KB        0 B          0 B          2    __TPRO_CONST\n  32 KB        0 B          0 B          1    Activity Tracing\n  32 KB        0 B          0 B          2    CoreGraphics\n  16 KB        0 B      1088 KB          3    MALLOC_LARGE\n  16 KB        0 B          0 B          1    os_alloc_once\n  16 KB        0 B          0 B          1    Foundation\n    0 B        0 B      1024 KB          2    ImageIO\n    0 B      23 MB          0 B        688    __TEXT\n    0 B    8080 KB          0 B         19    mapped file\n    0 B     560 KB          0 B         18    __LINKEDIT\n    0 B        0 B          0 B          1    __FONT_DATA\n    0 B        0 B          0 B          1    __INFO_FILTER\n    0 B        0 B          0 B          1    __CTF\n    0 B        0 B          0 B        652    __AUTH_CONST\n    ---        ---          ---        ---    ---\n  44 MB      31 MB      4128 KB       5041    TOTAL\n\nAuxiliary data:\n    phys_footprint: 44 MB\n    phys_footprint_peak: 45 MB\n\n",
+          "log_tail": [
+            "2026-11-29T04:00:46.593770Z  INFO cap_gpui::platform::macos_exception_guard: guarded the Touch Bar finder's observation teardown",
+            "2026-11-29T04:00:46.637846Z  INFO cap_gpui::platform::mac: dock icon set from_installed_app=false",
+            "2026-11-29T04:00:46.665469Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T04:00:46.665731Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIWindow",
+            "2026-11-29T04:00:46.665758Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIPanel",
+            "2026-11-29T04:00:46.665765Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIWindow",
+            "2026-11-29T04:00:46.665772Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIPanel",
+            "2026-11-29T04:00:46.666671Z  INFO cap_gpui: main window opened number=639",
+            "2026-11-29T04:00:46.690798Z  INFO cap_gpui: installed main window material kind=Vibrancy",
+            "2026-11-29T04:00:46.747730Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=1 displays=1 windows=0",
+            "2026-11-29T04:00:47.019983Z  INFO cap_gpui::platform::mac: kept the main window's borderless style mask mask=32777",
+            "2026-11-29T04:00:49.690772Z  INFO cap_gpui::app_windows: shared wgpu device ready elapsed_ms=14.1775 software=false",
+            "2026-11-29T04:00:49.759703Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=10.000833 renderer_ms=Some(68.86491699999999)"
+          ]
+        }
+      ],
+      "head": [
+        {
+          "round": 0,
+          "rss_mb": 89.5,
+          "threads": 12,
+          "children": [],
+          "footprint": "======================================================================\ncap-gpui [4370]: 64-bit    Footprint: 45 MB (16384 bytes per page)\n======================================================================\n\n  Dirty      Clean  Reclaimable    Regions    Category\n    ---        ---          ---        ---    ---\n  13 MB        0 B       896 KB         24    IOAccelerator (graphics)\n6512 KB        0 B          0 B        686    __DATA_CONST\n6400 KB        0 B      1456 KB          6    MALLOC_MEDIUM\n4272 KB        0 B          0 B          7    MALLOC_SMALL\n3248 KB        0 B       464 KB          1    MALLOC_NANO\n2836 KB        0 B          0 B        667    __DATA\n1968 KB        0 B          0 B          8    IOSurface\n1680 KB        0 B          0 B         12    MALLOC_TINY\n1040 KB        0 B          0 B          1    CG image\n 784 KB        0 B          0 B         24    stack\n 671 KB        0 B          0 B        224    __DATA_DIRTY\n 626 KB        0 B          0 B          1    page table\n 574 KB        0 B          0 B        465    __AUTH\n 528 KB        0 B          0 B         27    ColorSync\n 512 KB        0 B          0 B         37    untagged (VM_ALLOCATE)\n 383 KB        0 B          0 B       1481    unused dyld shared cache area\n 320 KB        0 B          0 B          4    CoreUI image data\n 304 KB        0 B          0 B         27    MALLOC metadata\n 144 KB        0 B          0 B          6    IOKit\n 128 KB        0 B          0 B          3    IOAccelerator\n 128 KB        0 B          0 B          1    Accelerate image backing stores\n  80 KB        0 B          0 B          6    CoreAnimation\n  80 KB        0 B          0 B          2    __TPRO_CONST\n  32 KB        0 B          0 B          1    Activity Tracing\n  32 KB        0 B          0 B          2    CoreGraphics\n  16 KB        0 B      1088 KB          3    MALLOC_LARGE\n  16 KB        0 B          0 B          1    os_alloc_once\n  16 KB        0 B          0 B          1    Foundation\n    0 B        0 B      1024 KB          2    ImageIO\n    0 B      27 MB          0 B        703    __TEXT\n    0 B    8256 KB          0 B         19    mapped file\n    0 B     560 KB          0 B         18    __LINKEDIT\n    0 B        0 B          0 B          1    __FONT_DATA\n    0 B        0 B          0 B          1    __INFO_FILTER\n    0 B        0 B          0 B          1    __CTF\n    0 B        0 B          0 B        665    __AUTH_CONST\n    ---        ---          ---        ---    ---\n  45 MB      35 MB      4928 KB       5140    TOTAL\n\nAuxiliary data:\n    phys_footprint: 45 MB\n    phys_footprint_peak: 47 MB\n\n",
+          "log_tail": [
+            "2026-11-29T03:59:45.209568Z  INFO cap_gpui::startup: Cap starting version=\"0.6.3\" pid=4370 executable=/Users/runner/_work/_temp/apps/head/bin/cap-gpui",
+            "2026-11-29T03:59:45.210683Z  INFO cap_gpui::platform::macos_exception_guard: guarded the Touch Bar finder's observation teardown",
+            "2026-11-29T03:59:45.252648Z  INFO cap_gpui::platform::mac: dock icon set from_installed_app=false",
+            "2026-11-29T03:59:45.293750Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T03:59:45.294020Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIWindow",
+            "2026-11-29T03:59:45.294048Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIPanel",
+            "2026-11-29T03:59:45.294058Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIWindow",
+            "2026-11-29T03:59:45.294065Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIPanel",
+            "2026-11-29T03:59:45.295812Z  INFO cap_gpui: main window opened number=615",
+            "2026-11-29T03:59:45.319677Z  INFO cap_gpui: installed main window material kind=Vibrancy",
+            "2026-11-29T03:59:45.383553Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=1 displays=1 windows=0",
+            "2026-11-29T03:59:45.653187Z  INFO cap_gpui::platform::mac: kept the main window's borderless style mask mask=32777",
+            "2026-11-29T03:59:48.320166Z  INFO cap_gpui::app_windows: shared wgpu device ready elapsed_ms=14.08325 software=false",
+            "2026-11-29T03:59:48.463656Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=9.287834 renderer_ms=Some(143.41875000000002)"
+          ]
+        },
+        {
+          "round": 1,
+          "rss_mb": 90.1,
+          "threads": 12,
+          "children": [],
+          "footprint": "======================================================================\ncap-gpui [4386]: 64-bit    Footprint: 46 MB (16384 bytes per page)\n======================================================================\n\n  Dirty      Clean  Reclaimable    Regions    Category\n    ---        ---          ---        ---    ---\n  13 MB        0 B       896 KB         24    IOAccelerator (graphics)\n7456 KB        0 B       928 KB          6    MALLOC_MEDIUM\n6512 KB        0 B          0 B        686    __DATA_CONST\n4288 KB        0 B          0 B          7    MALLOC_SMALL\n3280 KB        0 B       416 KB          1    MALLOC_NANO\n2836 KB        0 B          0 B        667    __DATA\n1968 KB        0 B          0 B          8    IOSurface\n1712 KB        0 B          0 B         12    MALLOC_TINY\n1040 KB        0 B          0 B          1    CG image\n 784 KB        0 B        32 KB         24    stack\n 671 KB        0 B          0 B        224    __DATA_DIRTY\n 610 KB        0 B          0 B          1    page table\n 574 KB        0 B          0 B        465    __AUTH\n 528 KB        0 B          0 B         27    ColorSync\n 512 KB        0 B          0 B         37    untagged (VM_ALLOCATE)\n 383 KB        0 B          0 B       1481    unused dyld shared cache area\n 320 KB        0 B          0 B          4    CoreUI image data\n 304 KB        0 B          0 B         27    MALLOC metadata\n 144 KB        0 B          0 B          6    IOKit\n 128 KB        0 B          0 B          3    IOAccelerator\n 128 KB        0 B          0 B          1    Accelerate image backing stores\n  80 KB        0 B          0 B          6    CoreAnimation\n  80 KB        0 B          0 B          2    __TPRO_CONST\n  32 KB        0 B          0 B          1    Activity Tracing\n  32 KB        0 B          0 B          2    CoreGraphics\n  16 KB        0 B      1088 KB          3    MALLOC_LARGE\n  16 KB        0 B          0 B          1    os_alloc_once\n  16 KB        0 B          0 B          1    Foundation\n    0 B        0 B      1024 KB          2    ImageIO\n    0 B      27 MB          0 B        703    __TEXT\n    0 B    8256 KB          0 B         19    mapped file\n    0 B     560 KB          0 B         18    __LINKEDIT\n    0 B        0 B          0 B          1    __FONT_DATA\n    0 B        0 B          0 B          1    __INFO_FILTER\n    0 B        0 B          0 B          1    __CTF\n    0 B        0 B          0 B        665    __AUTH_CONST\n    ---        ---          ---        ---    ---\n  46 MB      35 MB      4384 KB       5140    TOTAL\n\nAuxiliary data:\n    phys_footprint: 46 MB\n    phys_footprint_peak: 48 MB\n\n",
+          "log_tail": [
+            "2026-11-29T04:00:05.681281Z  INFO cap_gpui::startup: Cap starting version=\"0.6.3\" pid=4386 executable=/Users/runner/_work/_temp/apps/head/bin/cap-gpui",
+            "2026-11-29T04:00:05.682062Z  INFO cap_gpui::platform::macos_exception_guard: guarded the Touch Bar finder's observation teardown",
+            "2026-11-29T04:00:05.724347Z  INFO cap_gpui::platform::mac: dock icon set from_installed_app=false",
+            "2026-11-29T04:00:05.755498Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T04:00:05.755769Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIWindow",
+            "2026-11-29T04:00:05.755814Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIPanel",
+            "2026-11-29T04:00:05.755824Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIWindow",
+            "2026-11-29T04:00:05.755830Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIPanel",
+            "2026-11-29T04:00:05.759563Z  INFO cap_gpui: main window opened number=623",
+            "2026-11-29T04:00:05.786011Z  INFO cap_gpui: installed main window material kind=Vibrancy",
+            "2026-11-29T04:00:05.849680Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=1 displays=1 windows=0",
+            "2026-11-29T04:00:06.122618Z  INFO cap_gpui::platform::mac: kept the main window's borderless style mask mask=32777",
+            "2026-11-29T04:00:08.781339Z  INFO cap_gpui::app_windows: shared wgpu device ready elapsed_ms=14.446041999999998 software=false",
+            "2026-11-29T04:00:08.930985Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=9.427125 renderer_ms=Some(149.564167)"
+          ]
+        },
+        {
+          "round": 2,
+          "rss_mb": 89.8,
+          "threads": 12,
+          "children": [],
+          "footprint": "======================================================================\ncap-gpui [4402]: 64-bit    Footprint: 46 MB (16384 bytes per page)\n======================================================================\n\n  Dirty      Clean  Reclaimable    Regions    Category\n    ---        ---          ---        ---    ---\n  13 MB        0 B       896 KB         24    IOAccelerator (graphics)\n6896 KB        0 B      1200 KB          6    MALLOC_MEDIUM\n6512 KB        0 B          0 B        686    __DATA_CONST\n4336 KB        0 B          0 B          7    MALLOC_SMALL\n3344 KB        0 B       432 KB          1    MALLOC_NANO\n2836 KB        0 B          0 B        667    __DATA\n1968 KB        0 B          0 B          8    IOSurface\n1568 KB        0 B          0 B         12    MALLOC_TINY\n1040 KB        0 B          0 B          1    CG image\n 752 KB        0 B        32 KB         24    stack\n 671 KB        0 B          0 B        224    __DATA_DIRTY\n 626 KB        0 B          0 B          1    page table\n 574 KB        0 B          0 B        465    __AUTH\n 528 KB        0 B          0 B         27    ColorSync\n 512 KB        0 B          0 B         37    untagged (VM_ALLOCATE)\n 383 KB        0 B          0 B       1481    unused dyld shared cache area\n 320 KB        0 B          0 B          4    CoreUI image data\n 304 KB        0 B          0 B         27    MALLOC metadata\n 144 KB        0 B          0 B          6    IOKit\n 128 KB        0 B          0 B          3    IOAccelerator\n 128 KB        0 B          0 B          1    Accelerate image backing stores\n  80 KB        0 B          0 B          6    CoreAnimation\n  80 KB        0 B          0 B          2    __TPRO_CONST\n  32 KB        0 B          0 B          1    Activity Tracing\n  32 KB        0 B          0 B          2    CoreGraphics\n  16 KB        0 B      1088 KB          3    MALLOC_LARGE\n  16 KB        0 B          0 B          1    os_alloc_once\n  16 KB        0 B          0 B          1    Foundation\n    0 B        0 B      1024 KB          2    ImageIO\n    0 B      27 MB          0 B        703    __TEXT\n    0 B    8256 KB          0 B         19    mapped file\n    0 B     560 KB          0 B         18    __LINKEDIT\n    0 B        0 B          0 B          1    __FONT_DATA\n    0 B        0 B          0 B          1    __INFO_FILTER\n    0 B        0 B          0 B          1    __CTF\n    0 B        0 B          0 B        665    __AUTH_CONST\n    ---        ---          ---        ---    ---\n  46 MB      35 MB      4672 KB       5140    TOTAL\n\nAuxiliary data:\n    phys_footprint: 46 MB\n    phys_footprint_peak: 47 MB\n\n",
+          "log_tail": [
+            "2026-11-29T04:00:26.128425Z  INFO cap_gpui::startup: Cap starting version=\"0.6.3\" pid=4402 executable=/Users/runner/_work/_temp/apps/head/bin/cap-gpui",
+            "2026-11-29T04:00:26.129249Z  INFO cap_gpui::platform::macos_exception_guard: guarded the Touch Bar finder's observation teardown",
+            "2026-11-29T04:00:26.167920Z  INFO cap_gpui::platform::mac: dock icon set from_installed_app=false",
+            "2026-11-29T04:00:26.198128Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0",
+            "2026-11-29T04:00:26.198460Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIWindow",
+            "2026-11-29T04:00:26.198501Z  INFO cap_gpui::platform::macos_occlusion: installed macOS occlusion shim name=GPUIPanel",
+            "2026-11-29T04:00:26.198512Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIWindow",
+            "2026-11-29T04:00:26.198519Z  INFO cap_gpui::platform::mac: installed frame-constraint shim on GPUIPanel",
+            "2026-11-29T04:00:26.199622Z  INFO cap_gpui: main window opened number=631",
+            "2026-11-29T04:00:26.226756Z  INFO cap_gpui: installed main window material kind=Vibrancy",
+            "2026-11-29T04:00:26.287840Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=1 displays=1 windows=0",
+            "2026-11-29T04:00:26.560202Z  INFO cap_gpui::platform::mac: kept the main window's borderless style mask mask=32777",
+            "2026-11-29T04:00:29.222220Z  INFO cap_gpui::app_windows: shared wgpu device ready elapsed_ms=13.716792 software=false",
+            "2026-11-29T04:00:29.361668Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=9.705958 renderer_ms=Some(139.37625)"
+          ]
+        }
+      ]
+    }
+  }
+}
