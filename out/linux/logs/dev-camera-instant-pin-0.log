@@ -1,0 +1,54 @@
+2026-11-29T04:55:04.876071Z  INFO cap_gpui::startup: Cap starting version="0.6.3" pid=11860 executable=/home/runner/work/_temp/apps/pin/bin/cap-gpui
+2026-11-29T04:55:04.884697Z  INFO cap_gpui::linux_portal_id: the portals did not take Cap's app id error=ZBus Error: org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.portal.Desktop was not provided by any .service files attempt=1
+2026-11-29T04:55:05.200831Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0
+2026-11-29T04:55:05.200954Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=false show=true policy=-1
+2026-11-29T04:55:05.201688Z  INFO cap_gpui: main window opened
+2026-11-29T04:55:05.248670Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1
+2026-11-29T04:55:05.248907Z  INFO cap_gpui::main_window: auto-selecting camera camera=Cap Test Camera A
+2026-11-29T04:55:05.252831Z  INFO cap_recording::feeds::microphone: 🎤 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default
+2026-11-29T04:55:05.266437Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=1 total=1 frame_num=5
+2026-11-29T04:55:05.937907Z  INFO cap_recording::sources::screen_capture::linux: X11 capture using MIT-SHM bytes=8294464
+2026-11-29T04:55:06.056266Z  INFO cap_recording::sources::screen_capture::linux: X11 capture using MIT-SHM bytes=1800064
+2026-11-29T04:55:06.495267Z  INFO cap_recording::feeds::microphone: 🎤 First audio callback - data size: 6428 bytes, frames: 1607, format: I32, rate: 44100
+2026-11-29T04:55:07.230901Z  INFO cap_gpui::main_window: auto-record microphone mic=default
+2026-11-29T04:55:08.211129Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=9.207428 renderer_ms=None
+2026-11-29T04:55:08.732498Z  INFO cap_gpui::main_window: auto window target app=xmessage title=xmessage
+2026-11-29T04:55:09.062652Z  INFO cap_gpui::main_window: auto window target app=xmessage title=xmessage
+2026-11-29T04:55:09.521833Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=true dock_visible=false show=true policy=-1
+2026-11-29T04:55:10.406120Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=30 total=31 frame_num=2459
+2026-11-29T04:55:10.619331Z  INFO cap_gpui::camera_window: camera preview cadence fps="181.0" painted_fps="40.1"
+2026-11-29T04:55:10.627375Z  INFO cap_gpui::main_window: auto-record start requested
+2026-11-29T04:55:10.632409Z  INFO cap_gpui::target_overlay: overlay start pressed target="Window"
+2026-11-29T04:55:15.624989Z  INFO cap_gpui::camera_window: camera preview cadence fps="285.5" painted_fps="61.5"
+2026-11-29T04:55:16.216875Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=59 total=90 frame_num=5627
+2026-11-29T04:55:20.626877Z  INFO cap_gpui::camera_window: camera preview cadence fps="308.9" painted_fps="62.0"
+2026-11-29T04:55:21.507402Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=48 total=138 frame_num=8709
+2026-11-29T04:55:25.636267Z  INFO cap_gpui::camera_window: camera preview cadence fps="301.6" painted_fps="61.9"
+2026-11-29T04:55:26.596415Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=54 total=192 frame_num=11647
+2026-11-29T04:55:30.638933Z  INFO cap_gpui::camera_window: camera preview cadence fps="307.2" painted_fps="62.0"
+2026-11-29T04:55:31.897856Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=58 total=250 frame_num=14699
+2026-11-29T04:55:35.644471Z  INFO cap_gpui::camera_window: camera preview cadence fps="304.3" painted_fps="61.9"
+2026-11-29T04:55:37.357977Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=75 total=325 frame_num=17814
+2026-11-29T04:55:40.653160Z  INFO cap_gpui::camera_window: camera preview cadence fps="308.9" painted_fps="62.1"
+2026-11-29T04:55:42.572242Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=44 total=369 frame_num=20830
+2026-11-29T04:55:45.658949Z  INFO cap_gpui::camera_window: camera preview cadence fps="308.0" painted_fps="62.1"
+2026-11-29T04:55:47.592838Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=55 total=424 frame_num=23578
+2026-11-29T04:55:50.659774Z  INFO cap_gpui::camera_window: camera preview cadence fps="293.2" painted_fps="61.8"
+2026-11-29T04:55:52.774632Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=55 total=479 frame_num=26478
+2026-11-29T04:55:55.659886Z  INFO cap_gpui::camera_window: camera preview cadence fps="311.0" painted_fps="61.8"
+2026-11-29T04:55:57.849575Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=44 total=523 frame_num=29340
+2026-11-29T04:56:00.666850Z  INFO cap_gpui::camera_window: camera preview cadence fps="301.4" painted_fps="61.3"
+2026-11-29T04:56:02.939792Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=31 total=554 frame_num=32221
+2026-11-29T04:56:05.667780Z  INFO cap_gpui::camera_window: camera preview cadence fps="308.3" painted_fps="62.0"
+2026-11-29T04:56:08.069821Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=45 total=599 frame_num=35190
+2026-11-29T04:56:10.640414Z  INFO cap_gpui::main_window: auto-record main window while recording visible=false minimized=false
+2026-11-29T04:56:10.640465Z  INFO cap_gpui::main_window: auto-record stop requested
+2026-11-29T04:56:10.668804Z  INFO cap_gpui::camera_window: camera preview cadence fps="308.9" painted_fps="61.8"
+2026-11-29T04:56:12.747837Z  INFO cap_gpui::main_window: auto-record main window after the recording visible=false minimized=false
+2026-11-29T04:56:13.283746Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=68 total=667 frame_num=38191
+2026-11-29T04:56:15.675297Z  INFO cap_gpui::camera_window: camera preview cadence fps="296.0" painted_fps="61.9"
+2026-11-29T04:56:18.476323Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=32 total=699 frame_num=41055
+2026-11-29T04:56:20.676671Z  INFO cap_gpui::camera_window: camera preview cadence fps="286.7" painted_fps="61.4"
+2026-11-29T04:56:23.657278Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=45 total=744 frame_num=43861
+2026-11-29T04:56:25.680004Z  INFO cap_gpui::camera_window: camera preview cadence fps="287.0" painted_fps="61.6"
+2026-11-29T04:56:28.947127Z  WARN cap_recording::feeds::camera: Camera ingress queue full, frames dropped dropped=46 total=790 frame_num=46656

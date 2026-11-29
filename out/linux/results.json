@@ -1,0 +1,2428 @@
+{
+  "os": "Linux",
+  "flows": {
+    "devices": {
+      "base": [
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-mic-studio-unplugged-base.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-mic-studio-replugged-base.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 0.1,
+          "device_log": [
+            "2026-11-29T04:41:24.269821Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing"
+          ],
+          "log_errors": [],
+          "t_start_mono": 130.619836624,
+          "input_watch": [
+            "2026-11-29T04:41:19.063390Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:41:19.066632Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T04:41:20.422951Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 7884 bytes, frames: 1971, format: I32, rate: 44100",
+            "2026-11-29T04:41:20.710362Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T04:41:24.254284Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:41:24.258662Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.432767,
+              "streams": [
+                [
+                  "video",
+                  "59.432767",
+                  "3566"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.434667,
+              "streams": [
+                [
+                  "audio",
+                  "59.434667",
+                  "2786"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -21.2,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-camera-studio-unplugged-base.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-camera-studio-replugged-base.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 6.99,
+          "device_log": [
+            "2026-11-29T04:44:50.875405Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:45:03.904609Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=233 reconnect_attempts=0",
+            "2026-11-29T04:45:31.334111Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=230 reconnect_attempts=0"
+          ],
+          "log_errors": [],
+          "t_start_mono": 337.180522262,
+          "input_watch": [
+            "2026-11-29T04:44:45.337240Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:44:45.341678Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T04:44:46.392531Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 8248 bytes, frames: 2062, format: I32, rate: 44100",
+            "2026-11-29T04:44:47.307835Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T04:44:50.853601Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:44:50.861284Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:45:03.671212Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T04:45:03.904609Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=233 reconnect_attempts=0",
+            "2026-11-29T04:45:31.103744Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T04:45:31.334111Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=230 reconnect_attempts=0"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 59.623144,
+              "streams": [
+                [
+                  "video",
+                  "59.623144",
+                  "15141"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.802433,
+              "streams": [
+                [
+                  "video",
+                  "59.802433",
+                  "1794"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.861333,
+              "streams": [
+                [
+                  "audio",
+                  "59.861333",
+                  "2806"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -19.2,
+              -19.1,
+              -19.1,
+              -19.1,
+              -19.1,
+              -19.1,
+              -19.1,
+              -19.1,
+              -19.1,
+              -19.1,
+              -19.1,
+              -19.1,
+              -19.1,
+              -19.1,
+              -19.1,
+              -19.1,
+              -19.1,
+              -19.1,
+              -19.1,
+              -19.2,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-mic-instant-unplugged-base.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-mic-instant-replugged-base.png",
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T04:49:17.321476Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing"
+          ],
+          "log_errors": [],
+          "t_start_mono": 603.667358397,
+          "input_watch": [
+            "2026-11-29T04:49:11.818014Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:49:11.820098Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T04:49:13.272905Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 6548 bytes, frames: 1637, format: I32, rate: 44100",
+            "2026-11-29T04:49:13.789587Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T04:49:17.315292Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:49:17.331052Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)"
+          ],
+          "status": null,
+          "media": {
+            "content/output.mp4": {
+              "duration": 59.459311,
+              "streams": [
+                [
+                  "video",
+                  "59.459311",
+                  "1783"
+                ],
+                [
+                  "audio",
+                  "59.456000",
+                  "2788"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/audio/(joined)": {
+              "duration": 59.468813,
+              "streams": [
+                [
+                  "audio",
+                  "59.468812",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content/display/(joined)": {
+              "duration": 59.459311,
+              "streams": [
+                [
+                  "video",
+                  "59.459311",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/output.mp4": [
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-camera-instant-unplugged-base.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-camera-instant-replugged-base.png",
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 870.953367317,
+          "input_watch": [
+            "2026-11-29T04:53:39.115321Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:53:39.121704Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T04:53:39.659570Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 4420 bytes, frames: 1105, format: I32, rate: 44100",
+            "2026-11-29T04:53:41.087649Z  INFO cap_gpui::main_window: auto-record microphone mic=default"
+          ]
+        },
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "stop_to_complete_s": 0.1,
+          "device_log": [
+            "2026-11-29T05:00:20.000966Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1266.393583915,
+          "input_watch": [
+            "2026-11-29T05:00:14.524948Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T05:00:14.527921Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T05:00:15.631469Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 7368 bytes, frames: 1842, format: I32, rate: 44100",
+            "2026-11-29T05:00:16.497361Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T05:00:19.974440Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T05:00:19.977555Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.463078,
+              "streams": [
+                [
+                  "video",
+                  "59.463078",
+                  "3568"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.498667,
+              "streams": [
+                [
+                  "audio",
+                  "59.498667",
+                  "2789"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -19.7,
+              -19.6,
+              -19.6,
+              -19.6,
+              -19.6,
+              -19.6,
+              -19.6,
+              -19.6,
+              -19.6,
+              -19.6,
+              -19.6,
+              -19.6,
+              -19.6,
+              -19.6,
+              -19.6,
+              -19.6,
+              -19.6,
+              -19.6,
+              -19.6,
+              -19.6,
+              -20.8,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "stop_to_complete_s": 6.79,
+          "device_log": [
+            "2026-11-29T05:04:26.628938Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T05:04:55.165053Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0",
+            "2026-11-29T05:05:14.838335Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0",
+            "2026-11-29T05:05:21.411063Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1513.02887191,
+          "input_watch": [
+            "2026-11-29T05:04:21.101143Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T05:04:21.104144Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T05:04:22.480018Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 6400 bytes, frames: 1600, format: I32, rate: 44100",
+            "2026-11-29T05:04:23.101975Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T05:04:26.611435Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T05:04:26.622315Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T05:04:55.164668Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T05:04:55.165053Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0",
+            "2026-11-29T05:05:14.838224Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T05:05:14.838335Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0",
+            "2026-11-29T05:05:21.410915Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T05:05:21.411063Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 59.610767,
+              "streams": [
+                [
+                  "video",
+                  "59.610767",
+                  "15594"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.898978,
+              "streams": [
+                [
+                  "video",
+                  "59.898978",
+                  "1797"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.946667,
+              "streams": [
+                [
+                  "audio",
+                  "59.946667",
+                  "2810"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -21.2,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T05:08:54.634890Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T05:08:55.257970Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=623"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1780.936652385,
+          "input_watch": [
+            "2026-11-29T05:08:49.141754Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T05:08:49.144986Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T05:08:51.097756Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T05:08:51.114065Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 4424 bytes, frames: 1106, format: I32, rate: 44100",
+            "2026-11-29T05:08:54.627254Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T05:08:54.647473Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)"
+          ],
+          "status": null,
+          "media": {
+            "content/output.mp4": {
+              "duration": 59.114,
+              "streams": [
+                [
+                  "video",
+                  "59.107689",
+                  "1773"
+                ],
+                [
+                  "audio",
+                  "59.114000",
+                  "2772"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/audio/(joined)": {
+              "duration": 59.125667,
+              "streams": [
+                [
+                  "audio",
+                  "59.125667",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content/display/(joined)": {
+              "duration": 59.107689,
+              "streams": [
+                [
+                  "video",
+                  "59.107689",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/output.mp4": [
+              -21.3,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 2042.417627829,
+          "input_watch": [
+            "2026-11-29T05:13:10.502362Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T05:13:10.504684Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T05:13:11.727533Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 6368 bytes, frames: 1592, format: I32, rate: 44100",
+            "2026-11-29T05:13:12.468054Z  INFO cap_gpui::main_window: auto-record microphone mic=default"
+          ]
+        }
+      ],
+      "pin": [
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-mic-studio-unplugged-pin.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-mic-studio-replugged-pin.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 0.1,
+          "device_log": [
+            "2026-11-29T04:42:33.231264Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:42:34.552130Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "log_errors": [],
+          "t_start_mono": 199.571764652,
+          "input_watch": [
+            "2026-11-29T04:42:27.687109Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:42:27.689609Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T04:42:28.202405Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 7168 bytes, frames: 1792, format: I32, rate: 44100",
+            "2026-11-29T04:42:29.655586Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T04:42:33.212986Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:42:33.244793Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:42:34.552130Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.415222,
+              "streams": [
+                [
+                  "video",
+                  "59.415222",
+                  "3565"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.434667,
+              "streams": [
+                [
+                  "audio",
+                  "59.434667",
+                  "2786"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -15.3,
+              -15.2,
+              -15.2,
+              -15.2,
+              -15.2,
+              -15.2,
+              -15.2,
+              -15.2,
+              -15.2,
+              -15.2,
+              -15.2,
+              -15.2,
+              -15.2,
+              -15.2,
+              -15.2,
+              -15.2,
+              -15.2,
+              -15.2,
+              -15.2,
+              -15.6,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-camera-studio-unplugged-pin.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-camera-studio-replugged-pin.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 7.3,
+          "device_log": [
+            "2026-11-29T04:46:19.790563Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:46:20.501186Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=710",
+            "2026-11-29T04:46:21.593500Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T04:47:02.523647Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0"
+          ],
+          "log_errors": [],
+          "t_start_mono": 426.083959144,
+          "input_watch": [
+            "2026-11-29T04:46:14.182679Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:46:14.186677Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T04:46:15.329002Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 7048 bytes, frames: 1762, format: I32, rate: 44100",
+            "2026-11-29T04:46:16.139039Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T04:46:19.779697Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:46:19.800060Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:46:21.593500Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T04:47:02.523498Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T04:47:02.523647Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 59.117489,
+              "streams": [
+                [
+                  "video",
+                  "59.117489",
+                  "15695"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.563011,
+              "streams": [
+                [
+                  "video",
+                  "59.563011",
+                  "1787"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.584,
+              "streams": [
+                [
+                  "audio",
+                  "59.584000",
+                  "2793"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -21.2,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-mic-instant-unplugged-pin.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-mic-instant-replugged-pin.png",
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T04:50:46.674426Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:50:47.987466Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "log_errors": [],
+          "t_start_mono": 692.977535866,
+          "input_watch": [
+            "2026-11-29T04:50:41.171876Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:50:41.174710Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T04:50:43.124627Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 7440 bytes, frames: 1860, format: I32, rate: 44100",
+            "2026-11-29T04:50:43.135600Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T04:50:46.667713Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:50:46.690598Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:50:47.987466Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "status": null,
+          "media": {
+            "content/output.mp4": {
+              "duration": 59.477,
+              "streams": [
+                [
+                  "video",
+                  "59.463667",
+                  "1783"
+                ],
+                [
+                  "audio",
+                  "59.477000",
+                  "2789"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/audio/(joined)": {
+              "duration": 59.489917,
+              "streams": [
+                [
+                  "audio",
+                  "59.489917",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content/display/(joined)": {
+              "duration": 59.463667,
+              "streams": [
+                [
+                  "video",
+                  "59.463667",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/output.mp4": [
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-camera-instant-unplugged-pin.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-camera-instant-replugged-pin.png",
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 957.282769658,
+          "input_watch": [
+            "2026-11-29T04:55:05.248670Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:55:05.252831Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T04:55:06.495267Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 6428 bytes, frames: 1607, format: I32, rate: 44100",
+            "2026-11-29T04:55:07.230901Z  INFO cap_gpui::main_window: auto-record microphone mic=default"
+          ]
+        },
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "stop_to_complete_s": 0.21,
+          "device_log": [
+            "2026-11-29T04:58:03.149637Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:58:04.473594Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1129.512616638,
+          "input_watch": [
+            "2026-11-29T04:57:57.630503Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:57:57.634487Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T04:57:58.902112Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 4420 bytes, frames: 1105, format: I32, rate: 44100",
+            "2026-11-29T04:57:59.594999Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T04:58:03.133611Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:58:03.163479Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:58:04.473594Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.449033,
+              "streams": [
+                [
+                  "video",
+                  "59.449033",
+                  "3567"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.456,
+              "streams": [
+                [
+                  "audio",
+                  "59.456000",
+                  "2787"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -19.8,
+              -19.7,
+              -20.8,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "stop_to_complete_s": 6.59,
+          "device_log": [
+            "2026-11-29T05:01:29.099406Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T05:01:30.435291Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T05:01:42.563361Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=203 reconnect_attempts=0",
+            "2026-11-29T05:01:54.778521Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0",
+            "2026-11-29T05:02:09.600858Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=209 reconnect_attempts=0"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1335.427437432,
+          "input_watch": [
+            "2026-11-29T05:01:23.546616Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T05:01:23.552311Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T05:01:23.958029Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 7540 bytes, frames: 1885, format: I32, rate: 44100",
+            "2026-11-29T05:01:25.500417Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T05:01:29.082441Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T05:01:29.089013Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T05:01:30.435291Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T05:01:42.359499Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T05:01:42.563361Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=203 reconnect_attempts=0",
+            "2026-11-29T05:01:54.778206Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T05:01:54.778521Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0",
+            "2026-11-29T05:02:09.391773Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T05:02:09.600858Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=209 reconnect_attempts=0"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 59.432533,
+              "streams": [
+                [
+                  "video",
+                  "59.432533",
+                  "15354"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.701544,
+              "streams": [
+                [
+                  "video",
+                  "59.701544",
+                  "1791"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.754667,
+              "streams": [
+                [
+                  "audio",
+                  "59.754667",
+                  "2801"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -15.6,
+              -15.5,
+              -15.5,
+              -15.5,
+              -15.5,
+              -15.5,
+              -15.5,
+              -15.5,
+              -15.5,
+              -15.5,
+              -15.5,
+              -15.5,
+              -15.5,
+              -15.5,
+              -15.5,
+              -15.5,
+              -15.5,
+              -15.5,
+              -15.5,
+              -18.3,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T05:05:55.868987Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T05:05:57.187519Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1602.191462988,
+          "input_watch": [
+            "2026-11-29T05:05:50.290571Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T05:05:50.295521Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T05:05:50.947812Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 6904 bytes, frames: 1726, format: I32, rate: 44100",
+            "2026-11-29T05:05:52.261967Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T05:05:55.860694Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T05:05:55.868979Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T05:05:57.187519Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "status": null,
+          "media": {
+            "content/output.mp4": {
+              "duration": 59.434,
+              "streams": [
+                [
+                  "video",
+                  "59.424600",
+                  "1782"
+                ],
+                [
+                  "audio",
+                  "59.434000",
+                  "2787"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/audio/(joined)": {
+              "duration": 59.440396,
+              "streams": [
+                [
+                  "audio",
+                  "59.440396",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content/display/(joined)": {
+              "duration": 59.4246,
+              "streams": [
+                [
+                  "video",
+                  "59.424600",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/output.mp4": [
+              -21.3,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 1870.130542419,
+          "input_watch": [
+            "2026-11-29T05:10:18.210567Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T05:10:18.212212Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T05:10:18.404658Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 7288 bytes, frames: 1822, format: I32, rate: 44100",
+            "2026-11-29T05:10:20.184039Z  INFO cap_gpui::main_window: auto-record microphone mic=default"
+          ]
+        }
+      ],
+      "head": [
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-mic-studio-unplugged-head.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-mic-studio-replugged-head.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 0.1,
+          "device_log": [
+            "2026-11-29T04:43:42.470157Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:43:43.790732Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "log_errors": [],
+          "t_start_mono": 268.803310038,
+          "input_watch": [
+            "2026-11-29T04:43:36.911632Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:43:36.913326Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T04:43:37.122779Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 7564 bytes, frames: 1891, format: I32, rate: 44100",
+            "2026-11-29T04:43:38.879437Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T04:43:42.463275Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:43:42.470325Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:43:43.790732Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.450356,
+              "streams": [
+                [
+                  "video",
+                  "59.450356",
+                  "3567"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.498667,
+              "streams": [
+                [
+                  "audio",
+                  "59.498667",
+                  "2789"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -16.2,
+              -16.1,
+              -16.1,
+              -16.1,
+              -16.1,
+              -16.1,
+              -16.1,
+              -16.1,
+              -16.1,
+              -16.1,
+              -16.1,
+              -16.1,
+              -16.1,
+              -16.1,
+              -16.1,
+              -16.1,
+              -16.1,
+              -16.1,
+              -16.1,
+              -20.4,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-camera-studio-unplugged-head.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-camera-studio-replugged-head.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 7.08,
+          "device_log": [
+            "2026-11-29T04:47:48.728851Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:47:50.075483Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T04:47:53.555808Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0",
+            "2026-11-29T04:48:06.561176Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=211 reconnect_attempts=0",
+            "2026-11-29T04:48:24.160950Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0",
+            "2026-11-29T04:48:31.170728Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=193 reconnect_attempts=0",
+            "2026-11-29T04:48:44.105707Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=211 reconnect_attempts=0"
+          ],
+          "log_errors": [],
+          "t_start_mono": 514.952759795,
+          "input_watch": [
+            "2026-11-29T04:47:43.055824Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:47:43.060342Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T04:47:44.546913Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 6404 bytes, frames: 1601, format: I32, rate: 44100",
+            "2026-11-29T04:47:45.031266Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T04:47:48.702626Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:47:48.747314Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:47:50.075483Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T04:47:53.555683Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T04:47:53.555808Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0",
+            "2026-11-29T04:48:06.349761Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T04:48:06.561176Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=211 reconnect_attempts=0",
+            "2026-11-29T04:48:24.160850Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T04:48:24.160950Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0",
+            "2026-11-29T04:48:30.976803Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T04:48:31.170728Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=193 reconnect_attempts=0",
+            "2026-11-29T04:48:43.893876Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T04:48:44.105707Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=211 reconnect_attempts=0"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 59.466489,
+              "streams": [
+                [
+                  "video",
+                  "59.466489",
+                  "16405"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.7659,
+              "streams": [
+                [
+                  "video",
+                  "59.765900",
+                  "1793"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.754667,
+              "streams": [
+                [
+                  "audio",
+                  "59.754667",
+                  "2801"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -21.2,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-mic-instant-unplugged-head.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-mic-instant-replugged-head.png",
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T04:52:15.842796Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:52:17.158368Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "log_errors": [],
+          "t_start_mono": 782.149269049,
+          "input_watch": [
+            "2026-11-29T04:52:10.318988Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:52:10.320675Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T04:52:10.517632Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 8268 bytes, frames: 2067, format: I32, rate: 44100",
+            "2026-11-29T04:52:12.295559Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T04:52:15.836155Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:52:15.856697Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:52:17.158368Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "status": null,
+          "media": {
+            "content/output.mp4": {
+              "duration": 59.4317,
+              "streams": [
+                [
+                  "video",
+                  "59.431700",
+                  "1782"
+                ],
+                [
+                  "audio",
+                  "59.413000",
+                  "2786"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/audio/(joined)": {
+              "duration": 59.431854,
+              "streams": [
+                [
+                  "audio",
+                  "59.431854",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content/display/(joined)": {
+              "duration": 59.4317,
+              "streams": [
+                [
+                  "video",
+                  "59.431700",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/output.mp4": [
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-camera-instant-unplugged-head.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-camera-instant-replugged-head.png",
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 1043.461796349,
+          "input_watch": [
+            "2026-11-29T04:56:31.469459Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:56:31.476524Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T04:56:32.678029Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 7884 bytes, frames: 1971, format: I32, rate: 44100",
+            "2026-11-29T04:56:33.433414Z  INFO cap_gpui::main_window: auto-record microphone mic=default"
+          ]
+        },
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "stop_to_complete_s": 0.2,
+          "device_log": [
+            "2026-11-29T04:59:11.682863Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T04:59:13.002231Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1198.096501409,
+          "input_watch": [
+            "2026-11-29T04:59:06.258763Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T04:59:06.263470Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T04:59:07.097240Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 7820 bytes, frames: 1955, format: I32, rate: 44100",
+            "2026-11-29T04:59:08.231632Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T04:59:11.672659Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:59:11.700921Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T04:59:13.002231Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.4836,
+              "streams": [
+                [
+                  "video",
+                  "59.483600",
+                  "3569"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.498667,
+              "streams": [
+                [
+                  "audio",
+                  "59.498667",
+                  "2789"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -22.9,
+              -22.8,
+              -22.8,
+              -22.8,
+              -22.8,
+              -22.8,
+              -22.8,
+              -22.8,
+              -22.8,
+              -22.8,
+              -22.8,
+              -22.8,
+              -22.8,
+              -22.8,
+              -22.8,
+              -22.8,
+              -22.8,
+              -22.8,
+              -22.8,
+              -22.6,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "stop_to_complete_s": 7.41,
+          "device_log": [
+            "2026-11-29T05:02:57.589445Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T05:02:58.264630Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=675",
+            "2026-11-29T05:02:59.301676Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T05:03:08.708296Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=232 reconnect_attempts=0",
+            "2026-11-29T05:03:21.341904Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=214 reconnect_attempts=0",
+            "2026-11-29T05:03:34.221741Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0",
+            "2026-11-29T05:03:47.552881Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=205 reconnect_attempts=0"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1423.923897305,
+          "input_watch": [
+            "2026-11-29T05:02:51.942135Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T05:02:51.944551Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T05:02:53.237344Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 6592 bytes, frames: 1648, format: I32, rate: 44100",
+            "2026-11-29T05:02:53.913648Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T05:02:57.577212Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T05:02:57.595495Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T05:02:59.301676Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence",
+            "2026-11-29T05:03:08.475390Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T05:03:08.708296Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=232 reconnect_attempts=0",
+            "2026-11-29T05:03:21.127019Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T05:03:21.341904Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=214 reconnect_attempts=0",
+            "2026-11-29T05:03:34.221563Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T05:03:34.221741Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=0 reconnect_attempts=0",
+            "2026-11-29T05:03:47.347851Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000",
+            "2026-11-29T05:03:47.552881Z  INFO cap_recording::sources::microphone: Microphone data resumed after silence stall_ms=205 reconnect_attempts=0"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 59.299156,
+              "streams": [
+                [
+                  "video",
+                  "59.299156",
+                  "15747"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.634722,
+              "streams": [
+                [
+                  "video",
+                  "59.634722",
+                  "1789"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.648,
+              "streams": [
+                [
+                  "audio",
+                  "59.648000",
+                  "2796"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -21.2,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "device_log": [
+            "2026-11-29T05:07:25.380653Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-11-29T05:07:26.246867Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=866",
+            "2026-11-29T05:07:27.265705Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "log_errors": [],
+          "t_start_mono": 1691.675579089,
+          "input_watch": [
+            "2026-11-29T05:07:19.809577Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T05:07:19.811228Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T05:07:21.643567Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 7884 bytes, frames: 1971, format: I32, rate: 44100",
+            "2026-11-29T05:07:21.773032Z  INFO cap_gpui::main_window: auto-record microphone mic=default",
+            "2026-11-29T05:07:25.371754Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=default source_rate=44100 source_channels=1 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T05:07:25.394704Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=44100 source_channels=1 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-11-29T05:07:27.265705Z  WARN cap_gpui::session::input_watch: recording microphone disconnected; recording continues with silence"
+          ],
+          "status": null,
+          "media": {
+            "content/output.mp4": {
+              "duration": 58.863244,
+              "streams": [
+                [
+                  "video",
+                  "58.863244",
+                  "1765"
+                ],
+                [
+                  "audio",
+                  "58.858000",
+                  "2760"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/audio/(joined)": {
+              "duration": 58.860104,
+              "streams": [
+                [
+                  "audio",
+                  "58.860104",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content/display/(joined)": {
+              "duration": 58.863244,
+              "streams": [
+                [
+                  "video",
+                  "58.863244",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/output.mp4": [
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1,
+              -21.1
+            ]
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 1956.285058751,
+          "input_watch": [
+            "2026-11-29T05:11:44.355873Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1",
+            "2026-11-29T05:11:44.361246Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'default') with config: rate=44100, channels=1, format=I32, buffer_size=default",
+            "2026-11-29T05:11:45.597827Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 7884 bytes, frames: 1971, format: I32, rate: 44100",
+            "2026-11-29T05:11:46.312144Z  INFO cap_gpui::main_window: auto-record microphone mic=default"
+          ]
+        }
+      ]
+    }
+  }
+}
