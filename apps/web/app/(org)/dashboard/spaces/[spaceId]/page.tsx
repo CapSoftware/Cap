@@ -1,5 +1,6 @@
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
+import { hasSpaceOrganizationAccess } from "@cap/database/organization-pointer";
 import {
 	comments,
 	folders,
@@ -109,8 +110,14 @@ const fetchSpaceMembers = Effect.fn(function* (
 					image: users.image,
 				})
 				.from(spaceMembers)
+				.innerJoin(spaces, eq(spaces.id, spaceMembers.spaceId))
 				.innerJoin(users, eq(spaceMembers.userId, users.id))
-				.where(eq(spaceMembers.spaceId, spaceId)),
+				.where(
+					and(
+						eq(spaceMembers.spaceId, spaceId),
+						hasSpaceOrganizationAccess(db, spaceMembers.userId),
+					),
+				),
 		)
 		.pipe(
 			Effect.map((v) =>

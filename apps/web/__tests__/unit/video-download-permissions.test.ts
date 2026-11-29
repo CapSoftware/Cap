@@ -21,6 +21,9 @@ let organizationShared: boolean;
 let organizationMember: boolean;
 let spaceShared: boolean;
 let spaceMember: boolean;
+let spaceOrganizationMember: boolean;
+let spaceOrganizationOwner: boolean;
+let liveSpaceOrganization: boolean;
 
 function call(userId = OTHER) {
 	return canUserDownloadVideo({ userId, ownerId: OWNER, videoId: VIDEO });
@@ -31,9 +34,12 @@ beforeEach(() => {
 	organizationMember = false;
 	spaceShared = false;
 	spaceMember = false;
+	spaceOrganizationMember = true;
+	spaceOrganizationOwner = false;
+	liveSpaceOrganization = true;
 	mocks.query.mockImplementation(async (query: string, params: unknown[]) => {
 		if (query.includes("inner join")) {
-			const organization = query.includes("`organization_members`");
+			const organization = query.includes("from `shared_videos`");
 			const membershipTable = organization
 				? "organization_members"
 				: "space_members";
@@ -45,10 +51,24 @@ beforeEach(() => {
 			expect(query).toContain(`\`${membershipTable}\`.\`userId\` = ?`);
 			expect(query).toContain(`\`${shareTable}\`.\`videoId\` = ?`);
 			expect(query).toContain("limit ?");
-			expect(params).toEqual([OTHER, VIDEO, 1]);
+			if (organization) {
+				expect(params).toEqual([OTHER, VIDEO, 1]);
+			} else {
+				expect(query).toContain(
+					"`organizations`.`id` = `spaces`.`organizationId`",
+				);
+				expect(query).toContain("`organizations`.`tombstoneAt` is null");
+				expect(query).toContain(
+					"(`organizations`.`ownerId` = ? or `organization_members`.`userId` = ?)",
+				);
+				expect(params).toEqual([OTHER, VIDEO, OTHER, OTHER, OTHER, 1]);
+			}
 			const allowed = organization
 				? organizationShared && organizationMember
-				: spaceShared && spaceMember;
+				: spaceShared &&
+					spaceMember &&
+					liveSpaceOrganization &&
+					(spaceOrganizationMember || spaceOrganizationOwner);
 			return { rows: allowed ? [["membership-1"]] : [] };
 		}
 		if (query.includes("from `shared_videos`")) {
@@ -102,6 +122,19 @@ describe("canUserDownloadVideo", () => {
 			);
 		},
 	);
+
+	it("requires space members to retain access to the space's live organization", async () => {
+		spaceShared = true;
+		spaceMember = true;
+		spaceOrganizationMember = false;
+		expect(await call()).toBe(false);
+
+		spaceOrganizationOwner = true;
+		expect(await call()).toBe(true);
+
+		liveSpaceOrganization = false;
+		expect(await call()).toBe(false);
+	});
 
 	it("checks both memberships in one round trip without loading share lists", async () => {
 		const pending: Array<() => void> = [];

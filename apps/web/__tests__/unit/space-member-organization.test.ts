@@ -39,7 +39,10 @@ vi.mock("@/actions/organization/authorization", async (importOriginal) => ({
 
 import { createSpace } from "@/actions/organization/create-space";
 import { updateSpace } from "@/actions/organization/update-space";
-import { addSpaceMembers } from "@/app/(org)/dashboard/spaces/[spaceId]/actions";
+import {
+	addSpaceMembers,
+	setSpaceMembers,
+} from "@/app/(org)/dashboard/spaces/[spaceId]/actions";
 
 const dialect = new MySqlDialect();
 const organizationMemberships = [
@@ -47,6 +50,7 @@ const organizationMemberships = [
 	{ organizationId: "org-1", userId: "teammate" },
 	{ organizationId: "org-2", userId: "outsider-user-1" },
 ];
+let currentOrganizationMemberships: typeof organizationMemberships;
 let existingSpaceMembers: { userId: string; role: string }[];
 const insertedMembers: { userId: string; role: string }[] = [];
 
@@ -68,6 +72,7 @@ function insertedUserRoles() {
 
 beforeEach(() => {
 	insertedMembers.length = 0;
+	currentOrganizationMemberships = organizationMemberships;
 	existingSpaceMembers = [];
 	mocks.user.mockResolvedValue({
 		id: "creator",
@@ -85,7 +90,7 @@ beforeEach(() => {
 		let params: unknown[] = [];
 		const rows = () => {
 			if (table === "organization_members")
-				return organizationMemberships
+				return currentOrganizationMemberships
 					.filter(
 						(membership) =>
 							params.includes(membership.organizationId) &&
@@ -244,6 +249,59 @@ describe("updating a space's members", () => {
 			{ userId: "org-owner", role: "member" },
 			{ userId: "teammate", role: "member" },
 		]);
+	});
+
+	it("keeps current members when the creator has left the organization", async () => {
+		currentOrganizationMemberships = organizationMemberships.filter(
+			(member) => member.userId !== "creator",
+		);
+		mocks.user.mockResolvedValue({ id: "org-owner" });
+		existingSpaceMembers = [{ userId: "teammate", role: "admin" }];
+
+		const result = await updateSpace(
+			memberForm({
+				id: "space-1",
+				name: "Sales",
+				"members[]": ["teammate"],
+			}),
+		);
+
+		expect(result).toEqual({ success: true });
+		expect(insertedUserRoles()).toEqual([
+			{ userId: "teammate", role: "admin" },
+		]);
+	});
+});
+
+describe("replacing space members", () => {
+	it("preserves the current creator's admin access", async () => {
+		await expect(
+			setSpaceMembers({
+				spaceId: Space.SpaceId.make("space-1"),
+				userIds: [User.UserId.make("teammate")],
+				role: "member",
+			}),
+		).resolves.toMatchObject({ count: 2 });
+		expect(insertedUserRoles()).toEqual([
+			{ userId: "creator", role: "admin" },
+			{ userId: "teammate", role: "member" },
+		]);
+	});
+
+	it("allows no space members after the creator leaves", async () => {
+		currentOrganizationMemberships = organizationMemberships.filter(
+			(member) => member.userId !== "creator",
+		);
+		mocks.user.mockResolvedValue({ id: "org-owner" });
+
+		await expect(
+			setSpaceMembers({
+				spaceId: Space.SpaceId.make("space-1"),
+				userIds: [],
+				role: "member",
+			}),
+		).resolves.toMatchObject({ count: 0 });
+		expect(insertedUserRoles()).toEqual([]);
 	});
 });
 

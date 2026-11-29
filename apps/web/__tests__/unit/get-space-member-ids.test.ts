@@ -4,18 +4,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
 	user: vi.fn(),
 	access: vi.fn(),
-	select: vi.fn(),
-	rows: [] as Array<{ userId: string }>,
+	query: vi.fn(),
 }));
 
-vi.mock("@cap/database", () => ({
-	db: () => ({
-		select: (...args: unknown[]) => {
-			mocks.select(...args);
-			return { from: () => ({ where: async () => mocks.rows }) };
-		},
-	}),
-}));
+vi.mock("@cap/database", async () => {
+	const { drizzle } = await import("drizzle-orm/mysql-proxy");
+	return { db: () => drizzle(mocks.query) };
+});
 vi.mock("@cap/database/auth/session", () => ({ getCurrentUser: mocks.user }));
 vi.mock("@/actions/organization/space-authorization", () => ({
 	getSpaceAccess: mocks.access,
@@ -29,19 +24,30 @@ describe("getSpaceMemberIds", () => {
 	beforeEach(() => {
 		mocks.user.mockReset();
 		mocks.access.mockReset();
-		mocks.select.mockReset();
-		mocks.rows = [{ userId: "user-1" }, { userId: "user-2" }];
+		mocks.query.mockReset();
 	});
 
-	it("returns the space's members to someone who can manage it", async () => {
+	it("returns the space's workspace-backed members to its manager", async () => {
 		mocks.user.mockResolvedValue({ id: "user-1" });
 		mocks.access.mockResolvedValue({ canManage: true });
+		mocks.query.mockResolvedValue({ rows: [["user-1"], ["user-2"]] });
 
 		await expect(getSpaceMemberIds(spaceId)).resolves.toEqual([
 			"user-1",
 			"user-2",
 		]);
 		expect(mocks.access).toHaveBeenCalledWith("user-1", spaceId);
+		expect(mocks.query).toHaveBeenCalledTimes(1);
+		expect(mocks.query).toHaveBeenCalledWith(
+			expect.stringContaining(
+				"`organizations`.`id` = `spaces`.`organizationId` and `organizations`.`tombstoneAt` is null",
+			),
+			[spaceId],
+			expect.anything(),
+		);
+		expect(mocks.query.mock.calls[0]?.[0]).toContain(
+			"(`organizations`.`ownerId` = `space_members`.`userId` or `organization_members`.`userId` = `space_members`.`userId`)",
+		);
 	});
 
 	it("returns nothing to a member who cannot manage the space", async () => {
@@ -49,7 +55,7 @@ describe("getSpaceMemberIds", () => {
 		mocks.access.mockResolvedValue({ canManage: false });
 
 		await expect(getSpaceMemberIds(spaceId)).resolves.toBeNull();
-		expect(mocks.select).not.toHaveBeenCalled();
+		expect(mocks.query).not.toHaveBeenCalled();
 	});
 
 	it("returns nothing without access or a signed-in user", async () => {
@@ -59,6 +65,6 @@ describe("getSpaceMemberIds", () => {
 
 		mocks.user.mockResolvedValue(null);
 		await expect(getSpaceMemberIds(spaceId)).resolves.toBeNull();
-		expect(mocks.select).not.toHaveBeenCalled();
+		expect(mocks.query).not.toHaveBeenCalled();
 	});
 });

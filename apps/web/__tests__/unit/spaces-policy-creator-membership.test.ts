@@ -4,6 +4,7 @@ import {
 	Policy,
 	Space,
 	User,
+	Video,
 } from "@cap/web-domain";
 import { drizzle } from "drizzle-orm/mysql-proxy";
 import { Cause, Effect, Exit, Layer, Option } from "effect";
@@ -163,4 +164,42 @@ describe("SpacesRepo.creatorWithOrganizationAccess", () => {
 		);
 		expect(params).toEqual([USER_ID, SPACE_ID, USER_ID, USER_ID, 1]);
 	});
+});
+
+it("scopes all space membership queries to an accessible organization", async () => {
+	const statements: string[] = [];
+	const client = drizzle(async (sql) => {
+		statements.push(sql);
+		return { rows: [] };
+	}) as unknown as DbClient;
+	const videoId = Video.VideoId.make("video-1");
+
+	await Effect.flatMap(SpacesRepo, (repo) =>
+		Effect.all([
+			repo.membership(USER_ID, SPACE_ID),
+			repo.membershipForVideo(USER_ID, videoId),
+			repo.membershipsForVideos(USER_ID, [videoId]),
+		]),
+	).pipe(
+		Effect.provide(SpacesRepo.DefaultWithoutDependencies),
+		Effect.provideService(
+			BackendDatabase,
+			BackendDatabase.make({
+				use: (callback) => Effect.promise(() => callback(client)),
+			}),
+		),
+		Effect.runPromise,
+	);
+
+	expect(statements).toHaveLength(3);
+	for (const sql of statements) {
+		expect(sql).toContain(
+			"inner join `spaces` on `spaces`.`id` = `space_members`.`spaceId`",
+		);
+		expect(sql).toContain("`organizations`.`id` = `spaces`.`organizationId`");
+		expect(sql).toContain("`organizations`.`tombstoneAt` is null");
+		expect(sql).toContain(
+			"(`organizations`.`ownerId` = ? or `organization_members`.`userId` = ?)",
+		);
+	}
 });

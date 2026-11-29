@@ -1,9 +1,11 @@
 import { db } from "@cap/database";
+import { hasSpaceOrganizationAccess } from "@cap/database/organization-pointer";
 import {
 	organizationMembers,
 	organizations,
 	sharedVideos,
 	spaceMembers,
+	spaces,
 	spaceVideos,
 } from "@cap/database/schema";
 import type { Organisation, User, Video } from "@cap/web-domain";
@@ -64,8 +66,9 @@ export async function canUserDownloadVideo({
 }): Promise<boolean> {
 	if (userId === ownerId) return true;
 
+	const database = db();
 	const [organizationMembership, spaceMembership] = await Promise.allSettled([
-		db()
+		database
 			.select({ id: organizationMembers.id })
 			.from(sharedVideos)
 			.innerJoin(
@@ -77,7 +80,7 @@ export async function canUserDownloadVideo({
 			)
 			.where(eq(sharedVideos.videoId, videoId))
 			.limit(1),
-		db()
+		database
 			.select({ id: spaceMembers.id })
 			.from(spaceVideos)
 			.innerJoin(
@@ -87,7 +90,13 @@ export async function canUserDownloadVideo({
 					eq(spaceMembers.userId, userId),
 				),
 			)
-			.where(eq(spaceVideos.videoId, videoId))
+			.innerJoin(spaces, eq(spaces.id, spaceVideos.spaceId))
+			.where(
+				and(
+					eq(spaceVideos.videoId, videoId),
+					hasSpaceOrganizationAccess(database, userId),
+				),
+			)
 			.limit(1),
 	]);
 

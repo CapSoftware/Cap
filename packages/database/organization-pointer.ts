@@ -1,11 +1,13 @@
 import { Organisation, type User } from "@cap/web-domain";
-import { and, asc, eq, isNull, ne, or } from "drizzle-orm";
+import { and, asc, eq, exists, isNull, ne, or } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import { nanoId } from "./helpers.ts";
 import {
 	organizationInvites,
 	organizationMembers,
 	organizations,
+	type spaceMembers,
+	spaces,
 	users,
 } from "./schema.ts";
 
@@ -20,13 +22,12 @@ export type UsableOrganization = {
 	name: string;
 };
 
-export async function findAccessibleOrganization(
-	database: Client,
-	userId: User.UserId,
-	organizationId: Organisation.OrganisationId,
-): Promise<UsableOrganization | null> {
-	if (!organizationId) return null;
-	const [organization] = await database
+function accessibleOrganizationQuery(
+	database: Pick<Database, "select">,
+	userId: User.UserId | typeof spaceMembers.userId,
+	organizationId: Organisation.OrganisationId | typeof spaces.organizationId,
+) {
+	return database
 		.select({ id: organizations.id, name: organizations.name })
 		.from(organizations)
 		.leftJoin(
@@ -45,8 +46,29 @@ export async function findAccessibleOrganization(
 					eq(organizationMembers.userId, userId),
 				),
 			),
-		)
-		.limit(1);
+		);
+}
+
+export function hasSpaceOrganizationAccess(
+	database: Pick<Database, "select">,
+	userId: User.UserId | typeof spaceMembers.userId,
+) {
+	return exists(
+		accessibleOrganizationQuery(database, userId, spaces.organizationId),
+	);
+}
+
+export async function findAccessibleOrganization(
+	database: Client,
+	userId: User.UserId,
+	organizationId: Organisation.OrganisationId,
+): Promise<UsableOrganization | null> {
+	if (!organizationId) return null;
+	const [organization] = await accessibleOrganizationQuery(
+		database,
+		userId,
+		organizationId,
+	).limit(1);
 	return organization ?? null;
 }
 

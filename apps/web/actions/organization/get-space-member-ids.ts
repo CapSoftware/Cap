@@ -2,9 +2,10 @@
 
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
-import { spaceMembers } from "@cap/database/schema";
+import { hasSpaceOrganizationAccess } from "@cap/database/organization-pointer";
+import { spaceMembers, spaces } from "@cap/database/schema";
 import type { Space } from "@cap/web-domain";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { getSpaceAccess } from "./space-authorization";
 
 /**
@@ -20,9 +21,16 @@ export async function getSpaceMemberIds(
 	const access = await getSpaceAccess(user.id, spaceId);
 	if (!access?.canManage) return null;
 
-	const members = await db()
+	const database = db();
+	const members = await database
 		.select({ userId: spaceMembers.userId })
 		.from(spaceMembers)
-		.where(eq(spaceMembers.spaceId, spaceId));
+		.innerJoin(spaces, eq(spaces.id, spaceMembers.spaceId))
+		.where(
+			and(
+				eq(spaceMembers.spaceId, spaceId),
+				hasSpaceOrganizationAccess(database, spaceMembers.userId),
+			),
+		);
 	return members.map((member) => member.userId);
 }

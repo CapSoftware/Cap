@@ -5,6 +5,7 @@ type Column = { table: string; column: string };
 type Condition =
 	| { eq: [Column, unknown] }
 	| { and: Condition[] }
+	| { spaceOrganizationAccess: string }
 	| { isNull: Column };
 
 const table = (name: string) =>
@@ -28,6 +29,12 @@ vi.mock("drizzle-orm", () => ({
 	and: (...and: Condition[]) => ({ and }),
 	eq: (left: Column, right: unknown) => ({ eq: [left, right] }),
 	isNull: (isNull: Column) => ({ isNull }),
+}));
+
+vi.mock("@cap/database/organization-pointer", () => ({
+	hasSpaceOrganizationAccess: (_database: unknown, userId: string) => ({
+		spaceOrganizationAccess: userId,
+	}),
 }));
 
 type Query = {
@@ -309,6 +316,9 @@ describe("getShareDashboardDestination", () => {
 			spaceMembership &&
 				restrictsTo(spaceMembership.on, "spaceMembers", VIEWER),
 		).toBe(true);
+		expect(flatten(spaceQuery?.where)).toContainEqual({
+			spaceOrganizationAccess: VIEWER,
+		});
 
 		const organizationQuery = queries.find(
 			(query) => query.from === "sharedVideos",

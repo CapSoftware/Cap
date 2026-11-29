@@ -1,4 +1,5 @@
 import { db } from "@cap/database";
+import { hasSpaceOrganizationAccess } from "@cap/database/organization-pointer";
 import {
 	folders,
 	organizationMembers,
@@ -118,6 +119,7 @@ export async function getShareDashboardDestination({
 	if (!viewer) return null;
 
 	const isOwner = viewer.id === ownerId;
+	const database = db();
 
 	const [
 		ownerFolderRows,
@@ -126,7 +128,7 @@ export async function getShareDashboardDestination({
 		memberOrganizations,
 	] = await Promise.all([
 		isOwner
-			? db()
+			? database
 					.select({ id: folders.id, name: folders.name })
 					.from(videos)
 					.innerJoin(folders, eq(folders.id, videos.folderId))
@@ -134,7 +136,7 @@ export async function getShareDashboardDestination({
 					.limit(1)
 			: Promise.resolve([]),
 		isOwner && videoOrganizationId !== viewer.activeOrganizationId
-			? db()
+			? database
 					.select({ id: organizationMembers.id })
 					.from(organizationMembers)
 					.where(
@@ -147,7 +149,7 @@ export async function getShareDashboardDestination({
 			: Promise.resolve([]),
 		isOwner
 			? Promise.resolve([])
-			: db()
+			: database
 					.select({
 						id: spaces.id,
 						name: spaces.name,
@@ -162,10 +164,15 @@ export async function getShareDashboardDestination({
 							eq(spaceMembers.userId, viewer.id),
 						),
 					)
-					.where(eq(spaceVideos.videoId, videoId)),
+					.where(
+						and(
+							eq(spaceVideos.videoId, videoId),
+							hasSpaceOrganizationAccess(database, viewer.id),
+						),
+					),
 		isOwner
 			? Promise.resolve([])
-			: db()
+			: database
 					.select({ id: organizations.id, name: organizations.name })
 					.from(sharedVideos)
 					.innerJoin(

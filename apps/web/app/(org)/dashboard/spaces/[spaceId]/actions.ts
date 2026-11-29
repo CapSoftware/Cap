@@ -9,7 +9,10 @@ import { eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
-import { assertUsersBelongToOrganization } from "@/actions/organization/organization-member-ids";
+import {
+	assertUsersBelongToOrganization,
+	filterUsersInOrganization,
+} from "@/actions/organization/organization-member-ids";
 import { requireSpaceManager } from "@/actions/organization/space-authorization";
 import {
 	canRemoveSpaceMember,
@@ -228,12 +231,12 @@ export async function setSpaceMembers(
 	const roleByUserId = new Map(
 		submittedMembers.map((member) => [member.userId, member.role]),
 	);
-	const allMemberIds = Array.from(
-		new Set([
-			...submittedMembers.map((member) => member.userId),
-			access.createdById,
-		]),
+	const creator = await filterUsersInOrganization(
+		access.organizationId,
+		access.organizationOwnerId,
+		[access.createdById],
 	);
+	const allMemberIds = [...new Set([...roleByUserId.keys(), ...creator])];
 	const now = new Date();
 	const values = allMemberIds.map((userId) => {
 		return {
@@ -249,8 +252,10 @@ export async function setSpaceMembers(
 		};
 	});
 
-	await db().delete(spaceMembers).where(eq(spaceMembers.spaceId, spaceId));
-	await db().insert(spaceMembers).values(values);
+	await db().transaction(async (tx) => {
+		await tx.delete(spaceMembers).where(eq(spaceMembers.spaceId, spaceId));
+		if (values.length > 0) await tx.insert(spaceMembers).values(values);
+	});
 
 	revalidatePath(`/dashboard/spaces/${spaceId}`);
 	return { success: true, count: allMemberIds.length };
