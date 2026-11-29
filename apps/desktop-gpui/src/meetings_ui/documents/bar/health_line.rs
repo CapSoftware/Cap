@@ -109,10 +109,9 @@ pub fn recovered(
             Some(dismiss),
         ));
     }
-    let update: cap_ai::Handler = Box::new(move |_, _, cx| {
-        update_notes(cx);
-        clear(cx);
-    });
+    // The line stays until new notes land (writing them clears the flag), so
+    // cancelling "Replace notes?" keeps the reminder.
+    let update: cap_ai::Handler = Box::new(move |_, _, cx| update_notes(cx));
     Some(cap_ai::dock_line(
         palette,
         tr::documents::notes::transcript_updated().into(),

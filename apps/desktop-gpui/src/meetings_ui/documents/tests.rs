@@ -2771,6 +2771,9 @@ fn stale_summary(
             cx,
         )
     });
+    cx.update(|window, cx| {
+        crate::meetings_ui::MeetingWindows::get(cx).documents = Some(window.window_handle());
+    });
     cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
     cx.run_until_parked();
     store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
@@ -2786,7 +2789,9 @@ fn stale_summary(
 /// queued save has landed.
 fn after_queued_saves(cx: &mut VisualTestContext) {
     cx.run_until_parked();
-    assert!(super::writer::flush_blocking(std::time::Duration::from_secs(5)));
+    assert!(super::writer::flush_blocking(
+        std::time::Duration::from_secs(5)
+    ));
     cx.run_until_parked();
 }
 
@@ -2799,29 +2804,50 @@ fn notes_started(id: &str, cx: &mut VisualTestContext) -> bool {
     })
 }
 
-#[gpui::test]
-fn update_notes_on_the_transcript_line_never_replaces_an_edited_summary_without_asking(
-    cx: &mut TestAppContext,
-) {
-    let (_dir, id, _pane, cx) = stale_summary(true, cx);
+fn click_update_notes(cx: &mut VisualTestContext) {
     let action = cx
         .debug_bounds("cap-ai-dock-action")
         .expect("the transcript updated line offers Update notes");
     cx.simulate_click(action.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn update_notes_on_the_transcript_line_asks_before_replacing_an_edited_summary(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, id, _pane, cx) = stale_summary(true, cx);
+    click_update_notes(cx);
+    assert!(cx.has_pending_prompt(), "Replace notes? is asked first");
+    cx.simulate_prompt_answer(crate::i18n::tr::common::cancel());
     after_queued_saves(cx);
     assert!(
         !notes_started(&id, cx),
-        "an edited summary is only replaced after the person confirms"
+        "cancelling keeps the edited summary"
     );
+    assert!(
+        cx.debug_bounds("cap-ai-dock-action").is_some(),
+        "cancelling keeps the reminder to update the notes"
+    );
+}
+
+#[gpui::test]
+fn update_notes_on_the_transcript_line_replaces_an_edited_summary_once_confirmed(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, id, _pane, cx) = stale_summary(true, cx);
+    click_update_notes(cx);
+    assert!(cx.has_pending_prompt(), "Replace notes? is asked first");
+    cx.simulate_prompt_answer(crate::i18n::tr::documents::confirm::replace());
+    after_queued_saves(cx);
+    assert!(notes_started(&id, cx), "confirming writes new notes");
 }
 
 #[gpui::test]
 fn update_notes_on_the_transcript_line_still_writes_an_unedited_summary(cx: &mut TestAppContext) {
     let (_dir, id, _pane, cx) = stale_summary(false, cx);
-    let action = cx
-        .debug_bounds("cap-ai-dock-action")
-        .expect("the transcript updated line offers Update notes");
-    cx.simulate_click(action.center(), gpui::Modifiers::none());
+    click_update_notes(cx);
+    assert!(!cx.has_pending_prompt(), "nothing to ask about");
     after_queued_saves(cx);
     assert!(notes_started(&id, cx), "Update notes writes new notes");
 }
