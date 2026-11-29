@@ -13,6 +13,10 @@ use super::transcript::TRow;
 
 pub const SPACING: Duration = Duration::from_secs(3);
 
+/// Zero-width space: marks a repeat of the last announcement, which a
+/// screen reader does not speak.
+const REPEAT_MARK: char = '\u{200B}';
+
 #[derive(Default)]
 pub struct Announcer {
     doc: Option<String>,
@@ -104,12 +108,17 @@ impl Announcer {
         if self.due(now) != Some(Duration::ZERO) {
             return false;
         }
-        self.text = std::mem::take(&mut self.queue)
+        let mut text = std::mem::take(&mut self.queue)
             .into_iter()
             .map(|(who, line)| format!("{who}: {line}"))
             .collect::<Vec<_>>()
-            .join(" ")
-            .into();
+            .join(" ");
+        // A live region speaks only when it changes: the same words as last
+        // time carry an invisible mark (or lose it) so they are read again.
+        if self.text.trim_end_matches(REPEAT_MARK) == text && !self.text.ends_with(REPEAT_MARK) {
+            text.push(REPEAT_MARK);
+        }
+        self.text = text.into();
         self.last = Some(now);
         true
     }
@@ -166,6 +175,29 @@ mod tests {
         ));
         assert!(a.flush(t0 + SPACING));
         assert_eq!(a.text.as_ref(), "Ana: Three.");
+    }
+
+    #[test]
+    fn the_same_words_twice_are_read_twice() {
+        let mut a = Announcer::default();
+        let t0 = Instant::now();
+        a.observe("d", &[], &[]);
+        let rows = [turn("You", &["1", "2", "3"], true)];
+        assert!(a.observe("d", &rows, &finals(&[("1", "Yes.")])));
+        assert!(a.flush(t0));
+        let first = a.text.clone();
+        assert!(a.observe("d", &rows, &finals(&[("1", "Yes."), ("2", "Yes.")])));
+        assert!(a.flush(t0 + SPACING));
+        let second = a.text.clone();
+        assert_ne!(first, second, "the live region has to change to be read");
+        assert_eq!(second.trim_end_matches(REPEAT_MARK), "You: Yes.");
+        assert!(a.observe(
+            "d",
+            &rows,
+            &finals(&[("1", "Yes."), ("2", "Yes."), ("3", "Yes.")])
+        ));
+        assert!(a.flush(t0 + SPACING * 2));
+        assert_ne!(second, a.text, "and a third time");
     }
 
     #[test]
