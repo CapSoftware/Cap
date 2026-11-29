@@ -1160,6 +1160,7 @@ title = "未完了の録画"
 [main.recovery.error]
 nothing_saved = "この録画が停止する前に保存されたビデオがないため、復元できるものはありません。ファイルは引き続き {path} にあります。"
 rebuild_failed = "Cap はこの録画を再構築できませんでした ({error})。何も削除されていません。元のファイルは {path} にあります。"
+still_recording = "別のCapプロセスがまだこれを録画しています。その録画が終わってから、もう一度お試しください。"
 storage = "この録画を復元するための空き容量が不足しています ({error})。空き容量を確保してから、もう一度「復元」を押してください。何も削除されていません。ファイルは {path} にあります。"
 
 [main.sign_in]
@@ -1941,6 +1942,7 @@ failed = "アップロードに対応が必要です"
 paused = "アップロードを一時停止中"
 prepared = "アップロードの準備完了"
 processing = "アップロードを処理中"
+replaced = "Webで置き換えられました"
 retrying = "アップロードを再試行します"
 sign_in = "サインインしてアップロードを再試行"
 uploaded = "アップロード済み"
@@ -3445,6 +3447,12 @@ title = "マーカー"
 [ui]
 coming_soon = "近日公開"
 
+[ui.caption]
+close = "閉じる"
+maximize = "最大化"
+minimize = "最小化"
+restore = "元に戻す (縮小)"
+
 [ui.selection]
 audio = { other = "{count}個の音声セグメントを選択中" }
 caption = { other = "{count}個の字幕セグメントを選択中" }
@@ -3547,6 +3555,7 @@ offline = "オフライン"
 authentication_expired = "認証の有効期限が切れました"
 no_audio_intent_review = "この古い録画には音声の設定が保存されていません。再試行する前に確認してください"
 legacy_no_account = "この古いアップロードにはアカウントと音声の設定が保存されていません。ローカルの録画は保持されています。"
+replaced_on_web = "Webで置き換えられました。録画はこのコンピュータに残っています。"
 verification_timed_out = "クラウドでの確認がタイムアウトしました。ローカルの録画は保持されています"
 verification_failed_retry = "クラウドでの確認に失敗しました。保存された録画をもう一度アップロードします"
 must_save_first = "アップロードを再開するには、先に録画をローカルに保存する必要があります"
@@ -3593,6 +3602,7 @@ stop = "停止"
 keep_recording = "録音を続ける"
 resume = "再開"
 still_there = "まだいますか？"
+resumed = "スリープ後に再開"
 untitled = "会議"
 open_notes = "メモを開く"
 call_ended = "通話が終了しました"
@@ -3608,11 +3618,13 @@ system_permission = "コンピュータの音声へのアクセスがオフで�
 system_unsupported = "ここではコンピュータの音声を使えません"
 system_no_audio = "通話の音声が届いていません"
 system_failed = "コンピュータの音声が停止しました"
+system_opening = "コンピュータの音声を再試行しています"
 not_hearing = "{app}の音声が届いていません"
 disk_full = "ディスクの空きがわずかです"
 sign_in = "サインインして文字起こしを仕上げる"
 offline = "オフライン、音声は保存済み"
 cloud_local = "このコンピュータで文字起こし中"
+cloud_limit = "今日のクラウド文字起こしの上限に達しました"
 words_missing = "一部の言葉が抜けている可能性"
 
 [meeting.shortcuts]
@@ -3810,6 +3822,7 @@ choose_calendars = { other = "{count}件のカレンダーから選択" }
 waiting_for_access = "カレンダーへのアクセスを待っています..."
 retry = "再試行"
 remove = "削除"
+disconnect = "接続を解除"
 open_settings = "システム設定を開く"
 allow_access = "アクセスを許可"
 access_needed = "これらのカレンダーを読み取るには許可が必要です。"
@@ -4209,6 +4222,8 @@ call_ended = "通話が終了しました。{time}後に停止します"
 inactive = "しばらく誰も話していません。{time}後に停止します"
 keep_recording = "録音を続ける"
 stopped_quiet = "静かな時間が続いたため停止しました"
+stopped_asleep = "コンピュータのスリープ中に停止しました"
+resumed_asleep = "コンピュータのスリープ後に再開しました"
 record_more = "続けて録音"
 set_up = "設定する"
 error_start = "録音を開始できませんでした。"
@@ -4227,6 +4242,7 @@ mic_silent = "マイクから音が入っていません。ミュートになっ
 tap_unsupported = "このコンピュータでは通話の音声を取り込めないため、マイクのみ録音します。"
 no_call_audio = "通話から音声が届いていません。"
 failed = "音声に問題が発生しました：{reason}"
+system_opening = "Capは音声デバイスを開けなかったため、再試行しています。"
 no_model = "ライブ文字起こしを表示するには文字起こしモデルをダウンロードしてください。"
 open_settings = "設定を開く"
 mic_not_working = "マイクから音が届かなくなりました。接続されているか確認してください。"
@@ -4235,6 +4251,8 @@ disk_full = "ディスクの空きがほとんどありません。Capがこの�
 sign_in_again = "文字起こしを仕上げるには、もう一度サインインしてください。音声はCapが保持しています。"
 offline_catching_up = "オフラインです。Capは音声を保存しており、接続が戻ると文字起こしを仕上げます。"
 cloud_local = "Cap Cloudが応答しないため、当面はこのコンピュータで文字起こしします。"
+cloud_limit_waiting = "今日のクラウド文字起こしの上限に達しました。Capは音声を保存しており、リセット後に文字起こしを仕上げます。"
+cloud_limit_local = "今日のクラウド文字起こしの上限に達したため、リセットまではこのコンピュータで文字起こしします。"
 words_missing = "この会議の一部を文字起こしできなかったため、一部の言葉が抜けている可能性があります。"
 
 [documents.ask]
@@ -4260,6 +4278,8 @@ connect = "接続"
 cancel = "キャンセル"
 try_again = "もう一度試す"
 connected = "接続済み"
+disconnected = "このコンピュータでの接続を解除しました。"
+google_remove_access = "GoogleアカウントからCapを削除"
 waiting = "ブラウザでサインインを完了してください..."
 finishing = "完了しています..."
 error_not_configured = "このビルドではサインインを利用できません。"
@@ -4272,7 +4292,12 @@ error_rejected = "サインインが完了しませんでした。もう一度�
 engine = "文字起こし"
 setup = "セットアップ"
 setup_description = "権限、文字起こし、カレンダーをもう一度設定します。"
+[documents.a11y]
+collapsed = "折りたたみ"
+expanded = "展開"
+
 [documents.home]
+clear_search = "検索をクリア"
 trash_count = "ゴミ箱・{count}"
 recording_now = "録音中"
 notes = "メモ"
@@ -4288,6 +4313,7 @@ calendar_settings = "カレンダー設定"
 empty_title = "ここにメモが表示されます"
 empty_body = "会議が始まったらメモを開始を押してください。Cap が聞き取り、停止するとまとめます。"
 just_you = "自分のみ"
+people = { other = "{count}人" }
 note = "メモ"
 start_notes = "メモを開始"
 

@@ -8,6 +8,12 @@ use crate::transcript::Source;
 mod tests;
 
 const START_TIMEOUT_MS: u64 = 30_000;
+/// How long after a wake the meeting's call app holding the microphone
+/// still means the call went on through the sleep.
+pub const WAKE_CALL_WINDOW_MS: u64 = 10_000;
+/// The longest a sleep's Resume stays offered, however long the meeting's
+/// calendar event runs (a day-long block can be linked).
+pub const SLEEP_OFFER_MAX_MS: u64 = 3_600_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,6 +79,32 @@ pub enum SessionAction {
     LeftCall,
 }
 
+/// Which call that begins in a meeting started without one, within the join
+/// window, is that meeting's own (and ends it however short) rather than a
+/// call joined late.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnCall {
+    /// Cap opened the meeting's link as its notes started.
+    pub joining: bool,
+    /// The call app the linked calendar event's link opens in.
+    pub link_app: Option<String>,
+}
+
+impl OwnCall {
+    /// The link's own app always is. After Cap opened the link, so is a
+    /// browser (any link can open there) or, for a link without an app of
+    /// its own, whichever app takes the call; another call app is not.
+    fn is(&self, app_id: &str) -> bool {
+        if self.link_app.as_deref() == Some(app_id) {
+            return true;
+        }
+        self.joining
+            && (self.link_app.is_none()
+                || crate::apps::app_by_id(app_id)
+                    .is_some_and(|app| app.kind == crate::apps::AppKind::Browser))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionConfig {
     pub stop_when_call_ends: bool,
@@ -82,6 +114,9 @@ pub struct SessionConfig {
     pub inactivity_warn_ms: Option<u64>,
     pub inactivity_stop_after_ms: u64,
     pub resume_offer_ms: u64,
+    /// How long Resume stays offered after a sleep stopped a meeting with no
+    /// calendar event (one with an event keeps it until the event ends).
+    pub sleep_offer_ms: u64,
     pub min_transcript_chars: usize,
     pub auto_generate_notes: bool,
     /// How long after a start without a call one that begins is taken as
@@ -101,6 +136,7 @@ impl Default for SessionConfig {
             inactivity_warn_ms: Some(600_000),
             inactivity_stop_after_ms: 120_000,
             resume_offer_ms: 30_000,
+            sleep_offer_ms: 300_000,
             min_transcript_chars: 400,
             auto_generate_notes: true,
             join_window_ms: 300_000,
@@ -131,6 +167,10 @@ pub struct Session {
     call_end_suppressed: bool,
     /// The call was joined after the meeting started without one.
     joined_late: bool,
+    own_call: OwnCall,
+    /// The linked event's own app is on a call while a browser holds the
+    /// meeting's.
+    link_call_live: bool,
     resume_offer_until: Option<Millis>,
     resume_queued: bool,
     has_meeting: bool,
@@ -138,6 +178,10 @@ pub struct Session {
     /// Sleep stopped a meeting (or came while its Resume was offered): wake
     /// offers Resume, as inactivity does, before the notes are written.
     offer_on_wake: bool,
+    /// That sleep stopped the meeting while it recorded (not a stopped one
+    /// waiting on its Resume offer).
+    slept_recording: bool,
+    woke_at: Option<Millis>,
     pending_notes: Option<PendingNotes>,
     last_stop: Option<StopReason>,
     starting_since: Option<Millis>,
@@ -161,11 +205,15 @@ impl Session {
             warning: None,
             call_end_suppressed: false,
             joined_late: false,
+            own_call: OwnCall::default(),
+            link_call_live: false,
             resume_offer_until: None,
             resume_queued: false,
             has_meeting: false,
             asleep: false,
             offer_on_wake: false,
+            slept_recording: false,
+            woke_at: None,
             pending_notes: None,
             last_stop: None,
             starting_since: None,
@@ -207,6 +255,26 @@ impl Session {
         self.offer_on_wake
     }
 
+    /// A Resume of the stopped meeting may still come: offered now, to be
+    /// offered at the wake, or already asked for.
+    pub fn resume_may_follow(&self) -> bool {
+        self.has_meeting
+            && (self.resume_offer_until.is_some() || self.offer_on_wake || self.resume_queued)
+    }
+
+    /// The call app to look for on the microphone: the meeting was
+    /// recording it when the computer slept, the wake was moments ago and
+    /// its Resume is still offered.
+    pub fn call_to_look_for_after_wake(&self, now: Millis) -> Option<&str> {
+        let fresh = self
+            .woke_at
+            .is_some_and(|at| now.since(at) <= WAKE_CALL_WINDOW_MS);
+        if !fresh || !self.slept_recording || self.asleep || self.resume_offer_until.is_none() {
+            return None;
+        }
+        self.app_id.as_deref()
+    }
+
     pub fn speech_ms(&self, source: Source) -> u64 {
         match source {
             Source::Mic => self.mic_speech_ms,
@@ -233,6 +301,10 @@ impl Session {
         self.event_end = end;
     }
 
+    pub fn set_own_call(&mut self, own_call: OwnCall) {
+        self.own_call = own_call;
+    }
+
     pub fn start(&mut self, now: Millis, app_id: Option<String>) -> Vec<SessionAction> {
         let now = self.clamp(now);
         let mut out = self.advance(now);
@@ -241,10 +313,13 @@ impl Session {
         }
         self.resume_offer_until = None;
         self.offer_on_wake = false;
+        self.slept_recording = false;
         self.flush_notes(&mut out);
         self.pending_notes = None;
         self.app_id = app_id;
         self.joined_late = false;
+        self.own_call = OwnCall::default();
+        self.link_call_live = false;
         self.event_end = None;
         self.recorded_before_ms = 0;
         self.mic_speech_ms = 0;
@@ -264,11 +339,13 @@ impl Session {
         match self.state {
             SessionState::Idle => {
                 self.resume_offer_until = None;
+                self.slept_recording = false;
                 self.pending_notes = None;
                 self.begin(now, true, &mut out);
             }
             SessionState::Stopping => {
                 self.resume_offer_until = None;
+                self.slept_recording = false;
                 self.resume_queued = true;
             }
             SessionState::Starting | SessionState::Recording => {}
@@ -281,6 +358,7 @@ impl Session {
         let mut out = self.advance(now);
         if self.resume_offer_until.take().is_some() {
             self.resume_queued = false;
+            self.slept_recording = false;
             self.flush_notes(&mut out);
         }
         out
@@ -292,6 +370,7 @@ impl Session {
         if reason == StopReason::Deleted {
             self.resume_offer_until = None;
             self.offer_on_wake = false;
+            self.slept_recording = false;
             self.resume_queued = false;
             self.pending_notes = None;
             self.has_meeting = false;
@@ -401,11 +480,19 @@ impl Session {
                 && self.recorded_ms() < self.config.join_window_ms
             {
                 self.app_id = Some(app_id.to_string());
-                self.joined_late = true;
+                self.joined_late = !self.own_call.is(app_id);
                 self.call_end_suppressed = false;
                 out.push(SessionAction::JoinedCall {
                     app_id: app_id.to_string(),
                 });
+            } else if self.is_link_app_beside_browser(app_id) {
+                // The linked event's own app is on a call while a browser holds
+                // the meeting's: it takes the meeting over when the browser's
+                // call ends, or now if that end is already counting down.
+                self.link_call_live = true;
+                if matches!(self.warning, Some(Warning::Ending { .. })) {
+                    self.take_over_from_browser(app_id, &mut out);
+                }
             }
             return out;
         }
@@ -417,11 +504,54 @@ impl Session {
         out
     }
 
+    /// The linked event's own call app, while a browser holds the meeting's
+    /// call (a pre-join page, the web client).
+    fn is_link_app_beside_browser(&self, app_id: &str) -> bool {
+        matches!(self.state, SessionState::Starting | SessionState::Recording)
+            && self.own_call.link_app.as_deref() == Some(app_id)
+            && self
+                .app_id
+                .as_deref()
+                .and_then(crate::apps::app_by_id)
+                .is_some_and(|app| app.kind == crate::apps::AppKind::Browser)
+    }
+
+    /// The meeting becomes the call in the linked event's own app: the
+    /// browser letting go of it does not end the meeting.
+    fn take_over_from_browser(&mut self, app_id: &str, out: &mut Vec<SessionAction>) {
+        self.app_id = Some(app_id.to_string());
+        self.joined_late = false;
+        self.call_end_suppressed = false;
+        self.link_call_live = false;
+        if let Some(Warning::Ending { .. }) = self.warning {
+            self.warning = None;
+            out.push(SessionAction::ClearWarning);
+        }
+        out.push(SessionAction::JoinedCall {
+            app_id: app_id.to_string(),
+        });
+    }
+
     pub fn on_call_ended(&mut self, now: Millis, app_id: &str) -> Vec<SessionAction> {
         let now = self.clamp(now);
         let mut out = self.advance(now);
+        if self.app_id.as_deref() != Some(app_id) {
+            if self.own_call.link_app.as_deref() == Some(app_id) {
+                self.link_call_live = false;
+            }
+            return out;
+        }
+        if self.state == SessionState::Recording && self.link_call_live {
+            // the browser let go while the linked event's own app is still
+            // on the call: the meeting goes on as that app's call
+            if let Some(link_app) = self.own_call.link_app.clone()
+                && self.is_link_app_beside_browser(&link_app)
+            {
+                self.take_over_from_browser(&link_app, &mut out);
+                return out;
+            }
+        }
         if self.state != SessionState::Recording
-            || self.app_id.as_deref() != Some(app_id)
             || !self.config.stop_when_call_ends
             || self.call_end_suppressed
             || matches!(self.warning, Some(Warning::Ending { .. }))
@@ -493,7 +623,11 @@ impl Session {
         self.asleep = true;
         let recording = matches!(self.state, SessionState::Starting | SessionState::Recording);
         let offered = self.resume_offer_until.is_some() || self.resume_queued;
-        self.offer_on_wake = self.has_meeting && (recording || offered || self.offer_on_wake);
+        let waiting = offered || self.offer_on_wake;
+        self.offer_on_wake = self.has_meeting && (recording || waiting);
+        // A second sleep while a sleep's Resume is offered keeps its kind.
+        self.slept_recording = self.has_meeting && (recording || (waiting && self.slept_recording));
+        self.woke_at = None;
         self.resume_queued = false;
         self.resume_offer_until = None;
         self.halt(now, StopReason::Sleep, &mut out);
@@ -509,12 +643,41 @@ impl Session {
         self.asleep = false;
         self.last_activity = now;
         if std::mem::take(&mut self.offer_on_wake) {
-            let until = now.plus(self.config.resume_offer_ms);
+            let until = now.plus(self.wake_offer_ms(now));
             self.resume_offer_until = Some(until);
+            self.woke_at = Some(now);
             out.push(SessionAction::OfferResume { until });
         }
         self.flush_notes(&mut out);
         out
+    }
+
+    /// The meeting's call app was still on the microphone just after the
+    /// wake: the call went on through the sleep, and so does its meeting.
+    pub fn call_still_on_after_wake(&mut self, now: Millis) -> Vec<SessionAction> {
+        let now = self.clamp(now);
+        let mut out = self.advance(now);
+        if self.call_to_look_for_after_wake(now).is_some() {
+            out.extend(self.resume(now));
+        }
+        out
+    }
+
+    /// A meeting the sleep stopped while it recorded keeps its Resume until
+    /// its calendar event ends (at least the usual offer, at most an hour), or for
+    /// `sleep_offer_ms` with no event. A Resume already offered before the
+    /// sleep (a quiet spell) is offered as before.
+    fn wake_offer_ms(&self, now: Millis) -> u64 {
+        if !self.slept_recording {
+            return self.config.resume_offer_ms;
+        }
+        match self.event_end {
+            Some(end) => end
+                .since(now)
+                .min(SLEEP_OFFER_MAX_MS)
+                .max(self.config.resume_offer_ms),
+            None => self.config.sleep_offer_ms,
+        }
     }
 
     pub fn tick(&mut self, now: Millis) -> Vec<SessionAction> {
@@ -659,6 +822,7 @@ impl Session {
         {
             self.resume_offer_until = None;
             self.resume_queued = false;
+            self.slept_recording = false;
             self.flush_notes(&mut out);
         }
         out

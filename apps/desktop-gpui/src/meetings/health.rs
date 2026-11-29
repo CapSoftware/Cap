@@ -22,6 +22,8 @@ pub enum Concern {
     /// A call is on but no audio comes from it.
     NotHearingApp(Option<String>),
     SystemFailed(String),
+    /// Computer audio could not be opened yet; Cap keeps trying.
+    SystemOpening,
     /// Audio or transcript could not be saved, or soon can't be.
     DiskFull,
     /// The cloud refused the sign-in; the audio waits for a new one.
@@ -30,6 +32,10 @@ pub enum Concern {
     CloudCatchingUp,
     /// The cloud isn't answering; this computer transcribes meanwhile.
     CloudLocal,
+    /// The day's cloud audio is used up; the audio waits for the reset.
+    CloudLimitWaiting,
+    /// The day's cloud audio is used up; this computer transcribes.
+    CloudLimitLocal,
     /// Words did not land and the meeting keeps no audio to find them in.
     WordsMissing,
     /// The microphone sends nothing but digital silence.
@@ -57,14 +63,17 @@ impl Concern {
             Concern::SystemPermission => 3,
             Concern::NotHearingApp(_) => 4,
             Concern::SystemFailed(_) => 5,
-            Concern::DiskFull => 6,
-            Concern::SignIn => 7,
-            Concern::CloudCatchingUp => 8,
-            Concern::CloudLocal => 9,
-            Concern::WordsMissing => 10,
-            Concern::MicSilent => 11,
-            Concern::NoModel => 12,
-            Concern::TapUnsupported => 13,
+            Concern::SystemOpening => 6,
+            Concern::DiskFull => 7,
+            Concern::SignIn => 8,
+            Concern::CloudCatchingUp => 9,
+            Concern::CloudLocal => 10,
+            Concern::CloudLimitWaiting => 11,
+            Concern::CloudLimitLocal => 12,
+            Concern::WordsMissing => 13,
+            Concern::MicSilent => 14,
+            Concern::NoModel => 15,
+            Concern::TapUnsupported => 16,
         }
     }
 
@@ -160,6 +169,7 @@ pub fn concerns_with(active: &ActiveMeeting, audio_missed: bool) -> Vec<Concern>
         SourceHealth::Error(HealthIssue::Failed(reason)) => {
             out.push(Concern::SystemFailed(reason.clone()))
         }
+        SourceHealth::Error(HealthIssue::DeviceNotOpening) => out.push(Concern::SystemOpening),
         _ => {}
     }
     if active.not_hearing {
@@ -172,6 +182,8 @@ pub fn concerns_with(active: &ActiveMeeting, audio_missed: bool) -> Vec<Concern>
         CloudState::SignIn { .. } => out.push(Concern::SignIn),
         CloudState::Down { local: false } => out.push(Concern::CloudCatchingUp),
         CloudState::Down { local: true } => out.push(Concern::CloudLocal),
+        CloudState::DailyLimit { local: false } => out.push(Concern::CloudLimitWaiting),
+        CloudState::DailyLimit { local: true } => out.push(Concern::CloudLimitLocal),
         CloudState::Ok => {}
     }
     if active.engine.unrepairable > 0 || audio_missed {
@@ -246,6 +258,10 @@ pub struct TapView {
     pub remote_speaking: bool,
     /// The capture gave up rebuilding itself.
     pub gave_up: bool,
+    /// Another app is playing sound while this capture, which has its
+    /// grant, hands over nothing: it stopped (a macOS tap; asked only once
+    /// audio has been missing long enough to matter).
+    pub playing_elsewhere: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -257,14 +273,13 @@ pub struct Verdict {
 }
 
 pub const RESTARTS_MAX: u32 = 10;
-/// The wait after a restart before the next: doubling, so a call that is
-/// simply quiet can't use them all up.
+/// The wait after a restart before the next, doubling each time.
 const RESTART_FIRST_GAP: Duration = Duration::from_secs(10);
 const RESTART_MAX_GAP: Duration = Duration::from_secs(120);
 const NO_AUDIO_WARN: Duration = Duration::from_secs(10);
 /// No audio at all during a call is a dead capture: started again at once.
 /// With nothing arriving there is nothing a restart could cut off.
-const NO_AUDIO_RESTART: Duration = Duration::from_secs(5);
+pub const NO_AUDIO_RESTART: Duration = Duration::from_secs(5);
 /// Digital silence may be a quiet call: given longer.
 const SILENCE_RESTART: Duration = Duration::from_secs(60);
 const SPEAKING_BUT_QUIET: Duration = Duration::from_secs(30);
@@ -272,10 +287,16 @@ const SPEAKING_BUT_QUIET: Duration = Duration::from_secs(30);
 /// Notices a computer-audio capture that went quiet while a call is on: no
 /// audio at all (a dead tap or loopback), digital silence for a minute, or
 /// the meeting app showing someone talking while nothing is heard. It
-/// restarts the capture, at most ten times a meeting and a minute apart.
+/// restarts the capture, at most ten times a meeting for a capture that
+/// looks dead and ten for digital silence alone.
 #[derive(Debug, Default)]
 pub struct Watchdog {
+    /// Restarts of a capture that looked dead.
     pub restarts: u32,
+    /// Restarts for digital silence alone. Counted apart: a far side that
+    /// stays quiet for a few minutes at a time uses all of these within one
+    /// meeting, and a capture that dies afterwards still needs its own.
+    pub quiet_restarts: u32,
     last: Option<Instant>,
 }
 
@@ -290,8 +311,11 @@ impl Watchdog {
         let (Some(since_real), Some(since_sound)) = (view.since_real, view.since_sound) else {
             return Verdict::default();
         };
-        // A capture that gave up is dead whether or not a call is on.
-        if !view.call && !view.gave_up {
+        // A capture that gave up, or one that stopped handing over audio
+        // where a working one always does, is dead whether or not a call is
+        // on.
+        let stopped = view.playing_elsewhere && since_real >= NO_AUDIO_RESTART;
+        if !view.call && !view.gave_up && !stopped {
             return Verdict::default();
         }
         if !view.call {
@@ -310,17 +334,20 @@ impl Watchdog {
         }
         let speaking_quiet = view.remote_speaking && since_sound >= SPEAKING_BUT_QUIET;
         let not_hearing = since_real >= NO_AUDIO_WARN || view.gave_up || speaking_quiet;
-        let due = since_real >= NO_AUDIO_RESTART
-            || since_sound >= SILENCE_RESTART
-            || speaking_quiet
-            || view.gave_up;
-        let restart = due
-            && self.restarts < RESTARTS_MAX
+        let dead = since_real >= NO_AUDIO_RESTART || speaking_quiet || view.gave_up;
+        let quiet = since_sound >= SILENCE_RESTART;
+        let spent = if dead {
+            &mut self.restarts
+        } else {
+            &mut self.quiet_restarts
+        };
+        let restart = (dead || quiet)
+            && *spent < RESTARTS_MAX
             && self
                 .last
-                .is_none_or(|at| now.saturating_duration_since(at) >= restart_gap(self.restarts));
+                .is_none_or(|at| now.saturating_duration_since(at) >= restart_gap(*spent));
         if restart {
-            self.restarts += 1;
+            *spent += 1;
             self.last = Some(now);
         }
         Verdict {
@@ -551,6 +578,19 @@ mod tests {
     }
 
     #[test]
+    fn a_capture_that_hears_nothing_while_another_app_plays_restarts_without_a_call() {
+        let t0 = Instant::now();
+        let mut w = Watchdog::default();
+        let tap = |real| TapView { call: false, playing_elsewhere: true, ..calling(real, real) };
+        assert_eq!(w.check(t0, tap(3)), Verdict::default(), "a moment's gap is fine");
+        assert_eq!(w.check(t0, tap(6)), Verdict { not_hearing: false, restart: true });
+        assert!(!w.check(t0 + secs(5), tap(11)).restart, "the next restart waits 10 s");
+        assert!(w.check(t0 + secs(10), tap(16)).restart);
+        let quiet = TapView { call: false, ..calling(600, 600) };
+        assert_eq!(w.check(t0 + secs(600), quiet), Verdict::default(), "nothing playing is a quiet room");
+    }
+
+    #[test]
     fn digital_silence_restarts_quietly_but_a_speaker_we_cannot_hear_warns() {
         let t0 = Instant::now();
         let mut w = Watchdog::default();
@@ -562,6 +602,22 @@ mod tests {
         let mut w = Watchdog::default();
         let speaking = TapView { remote_speaking: true, ..calling(0, 31) };
         assert_eq!(w.check(t0, speaking), Verdict { not_hearing: true, restart: true });
+    }
+
+    #[test]
+    fn a_quiet_call_leaves_the_restarts_a_dead_capture_needs() {
+        let t0 = Instant::now();
+        let mut w = Watchdog::default();
+        let mut quiet = 0;
+        for s in 0..1800 {
+            quiet += u32::from(w.check(t0 + secs(s), calling(0, s)).restart);
+        }
+        assert_eq!(quiet, RESTARTS_MAX, "half an hour of silence is retried ten times, no more");
+        assert_eq!(
+            w.check(t0 + secs(1800), calling(6, 1800)),
+            Verdict { not_hearing: false, restart: true },
+            "a capture that dies after it still starts again"
+        );
     }
 
     #[test]

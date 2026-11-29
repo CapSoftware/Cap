@@ -358,6 +358,10 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::main::recovery::title(), "Incomplete Recording"),
         (tr::main::recovery::recover(), "Recover"),
         (tr::main::recovery::discard(), "Discard"),
+        (
+            tr::main::recovery::error::still_recording(),
+            "Another Cap process is still recording this. Try again when that recording stops.",
+        ),
         (tr::main::error::copy(), "Copy error"),
         (tr::common::copied(), "Copied"),
         (tr::common::dismiss(), "Dismiss"),
