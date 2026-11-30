@@ -40,13 +40,6 @@ struct Uniforms {
     enhance_params: vec4<f32>,
 };
 
-// False in the pipeline drawn when shrink_ring(), detail_amount() and the
-// enhanced texture would all leave the plain sample (see
-// CompositeVideoFrameUniforms::uses_layer_filters). Software renderers run
-// this shader on the CPU, where their setup is real export time even with
-// every filter off.
-override LAYER_FILTERS: bool = true;
-
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var frame_texture: texture_2d<f32>;
 @group(0) @binding(2) var frame_sampler: sampler;
@@ -456,6 +449,10 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     );
 }
 
+// The regions between "layer filters" markers are swapped for the stand-ins
+// in composite-video-frame-plain.wgsl in the pipeline exports draw with when
+// no layer filter applies (CompositeVideoFrameUniforms::uses_layer_filters).
+// layer filters: begin sample_texture
 fn sample_texture(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
     let plain = sample_frame(uv, crop_bounds_uv);
     let mix_amount = uniforms.enhance_params.x;
@@ -480,6 +477,7 @@ fn sample_texture(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
     );
     return vec4<f32>(mix(plain.rgb, enhanced.rgb, mix_amount), plain.a);
 }
+// layer filters: end sample_texture
 
 fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
     if uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0 {
@@ -603,6 +601,7 @@ fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
     return vec4(0.0);
 }
 
+// layer filters: begin shrink_ring_and_detail
 // The filter for opaque layers shrunk more than 2.2x, such as a Retina or 4K
 // recording in a 720p export, the camera bubble or the editor preview. There
 // the 2x2 box in sample_texture() covers too little of the output pixel's
@@ -625,7 +624,7 @@ fn shrink_ring(crop_bounds_uv: vec4<f32>) -> ShrinkRing {
     let crop_size = crop_bounds_uv.zw - crop_bounds_uv.xy;
     let scale_ratio = uniforms.frame_size * crop_size / uniforms.target_size;
     let ratio = max(scale_ratio.x, scale_ratio.y);
-    if !LAYER_FILTERS || ratio <= 2.2 || uniforms.preserve_source_alpha > 0.5 {
+    if ratio <= 2.2 || uniforms.preserve_source_alpha > 0.5 {
         return ShrinkRing(false, vec2<f32>(0.0), vec2<f32>(0.0), 0.0);
     }
     // Blend from the 2x2 box at 2.2x (45 degrees, a quarter footprint on each
@@ -644,9 +643,6 @@ fn shrink_ring(crop_bounds_uv: vec4<f32>) -> ShrinkRing {
 }
 
 fn sample_layer(uv: vec2<f32>, crop_bounds_uv: vec4<f32>, ring: ShrinkRing) -> vec4<f32> {
-    if !LAYER_FILTERS {
-        return sample_frame(uv, crop_bounds_uv);
-    }
     if !ring.enabled || uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 {
         return sample_texture(uv, crop_bounds_uv);
     }
@@ -676,7 +672,7 @@ fn sample_layer(uv: vec2<f32>, crop_bounds_uv: vec4<f32>, ring: ShrinkRing) -> v
 // shrink_ring() from 2.2x to 2.8x, which keeps 1 px detail better there. Zero
 // leaves the layer exactly as without the option.
 fn detail_amount(crop_bounds_uv: vec4<f32>) -> f32 {
-    if !LAYER_FILTERS || uniforms.enhance_params.y < 0.5 || uniforms.preserve_source_alpha > 0.5 {
+    if uniforms.enhance_params.y < 0.5 || uniforms.preserve_source_alpha > 0.5 {
         return 0.0;
     }
     let crop_size = crop_bounds_uv.zw - crop_bounds_uv.xy;
@@ -749,6 +745,7 @@ fn settle_into_detail(smeared: vec4<f32>, detail: vec3<f32>, smear_uv: vec2<f32>
     let settled = smeared.rgb + detail * (1.0 - smoothstep(0.5, 2.0, smear_px));
     return vec4(clamp(settled, vec3<f32>(0.0), vec3<f32>(1.0)), smeared.a);
 }
+// layer filters: end shrink_ring_and_detail
 
 fn sample_clamped(uv: vec2<f32>, safe_min: vec2<f32>, safe_max: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(frame_texture, frame_sampler, clamp(uv, safe_min, safe_max), 0.0).rgb;

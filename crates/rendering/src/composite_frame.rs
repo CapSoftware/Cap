@@ -6,9 +6,18 @@ pub struct CompositeVideoFramePipeline {
     pub bind_group_layout: wgpu::BindGroupLayout,
     plain_pipeline: Option<wgpu::RenderPipeline>,
     full_pipeline: std::sync::OnceLock<wgpu::RenderPipeline>,
-    full_pipeline_build: std::sync::Mutex<Option<std::thread::JoinHandle<wgpu::RenderPipeline>>>,
+    full_pipeline_build: std::sync::Mutex<Option<FullPipelineBuild>>,
     sampler: wgpu::Sampler,
     no_enhancement: wgpu::TextureView,
+}
+
+/// How the full pipeline gets built next to the plain one.
+enum FullPipelineBuild {
+    /// Compiling on the `composite-pipeline` thread.
+    Background(std::thread::JoinHandle<wgpu::RenderPipeline>),
+    /// Compiled by the first draw that needs it, for exports whose project
+    /// leaves no layer filter anything to do.
+    OnFirstUse(Box<dyn FnOnce() -> wgpu::RenderPipeline + Send>),
 }
 
 fn shader_cache_path(
@@ -141,7 +150,52 @@ fn save_pipeline_cache(path: Option<&std::path::Path>, cache: &wgpu::PipelineCac
 
 #[cfg(test)]
 mod plain_pipeline_gate_tests {
-    use super::plain_pipeline_measured;
+    use super::{
+        CompositeVideoFrameUniforms, editor_plain_pipeline_enabled, plain_pipeline_enabled,
+    };
+
+    /// Fails to compile when a uniform is added, until someone decides whether
+    /// it can give a layer filter work: then uses_layer_filters(), the
+    /// shader's plain stand-ins and crate::export_may_need_layer_filters()
+    /// must agree with that decision.
+    #[test]
+    fn every_uniform_has_a_layer_filter_decision() {
+        let CompositeVideoFrameUniforms {
+            // Read by uses_layer_filters(): they give the shrink ratio.
+            crop_bounds: _,
+            frame_size: _,
+            target_size: _,
+            // Read: zoom blur keeps the full pipeline.
+            motion_blur_params: _,
+            // Read: preserved alpha turns both filters off.
+            preserve_source_alpha: _,
+            // Read: Enhance quality's upscale mix and detail flag.
+            enhance_params: _,
+            // Not read: no layer filter looks at these.
+            target_bounds: _,
+            output_size: _,
+            motion_blur_vector: _,
+            motion_blur_zoom_center: _,
+            rounding_px: _,
+            rounding_type: _,
+            mirror_x: _,
+            shadow: _,
+            shadow_size: _,
+            shadow_opacity: _,
+            shadow_blur: _,
+            opacity: _,
+            border_enabled: _,
+            border_width: _,
+            _padding1: _,
+            border_color: _,
+            corner_radii: _,
+            color_adjust_a: _,
+            color_adjust_b: _,
+            grain_params: _,
+            // Only read when enhance_params.x is above zero.
+            enhance_region: _,
+        } = CompositeVideoFrameUniforms::default();
+    }
 
     fn adapter(
         backend: wgpu::Backend,
@@ -161,7 +215,55 @@ mod plain_pipeline_gate_tests {
     }
 
     #[test]
-    fn only_measured_adapters_get_the_plain_pipeline() {
+    fn only_software_adapters_get_the_plain_pipeline_in_the_editor() {
+        use wgpu::{Backend::*, DeviceType::*};
+        let cases = [
+            (Dx12, Cpu, 0x1414, "Microsoft Basic Render Driver", true),
+            (
+                Vulkan,
+                Cpu,
+                0x10005,
+                "llvmpipe (LLVM 20.1.2, 256 bits)",
+                true,
+            ),
+            (Vulkan, Cpu, 0x1ae0, "SwiftShader Device", false),
+            (Gl, Cpu, 0x10005, "llvmpipe (LLVM 20.1.2, 256 bits)", false),
+            (Dx12, DiscreteGpu, 0x10de, "NVIDIA Tesla T4", false),
+            (
+                Dx12,
+                DiscreteGpu,
+                0x1002,
+                "AMD Radeon PRO V710 MxGPU",
+                false,
+            ),
+            (
+                Dx12,
+                IntegratedGpu,
+                0x8086,
+                "Intel(R) UHD Graphics 770",
+                false,
+            ),
+            (Dx12, VirtualGpu, 0x1414, "Microsoft Hyper-V Video", false),
+            (Metal, IntegratedGpu, 0, "Apple M4", false),
+            (
+                Vulkan,
+                DiscreteGpu,
+                0x10de,
+                "NVIDIA GeForce RTX 4090",
+                false,
+            ),
+        ];
+        for (backend, device_type, vendor, name, expected) in cases {
+            assert_eq!(
+                editor_plain_pipeline_enabled(&adapter(backend, device_type, vendor, name)),
+                expected,
+                "{name} on {backend:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn direct3d_metal_and_lavapipe_get_the_plain_pipeline() {
         use wgpu::{Backend::*, DeviceType::*};
         let cases = [
             (Dx12, Cpu, 0x1414, "Microsoft Basic Render Driver", true),
@@ -173,12 +275,13 @@ mod plain_pipeline_gate_tests {
                 true,
             ),
             (Dx12, DiscreteGpu, 0x10de, "NVIDIA Tesla T4", true),
+            (Metal, IntegratedGpu, 0, "Apple M4", true),
             (
                 Metal,
                 IntegratedGpu,
-                0,
-                "Apple M4",
-                cfg!(target_arch = "aarch64"),
+                0x8086,
+                "Intel(R) Iris(TM) Plus Graphics",
+                true,
             ),
             (Vulkan, Cpu, 0x1ae0, "SwiftShader Device", false),
             (
@@ -186,10 +289,10 @@ mod plain_pipeline_gate_tests {
                 IntegratedGpu,
                 0x8086,
                 "Intel(R) UHD Graphics 770",
-                false,
+                true,
             ),
             (Dx12, DiscreteGpu, 0x1002, "AMD Radeon PRO V710 MxGPU", true),
-            (Dx12, VirtualGpu, 0x1414, "Microsoft Hyper-V Video", false),
+            (Dx12, VirtualGpu, 0x1414, "Microsoft Hyper-V Video", true),
             (
                 Vulkan,
                 DiscreteGpu,
@@ -200,11 +303,11 @@ mod plain_pipeline_gate_tests {
             (Vulkan, DiscreteGpu, 0x1002, "AMD Radeon RX 7900 XTX", false),
             (Vulkan, IntegratedGpu, 0x8086, "Intel(R) Arc", false),
             (Gl, DiscreteGpu, 0x10de, "NVIDIA GeForce RTX 4090", false),
-            (Dx12, Other, 0x5143, "Qualcomm Adreno X1-85", false),
+            (Dx12, Other, 0x5143, "Qualcomm Adreno X1-85", true),
         ];
         for (backend, device_type, vendor, name, expected) in cases {
             assert_eq!(
-                plain_pipeline_measured(&adapter(backend, device_type, vendor, name)),
+                plain_pipeline_enabled(&adapter(backend, device_type, vendor, name)),
                 expected,
                 "{name} on {backend:?}"
             );
@@ -747,19 +850,24 @@ impl CompositeVideoFrameUniforms {
     }
 }
 
-/// Adapters whose exports were measured byte-identical with the plain pipeline,
-/// and faster: WARP, lavapipe, NVIDIA and AMD on Direct3D 12 and Apple GPUs. Others keep
-/// the single full pipeline until they are measured.
-pub fn plain_pipeline_measured(adapter: &wgpu::AdapterInfo) -> bool {
-    const NVIDIA: u32 = 0x10de;
-    const AMD: u32 = 0x1002;
+/// Adapters that export with the plain pipeline: every adapter on Direct3D 12
+/// and Metal, and lavapipe. Hardware adapters on Vulkan, which include the
+/// render farm's, and GL keep the single full pipeline.
+pub fn plain_pipeline_enabled(adapter: &wgpu::AdapterInfo) -> bool {
     match (adapter.backend, adapter.device_type) {
-        (wgpu::Backend::Dx12, wgpu::DeviceType::Cpu) => true,
+        (wgpu::Backend::Dx12 | wgpu::Backend::Metal, _) => true,
         (wgpu::Backend::Vulkan, wgpu::DeviceType::Cpu) => adapter.name.contains("llvmpipe"),
-        (wgpu::Backend::Dx12, _) => adapter.vendor == NVIDIA || adapter.vendor == AMD,
-        (wgpu::Backend::Metal, _) => cfg!(target_arch = "aarch64"),
         _ => false,
     }
+}
+
+/// Adapters whose editor preview also draws with the plain pipeline: the
+/// software renderers [`plain_pipeline_enabled`] accepts, where every draw's
+/// shader runs on the CPU. GPUs keep the single full pipeline in the editor,
+/// where a second pipeline cost memory and lengthened the worst playback frame
+/// on Apple GPUs.
+pub fn editor_plain_pipeline_enabled(adapter: &wgpu::AdapterInfo) -> bool {
+    adapter.device_type == wgpu::DeviceType::Cpu && plain_pipeline_enabled(adapter)
 }
 
 /// A layer's composite uniforms on the GPU and the pipeline their last write
@@ -805,13 +913,34 @@ impl CompositeUniformsBuffer {
 //     pub sampler: wgpu::Sampler,
 // }
 
+/// composite-video-frame.wgsl with each region between `// layer filters:
+/// begin <name>` and `// layer filters: end <name>` replaced by the section of
+/// composite-video-frame-plain.wgsl headed `// stand-in: <name>`.
+fn plain_composite_shader() -> String {
+    let mut shader = include_str!("shaders/composite-video-frame.wgsl").to_string();
+    let stand_ins = include_str!("shaders/composite-video-frame-plain.wgsl");
+    for section in stand_ins.split("// stand-in: ").skip(1) {
+        let (name, stand_in) = section.split_once('\n').expect("stand-in name line");
+        let name = name.trim();
+        let begin = format!("// layer filters: begin {name}");
+        let end = format!("// layer filters: end {name}");
+        let start = shader.find(&begin).expect("layer filter region begins");
+        let stop = start
+            + shader[start..]
+                .find(&end)
+                .expect("layer filter region ends")
+            + end.len();
+        shader.replace_range(start..stop, stand_in.trim());
+    }
+    shader
+}
+
 fn create_composite_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     cache: Option<&wgpu::PipelineCache>,
     label: &'static str,
-    layer_filters: bool,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -834,7 +963,7 @@ fn create_composite_pipeline(
                 write_mask: wgpu::ColorWrites::ALL,
             })],
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &[("LAYER_FILTERS", if layer_filters { 1.0 } else { 0.0 })],
+                constants: &[],
                 zero_initialize_workgroup_memory: false,
             },
         }),
@@ -862,38 +991,65 @@ impl CompositeVideoFramePipeline {
     /// One pipeline with every layer filter, for the editor, previews and
     /// thumbnails.
     pub fn new(device: &wgpu::Device) -> Self {
-        Self::build(device, false)
+        Self::build(device, false, true)
     }
 
     /// For exports: adds a pipeline compiled without the layer filters, which
     /// draws the same pixels for less work when none applies, as in most
-    /// frames of most exports, on the adapters [`plain_pipeline_measured`]
-    /// accepts. Any other adapter gets exactly [`Self::new`]. The editor keeps
-    /// [`Self::new`]: there the second pipeline cost memory, and its worst
-    /// playback frame got longer on Apple GPUs.
-    pub fn new_for_export(device: &wgpu::Device, adapter: &wgpu::AdapterInfo) -> Self {
-        let plain = plain_pipeline_measured(adapter);
+    /// frames of most exports, on the adapters [`plain_pipeline_enabled`]
+    /// accepts. Any other adapter gets exactly [`Self::new`]. The editor uses
+    /// [`Self::new_for_editor`].
+    ///
+    /// `may_need_layer_filters` false, from [`crate::export_may_need_layer_filters`],
+    /// leaves the full pipeline uncompiled until a draw needs it, which then
+    /// waits for its compile.
+    pub fn new_for_export(
+        device: &wgpu::Device,
+        adapter: &wgpu::AdapterInfo,
+        may_need_layer_filters: bool,
+    ) -> Self {
+        let plain = plain_pipeline_enabled(adapter);
         tracing::info!(
             adapter = %adapter.name,
             vendor = adapter.vendor,
             backend = ?adapter.backend,
             device_type = ?adapter.device_type,
             plain,
+            may_need_layer_filters,
             "export composite pipelines: {}",
-            if plain {
-                "plain and full (adapter measured with the plain pipeline)"
-            } else {
-                "full only (adapter not measured with the plain pipeline)"
+            match (plain, may_need_layer_filters) {
+                (false, _) => "full only (plain pipeline not enabled on this adapter)",
+                (true, true) => "plain, full compiling in the background",
+                (true, false) => "plain, full compiled on first use (project uses no layer filter)",
             }
         );
-        Self::build(device, plain)
+        Self::build(device, plain, may_need_layer_filters)
     }
 
-    fn build(device: &wgpu::Device, plain: bool) -> Self {
+    /// For the editor's preview: on the adapters [`editor_plain_pipeline_enabled`]
+    /// accepts, adds the plain pipeline and compiles the full one in the
+    /// background, as an export that may need it does. Any other adapter gets
+    /// exactly [`Self::new`].
+    pub fn new_for_editor(device: &wgpu::Device, adapter: &wgpu::AdapterInfo) -> Self {
+        let plain = editor_plain_pipeline_enabled(adapter);
+        tracing::info!(
+            adapter = %adapter.name,
+            backend = ?adapter.backend,
+            device_type = ?adapter.device_type,
+            plain,
+            "editor composite pipelines: {}",
+            if plain {
+                "plain, full compiling in the background (software adapter)"
+            } else {
+                "full only"
+            }
+        );
+        Self::build(device, plain, true)
+    }
+
+    fn build(device: &wgpu::Device, plain: bool, full_in_background: bool) -> Self {
         let pipeline_cache = load_pipeline_cache(device);
         let bind_group_layout = Self::bind_group_layout(device);
-        let shader_desc = include_wgsl!("shaders/composite-video-frame.wgsl");
-        let shader = device.create_shader_module(shader_desc);
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Composite Render Pipeline Layout"),
@@ -902,34 +1058,38 @@ impl CompositeVideoFramePipeline {
         });
 
         let plain_pipeline = plain.then(|| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("composite-video-frame.wgsl (plain stand-ins)"),
+                source: wgpu::ShaderSource::Wgsl(plain_composite_shader().into()),
+            });
             create_composite_pipeline(
                 device,
                 &pipeline_layout,
                 &shader,
                 pipeline_cache.as_ref(),
                 "Composite Render Pipeline (plain sample)",
-                false,
             )
         });
         // With the plain pipeline, the usual case, the full one compiles off
         // the startup path: on a software adapter its compile is a noticeable
         // part of a short export. The first draw that needs it waits for the
-        // rest of that compile.
+        // rest of that compile, or compiles it when the project can't need it
+        // and the background compile would only take CPU from the export.
         let cache_path = pipeline_cache.as_ref().and_then(|_| cache_path_for(device));
         let build_full = {
             let device = device.clone();
             let cache_path = cache_path.clone();
             let layout = pipeline_layout.clone();
-            let shader = shader.clone();
             let cache = pipeline_cache.clone();
             move || {
+                let shader = device
+                    .create_shader_module(include_wgsl!("shaders/composite-video-frame.wgsl"));
                 let pipeline = create_composite_pipeline(
                     &device,
                     &layout,
                     &shader,
                     cache.as_ref(),
                     "Composite Render Pipeline",
-                    true,
                 );
                 if let Some(cache) = &cache {
                     save_pipeline_cache(cache_path.as_deref(), cache);
@@ -938,12 +1098,14 @@ impl CompositeVideoFramePipeline {
             }
         };
         let full_pipeline = std::sync::OnceLock::new();
-        let full_pipeline_build = if plain_pipeline.is_some() {
+        let full_pipeline_build = if plain_pipeline.is_some() && !full_in_background {
+            Some(FullPipelineBuild::OnFirstUse(Box::new(build_full)))
+        } else if plain_pipeline.is_some() {
             match std::thread::Builder::new()
                 .name("composite-pipeline".into())
                 .spawn(build_full.clone())
             {
-                Ok(build) => Some(build),
+                Ok(build) => Some(FullPipelineBuild::Background(build)),
                 Err(error) => {
                     tracing::warn!(%error, "compiling the composite pipeline on this thread");
                     let _ = full_pipeline.set(build_full());
@@ -1001,13 +1163,21 @@ impl CompositeVideoFramePipeline {
     /// The full pipeline, which renders every layer filter.
     pub fn render_pipeline(&self) -> &wgpu::RenderPipeline {
         self.full_pipeline.get_or_init(|| {
-            self.full_pipeline_build
+            let build = self
+                .full_pipeline_build
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take()
-                .expect("composite pipeline build runs once")
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                .expect("composite pipeline build runs once");
+            match build {
+                FullPipelineBuild::Background(build) => build
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                FullPipelineBuild::OnFirstUse(build) => {
+                    tracing::info!("compiling the full composite pipeline for its first draw");
+                    build()
+                }
+            }
         })
     }
 
@@ -1142,7 +1312,7 @@ impl Drop for CompositeVideoFramePipeline {
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        if let Some(build) = build {
+        if let Some(FullPipelineBuild::Background(build)) = build {
             let _ = build.join();
         }
     }
