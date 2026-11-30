@@ -30,6 +30,9 @@ const STALL_AFTER: Duration = Duration::from_secs(3);
 /// A microphone sending nothing but digital silence this long is muted or
 /// broken; a quiet room is never this quiet.
 const SILENT_AFTER: Duration = Duration::from_secs(120);
+/// An input whose zeros can only mean it is cut off (see [`MicZeros`])
+/// sending exact zeros this long: a closed MacBook lid.
+const ZEROS_AFTER: Duration = Duration::from_secs(3);
 const LEVEL_INTERVAL: Duration = Duration::from_millis(100);
 /// A caption pass hears only the audio after the words it already agreed
 /// on (engine.rs `LiveSegment`), so it costs about the same early and late
@@ -74,6 +77,30 @@ fn partial_cadence() -> (u64, usize, usize) {
 const SOUND_PEAK: f32 = 1e-4;
 /// A failed audio file is tried again as a new part this often.
 const WRITER_RETRY: Duration = Duration::from_secs(10);
+
+/// Whether the input the meeting's microphone feed is on delivers exact
+/// zeros only when it is cut off (the built-in microphone with the lid
+/// closed), told by whoever knows which input that is. Inputs that also send
+/// zeros between words (a noise-gated microphone) are not. Each answer counts
+/// as a new input, which gets its own [`ZEROS_AFTER`].
+#[derive(Debug, Default)]
+pub struct MicZeros(AtomicU64);
+
+impl MicZeros {
+    pub fn set(&self, cut_when_zero: bool) {
+        let _ = self
+            .0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                Some((((value >> 1) + 1) << 1) | u64::from(cut_when_zero))
+            });
+    }
+
+    /// (answers so far, the last answer)
+    fn get(&self) -> (u64, bool) {
+        let value = self.0.load(Ordering::Relaxed);
+        (value >> 1, value & 1 == 1)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HealthIssue {
@@ -290,6 +317,7 @@ pub struct CaptureConfig {
     pub missed: flume::Sender<super::engine::Missed>,
     pub engine_busy: Arc<AtomicBool>,
     pub events: flume::Sender<CaptureEvent>,
+    pub mic_zeros: Arc<MicZeros>,
 }
 
 pub fn audio_stem(source: Source) -> &'static str {
@@ -356,6 +384,7 @@ impl MeetingCapture {
             missed: config.missed.clone(),
             engine_busy: config.engine_busy.clone(),
             events: config.events.clone(),
+            mic_zeros: config.mic_zeros.clone(),
         };
 
         let mic = match config.mic {
@@ -514,6 +543,7 @@ struct Shared {
     missed: flume::Sender<super::engine::Missed>,
     engine_busy: Arc<AtomicBool>,
     events: flume::Sender<CaptureEvent>,
+    mic_zeros: Arc<MicZeros>,
 }
 
 enum SourceInput {
@@ -578,6 +608,10 @@ struct SourceWorker {
     started: Instant,
     last_data: Option<Instant>,
     last_sound: Instant,
+    /// The last [`MicZeros`] answer seen, and when the input last sent
+    /// anything but exact zeros (or that answer came).
+    zeros: (u64, bool),
+    last_nonzero: Instant,
     last_level_sent: Option<(Instant, f32)>,
     since_partial: u64,
     last_partial: Option<(u64, usize)>,
@@ -610,6 +644,8 @@ impl SourceWorker {
             started: now,
             last_data: None,
             last_sound: now,
+            zeros: (0, false),
+            last_nonzero: now,
             last_level_sent: None,
             since_partial: 0,
             last_partial: None,
@@ -680,7 +716,9 @@ impl SourceWorker {
             SourceHealth::Error(HealthIssue::NoCallbacks)
         } else if self.last_data.is_none() {
             SourceHealth::Starting
-        } else if self.source == Source::Mic && now.duration_since(self.last_sound) > SILENT_AFTER {
+        } else if self.source == Source::Mic
+            && (now.duration_since(self.last_sound) > SILENT_AFTER || self.cut_off(now))
+        {
             SourceHealth::Silent
         } else {
             SourceHealth::Ok
@@ -694,8 +732,22 @@ impl SourceWorker {
         self.set_health(next);
     }
 
+    /// The input is one whose zeros mean it is cut off, and it has sent
+    /// nothing else for [`ZEROS_AFTER`].
+    fn cut_off(&mut self, now: Instant) -> bool {
+        let zeros = self.shared.mic_zeros.get();
+        if zeros != self.zeros {
+            self.zeros = zeros;
+            self.last_nonzero = now;
+        }
+        self.zeros.1 && now.duration_since(self.last_nonzero) >= ZEROS_AFTER
+    }
+
     fn set_health(&mut self, health: SourceHealth) {
         if self.health != health {
+            if self.source == Source::Mic {
+                tracing::info!(?health, "the meeting microphone's health");
+            }
             self.health = health.clone();
             let _ = self.shared.events.send(CaptureEvent::Health {
                 source: self.source,
@@ -784,6 +836,9 @@ impl SourceWorker {
         self.last_data = Some(now);
         if self.source == Source::Mic {
             self.mark(&self.counters.real_at_ms);
+        }
+        if self.mono.iter().any(|x| *x != 0.0) {
+            self.last_nonzero = now;
         }
         if self.mono.iter().any(|x| x.abs() > SOUND_PEAK) {
             self.last_sound = now;
@@ -3064,6 +3119,7 @@ mod tests {
             missed,
             engine_busy: Arc::new(AtomicBool::new(false)),
             events: flume::unbounded().0,
+            mic_zeros: Arc::default(),
         }
     }
 
@@ -3258,6 +3314,110 @@ mod tests {
         worker.check_health();
         assert_eq!(worker.health, SourceHealth::Ok);
         drop(events);
+    }
+
+    /// A mic worker whose input last sent anything but zeros `ago` before
+    /// `samples` (mono, 48 kHz) arrive, judged once they have.
+    fn mic_after(worker: &mut SourceWorker, samples: &[f32], ago: Duration) -> SourceHealth {
+        if let Some(earlier) = Instant::now().checked_sub(ago) {
+            worker.last_nonzero = earlier;
+        }
+        worker.mono = samples.to_vec();
+        worker.ingest(48_000, 0.0, samples.len());
+        worker.check_health();
+        worker.health.clone()
+    }
+
+    fn mic_worker(zeros_mean_cut: Option<bool>) -> SourceWorker {
+        let shared = shared(flume::unbounded().0, flume::unbounded().0);
+        if let Some(cut) = zeros_mean_cut {
+            shared.mic_zeros.set(cut);
+        }
+        let mut worker =
+            SourceWorker::new(Source::Mic, shared, Arc::new(SourceCounters::default()));
+        // The first audio: the worker takes the input's kind, and its count
+        // starts.
+        mic_after(&mut worker, &[0.0; 480], Duration::ZERO);
+        worker
+    }
+
+    #[test]
+    fn a_cut_off_input_is_silent_after_three_seconds_of_exact_zeros() {
+        let zeros = vec![0.0; 4_800];
+        let mut worker = mic_worker(Some(true));
+        assert_eq!(
+            mic_after(&mut worker, &zeros, Duration::from_millis(2_900)),
+            SourceHealth::Ok,
+            "start-up zeros"
+        );
+        assert_eq!(
+            mic_after(&mut worker, &zeros, ZEROS_AFTER),
+            SourceHealth::Silent
+        );
+        assert_eq!(
+            mic_after(&mut worker, &open_speech(), Duration::ZERO),
+            SourceHealth::Ok,
+            "sound clears it"
+        );
+        assert_eq!(
+            mic_after(&mut worker, &zeros, ZEROS_AFTER),
+            SourceHealth::Silent,
+            "cut off again later on"
+        );
+    }
+
+    #[test]
+    fn a_quiet_room_is_never_exact_zeros() {
+        // Far below the two-minute rule's sound level (1e-4), yet not zero.
+        let mut seed = 0x9e37_79b9_u32;
+        let room: Vec<f32> = (0..4_800)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 2e-5
+            })
+            .collect();
+        let mut worker = mic_worker(Some(true));
+        for _ in 0..3 {
+            assert_eq!(
+                mic_after(&mut worker, &room, Duration::from_secs(60)),
+                SourceHealth::Ok
+            );
+        }
+    }
+
+    #[test]
+    fn zeros_from_an_input_that_may_send_them_wait_for_the_two_minutes() {
+        // A noise-gated virtual microphone before anyone speaks, Bluetooth
+        // while it connects, or an input not told about yet.
+        for told in [Some(false), None] {
+            let mut worker = mic_worker(told);
+            assert_eq!(
+                mic_after(&mut worker, &[0.0; 4_800], Duration::from_secs(60)),
+                SourceHealth::Ok,
+                "{told:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_input_gets_its_own_three_seconds() {
+        let zeros = vec![0.0; 4_800];
+        let mut worker = mic_worker(Some(true));
+        assert_eq!(
+            mic_after(&mut worker, &zeros, ZEROS_AFTER),
+            SourceHealth::Silent
+        );
+        worker.shared.mic_zeros.set(true);
+        assert_eq!(
+            mic_after(&mut worker, &zeros, ZEROS_AFTER),
+            SourceHealth::Ok,
+            "the count restarts with the new input"
+        );
+        worker.shared.mic_zeros.set(false);
+        assert_eq!(
+            mic_after(&mut worker, &zeros, ZEROS_AFTER),
+            SourceHealth::Ok
+        );
     }
 
     #[test]
