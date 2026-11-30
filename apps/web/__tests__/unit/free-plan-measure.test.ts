@@ -269,6 +269,29 @@ describe("free plan measured lock", () => {
 		expect(await freePlanFitInOrganization(unknown)).toBe("fits");
 	});
 
+	it("moves a screenshot nobody measured, since viewers never measure one", async () => {
+		const screenshot = {
+			...video(null, { isScreenshot: true }),
+			createdAt: afterCutoff,
+			duration: null,
+		};
+		expect(await freePlanFitInOrganization(screenshot)).toBe("fits");
+		expect(mocks.queries).toBe(0);
+
+		mocks.rows = [
+			[{ source: { type: "webMP4" }, createdAt: afterCutoff }],
+			[],
+			[free],
+			[free],
+		];
+		expect(
+			await freePlanFitInOrganization({
+				...screenshot,
+				metadata: measured(400),
+			}),
+		).toBe("over");
+	});
+
 	it("lets a move through when the length is short, already measured, or never measured", async () => {
 		const moving = (overrides: {
 			createdAt?: Date;

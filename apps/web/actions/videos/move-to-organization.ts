@@ -145,6 +145,7 @@ async function getMoveBlockReason(
 		createdAt: cap.createdAt,
 		metadata: cap.metadata,
 		duration: cap.duration,
+		isScreenshot: cap.isScreenshot,
 	});
 	if (fit === "over")
 		return `This Cap is longer than the free plan allows, and ${target.name} isn't on Cap Pro`;

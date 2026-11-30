@@ -207,6 +207,7 @@ describe("moveCapToOrganization", () => {
 				orgId: target,
 				createdAt: new Date("2026-11-30T10:00:00.000Z"),
 				duration: 400,
+				isScreenshot: false,
 			}),
 		);
 	});
@@ -352,6 +353,9 @@ describe("moveCapToOrganization", () => {
 
 		expect(result.success).toBe(true);
 		expect(writes()[0]?.sql).not.toContain("video_uploads");
+		expect(mocks.freePlanFit).toHaveBeenCalledWith(
+			expect.objectContaining({ isScreenshot: true }),
+		);
 	});
 });
 
