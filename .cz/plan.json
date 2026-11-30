@@ -1,0 +1,14 @@
+{
+  "build": [
+    { "label": "pr2g", "ref": "39f343db81cc675294ca8f3519cc31b14b4c5abd" }
+  ],
+  "drive": [
+    { "build": "pr2g", "rows": "rows-lt.txt", "run": "", "devices": "few" },
+    { "build": "pr2g", "rows": "rows-lt.txt", "run": "", "devices": "many" },
+    { "build": "main27", "rows": "rows-lt.txt", "run": "46474988064", "devices": "few" },
+    { "build": "main27", "rows": "rows-lt.txt", "run": "46474988064", "devices": "many" },
+    { "build": "pr2g", "rows": "rows-pr2.txt", "run": "", "devices": "" },
+    { "build": "pr2g", "rows": "rows-lb.txt", "run": "", "devices": "" },
+    { "build": "main27", "rows": "rows-lb.txt", "run": "46474988064", "devices": "" }
+  ]
+}
