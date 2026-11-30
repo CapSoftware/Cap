@@ -2350,6 +2350,20 @@ const STOP_CONFIRMED_BY_JOINED_TASKS: bool = cfg!(any(test, target_os = "macos",
 struct CaptureExit {
     source_stop_failed: AtomicBool,
     joined: AtomicBool,
+    #[cfg(windows)]
+    screen_device_removed: AtomicBool,
+}
+
+/// Where a screen source says, once at stop, that the device it captured
+/// with was removed.
+#[cfg(windows)]
+pub(crate) struct ScreenDeviceReport(Arc<CaptureExit>);
+
+#[cfg(windows)]
+impl ScreenDeviceReport {
+    pub(crate) fn device_removed(&self) {
+        self.0.screen_device_removed.store(true, Ordering::Release);
+    }
 }
 
 pub struct SetupCtx {
@@ -2382,6 +2396,11 @@ impl SetupCtx {
 
     pub fn digital_silence_ms(&self) -> Arc<AtomicU64> {
         self.digital_silence_ms.clone()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn screen_device_report(&self) -> ScreenDeviceReport {
+        ScreenDeviceReport(self.capture_exit.clone())
     }
 
     pub fn tasks(&mut self) -> &mut TaskPool {
@@ -3617,6 +3636,8 @@ fn static_video_tail_timestamp(
 pub struct VideoTimestampSpan {
     first_ns: AtomicU64,
     last_ns: AtomicU64,
+    #[cfg(windows)]
+    capture_end_ns: AtomicU64,
 }
 
 impl Default for VideoTimestampSpan {
@@ -3624,6 +3645,8 @@ impl Default for VideoTimestampSpan {
         Self {
             first_ns: AtomicU64::new(u64::MAX),
             last_ns: AtomicU64::new(0),
+            #[cfg(windows)]
+            capture_end_ns: AtomicU64::new(u64::MAX),
         }
     }
 }
@@ -3642,6 +3665,22 @@ impl VideoTimestampSpan {
         }
         let last = self.last_ns.load(Ordering::Acquire).max(first);
         Some((Duration::from_nanos(first), Duration::from_nanos(last)))
+    }
+
+    /// Called once when the source has delivered its last frame, before stop
+    /// adds frames of its own.
+    #[cfg(windows)]
+    fn mark_capture_end(&self) {
+        self.capture_end_ns
+            .store(self.last_ns.load(Ordering::Acquire), Ordering::Release);
+    }
+
+    /// How far into the video the source's last frame is.
+    #[cfg(windows)]
+    fn capture_end(&self) -> Option<Duration> {
+        let (first, _) = self.get()?;
+        let end = self.capture_end_ns.load(Ordering::Acquire);
+        (end != u64::MAX).then(|| Duration::from_nanos(end).saturating_sub(first))
     }
 }
 
@@ -4171,6 +4210,8 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
         let final_pause_duration = shared_pause.total_pause_duration();
         // Video PTS begin at the first frame, which may arrive minutes after a portal request starts.
         let video_stopped_at = stopped_at.saturating_sub(first_frame_offset.unwrap_or(stopped_at));
+        #[cfg(windows)]
+        timestamp_span.mark_capture_end();
 
         if was_cancelled
             && !shared_pause.check().0
@@ -5330,6 +5371,9 @@ pub struct FinishedOutputPipeline {
     pub video_timestamp_span: Option<(Duration, Duration)>,
     pub audio_gap_summary: Option<AudioGapSummary>,
     pub digital_silence_ms: Option<u32>,
+    /// Set when the screen source found its capture device removed at stop:
+    /// how far into the video its last frame is.
+    pub screen_stopped_updating_at: Option<Duration>,
 }
 
 pub(crate) struct OutputPipelineStopOutcome {
@@ -5506,6 +5550,15 @@ impl OutputPipeline {
                     0 => None,
                     ms => Some(u32::try_from(ms).unwrap_or(u32::MAX)),
                 },
+                #[cfg(windows)]
+                screen_stopped_updating_at: self
+                    .capture_exit
+                    .screen_device_removed
+                    .load(Ordering::Acquire)
+                    .then(|| self.video_timestamp_span.capture_end())
+                    .flatten(),
+                #[cfg(not(windows))]
+                screen_stopped_updating_at: None,
             },
             media_error,
             pipeline_failed,
@@ -11980,6 +12033,22 @@ mod tests {
             let (first, last) = span.get().expect("span should be set");
             assert_eq!(first, Duration::from_millis(100));
             assert_eq!(last, Duration::from_millis(4000));
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn screen_stop_is_the_last_frame_the_source_delivered() {
+            let span = VideoTimestampSpan::default();
+            span.mark_capture_end();
+            assert_eq!(span.capture_end(), None);
+
+            span.record(Duration::from_millis(500));
+            assert_eq!(span.capture_end(), None);
+            span.record(Duration::from_millis(10_500));
+            span.mark_capture_end();
+            span.record(Duration::from_millis(44_500));
+
+            assert_eq!(span.capture_end(), Some(Duration::from_secs(10)));
         }
 
         #[test]
