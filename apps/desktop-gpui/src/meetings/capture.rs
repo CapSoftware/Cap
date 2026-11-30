@@ -31,7 +31,7 @@ const STALL_AFTER: Duration = Duration::from_secs(3);
 /// broken; a quiet room is never this quiet.
 const SILENT_AFTER: Duration = Duration::from_secs(120);
 /// An input whose zeros can only mean it is cut off (see [`MicZeros`])
-/// sending exact zeros this long: a closed MacBook lid, a mute switch.
+/// sending exact zeros this long: a closed MacBook lid.
 const ZEROS_AFTER: Duration = Duration::from_secs(3);
 const LEVEL_INTERVAL: Duration = Duration::from_millis(100);
 /// A caption pass hears only the audio after the words it already agreed
@@ -79,10 +79,10 @@ const SOUND_PEAK: f32 = 1e-4;
 const WRITER_RETRY: Duration = Duration::from_secs(10);
 
 /// Whether the input the meeting's microphone feed is on delivers exact
-/// zeros only when it is cut off (wired hardware: a closed lid, a mute
-/// switch), told by whoever knows which input that is. Inputs that also send
-/// zeros between words (a noise-gated virtual microphone) are not. Each
-/// answer counts as a new input, which gets its own [`ZEROS_AFTER`].
+/// zeros only when it is cut off (the built-in microphone with the lid
+/// closed), told by whoever knows which input that is. Inputs that also send
+/// zeros between words (a noise-gated microphone) are not. Each answer counts
+/// as a new input, which gets its own [`ZEROS_AFTER`].
 #[derive(Debug, Default)]
 pub struct MicZeros(AtomicU64);
 
@@ -3362,7 +3362,7 @@ mod tests {
         assert_eq!(
             mic_after(&mut worker, &zeros, ZEROS_AFTER),
             SourceHealth::Silent,
-            "a mute switch later on"
+            "cut off again later on"
         );
     }
 
