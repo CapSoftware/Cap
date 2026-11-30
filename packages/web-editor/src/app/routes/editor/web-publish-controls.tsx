@@ -19,7 +19,11 @@ import {
 import { useEditorContext } from "./context";
 import { getPreviewProjectConfig } from "./preview-config";
 import { EditorButton } from "./ui";
-import { shareLinkShowsProject } from "./web-save-state";
+import {
+	type FarmSaveWatch,
+	shareLinkShowsProject,
+	watchFarmSave,
+} from "./web-save-state";
 
 type SaveStatus = {
 	state: "idle" | "rendering" | "ready" | "error";
@@ -43,7 +47,6 @@ type BrowserSaveProgress = {
 
 const POLL_MS = 2000;
 const FIRST_POLL_MS = 1000;
-const FARM_STALL_MS = 90_000;
 const publishOnOpen =
 	new URLSearchParams(window.location.search).get("publish") === "recording";
 
@@ -66,7 +69,7 @@ export function WebPublishControls() {
 	const [savedRevision, setSavedRevision] = createSignal<number | null>(null);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let disposed = false;
-	let farmSave: { progress: number; progressAt: number } | null = null;
+	let farmSave: FarmSaveWatch | null = null;
 
 	const poll = async (
 		resuming = false,
@@ -91,16 +94,9 @@ export function WebPublishControls() {
 				farmSave = { progress: next.progress, progressAt: Date.now() };
 			}
 			if (farmSave && !resuming) {
-				const now = Date.now();
-				if (next.progress > farmSave.progress || next.playable) {
-					farmSave = { progress: next.progress, progressAt: now };
-				}
-				if (
-					next.state === "error" ||
-					(next.state === "rendering" &&
-						!next.playable &&
-						now - farmSave.progressAt > FARM_STALL_MS)
-				) {
+				const watched = watchFarmSave(farmSave, next, Date.now());
+				farmSave = watched.watch;
+				if (next.state === "error" || watched.stalled) {
 					farmSave = null;
 					console.warn(
 						"Cap save renders in this browser:",
