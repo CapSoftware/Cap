@@ -1025,10 +1025,12 @@ export const StudioRecorderDialog = ({
 				}
 			: undefined;
 
+	// Sits above the preview rather than on it, so it never covers what's
+	// being shared.
 	const screenChip = showScreen && screenMode && (
 		<div
 			className={clsx(
-				"absolute left-3 top-3 z-10 flex h-8 items-center gap-1.5 rounded-lg bg-black/65 pl-2.5 text-[12px] font-medium text-white",
+				"flex h-8 items-center gap-1.5 rounded-lg bg-[var(--rec-ctl)] pl-2.5 text-[12px] font-medium text-[var(--rec-text-1)]",
 				stage === "setup" || (live && mirrorRisk && previewsShown)
 					? "pr-1"
 					: "pr-2.5",
@@ -1048,7 +1050,7 @@ export const StudioRecorderDialog = ({
 				<>
 					<button
 						type="button"
-						className="rec-focus ml-1 h-6 rounded-md px-2 text-white/85 transition-colors hover:bg-white/15 hover:text-white"
+						className="rec-focus ml-1 h-6 rounded-md px-2 text-[var(--rec-text-2)] transition-colors hover:bg-[var(--rec-ctl-hover)] hover:text-[var(--rec-text-1)]"
 						onClick={() => beginShare()}
 						disabled={sharePending}
 					>
@@ -1058,7 +1060,7 @@ export const StudioRecorderDialog = ({
 						type="button"
 						aria-label="Stop sharing this screen"
 						title="Remove screen"
-						className="rec-focus flex size-6 items-center justify-center rounded-md text-white/85 transition-colors hover:bg-white/15 hover:text-white"
+						className="rec-focus flex size-6 items-center justify-center rounded-md text-[var(--rec-text-2)] transition-colors hover:bg-[var(--rec-ctl-hover)] hover:text-[var(--rec-text-1)]"
 						onClick={stopSharing}
 					>
 						<XIcon className="size-3.5" aria-hidden />
@@ -1068,7 +1070,7 @@ export const StudioRecorderDialog = ({
 			{live && mirrorRisk && previewsShown && (
 				<button
 					type="button"
-					className="rec-focus ml-1 h-6 rounded-md px-2 text-white/85 transition-colors hover:bg-white/15 hover:text-white"
+					className="rec-focus ml-1 h-6 rounded-md px-2 text-[var(--rec-text-2)] transition-colors hover:bg-[var(--rec-ctl-hover)] hover:text-[var(--rec-text-1)]"
 					onClick={() => setPreviewsShown(false)}
 				>
 					Pause previews
@@ -1261,7 +1263,6 @@ export const StudioRecorderDialog = ({
 						</button>
 					</div>
 				)}
-				{screenChip}
 				{cameraLayer}
 			</>
 		);
@@ -1540,6 +1541,14 @@ export const StudioRecorderDialog = ({
 
 	const studio = (
 		<main className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-3 pb-4 pt-1 sm:gap-4 sm:px-6 sm:pb-6">
+			{screenChip && (
+				<div
+					className="flex w-full shrink-0"
+					style={{ maxWidth: previewFrame?.width }}
+				>
+					{screenChip}
+				</div>
+			)}
 			<div className="rec-stage min-h-[15rem] w-full flex-1">{frame}</div>
 			<div
 				className="flex w-full shrink-0 flex-wrap items-center justify-center gap-3 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
