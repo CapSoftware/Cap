@@ -14,6 +14,7 @@ on:
       - "crates/export/tests/windows_odd_size_export.rs"
       - "crates/recording/src/output_pipeline/win_fragmented_m4s.rs"
       - "crates/recording/src/output_pipeline/core.rs"
+      - "crates/recording/src/sources/screen_capture/windows.rs"
       - "crates/recording/src/studio_recording.rs"
       - "crates/recording/src/stop_progress.rs"
       - "crates/recording/src/recovery.rs"
@@ -28,6 +29,7 @@ on:
       - "crates/export/tests/windows_odd_size_export.rs"
       - "crates/recording/src/output_pipeline/win_fragmented_m4s.rs"
       - "crates/recording/src/output_pipeline/core.rs"
+      - "crates/recording/src/sources/screen_capture/windows.rs"
       - "crates/recording/src/studio_recording.rs"
       - "crates/recording/src/stop_progress.rs"
       - "crates/recording/src/recovery.rs"
@@ -109,6 +111,9 @@ jobs:
         env:
           CAP_REQUIRE_INPUT_INJECTION: "1"
         run: cargo test --locked -p cap-recording --lib late_stop_ -- --nocapture
+
+      - name: Screen capture device lost at stop
+        run: cargo test --locked -p cap-recording --lib screen_stop_ -- --nocapture
 
       - name: Encoder selection and isolated self-test tests
         run: cargo test --locked -p cap-media-info --lib intel_h264_mft && cargo test --locked -p cap-enc-ffmpeg --lib self_test -- --nocapture
