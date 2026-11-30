@@ -2354,11 +2354,13 @@ struct CaptureExit {
     screen_not_delivering: AtomicBool,
 }
 
-/// Where a screen source reports, with its answer to Stop, whether it was
-/// still delivering frames. Every place in a source that answers Stop calls
+/// Where a screen source reports, when it answers Stop, whether it was still
+/// delivering frames. Every place in a source that answers Stop calls
 /// [`Self::report`] with its own reason; nothing outside the source asks a
-/// device.
+/// device. A report may come from another thread after the Stop reply: it
+/// counts as long as it lands before the pipeline's tasks have all ended.
 #[cfg(windows)]
+#[derive(Clone)]
 pub(crate) struct ScreenCaptureAtStop(Arc<CaptureExit>);
 
 #[cfg(windows)]
@@ -12055,6 +12057,24 @@ mod tests {
             span.record(Duration::from_millis(44_500));
 
             assert_eq!(span.capture_end(), Some(Duration::from_secs(10)));
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn screen_stop_report_made_after_the_stop_reply_is_read_later() {
+            use std::sync::atomic::Ordering;
+
+            let exit = std::sync::Arc::new(crate::output_pipeline::core::CaptureExit::default());
+            let at_stop = crate::output_pipeline::core::ScreenCaptureAtStop(exit.clone());
+            let late = at_stop.clone();
+
+            at_stop.report(true);
+            assert!(!exit.screen_not_delivering.load(Ordering::Acquire));
+
+            std::thread::spawn(move || late.report(false))
+                .join()
+                .unwrap();
+            assert!(exit.screen_not_delivering.load(Ordering::Acquire));
         }
 
         #[test]
