@@ -1579,6 +1579,8 @@ title = "Elegir modo de grabación"
 
 [dialog.saving]
 in_background = "Tu grabación todavía se está guardando y aparecerá en tu biblioteca cuando termine. Ya puedes iniciar una nueva grabación."
+stalled = "Tu grabación dejó de avanzar mientras se guardaba. No se ha borrado nada. Si no aparece en tu biblioteca, Cap te ofrecerá recuperarla la próxima vez que se inicie. Ya puedes iniciar una nueva grabación."
+stalled_title = "Aún no se ha guardado"
 title = "Todavía se está guardando"
 
 [dialog.storage]
