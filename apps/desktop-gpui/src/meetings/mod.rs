@@ -2267,8 +2267,9 @@ impl Meetings {
     }
 
     /// macOS: when the feed moves to another input, tells the capture whether
-    /// that input's exact zeros mean it is cut off (a closed lid, a mute
-    /// switch), so it says so in seconds rather than after two minutes.
+    /// that input's exact zeros mean it is cut off (the built-in microphone
+    /// with the lid closed), so it says so in seconds rather than after two
+    /// minutes.
     fn watch_mic_kind(&mut self, cx: &mut Context<Self>) {
         if !cfg!(target_os = "macos") {
             return;

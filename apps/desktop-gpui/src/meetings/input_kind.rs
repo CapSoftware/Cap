@@ -14,11 +14,12 @@ pub enum InputKind {
 }
 
 impl InputKind {
-    /// Exact zeros from it can only mean it is cut off (a closed lid, a mute
-    /// switch): hardware never sends them on its own, while a virtual
-    /// microphone may between words and Bluetooth may while it connects.
+    /// Exact zeros from it can only mean it is cut off (a closed lid): the
+    /// built-in microphone never sends them on its own, while a virtual or
+    /// wired microphone with a noise gate may between words, and Bluetooth
+    /// may while it connects.
     pub fn zeros_mean_cut(self) -> bool {
-        matches!(self, InputKind::BuiltIn | InputKind::Wired)
+        matches!(self, InputKind::BuiltIn)
     }
 }
 
@@ -98,13 +99,13 @@ mod macos {
         use super::*;
 
         #[test]
-        fn only_built_in_and_wired_hardware_count_their_zeros_as_cut_off() {
+        fn only_the_built_in_microphone_counts_its_zeros_as_cut_off() {
             for (transport, cut) in [
                 (DeviceTransportType::BUILT_IN, true),
-                (DeviceTransportType::USB, true),
-                (DeviceTransportType::THUNDERBOLT, true),
-                (DeviceTransportType::PCI, true),
-                (DeviceTransportType::FIRE_WIRE, true),
+                (DeviceTransportType::USB, false),
+                (DeviceTransportType::THUNDERBOLT, false),
+                (DeviceTransportType::PCI, false),
+                (DeviceTransportType::FIRE_WIRE, false),
                 (DeviceTransportType::VIRTUAL, false),
                 (DeviceTransportType::AGGREGATE, false),
                 (DeviceTransportType::BLUETOOTH, false),
