@@ -596,9 +596,9 @@ impl SetupWindow {
         cx.defer(|cx| {
             close(cx);
             // Back to the notes window when setup came from it.
-                if MeetingWindows::get(cx).documents.is_some() {
-                    super::documents::open(None, cx);
-                }
+            if MeetingWindows::get(cx).documents.is_some() {
+                super::documents::open(None, cx);
+            }
         });
     }
 
@@ -705,6 +705,10 @@ impl SetupWindow {
         cx: &mut Context<Self>,
     ) {
         let items = self.menu_items(kind);
+        let pick = cx.listener(move |this, index: &usize, _, cx| this.choose(kind, *index, cx));
+        if ui::native_menu::pop_up_items(trigger, &items, window, cx, pick) {
+            return;
+        }
         self.focus_root(window, cx);
         self.menu = Some(OpenMenu {
             kind,

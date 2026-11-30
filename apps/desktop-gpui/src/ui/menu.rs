@@ -22,16 +22,55 @@ use gpui::{
 use crate::theme::Theme;
 
 const MAC: bool = cfg!(target_os = "macos");
-const MENU_ROW_HEIGHT: f32 = if MAC { 24. } else { 30. };
-const MENU_TEXT_SIZE: f32 = 13.;
-const MENU_PADDING: f32 = 5.;
+const WINDOWS: bool = cfg!(target_os = "windows");
+/// Row pitch: `NSMenu` 24; WinUI `ComboBoxItem` 32 plus a 2 margin above and
+/// below; libadwaita menu rows 32.
+const MENU_ROW_HEIGHT: f32 = if MAC {
+    24.
+} else if WINDOWS {
+    36.
+} else {
+    32.
+};
+/// The part of the pitch a row's fill leaves empty above and below it.
+const ROW_INSET_Y: f32 = if WINDOWS { 2. } else { 0. };
+const MENU_TEXT_SIZE: f32 = if MAC { 13. } else { 14. };
+const MENU_PADDING: f32 = if MAC {
+    5.
+} else if WINDOWS {
+    4.
+} else {
+    6.
+};
 const MENU_BORDER: f32 = 1.;
 const MENU_CHROME_HEIGHT: f32 = 2. * (MENU_PADDING + MENU_BORDER);
-const ROW_PADDING_X: f32 = 8.;
-const CHECK_WIDTH: f32 = 12.;
-const ROW_GAP: f32 = 6.;
+const ROW_PADDING_X: f32 = if MAC {
+    8.
+} else if WINDOWS {
+    11.
+} else {
+    12.
+};
+/// The check mark leads on macOS and trails on Linux; Windows marks the
+/// value with a pill instead.
+const CHECK_WIDTH: f32 = if WINDOWS {
+    0.
+} else if MAC {
+    12.
+} else {
+    16.
+};
+const CHECK_LEADS: bool = MAC;
+const ROW_GAP: f32 = if WINDOWS { 0. } else { 6. };
 /// From the panel's outer edge to a row's text.
-const TEXT_INSET: f32 = MENU_BORDER + MENU_PADDING + ROW_PADDING_X + CHECK_WIDTH + ROW_GAP;
+const TEXT_INSET: f32 = MENU_BORDER
+    + MENU_PADDING
+    + ROW_PADDING_X
+    + if CHECK_LEADS {
+        CHECK_WIDTH + ROW_GAP
+    } else {
+        0.
+    };
 
 pub(crate) type OpenHandler = Box<dyn Fn(&Bounds<Pixels>, &mut Window, &mut App) + 'static>;
 
@@ -105,11 +144,12 @@ impl MenuState {
         }
     }
 
-    /// A settings pop-up's menu: over the trigger on macOS, dropped below it
-    /// elsewhere, as each platform's own pop-up does.
+    /// A select's menu: over the trigger on macOS and Windows (`NSPopUpButton`
+    /// and WinUI's `ComboBox` both open on the current value), dropped below
+    /// it on Linux, as `GtkDropDown` does.
     pub fn popup(trigger_bounds: Bounds<Pixels>, items: &[MenuItem]) -> Self {
         Self {
-            over_trigger: MAC,
+            over_trigger: MAC || WINDOWS,
             ..Self::anchored(trigger_bounds, items)
         }
     }
@@ -190,6 +230,9 @@ pub struct Menu {
     text: Hsla,
     /// The text and check mark on a highlighted row.
     highlight_text: Hsla,
+    /// The current value's own fill and marker, where the platform has them.
+    selected_bg: Option<Hsla>,
+    pill: Option<Hsla>,
     over_trigger: bool,
     on_select: Option<SelectHandler>,
     on_dismiss: Option<crate::ui::button::ClickHandler>,
@@ -205,12 +248,15 @@ impl Menu {
         items: Vec<MenuItem>,
         state: &MenuState,
     ) -> Self {
-        let bg = if theme.is_dark() {
-            Hsla::from(gpui::rgb(0x2a2a2c))
-        } else {
-            gpui::white()
+        let dark = theme.is_dark();
+        let shadow = |alpha: f32, y: f32, blur: f32| gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., alpha),
+            offset: gpui::point(px(0.), px(y)),
+            blur_radius: px(blur),
+            spread_radius: px(0.),
+            inset: false,
         };
-        Self {
+        let base = Self {
             id: id.into(),
             items,
             origin: state.origin,
@@ -219,23 +265,76 @@ impl Menu {
             min_width: px(180.),
             max_height: px(320.),
             radius: px(10.),
-            shadow: vec![gpui::BoxShadow {
-                color: gpui::hsla(0., 0., 0., 0.18),
-                offset: gpui::point(px(0.), px(6.)),
-                blur_radius: px(18.),
-                spread_radius: px(0.),
-                inset: false,
-            }],
-            bg,
+            shadow: vec![shadow(0.18, 6., 18.)],
+            bg: if dark {
+                Hsla::from(gpui::rgb(0x2a2a2c))
+            } else {
+                gpui::white()
+            },
             border: theme.settings_border(),
             hover: theme.settings_hover(),
             text: theme.settings_text(),
             highlight_text: theme.settings_text(),
+            selected_bg: None,
+            pill: None,
             over_trigger: state.over_trigger,
             on_select: None,
             on_dismiss: None,
+        };
+        if WINDOWS {
+            // WinUI 3 `ComboBox` drop-down: the acrylic fallback fill,
+            // SurfaceStrokeColorFlyout, OverlayCornerRadius, the flyout
+            // shadow, SubtleFillColorSecondary on the hovered and the current
+            // row, and the accent pill on the current one.
+            let subtle = if dark {
+                gpui::hsla(0., 0., 1., 0.061)
+            } else {
+                gpui::hsla(0., 0., 0., 0.037)
+            };
+            let text = if dark {
+                gpui::white()
+            } else {
+                gpui::hsla(0., 0., 0., 0.894)
+            };
+            Self {
+                min_width: px(120.),
+                radius: px(8.),
+                shadow: vec![shadow(if dark { 0.26 } else { 0.14 }, 8., 16.)],
+                bg: Hsla::from(gpui::rgb(if dark { 0x2c2c2c } else { 0xf9f9f9 })),
+                border: gpui::hsla(0., 0., 0., if dark { 0.2 } else { 0.058 }),
+                hover: subtle,
+                text,
+                highlight_text: text,
+                selected_bg: Some(subtle),
+                pill: Some(Hsla::from(gpui::rgb(if dark {
+                    0x60cdff
+                } else {
+                    0x005fb8
+                }))),
+                ..base
+            }
+        } else if cfg!(target_os = "linux") {
+            // libadwaita `popover.menu`: popover_bg_color, 12 radius, 6
+            // padding, rows washed with alpha(currentColor, .07) on hover.
+            let text = if dark {
+                gpui::white()
+            } else {
+                gpui::hsla(240. / 360., 1., 0.012, 0.8)
+            };
+            Self {
+                min_width: px(0.),
+                radius: px(12.),
+                shadow: vec![shadow(0.09, 1., 6.), shadow(0.05, 2., 16.)],
+                bg: Hsla::from(gpui::rgb(if dark { 0x383838 } else { 0xffffff })),
+                border: gpui::hsla(0., 0., 0., if dark { 0.4 } else { 0.14 }),
+                hover: Hsla { a: 0.07, ..text },
+                text,
+                highlight_text: text,
+                ..base
+            }
+        } else {
+            base.native_highlight()
         }
-        .native_highlight()
     }
 
     /// `PopperContent` on the plain palette: `rounded-xl border border-gray-3
@@ -442,6 +541,8 @@ impl RenderOnce for Menu {
             hover,
             text,
             highlight_text,
+            selected_bg,
+            pill,
             over_trigger,
             on_select,
             on_dismiss,
@@ -499,6 +600,61 @@ impl RenderOnce for Menu {
             let handler = handler.clone();
             let group = SharedString::from(format!("{row_prefix}-row-{index}"));
             let lit = highlighted == Some(index);
+            let check = || {
+                div().w(px(CHECK_WIDTH)).flex_shrink_0().children(
+                    (item.checked && CHECK_WIDTH > 0.).then(|| {
+                        svg()
+                            .path("icons/check.svg")
+                            .size(px(CHECK_WIDTH.min(12.)))
+                            .text_color(if lit { highlight_text } else { text })
+                            .group_hover(group.clone(), move |style| {
+                                style.text_color(highlight_text)
+                            })
+                    }),
+                )
+            };
+            let fill = div()
+                .relative()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .h_full()
+                .items_center()
+                .gap(px(ROW_GAP))
+                .px(px(ROW_PADDING_X))
+                .rounded(px(if MAC {
+                    5.
+                } else if WINDOWS {
+                    4.
+                } else {
+                    6.
+                }))
+                .when_some(selected_bg.filter(|_| item.checked), |this, bg| this.bg(bg))
+                .when(lit, |this| this.bg(hover).text_color(highlight_text))
+                .group_hover(group.clone(), move |style| {
+                    style.bg(hover).text_color(highlight_text)
+                })
+                .when_some(pill.filter(|_| item.checked), |this, pill| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px((MENU_ROW_HEIGHT - 2. * ROW_INSET_Y - 16.) / 2.))
+                            .w(px(3.))
+                            .h(px(16.))
+                            .rounded(px(1.5))
+                            .bg(pill),
+                    )
+                })
+                .when(CHECK_LEADS, |this| this.child(check()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(item.label.clone()),
+                )
+                .when(!CHECK_LEADS, |this| this.child(check()));
             div()
                 .id(SharedString::from(format!("{row_prefix}-item-{index}")))
                 .group(group.clone())
@@ -512,26 +668,9 @@ impl RenderOnce for Menu {
                 .flex()
                 .flex_row()
                 .flex_shrink_0()
-                .items_center()
-                .gap(px(ROW_GAP))
                 .h(px(MENU_ROW_HEIGHT))
-                .px(px(ROW_PADDING_X))
-                .rounded(px(if MAC { 5. } else { 4. }))
-                .when(lit, |this| this.bg(hover).text_color(highlight_text))
-                .hover(move |style| style.bg(hover).text_color(highlight_text))
-                .child(
-                    div()
-                        .w(px(CHECK_WIDTH))
-                        .flex_shrink_0()
-                        .children(item.checked.then(|| {
-                            svg()
-                                .path("icons/check.svg")
-                                .size(px(CHECK_WIDTH))
-                                .text_color(if lit { highlight_text } else { text })
-                                .group_hover(group, move |style| style.text_color(highlight_text))
-                        })),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(item.label))
+                .py(px(ROW_INSET_Y))
+                .child(fill)
                 .when_some(handler, |this, handler| {
                     this.on_click(move |_, window, cx| handler(&index, window, cx))
                 })
@@ -709,10 +848,10 @@ mod tests {
     }
 
     #[test]
-    fn only_macos_opens_a_popup_over_its_trigger() {
+    fn macos_and_windows_open_a_popup_over_its_trigger() {
         let bounds = Bounds::new(point(px(300.), px(200.)), gpui::size(px(120.), px(26.)));
         let state = MenuState::popup(bounds, &items(Some(1)));
-        assert_eq!(state.over_trigger, cfg!(target_os = "macos"));
+        assert_eq!(state.over_trigger, !cfg!(target_os = "linux"));
         assert_eq!(state.trigger_bounds, Some(bounds));
     }
 

@@ -1713,6 +1713,12 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let pick = cx.listener(move |this, index: &usize, window, cx| {
+            this.choose(kind, *index, window, cx);
+        });
+        if ui::native_menu::pop_up_items(trigger, &self.menu_items(kind), window, cx, pick) {
+            return;
+        }
         self.open_menu_state(
             kind,
             |items| ui::MenuState::popup(trigger, items),
