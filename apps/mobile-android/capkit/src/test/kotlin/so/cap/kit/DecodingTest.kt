@@ -12,8 +12,81 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+internal fun fixture(name: String): String =
+    checkNotNull(DecodingTest::class.java.getResource("/$name.json")) { "No fixture named $name" }
+        .readText()
+
 class DecodingTest {
     private val json = CapJson.json
+
+    @Test
+    fun bootstrapSkipsMalformedOrganizationsAndDefaultsUnknownRoles() {
+        val bootstrap = json.decodeFromString<Bootstrap>(fixture("bootstrap"))
+        assertEquals("Richie McIlroy", bootstrap.user.displayName)
+        assertEquals(listOf("org_123", "org_456"), bootstrap.organizations.map { it.id })
+        assertEquals(MemberRole.MEMBER, bootstrap.organizations[1].role)
+        assertEquals("Cap", bootstrap.activeOrganization?.name)
+        assertEquals(2, bootstrap.spaces.size)
+        assertEquals(SpacePrivacy.PUBLIC, bootstrap.spaces[1].privacy)
+        assertTrue(bootstrap.spaces[1].hasPassword)
+        assertEquals(FolderColor.BLUE, bootstrap.rootFolders.first().color)
+    }
+
+    @Test
+    fun capsPageDropsBrokenCapsInsteadOfFailing() {
+        val page = json.decodeFromString<CapsPage>(fixture("caps"))
+        assertEquals(listOf("cap_1", "cap_2"), page.caps.map { it.id })
+        assertEquals(FolderColor.NORMAL, page.folders.first().color)
+        assertEquals(12, page.collectionTotal)
+        val first = page.caps[0]
+        assertTrue(first.isPublic)
+        assertEquals(1200, first.viewCount)
+        assertEquals(125.4, first.durationSeconds)
+        assertTrue(first.isOwned("someone-else"))
+        val second = page.caps[1]
+        assertTrue(second.isProtected)
+        assertNull(second.ownedByCurrentUser)
+        assertFalse(second.isOwned("user_123"))
+        assertEquals(0.25, second.upload?.fractionCompleted)
+        assertTrue(second.isProcessing)
+    }
+
+    @Test
+    fun capDetailDecodesChaptersAndComments() {
+        val detail = json.decodeFromString<CapDetail>(fixture("cap-detail"))
+        assertEquals(2, detail.chapters.size)
+        assertEquals(TranscriptionStatus.COMPLETE, detail.transcriptionStatus)
+        assertEquals(listOf(CommentKind.TEXT, CommentKind.EMOJI), detail.comments.map { it.type })
+        assertEquals(12.5, detail.comments[0].timestamp)
+        assertFalse(detail.cap.isOwned("user_123"))
+    }
+
+    @Test
+    fun analyticsParsesBucketsAndTopCapIds() {
+        val data = json.decodeFromString<AnalyticsResponse>(fixture("analytics")).data!!
+        assertEquals(1200, data.counts.views)
+        assertEquals(2, data.chart.mapNotNull { it.date }.size)
+        assertEquals("cap_1", data.breakdowns.topCaps.first().capId)
+        assertEquals("GB", data.breakdowns.cities.first().subtitle)
+    }
+
+    @Test
+    fun organizationSettingsDecode() {
+        val settings = json.decodeFromString<OrganizationSettings>(fixture("org-settings"))
+        assertEquals(MemberRole.ADMIN, settings.role)
+        assertEquals("videos.cap.so", settings.customDomain)
+    }
+
+    @Test
+    fun snapshotsRoundTripThroughEncoder() {
+        val page = json.decodeFromString<CapsPage>(fixture("caps"))
+        assertEquals(page, json.decodeFromString<CapsPage>(json.encodeToString(page)))
+        val analytics = json.decodeFromString<AnalyticsResponse>(fixture("analytics"))
+        assertEquals(
+            analytics,
+            json.decodeFromString<AnalyticsResponse>(json.encodeToString(analytics)),
+        )
+    }
 
     @Test
     fun numbersAndBooleansMustBeUnquotedJSON() {
@@ -293,6 +366,8 @@ class DecodingTest {
         assertEquals(true, cap(""","linkRestricted":true""").linkRestricted)
         assertEquals(false, cap(""","linkRestricted":false,"linkAccess":"anyone"""").linkRestricted)
         assertNull(cap(""","linkRestricted":"yes"""").linkRestricted)
+        val page = json.decodeFromString<CapsPage>(fixture("caps"))
+        assertTrue(page.caps.all { it.linkAccess == null })
     }
 
     @Test

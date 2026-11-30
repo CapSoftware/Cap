@@ -89,6 +89,7 @@ jobs:
             android:
               - '.github/workflows/ci.yml'
               - 'apps/mobile-android/**'
+              - 'apps/mobile-ios/CapKit/Tests/CapKitTests/Fixtures/**'
 
   typecheck:
     name: Typecheck

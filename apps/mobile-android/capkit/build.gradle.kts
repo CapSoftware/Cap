@@ -10,6 +10,12 @@ kotlin {
     }
 }
 
+sourceSets {
+    test {
+        resources.srcDir("../../mobile-ios/CapKit/Tests/CapKitTests/Fixtures")
+    }
+}
+
 dependencies {
     api(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.core)

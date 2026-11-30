@@ -377,17 +377,24 @@ class ApiClientTest {
 
     @Test
     fun attachesBearerOnlyToAuthenticatedRequests() = runTest {
-        LoopbackServer(::cannedReply).use { server ->
-            val api = server.api()
-            val config = api.authConfig()
-            assertFalse(config.googleAuthAvailable)
-            api.bootstrap()
-            val requests = server.requests
-            assertNull(requests[0].header("Authorization"))
-            assertEquals("Bearer ${testCredentials.apiKey}", requests[1].header("Authorization"))
-            assertEquals("/api/mobile/bootstrap", requests[1].path)
-            assertTrue(requests.all { it.header("Cookie") == null })
+        LoopbackServer { request ->
+            if (request.path == "/api/mobile/session/config") cannedReply(request)
+            else Reply(200, fixture("bootstrap"))
         }
+            .use { server ->
+                val api = server.api()
+                val config = api.authConfig()
+                assertFalse(config.googleAuthAvailable)
+                api.bootstrap()
+                val requests = server.requests
+                assertNull(requests[0].header("Authorization"))
+                assertEquals(
+                    "Bearer ${testCredentials.apiKey}",
+                    requests[1].header("Authorization"),
+                )
+                assertEquals("/api/mobile/bootstrap", requests[1].path)
+                assertTrue(requests.all { it.header("Cookie") == null })
+            }
     }
 
     @Test
@@ -401,10 +408,11 @@ class ApiClientTest {
 
     @Test
     fun dropsEmptyQueryItemsAndClampsPaging() = runTest {
-        LoopbackServer(::cannedReply).use { server ->
-            server.api().listCaps(folderId = null, spaceId = "space_1", page = 0, limit = 500)
-            assertEquals("spaceId=space_1&page=1&limit=50", server.requests.single().query)
-        }
+        LoopbackServer { Reply(200, fixture("caps")) }
+            .use { server ->
+                server.api().listCaps(folderId = null, spaceId = "space_1", page = 0, limit = 500)
+                assertEquals("spaceId=space_1&page=1&limit=50", server.requests.single().query)
+            }
     }
 
     @Test
@@ -439,28 +447,36 @@ class ApiClientTest {
 
     @Test
     fun encodesExplicitNullsWhereTheContractRequiresThem() = runTest {
-        LoopbackServer(::cannedReply).use { server ->
-            val api = server.api()
-            val id = CapId.parse("cap_1")!!
-            api.updateProfile(name = "R", lastName = null)
-            api.updatePassword(id, password = null)
-            api.updateOrganizationSettings(name = "Cap", allowedEmailDomain = null)
-            api.createReaction(id, emoji = "👍", timestamp = null)
-            api.createComment(id, content = "Hi", timestamp = null)
-
-            val bodies = server.requests.map { it.json }
-            assertEquals(JsonNull, bodies[0]["lastName"])
-            assertEquals(JsonNull, bodies[1]["password"])
-            assertEquals(JsonNull, bodies[2]["allowedEmailDomain"])
-            assertEquals(JsonNull, bodies[3]["timestamp"])
-            assertEquals(JsonNull, bodies[4]["timestamp"])
-            assertFalse("parentCommentId" in bodies[4])
-            assertEquals(
-                listOf("PATCH", "PATCH", "PATCH", "POST", "POST"),
-                server.requests.map { it.method },
-            )
-            assertTrue(server.requests.all { it.header("Content-Type") == "application/json" })
+        val cap = json(fixture("cap-detail")).getValue("cap").toString()
+        LoopbackServer { request ->
+            when (request.path) {
+                "/api/mobile/caps/cap_1/password" -> Reply(200, cap)
+                "/api/mobile/organization/settings" -> Reply(200, fixture("org-settings"))
+                else -> cannedReply(request)
+            }
         }
+            .use { server ->
+                val api = server.api()
+                val id = CapId.parse("cap_1")!!
+                api.updateProfile(name = "R", lastName = null)
+                api.updatePassword(id, password = null)
+                api.updateOrganizationSettings(name = "Cap", allowedEmailDomain = null)
+                api.createReaction(id, emoji = "👍", timestamp = null)
+                api.createComment(id, content = "Hi", timestamp = null)
+
+                val bodies = server.requests.map { it.json }
+                assertEquals(JsonNull, bodies[0]["lastName"])
+                assertEquals(JsonNull, bodies[1]["password"])
+                assertEquals(JsonNull, bodies[2]["allowedEmailDomain"])
+                assertEquals(JsonNull, bodies[3]["timestamp"])
+                assertEquals(JsonNull, bodies[4]["timestamp"])
+                assertFalse("parentCommentId" in bodies[4])
+                assertEquals(
+                    listOf("PATCH", "PATCH", "PATCH", "POST", "POST"),
+                    server.requests.map { it.method },
+                )
+                assertTrue(server.requests.all { it.header("Content-Type") == "application/json" })
+            }
     }
 
     @Test
