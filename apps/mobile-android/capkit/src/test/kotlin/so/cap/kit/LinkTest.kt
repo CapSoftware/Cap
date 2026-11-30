@@ -298,6 +298,47 @@ class EnvironmentTest {
     }
 
     @Test
+    fun aPrivateAddressIsExactlyFourPlainNumbers() {
+        for (host in
+            listOf(
+                "10.1.2.3.evil.example",
+                "evil.10.1.2.3",
+                "10.evil.1.example.2.3",
+                "192.168.1.1.",
+                "10..0.0.1",
+                "10.0.1",
+                "10.0.0.0.1",
+                "+10.0.0.1",
+                "192.168.-0.1",
+                "10.0.0.256",
+                "10.0.0.1000",
+                "010.0.0.1",
+                "10.0.0.01",
+                "10.0.0.١",
+                "10.0.0.1 ",
+                "",
+            )) {
+            assertFalse(host, CapEnvironment.isLocalDevelopmentHost(host))
+        }
+        for (host in listOf("10.0.0.0", "10.255.255.255", "172.20.10.2", "192.168.255.1")) {
+            assertTrue(host, CapEnvironment.isLocalDevelopmentHost(host))
+        }
+        for (origin in
+            listOf(
+                "http://10.1.2.3.evil.example",
+                "http://10.1.2.3.evil.example:3000",
+                "http://192.168.1.1.",
+                "http://010.0.0.1:3000",
+            )) {
+            assertNull(origin, CapEnvironment.parse(origin, allowInsecureLocalhost = true))
+        }
+        assertEquals(
+            "http://10.1.2.3:3000",
+            CapEnvironment.parse("http://10.1.2.3:3000", allowInsecureLocalhost = true)?.baseUrl,
+        )
+    }
+
+    @Test
     fun mediaURLsStayOnHTTPSOrTheLocalOrigin() {
         val local = CapEnvironment.parse("http://localhost:3000", allowInsecureLocalhost = true)!!
         assertEquals("http://localhost:3000/x/y", SafeUrl.media("x/y", local))

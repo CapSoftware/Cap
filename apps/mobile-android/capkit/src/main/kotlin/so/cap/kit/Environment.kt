@@ -43,6 +43,7 @@ value class CapEnvironment private constructor(val baseUrl: String) {
         val PRODUCTION = CapEnvironment("https://cap.so")
 
         private val hostPattern = Regex("""[a-z0-9._-]+|\[[0-9a-f:.]+]""")
+        private val addressLabel = Regex("0|[1-9][0-9]{0,2}")
 
         fun parse(string: String, allowInsecureLocalhost: Boolean): CapEnvironment? {
             val parts = UrlParts.parse(string.trim()) ?: return null
@@ -61,8 +62,10 @@ value class CapEnvironment private constructor(val baseUrl: String) {
 
         fun isLocalDevelopmentHost(host: String): Boolean {
             if (host == "localhost" || host == "127.0.0.1" || host.endsWith(".local")) return true
-            val parts = host.split('.').mapNotNull { it.toIntOrNull() }
-            if (parts.size != 4) return false
+            val labels = host.split('.')
+            if (labels.size != 4 || !labels.all(addressLabel::matches)) return false
+            val parts = labels.map(String::toInt)
+            if (parts.any { it > 255 }) return false
             return parts[0] == 10 ||
                 (parts[0] == 192 && parts[1] == 168) ||
                 (parts[0] == 172 && parts[1] in 16..31)
