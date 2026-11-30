@@ -22,4 +22,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "cap-android"
 
+include(":app")
+
 include(":capkit")
