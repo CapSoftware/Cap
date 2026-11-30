@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Cap</string>
+    <string name="button_loading_label">%1$s, loading</string>
 </resources>
