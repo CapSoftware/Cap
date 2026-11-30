@@ -43,48 +43,24 @@ pub fn of(name: &str) -> Option<InputKind> {
 }
 
 /// What Auto records when the Mac's lid is closed, which cuts the built-in
-/// microphone in hardware (it opens and sends exact zeros).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LidClosedChoice {
-    pub name: Option<String>,
-    /// Still the built-in microphone: nothing else can hear the room.
-    pub built_in: bool,
-}
-
-/// `current` (the feed's input, else the system default) unless it is the
-/// built-in microphone: then the first wired input, else the first
-/// Bluetooth one, else the built-in microphone, said so. Virtual inputs
-/// (loopback, noise-gated) and Continuity (an iPhone that may be in a pocket)
-/// are never chosen for the person.
+/// microphone in hardware (it opens and sends exact zeros): `current` (the
+/// feed's input, else the system default) unless it is the built-in
+/// microphone, then the first wired input, else the first Bluetooth one,
+/// else still the built-in microphone. Virtual inputs (loopback,
+/// noise-gated) and Continuity (an iPhone that may be in a pocket) are never
+/// chosen for the person.
 pub fn choose_lid_closed(
     current: Option<(String, InputKind)>,
     inputs: &[(String, InputKind)],
-) -> LidClosedChoice {
-    let Some((current, kind)) = current else {
-        return LidClosedChoice {
-            name: None,
-            built_in: false,
-        };
-    };
+) -> Option<String> {
+    let (current, kind) = current?;
     if kind != InputKind::BuiltIn {
-        return LidClosedChoice {
-            name: Some(current),
-            built_in: false,
-        };
+        return Some(current);
     }
-    let other = [InputKind::Wired, InputKind::Bluetooth]
+    [InputKind::Wired, InputKind::Bluetooth]
         .into_iter()
-        .find_map(|wanted| inputs.iter().find(|(_, kind)| *kind == wanted));
-    match other {
-        Some((name, _)) => LidClosedChoice {
-            name: Some(name.clone()),
-            built_in: false,
-        },
-        None => LidClosedChoice {
-            name: Some(current),
-            built_in: true,
-        },
-    }
+        .find_map(|wanted| inputs.iter().find(|(_, kind)| *kind == wanted))
+        .map_or(Some(current), |(name, _)| Some(name.clone()))
 }
 
 /// Whether the Mac's lid is closed (IOPMrootDomain's AppleClamshellState).
@@ -258,10 +234,6 @@ mod tests {
         let airpods = input("AirPods", InputKind::Bluetooth);
         let virtual_mic = input("BlackHole 2ch", InputKind::Other);
         let iphone = input("iPhone Microphone", InputKind::Other);
-        let chosen = |current: Option<(String, InputKind)>, inputs: &[(String, InputKind)]| {
-            let choice = choose_lid_closed(current, inputs);
-            (choice.name, choice.built_in)
-        };
         let all = [
             built_in.clone(),
             virtual_mic.clone(),
@@ -269,35 +241,35 @@ mod tests {
             usb.clone(),
         ];
         assert_eq!(
-            chosen(Some(built_in.clone()), &all),
-            (Some(usb.0.clone()), false),
+            choose_lid_closed(Some(built_in.clone()), &all),
+            Some(usb.0.clone()),
             "wired first"
         );
         assert_eq!(
-            chosen(Some(built_in.clone()), &[built_in.clone(), airpods.clone()]),
-            (Some(airpods.0.clone()), false)
+            choose_lid_closed(Some(built_in.clone()), &[built_in.clone(), airpods.clone()]),
+            Some(airpods.0.clone())
         );
         assert_eq!(
-            chosen(
+            choose_lid_closed(
                 Some(built_in.clone()),
                 &[built_in.clone(), virtual_mic.clone(), iphone.clone()]
             ),
-            (Some(built_in.0.clone()), true),
+            Some(built_in.0.clone()),
             "virtual and Continuity inputs don't count"
         );
         assert_eq!(
-            chosen(Some(built_in.clone()), &[]),
-            (Some(built_in.0.clone()), true)
+            choose_lid_closed(Some(built_in.clone()), &[]),
+            Some(built_in.0.clone())
         );
         assert_eq!(
-            chosen(Some(virtual_mic.clone()), &all),
-            (Some(virtual_mic.0.clone()), false),
+            choose_lid_closed(Some(virtual_mic.clone()), &all),
+            Some(virtual_mic.0.clone()),
             "already off the built-in microphone"
         );
         assert_eq!(
-            chosen(Some(airpods.clone()), &all),
-            (Some(airpods.0.clone()), false)
+            choose_lid_closed(Some(airpods.clone()), &all),
+            Some(airpods.0.clone())
         );
-        assert_eq!(chosen(None, &all), (None, false));
+        assert_eq!(choose_lid_closed(None, &all), None);
     }
 }

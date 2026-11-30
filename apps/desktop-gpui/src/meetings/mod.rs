@@ -2102,9 +2102,13 @@ impl Meetings {
                                 .into_iter()
                                 .map(kind_of)
                                 .collect();
-                            let choice = input_kind::choose_lid_closed(current, &inputs);
-                            tracing::info!(?choice, "the lid is closed: the meeting's microphone");
-                            (choice.name, built_in)
+                            let name = input_kind::choose_lid_closed(current, &inputs);
+                            tracing::info!(
+                                ?name,
+                                ?built_in,
+                                "the lid is closed: the meeting's microphone"
+                            );
+                            (name, built_in)
                         })
                         .await;
                     this.update(cx, |this, cx| {
