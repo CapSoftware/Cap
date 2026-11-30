@@ -143,6 +143,8 @@ beforeAll(() => {
 					request.headers.get("range"),
 				);
 			}
+			if (url.pathname === "/stalled/manifest.json")
+				return new Promise<Response>(() => {});
 			if (request.method === "PUT") {
 				objects.set(url.pathname, new Uint8Array(await request.arrayBuffer()));
 				return new Response(null, {
@@ -348,6 +350,23 @@ describe("progressive prefetch", () => {
 			signal: AbortSignal.timeout(4_000),
 		});
 		expect(taken.outcome).toBe("none");
+	});
+
+	test("gives up on a manifest read that stalls", async () => {
+		const downloaded = await downloadedSource(source, "stalled.webm");
+		const error = await takeSpeculativeOutput({
+			lookup: {
+				manifestUrl: `${server.url}stalled/manifest.json`,
+				outputUrl: `${server.url}stalled/output.mp4`,
+			},
+			sourcePath: downloaded.path,
+			processingInputPath: downloaded.path,
+			metadata: downloaded.metadata,
+			options: processVideoOptionsFor({}),
+			signal: AbortSignal.timeout(4_000),
+			manifestTimeoutMs: 50,
+		}).catch((caught: unknown) => caught);
+		expect((error as Error).name).toBe("TimeoutError");
 	});
 
 	test("records a failed prefetch when the upload is abandoned", async () => {

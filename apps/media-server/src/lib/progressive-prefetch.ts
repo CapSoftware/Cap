@@ -38,6 +38,11 @@ const HEARTBEAT_STALE_MS = 20_000;
 // poll or two. After that it only finishes the encode and stores the output.
 const SOURCE_COMPLETE_WAIT_MS = 8_000;
 const FINISH_WAIT_MS = 60_000;
+// Each read the job makes of the prefetch is bounded too, so a stalled request
+// becomes a miss instead of holding the job past the waits above.
+const MANIFEST_REQUEST_TIMEOUT_MS = 5_000;
+const OUTPUT_DOWNLOAD_MIN_MS = 30_000;
+const OUTPUT_DOWNLOAD_MIN_BYTES_PER_MS = 20_000;
 const MANIFEST_POLL_MS = 250;
 
 const processingFields = {
@@ -430,8 +435,10 @@ export async function runProgressivePrefetch(
 
 async function readManifest(
 	url: string,
-	signal: AbortSignal,
+	jobSignal: AbortSignal,
+	timeoutMs: number,
 ): Promise<PrefetchManifest | null> {
+	const signal = AbortSignal.any([jobSignal, AbortSignal.timeout(timeoutMs)]);
 	const response = await fetchMedia(url, { signal });
 	if (response.status === 404 || response.status === 403) {
 		await response.body?.cancel();
@@ -485,7 +492,10 @@ export async function takeSpeculativeOutput(input: {
 	metadata: VideoMetadata;
 	options: VideoProcessingOptions & { maxOutputSeconds?: number };
 	signal: AbortSignal;
+	manifestTimeoutMs?: number;
 }): Promise<SpeculativeLookupResult> {
+	const manifestTimeoutMs =
+		input.manifestTimeoutMs ?? MANIFEST_REQUEST_TIMEOUT_MS;
 	const startedAt = performance.now();
 	const result = (
 		outcome: SpeculativeOutcome,
@@ -496,7 +506,11 @@ export async function takeSpeculativeOutput(input: {
 		waitedMs: performance.now() - startedAt,
 	});
 
-	let manifest = await readManifest(input.lookup.manifestUrl, input.signal);
+	let manifest = await readManifest(
+		input.lookup.manifestUrl,
+		input.signal,
+		manifestTimeoutMs,
+	);
 	while (
 		manifest?.state === "running" &&
 		Date.now() - manifest.heartbeatAt < HEARTBEAT_STALE_MS &&
@@ -504,7 +518,11 @@ export async function takeSpeculativeOutput(input: {
 			(manifest.sourceComplete ? FINISH_WAIT_MS : SOURCE_COMPLETE_WAIT_MS)
 	) {
 		await sleep(MANIFEST_POLL_MS, undefined, { signal: input.signal });
-		manifest = await readManifest(input.lookup.manifestUrl, input.signal);
+		manifest = await readManifest(
+			input.lookup.manifestUrl,
+			input.signal,
+			manifestTimeoutMs,
+		);
 	}
 	if (!manifest) return result("none");
 	if (manifest.state === "failed") return result("failed");
@@ -526,7 +544,15 @@ export async function takeSpeculativeOutput(input: {
 	const output = await createTempFile(".mp4");
 	try {
 		const response = await fetchMedia(input.lookup.outputUrl, {
-			signal: input.signal,
+			signal: AbortSignal.any([
+				input.signal,
+				AbortSignal.timeout(
+					Math.max(
+						OUTPUT_DOWNLOAD_MIN_MS,
+						manifest.outputBytes / OUTPUT_DOWNLOAD_MIN_BYTES_PER_MS,
+					),
+				),
+			]),
 		});
 		if (!response.ok || !response.body) {
 			await response.body?.cancel();
