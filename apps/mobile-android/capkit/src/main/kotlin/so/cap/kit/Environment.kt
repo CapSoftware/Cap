@@ -1,5 +1,7 @@
 package so.cap.kit
 
+import java.io.ByteArrayOutputStream
+
 @JvmInline
 value class CapEnvironment private constructor(val baseUrl: String) {
     fun url(path: String): String = "$baseUrl/$path"
@@ -11,6 +13,13 @@ value class CapEnvironment private constructor(val baseUrl: String) {
         return scheme == base.scheme &&
             other.host?.lowercase() == base.host &&
             (other.port ?: defaultPort(scheme)) == (base.port ?: defaultPort(base.scheme))
+    }
+
+    fun shareUrl(capId: CapId): String = "$baseUrl/s/${capId.rawValue}"
+
+    fun shareUrl(capId: CapId, seconds: Double): String {
+        val whole = (if (seconds.isFinite()) seconds else 0.0).toLong()
+        return if (whole > 0) "${shareUrl(capId)}?t=$whole" else shareUrl(capId)
     }
 
     val privacyUrl: String
@@ -97,6 +106,20 @@ private constructor(
     val query: String?,
     val fragment: String?,
 ) {
+    val pathSegments: List<String>
+        get() = path.split('/').filter { it.isNotEmpty() }.map(::percentDecode)
+
+    val queryItems: List<Pair<String, String?>>
+        get() =
+            query
+                .orEmpty()
+                .split('&')
+                .filter { it.isNotEmpty() }
+                .map { item ->
+                    val name = percentDecode(item.substringBefore('='))
+                    name to if ('=' in item) percentDecode(item.substringAfter('=')) else null
+                }
+
     companion object {
         private val pattern =
             Regex(
@@ -136,6 +159,24 @@ private constructor(
                 reference.startsWith("/") -> "$baseUrl$reference"
                 else -> "$baseUrl/$reference"
             }
+        }
+
+        private fun percentDecode(value: String): String {
+            val bytes = ByteArrayOutputStream()
+            var index = 0
+            while (index < value.length) {
+                val high = value.getOrNull(index + 1)?.digitToIntOrNull(16)
+                val low = value.getOrNull(index + 2)?.digitToIntOrNull(16)
+                if (value[index] == '%' && high != null && low != null) {
+                    bytes.write(high * 16 + low)
+                    index += 3
+                } else {
+                    val end = value.offsetByCodePoints(index, 1)
+                    bytes.write(value.substring(index, end).toByteArray())
+                    index = end
+                }
+            }
+            return bytes.toString(Charsets.UTF_8.name())
         }
     }
 }

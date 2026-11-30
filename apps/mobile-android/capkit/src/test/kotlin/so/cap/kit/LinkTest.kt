@@ -7,6 +7,139 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+class DeepLinkTest {
+    @Test
+    fun parsesShareLinks() {
+        val cases =
+            listOf(
+                "https://cap.so/s/abc123" to "abc123",
+                "https://www.cap.so/s/abc_123-x" to "abc_123-x",
+                "https://videos.acme.com/s/abc123" to "abc123",
+                "https://cap.so/s/abc123?t=12" to "abc123",
+                "cap://s/abc123" to "abc123",
+            )
+        for ((raw, expected) in cases) {
+            val link = DeepLink.parse(raw)
+            assertTrue("Expected a share link for $raw", link is DeepLink.Share)
+            assertEquals(raw, expected, (link as DeepLink.Share).target.id.rawValue)
+        }
+    }
+
+    @Test
+    fun parsesStopScreenRecording() {
+        assertEquals(
+            DeepLink.StopScreenRecording,
+            DeepLink.parse(DeepLink.STOP_SCREEN_RECORDING_URL),
+        )
+        assertNull(DeepLink.parse("cap://record"))
+        assertNull(DeepLink.parse("cap://record/stop/now"))
+        assertNull(DeepLink.parse("https://cap.so/record/stop"))
+    }
+
+    @Test
+    fun rejectsOtherLinks() {
+        val cases =
+            listOf(
+                "http://cap.so/s/abc123",
+                "https://cap.so/s/",
+                "https://cap.so/s/abc/def",
+                "https://cap.so/dashboard",
+                "https://cap.so/s/abc%2F..",
+                "https://user:pass@cap.so/s/abc123",
+                "cap://s/abc/def",
+                "cap://settings",
+                "javascript://s/abc",
+            )
+        for (raw in cases) {
+            assertFalse("Unexpected share link for $raw", DeepLink.parse(raw) is DeepLink.Share)
+        }
+    }
+
+    @Test
+    fun parsesUserInput() {
+        assertEquals(
+            "abc123",
+            ShareLinkParser.capIdFromUserInput("  https://cap.so/s/abc123  ")?.rawValue,
+        )
+        assertEquals("abc123", ShareLinkParser.capIdFromUserInput("cap.so/s/abc123")?.rawValue)
+        assertEquals("abc123", ShareLinkParser.capIdFromUserInput("abc123")?.rawValue)
+        assertNull(ShareLinkParser.capIdFromUserInput("not a link"))
+        assertNull(ShareLinkParser.capIdFromUserInput("https://loom.com/share/abc"))
+        assertNull(ShareLinkParser.capIdFromUserInput(""))
+    }
+
+    @Test
+    fun capIDRejectsUnsafeCharacters() {
+        assertNotNull(CapId.parse("abc"))
+        assertNull(CapId.parse("a/b"))
+        assertNull(CapId.parse(".."))
+        assertNull(CapId.parse("a b"))
+        assertNull(CapId.parse("ä"))
+        assertNull(CapId.parse("a".repeat(129)))
+    }
+
+    @Test
+    fun shareTargetsReadTimeAndComment() {
+        val target =
+            (DeepLink.parse("https://cap.so/s/abc?t=83.5&comment=c_12") as DeepLink.Share).target
+        assertEquals(83.5, target.startTime)
+        assertEquals("c_12", target.commentId)
+        val bad =
+            (DeepLink.parse("https://cap.so/s/abc?t=-1&comment=../x") as DeepLink.Share).target
+        assertNull(bad.startTime)
+        assertNull(bad.commentId)
+        val huge = (DeepLink.parse("cap://s/abc?t=1e12&reply=r1") as DeepLink.Share).target
+        assertNull(huge.startTime)
+        assertEquals("r1", huge.commentId)
+        val id = CapId.parse("abc")!!
+        assertEquals("https://cap.so/s/abc?t=83", CapEnvironment.PRODUCTION.shareUrl(id, 83.9))
+        assertEquals("https://cap.so/s/abc", CapEnvironment.PRODUCTION.shareUrl(id, 0.4))
+    }
+
+    @Test
+    fun readsPathsAndQueriesTheWayFoundationDoes() {
+        assertEquals(DeepLink.StopScreenRecording, DeepLink.parse("CAP://RECORD/stop/"))
+        assertNull(DeepLink.parse("cap://record/Stop"))
+        for (raw in
+            listOf(
+                "https://cap.so/s/abc/",
+                "https://cap.so//s/abc",
+                "cap://S//abc",
+                "HTTPS://cap.so/s/abc#x",
+            )) {
+            assertEquals(
+                raw,
+                CapId.parse("abc"),
+                (DeepLink.parse(raw) as? DeepLink.Share)?.target?.id,
+            )
+        }
+        for (raw in
+            listOf(
+                "https://cap.so/s%2Fabc",
+                "https://cap.so/S/abc",
+                "https:///s/abc",
+                "https://@cap.so/s/abc",
+                "cap:s/abc",
+            )) {
+            assertNull(raw, DeepLink.parse(raw))
+        }
+        val encoded =
+            (DeepLink.parse("https://cap.so/s/abc?x&t=1%2E5&t=9&comment=&reply=r1")
+                    as DeepLink.Share)
+                .target
+        assertEquals(1.5, encoded.startTime)
+        assertNull(encoded.commentId)
+        for (time in listOf("12f", "0x10", "nan", "inf", "604801", "0")) {
+            val target = (DeepLink.parse("cap://s/abc?t=$time") as DeepLink.Share).target
+            assertNull(time, target.startTime)
+        }
+        assertEquals(
+            604800.0,
+            (DeepLink.parse("cap://s/abc?t=604800") as DeepLink.Share).target.startTime,
+        )
+    }
+}
+
 class EnvironmentTest {
     @Test
     fun acceptsHTTPSOrigins() {
