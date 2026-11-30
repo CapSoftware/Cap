@@ -1451,6 +1451,7 @@ def perf_playback(side, sb, project):
     entry = {}
     elapsed, _ = wait_window(proc, 90, min_size=400)
     entry["editor_window_s"] = round(elapsed, 3) if elapsed else None
+    entry["windows"] = visible_windows(proc.pid)
     t_play = wait_log(proc, "auto playback: playing", 120)
     if t_play:
         time.sleep(3)
@@ -1477,7 +1478,7 @@ def flow_playab():
     for rnd in range(rounds):
         order = SIDES[rnd % len(SIDES):] + SIDES[: rnd % len(SIDES)]
         for side in order:
-            view = Sandbox(f"playab-{side}-{rnd}")
+            view = Sandbox(f"playab-{side}-{rnd}", general=json.loads(os.environ.get("GATE_PLAY_GENERAL", "{}")) or None)
             dest = view.root / "recordings" / project.name
             shutil.copytree(project, dest)
             for warm in (False, True):
