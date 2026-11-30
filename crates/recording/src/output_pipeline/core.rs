@@ -3671,8 +3671,10 @@ impl VideoTimestampSpan {
     /// adds frames of its own.
     #[cfg(windows)]
     fn mark_capture_end(&self) {
-        self.capture_end_ns
-            .store(self.last_ns.load(Ordering::Acquire), Ordering::Release);
+        if let Some((_, last)) = self.get() {
+            self.capture_end_ns
+                .store(last.as_nanos() as u64, Ordering::Release);
+        }
     }
 
     /// How far into the video the source's last frame is.
