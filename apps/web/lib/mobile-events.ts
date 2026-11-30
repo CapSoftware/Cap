@@ -13,10 +13,18 @@ const SCREEN_NAME = /^[a-z][a-z0-9_]{0,39}(\/[a-z][a-z0-9_]{0,39}){0,3}$/;
 // PROPERTY_KEY, so these are the only names an app could use to override them.
 const RESERVED_PROPERTY_KEYS = new Set(["path", "referrer"]);
 
-// A Safari-style platform token: OpenPanel derives the device, brand and OS
+// A browser-style platform token: OpenPanel derives the device, brand and OS
 // from the user agent, and treats one it cannot place as a server, which gets
 // no device, session or location.
+//
+// The Android product token cannot name Android: the parser reads the OS from
+// the first `Android` it finds, so `Cap-Android/1.0.4` becomes Android 1.0.4.
+// It takes the device type from `Mobile;` or `Tablet;`.
 export function mobileUserAgent(app: MobileEventsInput["app"]): string {
+	if (app.platform === "android") {
+		const device = app.device === "tablet" ? "Tablet" : "Mobile";
+		return `Cap/${app.version} (Linux; ${device}; Android ${app.os})`;
+	}
 	const os = app.os.replaceAll(".", "_");
 	const platform =
 		app.device === "tablet"
@@ -54,7 +62,7 @@ export function prepareMobileEvents(
 			properties.__path = `/${screen}`;
 		}
 
-		properties.platform = "ios";
+		properties.platform = input.app.platform ?? "ios";
 		properties.app_version = input.app.version;
 		properties.app_build = input.app.build;
 
