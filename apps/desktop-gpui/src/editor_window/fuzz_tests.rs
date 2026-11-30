@@ -323,7 +323,7 @@ fn step(rng: &mut Rng, editor: &Entity<EditorWindow>, cx: &mut VisualTestContext
                 2 => (2560., 1600.),
                 _ => (600. + rng.unit() * 1900., 400. + rng.unit() * 1100.),
             };
-            cx.simulate_resize(size(px(w), px(h)));
+            cx.simulate_resize(gpui::size(px(w), px(h)));
             format!("resize {w:.0}x{h:.0}")
         }
         84..=87 => {
