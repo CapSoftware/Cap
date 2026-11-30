@@ -33,7 +33,6 @@ pub(crate) fn frees_off_thread(failed_codec: &str) -> bool {
     failed_codec == "h264_nvenc"
 }
 
-/// What a replaced hardware encoder leaves behind.
 pub(crate) struct RetiredEncoder {
     pub(crate) encoder: encoder::Video,
     pub(crate) hardware_session: Option<HardwareEncoderSession>,
@@ -124,6 +123,8 @@ pub(crate) struct DropHold {
 
 #[cfg(test)]
 impl DropHold {
+    const STAGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
     fn stage(&self) -> HoldStage {
         *self
             .stage
@@ -144,16 +145,28 @@ impl DropHold {
             .stage
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        drop(
-            self.moved
-                .wait_while(current, |current| *current < stage)
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        let (current, wait) = self
+            .moved
+            .wait_timeout_while(current, Self::STAGE_LIMIT, |current| *current < stage)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(
+            !wait.timed_out(),
+            "retired encoder hold is still at {:?}, expected {stage:?}",
+            *current
         );
     }
 
     fn block(&self) {
         self.advance(HoldStage::Blocked);
-        self.wait_for(HoldStage::Released);
+        let current = self
+            .stage
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop(
+            self.moved
+                .wait_while(current, |current| *current < HoldStage::Released)
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
     }
 }
 
