@@ -86,6 +86,79 @@ describe("editor project history", () => {
 	});
 });
 
+describe("editor project history after restores", () => {
+	it("undoes an edit made to a clip that a redo brought back", () => {
+		const { project, setProject, history, dispose } = setup();
+		setProject("clips", (clips) => [...clips, { start: 10, end: 20 }]);
+		history.undo();
+		history.redo();
+		setProject("clips", 1, "end", 15);
+		history.undo();
+		expect(project.clips[1]?.end).toBe(20);
+		history.redo();
+		expect(project.clips[1]?.end).toBe(15);
+		dispose();
+	});
+
+	it("undoes an edit made to a clip that an undo brought back", () => {
+		const { project, setProject, history, dispose } = setup();
+		setProject("clips", 0, "end", 4);
+		setProject("clips", (clips) => clips.slice(1));
+		history.undo();
+		setProject("clips", 0, "end", 2);
+		history.undo();
+		expect(project.clips[0]?.end).toBe(4);
+		history.undo();
+		expect(project.clips[0]?.end).toBe(10);
+		dispose();
+	});
+
+	it("walks every step back and forward after a long run of random edits", () => {
+		const { project, setProject, history, dispose } = setup();
+		let seed = 7;
+		const random = () => {
+			seed = (seed * 1103515245 + 12345) % 2147483648;
+			return seed / 2147483648;
+		};
+		const snapshot = () => JSON.stringify(project);
+		const states = [snapshot()];
+		for (let i = 0; i < 300; i++) {
+			const roll = random();
+			const index = Math.floor(random() * project.clips.length);
+			if (roll < 0.15 && states.length > 1) {
+				history.undo();
+				states.pop();
+				expect(snapshot()).toBe(states.at(-1));
+				continue;
+			}
+			if (roll < 0.4) {
+				const at = Math.round(random() * 100);
+				setProject("clips", (clips) => [...clips, { start: at, end: at + 5 }]);
+			} else if (roll < 0.55 && project.clips.length > 1) {
+				setProject("clips", (clips) => clips.filter((_, i) => i !== index));
+			} else if (roll < 0.9) {
+				setProject("clips", index, "end", Math.round(random() * 1000));
+			} else {
+				setProject("title", `t${i}`);
+			}
+			const next = snapshot();
+			if (next !== states.at(-1)) states.push(next);
+		}
+		const walked = states.slice(-100);
+		const redone: string[] = [];
+		for (let i = walked.length - 2; i >= 0; i--) {
+			history.undo();
+			expect(snapshot()).toBe(walked[i]);
+		}
+		for (let i = 1; i < walked.length; i++) {
+			history.redo();
+			redone.push(snapshot());
+		}
+		expect(redone).toEqual(walked.slice(1));
+		dispose();
+	});
+});
+
 describe("opening a never-edited project", () => {
 	const base = {} as EditorProjectConfiguration;
 

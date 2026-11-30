@@ -26,7 +26,9 @@ export function createStoreHistory<T extends Static>(
 
 		return () => {
 			onRestore?.();
-			setState(reconcile(copy));
+			// reconcile adopts objects it inserts, so later edits would rewrite
+			// this snapshot unless the store gets its own copy.
+			setState(reconcile(structuredClone(copy)));
 		};
 	});
 
