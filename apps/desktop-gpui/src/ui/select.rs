@@ -57,9 +57,7 @@ pub struct Select {
     shape: Shape,
     padding_left: Pixels,
     padding_right: Pixels,
-    /// Height of the drawn control.
     height: Pixels,
-    /// Height of the clickable area around it.
     hit_height: Pixels,
     min_width: Pixels,
     radius: Pixels,
@@ -92,7 +90,6 @@ fn ink(dark: bool, alpha: f32) -> Hsla {
 }
 
 impl Select {
-    /// A settings row's select.
     pub fn settings(
         theme: &Theme,
         id: impl Into<ElementId>,
@@ -138,7 +135,6 @@ impl Select {
         }
     }
 
-    /// A select outside a grouped form.
     pub fn bezel(theme: &Theme, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         let dark = theme.is_dark();
         let mut text = theme.settings_text();
