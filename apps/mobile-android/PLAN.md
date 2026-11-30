@@ -408,19 +408,19 @@ Where I would push back is on the usual Android dependency pile. The iOS app has
 | Formatting and lint | Spotless with ktfmt, Android Lint with warnings as errors, Kotlin `allWarningsAsErrors` | detekt for now |
 | Tests | JUnit and kotlinx-coroutines-test on the JVM; Compose UI tests and UI Automator on the emulator | Mocking libraries: tests use a real local HTTP server, in the spirit of AGENTS.md "Tests: wait on signals, not time" |
 
-SDK levels: compileSdk and targetSdk 37; minSdk 29 (Android 10). Android 10 is the floor because playback audio capture for screen recordings (AudioPlaybackCapture) and permission-free saving to MediaStore both start there. The iOS app only supports the newest OS, so if the maintainers would rather have fewer code paths, minSdk 34 removes most version branches (foreground service types, per-session capture consent, native photo picker, notification permission). That is a maintainer decision (Part 4, Q9).
+SDK levels: targetSdk 37 and compileSdk 37.2 (corrected when the scaffold was built: Compose 1.13.0 only compiles against API 37.1 or later); minSdk 29 (Android 10). Android 10 is the floor because playback audio capture for screen recordings (AudioPlaybackCapture) and permission-free saving to MediaStore both start there. The iOS app only supports the newest OS, so if the maintainers would rather have fewer code paths, minSdk 34 removes most version branches (foreground service types, per-session capture consent, native photo picker, notification permission). That is a maintainer decision (Part 4, Q9).
 
 ## 2.2 Versions, checked on 30 November 2026
 
-Checked against developer.android.com on the day (release notes for AGP 9.6, the AndroidX stable channel page dated 18 November 2026, the Compose BOM mapping page) and against the tools on the development Mac.
+Checked against developer.android.com on the day (the AndroidX stable channel page dated 18 November 2026, the Compose BOM mapping page) and against the tools on the development Mac. The Android Gradle plugin rows were first taken from the AGP 9.6 release notes, which describe a version that is only published as alphas (9.6.0-alpha07 on that day). They were corrected against the AGP 9.5 release notes and Google's Maven repository when the scaffold was built.
 
 | Piece | Version | Source |
 |---|---|---|
-| Android Gradle plugin | 9.6.0 (supports up to API 37) | AGP 9.6.0 release notes |
-| Gradle | 9.8.2 or later (AGP 9.6 minimum and default); pinned in the wrapper; Homebrew has 9.9.3 | AGP 9.6.0 release notes; `gradle --version` |
-| JDK | 17 (the AGP minimum and default) | AGP 9.6.0 release notes; Homebrew openjdk@17 17.0.21.1 |
-| SDK Build Tools | 37.0.0 (AGP 9.6 minimum) | AGP 9.6.0 release notes |
-| Platform | android-37.0 (37.1 and 37.2 also exist as minor SDK releases) | `sdkmanager --list` |
+| Android Gradle plugin | 9.5.3, the newest stable release (supports up to API 37) | AGP 9.5.0 release notes; Google Maven metadata |
+| Gradle | 9.6.0 or later (AGP 9.5 minimum and default); 9.9.3 pinned in the wrapper; Homebrew has 9.9.3 | AGP 9.5.0 release notes; `gradle --version` |
+| JDK | 17 (the AGP minimum and default) | AGP 9.5.0 release notes; Homebrew openjdk@17 17.0.21.1 |
+| SDK Build Tools | 36.0.0 (AGP 9.5 minimum and default; the plugin downloads it) | AGP 9.5.0 release notes |
+| Platform | android-37.2 to compile against (37.0 and 37.1 also exist; Compose 1.13.0 needs 37.1 or later) | `sdkmanager --list`; the build's AAR metadata check |
 | Kotlin | 2.4.x (Gradle 9.9.3 embeds 2.4.21) | `gradle --version`; latest stable Kotlin UNCONFIRMED |
 | Compose BOM | 2026.11.01 (Compose 1.13.0, Material 3 1.5.0) | BOM mapping page, stable channel |
 | Navigation 3 | 1.2.2 | stable channel |
@@ -596,9 +596,9 @@ UI tests reuse apps/mobile-ios/Fixtures/server.py in place rather than copying i
     runs-on: blacksmith-8vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: 17 }
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - name: Check, test and build
         working-directory: apps/mobile-android
         run: ./gradlew spotlessCheck :capkit:test :app:lintDebug :app:assembleRelease
@@ -606,7 +606,7 @@ UI tests reuse apps/mobile-ios/Fixtures/server.py in place rather than copying i
 
   This mirrors the iOS job (unit tests plus an unsigned release build), but on the Linux runner the rest of CI uses, so it costs less than the macOS job. Action versions are to be matched to what the repo already pins. Emulator tests stay out of CI, as the iOS UI tests do. How the merge-queue gate treats a new path-filtered job is UNCONFIRMED (scripts/ci/merge_queue.py was not read) and must be checked with the maintainers before an upstream PR.
 - Docs: apps/mobile-android/README.md in the shape of the iOS one. AGENTS.md and CONTRIBUTING.md do not mention the iOS app, so they are left alone.
-- Licence: the repo is AGPLv3 apart from named crates (LICENSE). Every dependency above is Apache 2.0 or similar as far as I know; PR 1 lists them with licences in the README so the maintainers can check.
+- Licence: the repo is AGPLv3 apart from named crates (LICENSE). PR 1 lists every dependency with its licence in the README, read from the published POMs: everything shipped in the app is Apache 2.0, and two test-only dependencies are not (JUnit 4 is under the Eclipse Public License 1.0 and Hamcrest under the New BSD licence).
 
 ## 2.8 Copy that has to change
 
@@ -1003,7 +1003,7 @@ MacBook Pro, Apple M5 Max, 18 cores, 128 GB RAM (`hw.memsize` 137438953472), mac
 |---|---|
 | JDK 17 | Installed: Homebrew openjdk@17 17.0.21.1 at /opt/homebrew/opt/openjdk@17. Keg-only, so `/usr/libexec/java_home` reports no runtime and `JAVA_HOME` is empty |
 | JDK 27 | Installed: Homebrew openjdk 27.0.1.1 (what Homebrew's Gradle launches with) |
-| Gradle | Homebrew 9.9.3, which satisfies AGP 9.6's minimum of 9.8.2. Only needed once, to generate the wrapper |
+| Gradle | Homebrew 9.9.3, which satisfies AGP 9.5's minimum of 9.6.0. Only needed once, to generate the wrapper |
 | Android SDK root | ~/Library/Android/sdk with build-tools 34.0.0 and 35.0.0, platform-tools 37.0.3, platforms android-35, and the licences folder |
 | adb, sdkmanager, avdmanager | Homebrew copies on the PATH (adb 37.0.1). sdkmanager needs `--sdk_root` because there is no cmdline-tools inside the SDK root |
 | ffmpeg, python3 | Installed, so the iOS fixture server runs as is |
@@ -1015,8 +1015,8 @@ So a correct JDK is already on disk and only needs pointing at.
 | Item | Needed for | Package or step (not run yet) |
 |---|---|---|
 | `JAVA_HOME` and `ANDROID_HOME` | Every Gradle and SDK command | Environment only, no install |
-| Platform API 37 | compileSdk 37 | `platforms;android-37.0` |
-| Build Tools 37.0.0 | AGP 9.6's minimum | `build-tools;37.0.0` |
+| Platform API 37.2 | compileSdk 37.2 | `platforms;android-37.2` |
+| Build Tools 36.0.0 | AGP 9.5's minimum and default | `build-tools;36.0.0`, or let the plugin download it |
 | Emulator | Running any AVD | `emulator` (37.3.10 listed) |
 | Command-line tools in the SDK root | avdmanager and sdkmanager without the `--sdk_root` flag | `cmdline-tools;latest` |
 | System image, primary | Daily testing on the target API | `system-images;android-37.0;google_apis_playstore;arm64-v8a` |
@@ -1037,7 +1037,7 @@ export ANDROID_HOME=$HOME/Library/Android/sdk
 
 sdkmanager --sdk_root=$ANDROID_HOME \
   "cmdline-tools;latest" "emulator" "platform-tools" \
-  "platforms;android-37.0" "build-tools;37.0.0" \
+  "platforms;android-37.2" "build-tools;36.0.0" \
   "system-images;android-37.0;google_apis_playstore;arm64-v8a" \
   "system-images;android-29;google_apis;arm64-v8a" \
   "system-images;android-37.0;google_apis_ps16k;arm64-v8a"
