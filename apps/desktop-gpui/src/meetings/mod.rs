@@ -2164,6 +2164,7 @@ impl Meetings {
     /// can hear.
     fn move_off_built_in(&mut self, doc_id: &str, current: String, cx: &mut Context<Self>) {
         let doc_id = doc_id.to_string();
+        let judged = current.clone();
         cx.spawn(async move |this, cx| {
             // Listing the inputs asks Core Audio about each one; asked while a
             // cold launch opens its first microphone, it holds that open up.
@@ -2199,10 +2200,14 @@ impl Meetings {
                 .await;
             tracing::info!(?step, "the lid is closed: the meeting's microphone");
             this.update(cx, |this, cx| {
-                let attached = crate::feeds::Feeds::global(cx)
-                    .read(cx)
-                    .mic_actor()
-                    .map(|actor| actor.id());
+                let feeds = crate::feeds::Feeds::global(cx).read(cx);
+                if this.settings.recording.microphone != Microphone::Auto
+                    || feeds.microphone.as_deref() != Some(judged.as_str())
+                {
+                    // Picked since: that choice stands.
+                    return;
+                }
+                let attached = feeds.mic_actor().map(|actor| actor.id());
                 let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
                     == crate::session::Phase::Idle;
                 let Some(recording) = this.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
