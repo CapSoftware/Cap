@@ -40,6 +40,13 @@ struct Uniforms {
     enhance_params: vec4<f32>,
 };
 
+// False in the pipeline drawn when shrink_ring(), detail_amount() and the
+// enhanced texture would all leave the plain sample (see
+// CompositeVideoFrameUniforms::uses_layer_filters). Software renderers run
+// this shader on the CPU, where their setup is real export time even with
+// every filter off.
+override LAYER_FILTERS: bool = true;
+
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var frame_texture: texture_2d<f32>;
 @group(0) @binding(2) var frame_sampler: sampler;
@@ -618,7 +625,7 @@ fn shrink_ring(crop_bounds_uv: vec4<f32>) -> ShrinkRing {
     let crop_size = crop_bounds_uv.zw - crop_bounds_uv.xy;
     let scale_ratio = uniforms.frame_size * crop_size / uniforms.target_size;
     let ratio = max(scale_ratio.x, scale_ratio.y);
-    if ratio <= 2.2 || uniforms.preserve_source_alpha > 0.5 {
+    if !LAYER_FILTERS || ratio <= 2.2 || uniforms.preserve_source_alpha > 0.5 {
         return ShrinkRing(false, vec2<f32>(0.0), vec2<f32>(0.0), 0.0);
     }
     // Blend from the 2x2 box at 2.2x (45 degrees, a quarter footprint on each
@@ -637,6 +644,9 @@ fn shrink_ring(crop_bounds_uv: vec4<f32>) -> ShrinkRing {
 }
 
 fn sample_layer(uv: vec2<f32>, crop_bounds_uv: vec4<f32>, ring: ShrinkRing) -> vec4<f32> {
+    if !LAYER_FILTERS {
+        return sample_frame(uv, crop_bounds_uv);
+    }
     if !ring.enabled || uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 {
         return sample_texture(uv, crop_bounds_uv);
     }
@@ -666,7 +676,7 @@ fn sample_layer(uv: vec2<f32>, crop_bounds_uv: vec4<f32>, ring: ShrinkRing) -> v
 // shrink_ring() from 2.2x to 2.8x, which keeps 1 px detail better there. Zero
 // leaves the layer exactly as without the option.
 fn detail_amount(crop_bounds_uv: vec4<f32>) -> f32 {
-    if uniforms.enhance_params.y < 0.5 || uniforms.preserve_source_alpha > 0.5 {
+    if !LAYER_FILTERS || uniforms.enhance_params.y < 0.5 || uniforms.preserve_source_alpha > 0.5 {
         return 0.0;
     }
     let crop_size = crop_bounds_uv.zw - crop_bounds_uv.xy;
