@@ -60,7 +60,7 @@ Read from each artefact's published POM on 30 November 2026.
 
 | Scope | Dependency | Licence |
 |---|---|---|
-| Shipped in the app | Jetpack Compose (BOM 2026.11.01, Material 3 1.5.0), AndroidX Activity Compose 1.13.0, kotlinx.coroutines 1.11.0 and what they bring in: 100 artefacts on the release runtime classpath, all AndroidX, Kotlin and kotlinx libraries apart from JSpecify, JetBrains annotations and Guava's ListenableFuture | Apache 2.0 for all 100. 99 state it in their own POM; `com.google.guava:listenablefuture:1.0` states none and inherits it from `guava-parent` |
+| Shipped in the app | Jetpack Compose (BOM 2026.11.01, Material 3 1.5.0), AndroidX Activity Compose 1.13.0, kotlinx.coroutines 1.11.0, Coil 3.6.3 (`coil-compose-core`, `coil-network-okhttp`), OkHttp 5.5.1, `capkit` and what they bring in: 148 artefacts on the release runtime classpath. They are AndroidX, Kotlin, kotlinx, Compose Multiplatform, Coil, OkHttp and Okio libraries, plus Accompanist Drawable Painter, JSpecify, JetBrains annotations and Guava's ListenableFuture | Apache 2.0 for all 148. 147 state it in their own POM; `com.google.guava:listenablefuture:1.0` states none and inherits it from `guava-parent` |
 | Shipped in the app | Material Symbols icons (Rounded), copied from [google/material-design-icons](https://github.com/google/material-design-icons) as vector drawables in `app/src/main/res/drawable` | Apache 2.0, from that repository's LICENSE file |
 | `capkit` | kotlinx.serialization JSON 1.13.0 and the kotlinx-serialization-core it brings in | Apache 2.0 |
 | `capkit` | OkHttp 5.5.1 and the Okio 3.18.1 it brings in | Apache 2.0 |

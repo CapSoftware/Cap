@@ -1,5 +1,8 @@
 package so.cap.mobile
 
 import android.app.Application
+import so.cap.mobile.app.AppServices
 
-class CapApplication : Application()
+class CapApplication : Application() {
+    val services: AppServices by lazy { AppServices(this) }
+}

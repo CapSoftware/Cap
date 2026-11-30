@@ -33,6 +33,7 @@ object CapTheme {
 object CapMotion {
     const val PRESSED_SCALE = 0.98f
     const val SHIMMER_DIM_ALPHA = 0.55f
+    const val IMAGE_FADE_MILLIS = 200
 
     val shimmer: InfiniteRepeatableSpec<Float> =
         infiniteRepeatable(tween(900, easing = EaseInOut), RepeatMode.Reverse)
@@ -42,8 +43,6 @@ object CapMotion {
     fun <T> toastEnter(): FiniteAnimationSpec<T> = durationSpring(seconds = 0.35, bounce = 0.25)
 
     fun <T> toastExit(): FiniteAnimationSpec<T> = tween(250, easing = EaseOut)
-
-    fun <T> imageFade(): FiniteAnimationSpec<T> = tween(200, easing = EaseOut)
 
     private fun <T> durationSpring(seconds: Double, bounce: Double): FiniteAnimationSpec<T> {
         val angularFrequency = 2 * PI / seconds
