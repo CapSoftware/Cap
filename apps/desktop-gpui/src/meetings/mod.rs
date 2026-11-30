@@ -2115,6 +2115,7 @@ impl Meetings {
                         if this.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
                             return;
                         }
+                        let only_built_in = built_in.is_some() && name == built_in;
                         match name {
                             Some(name) => {
                                 let actor = this.attach_mic(name.clone(), sender, cx);
@@ -2131,13 +2132,7 @@ impl Meetings {
                                 this.mark_active(cx);
                             }
                         }
-                        // Still on the built-in microphone: nothing else was
-                        // there, or a screen recording holds the feed on it.
-                        let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
-                        if built_in.is_some()
-                            && feed == built_in
-                            && let Some(active) = this.active.as_mut()
-                        {
+                        if only_built_in && let Some(active) = this.active.as_mut() {
                             active.lid_closed = true;
                             this.mark_active(cx);
                         }
