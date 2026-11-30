@@ -1,11 +1,11 @@
 # Cap for Android
 
-Native Android app for Cap, written in Kotlin and Jetpack Compose. So far it holds `capkit`, the client core the screens will be built on, and an app that is still an empty shell. [PLAN.md](PLAN.md) holds the audit of the iOS app and the plan for the rest.
+Native Android app for Cap, written in Kotlin and Jetpack Compose. So far it holds `capkit`, the client core the screens will be built on, and an app with the design system and the tab shell, whose pages are still placeholders. [PLAN.md](PLAN.md) holds the audit of the iOS app and the plan for the rest.
 
 ## Layout
 
 - `capkit/` is a plain Kotlin module on the JVM with no Android imports, the counterpart of the Foundation-only CapKit Swift package. It holds the server environment and its URL rules, the share-link, deep-link and sign-in callback parsers, the JSON models with their lenient decoding, the error model, the API client with every mobile endpoint, and the text formatting helpers. It has no UI and stores nothing.
-- `app/` is the Android application, `so.cap.mobile`. It starts into the tab shell: Caps, Analytics and Settings pages, which are placeholders for now, and a Record action that opens a placeholder full-screen page. `designsystem/` holds the theme and the shared components.
+- `app/` is the Android application, `so.cap.mobile`. It starts into the tab shell: Caps, Analytics and Settings pages, which are placeholders for now, and a Record action that opens a placeholder full-screen page. `designsystem/` holds the theme and the shared components, and `app/src/debug` adds a gallery activity that shows every one of them.
 - `gradle/libs.versions.toml` is the one place versions are pinned. The Gradle wrapper is checked in with its distribution checksum.
 
 The directory has no `package.json`, so it is not a Bun workspace member and has no Turbo task. Gradle is the only build tool here.
@@ -25,6 +25,7 @@ Run the checks from this directory. This is also what CI runs, apart from the de
 ./gradlew spotlessCheck :capkit:test :app:lintDebug :app:assembleDebug :app:assembleRelease
 ```
 
+- `:app:testDebugUnitTest` runs the app's JVM unit tests (the toast timing and the image request rules). It is not part of the line above yet.
 - `spotlessCheck` checks Kotlin sources and Gradle scripts against ktfmt in the kotlinlang style. `./gradlew spotlessApply` rewrites them.
 - Kotlin warnings fail the build in both modules.
 - Android Lint treats warnings as errors. `app/lint-baseline.xml` is empty and should stay empty.
@@ -44,6 +45,18 @@ Any decision about where an HTTP request may go, or which URL may carry the API 
 ```sh
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n so.cap.mobile.debug/so.cap.mobile.MainActivity
+```
+
+Debug builds also carry a component gallery. `section` is optional and takes one of `buttons`, `text`, `badges`, `toasts`, `images`, `thumbnails`, `emptystates` or `skeletons`; `theme` takes `light` or `dark` and `fontScale` a number, and both default to the system setting. The gallery loads its sample images through the real image pipeline from a small HTTP server it runs on the device's loopback address.
+
+```sh
+adb shell am start -n so.cap.mobile.debug/so.cap.mobile.GalleryActivity --es section thumbnails --es theme dark --ef fontScale 2.0
+```
+
+The instrumented tests need a running emulator or device. They render every gallery component in light, in dark and at font scale 2.0 and fail if any text is clipped or truncated, and they drive the tab shell.
+
+```sh
+./gradlew :app:connectedDebugAndroidTest
 ```
 
 ## Debug and release builds
@@ -68,6 +81,8 @@ Read from each artefact's published POM on 30 November 2026.
 | Tests only | kotlinx.coroutines test 1.11.0 | Apache 2.0 |
 | Tests only | JUnit 4.13.2 | Eclipse Public License 1.0 |
 | Tests only | Hamcrest core 1.3, brought in by JUnit | New BSD, stated in `hamcrest-parent` |
+| Tests only | Compose UI test (`ui-test-junit4` from the BOM), AndroidX Test ext JUnit 1.3.0, runner 1.7.0 and Espresso core 3.7.0, and what they bring in: 15 artefacts that are not in the app, among them JSR 305, Error Prone annotations and `javax.inject` | Apache 2.0 for all 15 |
+| Tests only | Hamcrest library 1.3, brought in by Espresso | New BSD, stated in `hamcrest-parent` |
 | Build | Android Gradle plugin 9.5.3 | Apache 2.0 |
 | Build | Kotlin Gradle plugin, Compose compiler plugin and serialization plugin 2.4.21 | Apache 2.0 |
 | Build | Spotless Gradle plugin 8.12.0, ktfmt 0.64 | Apache 2.0 |
