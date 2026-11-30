@@ -1293,10 +1293,12 @@ enum RecoveryEnd {
     Stop(Option<StopWake>),
 }
 
-/// The Stop wake of a worker that has read the stop flag, when the wake
-/// reached its queue. Loss wakes queued before it no longer matter.
-fn queued_stop(wake_rx: &std::sync::mpsc::Receiver<RecoveryWake>) -> Option<StopWake> {
-    wake_rx.try_iter().find_map(|wake| match wake {
+/// The Stop wake of a worker that has read the stop flag. The capture thread
+/// sets the flag and then sends the wake or gives its sender up, without a
+/// device call in between, so this waits for whichever comes. Loss wakes
+/// queued before it no longer matter.
+fn stop_wake(wake_rx: &std::sync::mpsc::Receiver<RecoveryWake>) -> Option<StopWake> {
+    wake_rx.iter().find_map(|wake| match wake {
         RecoveryWake::Stop(stop) => Some(stop),
         RecoveryWake::LossSignalled => None,
     })
@@ -1386,9 +1388,6 @@ impl RecoveryWorker {
         frame_scaler: Arc<Mutex<WindowsFrameScaler>>,
     ) -> bool {
         let delivering = self.progress.delivering();
-        self.progress
-            .stop_answered
-            .store(true, atomic::Ordering::Release);
         if let Some((call, since)) = self.progress.in_device_call() {
             warn!(
                 call,
@@ -1401,6 +1400,9 @@ impl RecoveryWorker {
             device,
             frame_scaler,
         });
+        self.progress
+            .stop_answered
+            .store(true, atomic::Ordering::Release);
         if let Err(
             std::sync::mpsc::TrySendError::Full(unsent)
             | std::sync::mpsc::TrySendError::Disconnected(unsent),
@@ -1443,7 +1445,7 @@ impl RecoveryContext {
                 }
             }
             if progress.stop_answered() {
-                return self.stop(progress, queued_stop(wake_rx));
+                return self.stop(progress, stop_wake(wake_rx));
             }
             let received = progress.signals_received.load(atomic::Ordering::Acquire);
             let device_removed = progress.device_call("device state", || {
@@ -1481,7 +1483,7 @@ impl RecoveryContext {
 
         loop {
             if progress.stop_answered() {
-                return RecoveryEnd::Stop(queued_stop(wake_rx));
+                return RecoveryEnd::Stop(stop_wake(wake_rx));
             }
             let received = progress.signals_received.load(atomic::Ordering::Acquire);
             let pass_started = Instant::now();
@@ -1640,13 +1642,13 @@ impl RecoveryContext {
                             Ok(rebuilt)
                         })
                     }) else {
-                        return RecoveryEnd::Stop(queued_stop(wake_rx));
+                        return RecoveryEnd::Stop(stop_wake(wake_rx));
                     };
                     let rebuild_us = step.elapsed().as_micros() as u64;
                     match rebuilt {
                         Ok(rebuilt) if progress.stop_answered() => {
                             self.capturer = Some(rebuilt);
-                            return RecoveryEnd::Stop(queued_stop(wake_rx));
+                            return RecoveryEnd::Stop(stop_wake(wake_rx));
                         }
                         Ok(rebuilt) => {
                             debug!(target = ?target, rebuild_us, "Windows capture rebuilt");
@@ -3945,8 +3947,27 @@ mod device_loss_tests {
                 None,
                 "{case}"
             );
-            assert_eq!(queued_stop(&wake_rx).is_some(), wake_delivered, "{case}");
+            assert_eq!(stop_wake(&wake_rx).is_some(), wake_delivered, "{case}");
             assert!(wake_rx.try_recv().is_err(), "{case}");
+        }
+    }
+
+    #[test]
+    fn device_loss_worker_that_reads_the_stop_flag_first_still_takes_the_wake() {
+        for _ in 0..50 {
+            let (wake, wake_rx) = sync_channel::<RecoveryWake>(8);
+            let progress = Arc::new(RecoveryProgress::default());
+            let worker_side = std::thread::spawn({
+                let progress = progress.clone();
+                move || {
+                    while !progress.stop_answered() {
+                        std::hint::spin_loop();
+                    }
+                    stop_wake(&wake_rx).is_some()
+                }
+            });
+            stop_answered_by(RecoveryWorker { wake, progress });
+            assert!(worker_side.join().unwrap());
         }
     }
 
