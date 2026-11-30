@@ -17,7 +17,9 @@ struct World {
     s: Session,
     now: u64,
     capture: Capture,
-    drain: Option<usize>,
+    drains: Vec<(u32, usize)>,
+    doc: u32,
+    session_doc: Option<u32>,
     chars: usize,
     last_stop: Option<StopReason>,
     notes: u32,
@@ -41,16 +43,18 @@ impl World {
                         return Err("StartCapture while asleep".into());
                     }
                     if !resume {
+                        self.doc += 1;
                         self.notes = 0;
                         self.chars = 0;
                         self.last_stop = None;
                         self.meeting_chars = 0;
                     }
                     self.capture = Capture::Starting;
+                    self.session_doc = Some(self.doc);
                 }
                 SessionAction::StopCapture { reason } => {
                     if self.capture != Capture::None {
-                        self.drain = Some(self.chars);
+                        self.drains.push((self.doc, self.chars));
                     }
                     self.capture = Capture::None;
                     self.last_stop = Some(reason);
@@ -102,7 +106,9 @@ fn walk(seed: u64) -> Result<(), (usize, String, Vec<String>)> {
         s: Session::new(config),
         now: 0,
         capture: Capture::None,
-        drain: None,
+        drains: Vec::new(),
+        doc: 0,
+        session_doc: None,
         chars: 0,
         last_stop: None,
         notes: 0,
@@ -144,7 +150,8 @@ fn walk(seed: u64) -> Result<(), (usize, String, Vec<String>)> {
                     r = r.and(w.apply("stop(Replaced)", a));
                 }
                 if w.s.state == SessionState::Stopping {
-                    let chars = w.drain.take().unwrap_or(w.chars);
+                    w.session_doc = None;
+                    let chars = w.chars;
                     w.meeting_chars = chars;
                     let a = w.s.on_capture_stopped(now, chars);
                     r = r.and(w.apply("forced on_capture_stopped", a));
@@ -191,11 +198,20 @@ fn walk(seed: u64) -> Result<(), (usize, String, Vec<String>)> {
                 let a = w.s.on_capture_error(now);
                 w.apply("on_capture_error", a)
             }
-            9 if w.drain.is_some() => {
-                let chars = w.drain.take().unwrap_or(0);
-                w.meeting_chars = chars;
-                let a = w.s.on_capture_stopped(now, chars);
-                w.apply(&format!("drained({chars})"), a)
+            9 if !w.drains.is_empty() => {
+                // on_drained: drains can land in any order; only the session's
+                // own doc, while it is Stopping, reaches the session.
+                let i = rng.below(w.drains.len() as u64) as usize;
+                let (doc, chars) = w.drains.remove(i);
+                if w.s.state == SessionState::Stopping && w.session_doc == Some(doc) {
+                    w.session_doc = None;
+                    w.meeting_chars = chars;
+                    let a = w.s.on_capture_stopped(now, chars);
+                    w.apply(&format!("drained(doc {doc}, {chars})"), a)
+                } else {
+                    w.log.push(format!("t={} drain of doc {doc} ignored", w.now));
+                    Ok(())
+                }
             }
             10 if !w.s.asleep => {
                 let source = if rng.chance(50) {
@@ -265,12 +281,15 @@ fn walk(seed: u64) -> Result<(), (usize, String, Vec<String>)> {
     if let Err(e) = w.apply("final stop", a) {
         return Err(fail(&w, steps, e));
     }
-    if let Some(chars) = w.drain.take() {
-        w.meeting_chars = chars;
-        w.now += 1_000;
-        let a = w.s.on_capture_stopped(Millis(w.now), chars);
-        if let Err(e) = w.apply(&format!("final drained({chars})"), a) {
-            return Err(fail(&w, steps, e));
+    for (doc, chars) in std::mem::take(&mut w.drains) {
+        if w.s.state == SessionState::Stopping && w.session_doc == Some(doc) {
+            w.session_doc = None;
+            w.meeting_chars = chars;
+            w.now += 1_000;
+            let a = w.s.on_capture_stopped(Millis(w.now), chars);
+            if let Err(e) = w.apply(&format!("final drained(doc {doc}, {chars})"), a) {
+                return Err(fail(&w, steps, e));
+            }
         }
     }
     w.now += 10_000_000;
