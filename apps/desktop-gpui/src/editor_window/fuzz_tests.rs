@@ -379,6 +379,18 @@ fn run(shape: Shape, seed: u64, steps: usize, cx: &mut gpui::TestAppContext) {
     let (editor, cx) = open(cx, shape);
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let mut log = Vec::new();
+    let snapshot = |editor: &Entity<EditorWindow>, cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            (
+                serde_json::to_string(&editor.project.timeline).unwrap_or_default(),
+                editor.history.entry_count(),
+                editor.drag.is_some(),
+                editor.selection.is_some(),
+            )
+        })
+    };
+    let (mut last, _, _, _) = snapshot(&editor, cx);
+    let (mut changed, mut dragging, mut selected, mut peak_history) = (0, 0, 0, 0);
     for i in 0..steps {
         let action = step(&mut rng, &editor, cx);
         log.push(action);
@@ -388,7 +400,17 @@ fn run(shape: Shape, seed: u64, steps: usize, cx: &mut gpui::TestAppContext) {
             &log[log.len().saturating_sub(6)..]
         );
         check_timeline(&editor, cx, &at);
+        let (timeline, history, drag, selection) = snapshot(&editor, cx);
+        changed += usize::from(timeline != last);
+        dragging += usize::from(drag);
+        selected += usize::from(selection);
+        peak_history = peak_history.max(history);
+        last = timeline;
     }
+    let segments = last.matches("\"start\"").count();
+    println!(
+        "fuzz {shape:?} seed {seed}: {steps} steps, timeline changed on {changed}, drag held on {dragging}, selection on {selected}, peak history {peak_history}, {segments} timed objects at the end"
+    );
     // Leave nothing held: release the mouse and let animations finish.
     let end = point_in(&mut rng, cx);
     cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::default());
