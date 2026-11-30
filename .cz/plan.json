@@ -1,0 +1,147 @@
+{
+ "build": [
+  {
+   "label": "pr2j",
+   "ref": "d1b38ab1d42ba16cacae2677431d87dce7b57085"
+  },
+  {
+   "label": "combot",
+   "ref": "2050cb64850af09ab420f9fc5c46f61bee99e776"
+  }
+ ],
+ "drive": [
+  {
+   "build": "main9ba",
+   "rows": "rows-cold.txt",
+   "run": "46485330268",
+   "devices": "few",
+   "slot": "1"
+  },
+  {
+   "build": "pr2j",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "1"
+  },
+  {
+   "build": "pr2j",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "2"
+  },
+  {
+   "build": "main9ba",
+   "rows": "rows-cold.txt",
+   "run": "46485330268",
+   "devices": "few",
+   "slot": "2"
+  },
+  {
+   "build": "main9ba",
+   "rows": "rows-cold.txt",
+   "run": "46485330268",
+   "devices": "few",
+   "slot": "3"
+  },
+  {
+   "build": "pr2j",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "3"
+  },
+  {
+   "build": "pr2j",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "4"
+  },
+  {
+   "build": "main9ba",
+   "rows": "rows-cold.txt",
+   "run": "46485330268",
+   "devices": "few",
+   "slot": "4"
+  },
+  {
+   "build": "main9ba",
+   "rows": "rows-cold.txt",
+   "run": "46485330268",
+   "devices": "few",
+   "slot": "5"
+  },
+  {
+   "build": "pr2j",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "5"
+  },
+  {
+   "build": "pr2j",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "6"
+  },
+  {
+   "build": "main9ba",
+   "rows": "rows-cold.txt",
+   "run": "46485330268",
+   "devices": "few",
+   "slot": "6"
+  },
+  {
+   "build": "pr2j",
+   "rows": "rows-lt.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "w"
+  },
+  {
+   "build": "main9ba",
+   "rows": "rows-lt.txt",
+   "run": "46485330268",
+   "devices": "few",
+   "slot": "w"
+  },
+  {
+   "build": "pr2j",
+   "rows": "rows-pr2.txt",
+   "run": "",
+   "devices": "",
+   "slot": "r"
+  },
+  {
+   "build": "pr2j",
+   "rows": "rows-lb.txt",
+   "run": "",
+   "devices": "",
+   "slot": "b1"
+  },
+  {
+   "build": "pr2j",
+   "rows": "rows-lb.txt",
+   "run": "",
+   "devices": "",
+   "slot": "b2"
+  },
+  {
+   "build": "combot",
+   "rows": "rows-pick.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "p1"
+  },
+  {
+   "build": "combot",
+   "rows": "rows-pick.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "p2"
+  }
+ ]
+}
