@@ -71,10 +71,13 @@ jobs:
           if [ -f rc064/extra-sides ]; then
             while read -r xname xrun xart; do
               [ -n "$xname" ] || continue
+              xart=${xart%$'\r'}
               if gh run download "$xrun" -R "$GITHUB_REPOSITORY" -n "app-${{ matrix.os.slug }}-$xart" -D "$RUNNER_TEMP/dl2/x-$xname"; then
                 mkdir -p "$RUNNER_TEMP/apps/$xname"
                 (cd "$RUNNER_TEMP/apps/$xname" && tar $TARFLAGS -xzf "$RUNNER_TEMP/dl2/x-$xname/app-${{ matrix.os.slug }}-$xart.tgz")
                 echo "$xname $(cat "$RUNNER_TEMP/apps/$xname/commit.txt")"
+              else
+                echo "extra side $xname: download of app-${{ matrix.os.slug }}-$xart from $xrun FAILED"
               fi
             done < rc064/extra-sides
           fi

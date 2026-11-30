@@ -20,6 +20,9 @@ case $1 in
     echo "loaded capmic modules $ids, default source $(pactl get-default-source)" ;;
   unplug)
     for id in $(cat "$state"); do pactl unload-module "$id"; done
+    # A real server moves the default to a fallback when the default device goes away; with no other mic left that
+    # is the output monitor. This minimal server keeps the dead name, so do what the server would.
+    if [ $remap = 1 ]; then pactl set-default-source cap_output.monitor; fi
     echo "unloaded $(cat "$state"), default source now $(pactl get-default-source)"
     pactl list short sources ;;
   stim)
