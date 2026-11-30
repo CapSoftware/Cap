@@ -2382,27 +2382,40 @@ fn ask_sound_server(program: &str, args: &[&str]) -> Option<(std::process::ExitS
     None
 }
 
+/// What pactl printed, or `None` when it did not answer.
 #[cfg(target_os = "linux")]
-fn pactl(args: &[&str]) -> String {
-    ask_sound_server("pactl", args)
-        .map(|(_, out)| String::from_utf8_lossy(&out).into_owned())
-        .unwrap_or_default()
+fn pactl_answer(args: &[&str]) -> Option<String> {
+    ask_sound_server("pactl", args).map(|(_, out)| String::from_utf8_lossy(&out).into_owned())
 }
 
 #[cfg(target_os = "linux")]
-/// One look at the sound server: the output to read (`None`: the default),
-/// whether the reader `reader` (a `parec` pid) sits on that output's
-/// monitor (`None` when pactl does not say), the default output, and
-/// whether a screen reader's speech stream exists.
-fn look_at_outputs(reader: Option<u32>) -> (Option<String>, Option<bool>, Option<String>, bool) {
-    let info = pactl(&["info"]);
-    // A sound server that does not answer is asked nothing more this look.
-    if info.is_empty() {
-        return (None, None, None, false);
-    }
+fn pactl(args: &[&str]) -> String {
+    pactl_answer(args).unwrap_or_default()
+}
+
+/// One look at the sound server (see [`look_at_outputs`]).
+#[cfg(target_os = "linux")]
+struct OutputsLook {
+    /// The output to read (`None`: the default).
+    target: Option<String>,
+    /// Whether the reader sits on that output's monitor (`None` when pactl
+    /// does not say).
+    placed: Option<bool>,
+    default: Option<String>,
+    /// A screen reader's speech stream exists.
+    reading_aloud: bool,
+    /// The sound server is PipeWire's.
+    pipewire: bool,
+}
+
+/// One look at the sound server, with `reader` the `parec` pid. `None` when
+/// a question went unanswered: nothing is known that look, so nothing changes.
+#[cfg(target_os = "linux")]
+fn look_at_outputs(reader: Option<u32>) -> Option<OutputsLook> {
+    let info = pactl_answer(&["info"])?;
     let default = sink::parse_default_sink(&info);
-    let recording = sink::parse_streams(&pactl(&["list", "source-outputs"]), "Source");
-    let playing = sink::parse_streams(&pactl(&["list", "sink-inputs"]), "Sink");
+    let recording = sink::parse_streams(&pactl_answer(&["list", "source-outputs"])?, "Source");
+    let playing = sink::parse_streams(&pactl_answer(&["list", "sink-inputs"])?, "Sink");
     // A screen reader's speech stream, and a screen reader running: the
     // process scan only happens when such a stream exists.
     let reading_aloud = playing
@@ -2410,19 +2423,26 @@ fn look_at_outputs(reader: Option<u32>) -> (Option<String>, Option<bool>, Option
         .any(|stream| reader_free::is_reader_stream(&stream.app))
         && reader_free::screen_reader_running();
     let target = sink::choose(
-        &sink::parse_sinks(&pactl(&["list", "short", "sinks"])),
+        &sink::parse_sinks(&pactl_answer(&["list", "short", "sinks"])?),
         default.as_deref(),
         &playing,
         &recording,
         std::process::id(),
     );
-    let placed = reader
-        .zip(target.clone().or(default.clone()))
-        .and_then(|(pid, output)| {
-            let sources = sink::parse_sinks(&pactl(&["list", "short", "sources"]));
+    let placed = match reader.zip(target.clone().or(default.clone())) {
+        Some((pid, output)) => {
+            let sources = sink::parse_sinks(&pactl_answer(&["list", "short", "sources"])?);
             sink::reader_on_monitor(&sources, &recording, pid, &output)
-        });
-    (target, placed, default, reading_aloud)
+        }
+        None => None,
+    };
+    Some(OutputsLook {
+        target,
+        placed,
+        default,
+        reading_aloud,
+        pipewire: reader_free::on_pipewire(&info),
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -2670,7 +2690,6 @@ fn open_first(
         }
     }
     ReaderState {
-        pipewire,
         free,
         told,
         tx: tx.clone(),
@@ -2706,8 +2725,6 @@ fn reader_free_sink(
 /// What the meeting's start learned about a screen reader (Linux).
 #[cfg(target_os = "linux")]
 struct ReaderState {
-    /// The sound server is PipeWire's.
-    pipewire: bool,
     /// The reader-free capture, when a reader was speaking at the start.
     free: Option<reader_free::ReaderFree>,
     /// A refusal was already logged.
@@ -2730,7 +2747,6 @@ fn watch_sink(
     reader: ReaderState,
 ) {
     let ReaderState {
-        pipewire,
         mut free,
         mut told,
         tx,
@@ -2757,7 +2773,17 @@ fn watch_sink(
             .lock()
             .ok()
             .and_then(|slot| slot.as_ref().map(|c| c.id()));
-        let (next, placed, default, reading_aloud) = look_at_outputs(reader);
+        let Some(OutputsLook {
+            target: next,
+            placed,
+            default,
+            reading_aloud,
+            pipewire,
+        }) = look_at_outputs(reader)
+        else {
+            std::thread::park_timeout(SINK_CHECK_EVERY);
+            continue;
+        };
         let reading = next.clone().or(default.clone());
         if reading_aloud && !pipewire && !told_pulse {
             told_pulse = true;
@@ -3507,6 +3533,10 @@ mod tests {
             let (mut next, _chunks) = SystemPlatform::start().unwrap();
             let (next_opened, next_ms) = opened(&mut next);
             drop(next);
+            // A look the server does not answer changes nothing.
+            let asked = Instant::now();
+            let unanswered = look_at_outputs(None).is_none();
+            let look_ms = asked.elapsed().as_millis();
             let threads = || {
                 std::fs::read_dir("/proc/self/task")
                     .unwrap()
@@ -3534,7 +3564,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
             println!(
-                "NEVER alone={alone_opened} alone_ms={alone_ms} next={next_opened} next_ms={next_ms} threads={} children={}",
+                "NEVER alone={alone_opened} alone_ms={alone_ms} next={next_opened} next_ms={next_ms} unanswered={unanswered} look_ms={look_ms} threads={} children={}",
                 threads(),
                 children()
             );
@@ -3556,6 +3586,9 @@ mod tests {
         assert_eq!(field("next"), "true", "{result}");
         assert_eq!(field("threads"), "0", "{result}");
         assert_eq!(field("children"), "0", "{result}");
+        assert_eq!(field("unanswered"), "true", "{result}");
+        let look_ms: u128 = field("look_ms").parse().unwrap();
+        assert!(look_ms < 2_000, "{result}");
         // Two questions in a first look, each given up on after a second.
         let alone_ms: u128 = field("alone_ms").parse().unwrap();
         assert!(alone_ms < 4_000, "{result}");
