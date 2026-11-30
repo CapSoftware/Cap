@@ -398,6 +398,7 @@ export const MobileCapUnlockResponse = Schema.Struct({
 
 export const MobileCapViewInput = Schema.Struct({
 	sessionId: Schema.String,
+	platform: Schema.optional(MobilePlatform),
 });
 
 export const MobileCapsListParams = Schema.Struct({
