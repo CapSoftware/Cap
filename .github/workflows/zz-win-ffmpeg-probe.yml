@@ -8,39 +8,34 @@ jobs:
   probe:
     runs-on: windows-2022
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
     steps:
-      - name: Probe choco ffmpeg
+      - uses: actions/checkout@v4
+      - name: Virtual sound card
+        shell: pwsh
+        run: scripts/ci/meetings/setup_audio.ps1
+      - name: Reboot state
         shell: pwsh
         run: |
-          Write-Host "ImageVersion=$env:ImageVersion ChocolateyInstall=$env:ChocolateyInstall"
-          choco --version
-          Write-Host '--- where ffmpeg before'
-          where.exe ffmpeg
-          Get-ChildItem C:\ProgramData\chocolatey\bin -Filter 'ff*' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
-          Write-Host '--- ffmpeg.exe anywhere likely (before)'
-          foreach ($r in 'C:\ProgramData','C:\tools','C:\hostedtoolcache','C:\Program Files','C:\Program Files (x86)','C:\Strawberry','C:\msys64\mingw64\bin','C:\msys64\usr\bin') {
-            Get-ChildItem $r -Recurse -Filter ffmpeg.exe -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
-          }
-          Write-Host '--- choco search'
-          choco search ffmpeg --exact --all-versions --limit-output 2>&1 | Select-Object -First 8
-          Write-Host '--- choco info'
-          choco info ffmpeg 2>&1 | Out-String | Write-Host
-          Write-Host '--- choco install (verbose)'
-          choco install ffmpeg -y --no-progress -v 2>&1 | Out-String | Write-Host
-          Write-Host "choco exit $LASTEXITCODE"
-          Write-Host '--- lib'
-          Get-ChildItem "$env:ChocolateyInstall\lib" -Directory | Where-Object Name -like 'ffmpeg*' | ForEach-Object { $_.FullName; Get-ChildItem $_.FullName -Recurse -Depth 4 | Select-Object -First 60 | ForEach-Object { '  ' + $_.FullName } }
-          Write-Host '--- nuspec'
-          Get-ChildItem "$env:ChocolateyInstall\lib\ffmpeg*" -Recurse -Filter *.nuspec -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName | Select-String 'version|dependency' }
-          Write-Host '--- tools script'
-          Get-ChildItem "$env:ChocolateyInstall\lib\ffmpeg*" -Recurse -Filter *.ps1 -ErrorAction SilentlyContinue | ForEach-Object { '== ' + $_.FullName; Get-Content $_.FullName }
-          Write-Host '--- shims'
-          Get-ChildItem "$env:ChocolateyInstall\bin" -Filter 'ff*' | ForEach-Object { $_.FullName }
-          Write-Host '--- ffmpeg.exe anywhere (after)'
-          foreach ($r in 'C:\ProgramData','C:\tools','C:\Program Files') {
-            Get-ChildItem $r -Recurse -Filter ffmpeg.exe -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
-          }
-          Write-Host '--- choco log tail'
-          Get-Content "$env:ChocolateyInstall\logs\chocolatey.log" -Tail 150 -ErrorAction SilentlyContinue
-          where.exe ffmpeg
+          foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending','HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { Write-Host "$k exists=$(Test-Path $k)" }
+          $p = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations
+          Write-Host "PendingFileRenameOperations count=$(@($p).Count)"
+          choco feature list 2>&1 | Select-String 'Reboot|usePackageExitCodes|failOnStandardError'
+      - name: Harness tools as on main, with output
+        shell: pwsh
+        run: |
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          Write-Host "Get-Command before: $((Get-Command ffmpeg -ErrorAction SilentlyContinue).Source)"
+          $out = choco install ffmpeg -y --no-progress 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host "choco exit $code after $($sw.Elapsed.TotalSeconds) s"
+          Write-Host $out
+          Get-ChildItem "$env:ChocolateyInstall\bin" -Filter 'ff*' | ForEach-Object { 'shim ' + $_.FullName }
+          Get-ChildItem "$env:ChocolateyInstall\lib\ffmpeg" -Recurse -Filter ffmpeg.exe -ErrorAction SilentlyContinue | ForEach-Object { 'lib ' + $_.FullName }
+          Write-Host "Get-Command after: $((Get-Command ffmpeg -ErrorAction SilentlyContinue).Source)"
+          Write-Host '--- choco log errors/warnings'
+          Get-Content "$env:ChocolateyInstall\logs\chocolatey.log" -ErrorAction SilentlyContinue | Select-String '\[(ERROR|WARN)' | Select-Object -Last 40
           exit 0
