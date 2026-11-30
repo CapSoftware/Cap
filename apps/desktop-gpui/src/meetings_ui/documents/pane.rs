@@ -2536,9 +2536,6 @@ impl Pane {
                 self.sync_bar(cx);
                 cx.notify();
             }
-            MeetingEvent::MicNotSwitched { doc_id, name } if *doc_id == id => {
-                self.toast(tr::documents::panel::mic_not_switched(name), cx);
-            }
             MeetingEvent::SpeakerRenamed { doc_id, from, to } if *doc_id == id => {
                 self.rename_in_summary(from, to, cx);
             }

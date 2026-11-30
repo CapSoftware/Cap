@@ -108,6 +108,9 @@ const HEALTH_TICK: Duration = Duration::from_secs(1);
 /// A microphone picked while a note records moves that note to it (macOS;
 /// elsewhere from the next note).
 pub const MIC_FOLLOWS_SETTING: bool = cfg!(target_os = "macos");
+/// How long a pick waits, in 100 ms looks, for a note's Automatic input to
+/// open first.
+const MIC_OPEN_LOOKS: u32 = 100;
 const DISK_CHECK_EVERY: Duration = Duration::from_secs(30);
 const NO_TAP_CALLBACKS_AFTER: Duration = Duration::from_secs(3);
 const LOCAL_MODELS: [&str; 4] = ["best", "best-max", "medium", "small"];
@@ -562,6 +565,12 @@ struct Watch {
     _pump: Task<()>,
 }
 
+struct MicPick {
+    doc_id: String,
+    seq: u64,
+    fallback: Option<String>,
+}
+
 struct Recording {
     doc_id: String,
     started: Instant,
@@ -736,6 +745,9 @@ pub struct Meetings {
     /// That accept also opened the meeting's link ("Join and take notes").
     accepting_join: bool,
     pending_restore_mic: Option<(Option<String>, Option<String>)>,
+    /// A microphone picked while a note records, until it opens or fails.
+    mic_pick: Option<MicPick>,
+    mic_pick_seq: u64,
     /// A start waiting for the computer audio's first open (Windows, no
     /// microphone): its note.
     starting_doc: Option<String>,
@@ -1064,6 +1076,8 @@ impl Meetings {
             accepting: false,
             accepting_join: false,
             pending_restore_mic: None,
+            mic_pick: None,
+            mic_pick_seq: 0,
             starting_doc: None,
             #[cfg(debug_assertions)]
             dev_mic: None,
@@ -1144,40 +1158,61 @@ impl Meetings {
         if !MIC_FOLLOWS_SETTING {
             return;
         }
-        let Some(recording) = self.recording.as_ref() else {
+        let Some(recording) = self.recording.as_ref().filter(|r| r.mic_sender.is_some()) else {
             return;
         };
         let doc_id = recording.doc_id.clone();
-        if recording.mic_sender.is_none() || recording.mic_actor.is_none() {
-            // No microphone in this note, or it is still opening.
-            tracing::info!("the microphone changed while the note's own was not open");
-            return;
-        }
-        match self.settings.recording.microphone.clone() {
-            Microphone::Named(name) => self.switch_mic_to(&doc_id, name, cx),
-            Microphone::Auto => {
-                cx.spawn(async move |this, cx| {
-                    let name = cx
-                        .background_executor()
-                        .spawn(async { MicrophoneFeed::default_device().map(|(name, _, _)| name) })
+        let opening = recording.mic_actor.is_none();
+        let wanted = self.settings.recording.microphone.clone();
+        cx.spawn(async move |this, cx| {
+            // A note still finding its Automatic input takes the pick once it
+            // has one.
+            if opening {
+                for _ in 0..MIC_OPEN_LOOKS {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
                         .await;
-                    this.update(cx, |this, cx| {
-                        if let Some(name) = name
-                            && this.settings.recording.microphone == Microphone::Auto
-                        {
-                            this.switch_mic_to(&doc_id, name, cx);
-                        }
-                    })
-                    .ok();
-                })
-                .detach();
+                    let opened = this
+                        .update(cx, |this, _| {
+                            this.recording
+                                .as_ref()
+                                .filter(|r| r.doc_id == doc_id)
+                                .map(|r| r.mic_actor.is_some())
+                        })
+                        .ok()
+                        .flatten();
+                    match opened {
+                        Some(true) => break,
+                        Some(false) => {}
+                        None => return,
+                    }
+                }
             }
-        }
+            let name = match wanted.clone() {
+                Microphone::Named(name) => Some(name),
+                Microphone::Auto => {
+                    cx.background_executor()
+                        .spawn(async { MicrophoneFeed::default_device().map(|(name, _, _)| name) })
+                        .await
+                }
+            };
+            let Some(name) = name else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                // A later change has its own move.
+                if this.settings.recording.microphone == wanted {
+                    this.switch_mic_to(&doc_id, name, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn switch_mic_to(&mut self, doc_id: &str, name: String, cx: &mut Context<Self>) {
         let feeds = crate::feeds::Feeds::global(cx);
-        let previous = feeds.read(cx).microphone.clone();
+        let current = feeds.read(cx).microphone.clone();
         let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
             == crate::session::Phase::Idle;
         let Some(recording) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
@@ -1185,47 +1220,64 @@ impl Meetings {
         };
         let attached = recording.mic_actor.is_some()
             && feeds.read(cx).mic_actor().map(|actor| actor.id()) == recording.mic_actor;
-        if previous.as_deref() == Some(name.as_str()) || !attached || !screen_idle {
-            // Already there; or the screen recording holds the feed, and the
-            // note follows it.
+        if !attached || !screen_idle {
+            // The screen recording holds the feed, and the note follows it.
+            return;
+        }
+        // The pick is the note's own microphone from now on, also when the
+        // feed is already on it (the watch moved there while the note's own
+        // was gone): the watch doesn't take it back.
+        recording.mic_own = Some(name.clone());
+        recording.mic_moved = None;
+        recording.mic_return = mic_watch::OwnReturn::default();
+        if current.as_deref() == Some(name.as_str()) {
             return;
         }
         tracing::info!(to = %name, "the meeting microphone moves to the one picked");
-        self.point_feed_at(&name, cx);
-        let ready = feeds.read(cx).input_readiness().microphone;
-        let Some(recording) = self.recording.as_mut() else {
-            return;
-        };
-        let kept = recording.mic_own.replace(name.clone());
-        recording.mic_moved = None;
-        recording.mic_return = mic_watch::OwnReturn::default();
         let at_ms = recording.timeline_offset_ms + recording.started.elapsed().as_millis() as u64;
         recording.echo.devices_changed(at_ms);
         let _ = recording.engine.send(EngineCommand::EchoStretches(
             recording.echo.stretches().to_vec(),
         ));
-        let Some(ready) = ready else {
+        // What the note goes back to if this pick doesn't open: what an
+        // unfinished pick was made from, else the input the feed is on.
+        let fallback = match &self.mic_pick {
+            Some(pick) if pick.doc_id == doc_id => pick.fallback.clone(),
+            _ => current,
+        };
+        self.mic_pick_seq += 1;
+        let seq = self.mic_pick_seq;
+        self.mic_pick = Some(MicPick {
+            doc_id: doc_id.to_string(),
+            seq,
+            fallback: fallback.clone(),
+        });
+        self.point_feed_at(&name, cx);
+        let Some(ready) = feeds.read(cx).input_readiness().microphone else {
+            self.mic_pick = None;
             return;
         };
         let doc_id = doc_id.to_string();
         cx.spawn(async move |this, cx| {
-            let Err(error) = ready.await else {
-                return;
-            };
+            let result = ready.await;
             this.update(cx, |this, cx| {
-                let feeds = crate::feeds::Feeds::global(cx);
-                if this.recording.as_ref().is_none_or(|r| r.doc_id != doc_id)
-                    || feeds.read(cx).microphone.as_deref() != Some(name.as_str())
-                {
+                if this.mic_pick.as_ref().is_none_or(|pick| pick.seq != seq) {
+                    // A later pick replaced this one.
                     return;
                 }
-                // The feed kept the input it had: say so, and point it back.
+                this.mic_pick = None;
+                let Err(error) = result else {
+                    return;
+                };
+                if this.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
+                    return;
+                }
                 tracing::warn!(%error, to = %name, "the picked microphone did not open; the note keeps its own");
-                if let Some(previous) = previous.clone() {
-                    this.point_feed_at(&previous, cx);
+                if let Some(fallback) = fallback.as_deref() {
+                    this.point_feed_at(fallback, cx);
                 }
                 if let Some(recording) = this.recording.as_mut() {
-                    recording.mic_own = kept.or(previous);
+                    recording.mic_own = fallback;
                 }
                 cx.emit(MeetingEvent::MicNotSwitched { doc_id, name });
             })

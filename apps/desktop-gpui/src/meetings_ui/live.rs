@@ -177,8 +177,11 @@ impl Live {
                 let error = error.clone();
                 cx.defer(move |cx| crate::meetings_ui::documents::auto_start_failed(error, cx));
             }
+            MeetingEvent::MicNotSwitched { name, .. } => {
+                let name = name.clone();
+                cx.defer(move |cx| crate::meetings_ui::documents::mic_not_switched(&name, cx));
+            }
             MeetingEvent::NotesProgress { .. }
-            | MeetingEvent::MicNotSwitched { .. }
             | MeetingEvent::LibraryChanged
             | MeetingEvent::TranscriptChanged { .. }
             | MeetingEvent::AskProgress { .. }

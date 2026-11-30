@@ -286,6 +286,16 @@ const START_FAILED_TAG: &str = "cap-notes-start-failed";
 /// opens the notes window with the same message. When Cap's notifications
 /// are off, macOS does not allow them, or the system cannot show one, the
 /// window opens with the message instead.
+/// A microphone picked while a note recorded did not open (from the note's
+/// picker or from Settings): said in the notes window.
+pub fn mic_not_switched(name: &str, cx: &mut App) {
+    window::open_with_message(
+        crate::i18n::tr::documents::panel::mic_not_switched(name),
+        None,
+        cx,
+    );
+}
+
 pub fn auto_start_failed(error: crate::meetings::MeetingError, cx: &mut App) {
     use crate::meetings::MeetingError;
     tracing::warn!(%error, "an automatic meeting start failed");
