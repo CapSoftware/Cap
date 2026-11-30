@@ -440,6 +440,10 @@ pub struct RecordingSession {
     pub capture_source_lost: bool,
     /// Stop handed the app back while the last recording was still saving.
     pub recording_still_saving: bool,
+    /// That recording stopped making progress, so it is not expected to
+    /// finish saving in this session.
+    #[cfg(windows)]
+    pub recording_save_stalled: bool,
     stopped_for_low_storage: bool,
     stopped_elapsed: Option<Duration>,
     /// The config of the live (or last) recording, kept for restart.
@@ -534,6 +538,8 @@ impl RecordingSession {
             storage_notice: None,
             capture_source_lost: false,
             recording_still_saving: false,
+            #[cfg(windows)]
+            recording_save_stalled: false,
             stopped_for_low_storage: false,
             stopped_elapsed: None,
             last_config: None,
@@ -845,6 +851,10 @@ impl RecordingSession {
         self.storage_notice = None;
         self.capture_source_lost = false;
         self.recording_still_saving = false;
+        #[cfg(windows)]
+        {
+            self.recording_save_stalled = false;
+        }
         self.stopped_for_low_storage = false;
         self.stopped_elapsed = None;
         self.last_config = Some(config.clone());
@@ -1715,6 +1725,18 @@ impl RecordingSession {
                         tracing::warn!("Studio recording is still saving; the app is free for a new recording");
                         this.capture_source_lost = false;
                         this.recording_still_saving = true;
+                        this.recording_save_stalled = false;
+                    }
+                    #[cfg(windows)]
+                    Ok(Err(error))
+                        if error
+                            .chain()
+                            .any(|cause| cause.is::<crate::recording::StudioSaveStalled>()) =>
+                    {
+                        tracing::warn!("Studio recording stopped making progress while saving; the app is free for a new recording");
+                        this.capture_source_lost = false;
+                        this.recording_still_saving = true;
+                        this.recording_save_stalled = true;
                     }
                     Ok(Err(error)) => {
                         tracing::error!("recording failed to stop cleanly: {error:#}");

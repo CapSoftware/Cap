@@ -314,6 +314,8 @@ struct SegmentMux {
     bookkeeping: Bookkeeping,
     initial_manifest_pending: bool,
     encoder_tail_lost: bool,
+    #[cfg(windows)]
+    storage_call: Option<super::write_behind::StorageCall>,
 }
 
 struct SegmentLedger {
@@ -345,7 +347,27 @@ impl MuxTarget for SegmentMux {
         if scan {
             self.frames_since_segment_scan = 0;
         }
+        // Bookkeeping left on this thread reads the segments back, which is
+        // a storage call like the write itself.
+        #[cfg(windows)]
+        let storage_call = self
+            .storage_call
+            .as_ref()
+            .filter(|_| matches!(self.bookkeeping, Bookkeeping::Inline(_)));
+        #[cfg(windows)]
+        if let Some(call) = storage_call {
+            call.set(true);
+        }
         self.bookkeeping.packet_written(scan);
+        #[cfg(windows)]
+        if let Some(call) = storage_call {
+            call.set(false);
+        }
+    }
+
+    #[cfg(windows)]
+    fn storage_call(&self) -> Option<&super::write_behind::StorageCall> {
+        self.storage_call.as_ref()
     }
 }
 
@@ -859,6 +881,8 @@ impl SegmentedVideoEncoder {
             }),
             initial_manifest_pending: true,
             encoder_tail_lost: false,
+            #[cfg(windows)]
+            storage_call: None,
         };
 
         let mut instance = Self {
@@ -932,6 +956,17 @@ impl SegmentedVideoEncoder {
     pub fn offload_segment_bookkeeping(&mut self) -> std::io::Result<()> {
         self.mux
             .with_target(|mux| mux.bookkeeping.move_to_background())
+    }
+
+    /// Hands out a marker that is raised while a write to the segment files
+    /// has not returned, so whoever waits on this encoder can tell slow
+    /// storage from an encoder that is stuck.
+    #[cfg(windows)]
+    pub fn watch_storage_calls(&mut self) -> super::write_behind::StorageCall {
+        let call = super::write_behind::StorageCall::default();
+        self.mux
+            .with_target(|mux| mux.storage_call = Some(call.clone()));
+        call
     }
 
     /// Whether frames should be queued as CVPixelBuffers via
@@ -2283,6 +2318,41 @@ mod tests {
             segment.as_object_mut().unwrap().remove("file_size");
         }
         (names, mpd, manifest)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn storage_call_marker_is_lowered_once_every_write_returned() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        for offloaded in [false, true] {
+            let base_path = temp.path().join(format!("offloaded-{offloaded}"));
+            let mut encoder = SegmentedVideoEncoder::init_libx264(
+                base_path,
+                test_video_info(),
+                SegmentedVideoEncoderConfig::default(),
+            )
+            .unwrap();
+            if offloaded {
+                encoder.offload_segment_bookkeeping().unwrap();
+            }
+            let call = encoder.watch_storage_calls();
+            assert!(!call.in_progress());
+            for i in 0..120u64 {
+                encoder
+                    .queue_frame(
+                        create_test_frame(320, 240),
+                        Duration::from_micros(i * 33_333),
+                    )
+                    .unwrap();
+                assert!(!call.in_progress());
+            }
+            assert!(encoder.packets_written() > 0);
+            encoder
+                .finish_with_timestamp(Duration::from_secs(4))
+                .unwrap();
+            assert!(!call.in_progress());
+        }
     }
 
     #[test]
