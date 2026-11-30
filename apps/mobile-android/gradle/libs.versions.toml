@@ -1,6 +1,10 @@
 [versions]
 agp = "9.5.3"
+junit = "4.13.2"
 kotlin = "2.4.21"
+
+[libraries]
+junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
