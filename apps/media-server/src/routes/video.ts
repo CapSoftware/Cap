@@ -1052,12 +1052,13 @@ export function maxPrefetchesFromEnv(
 }
 
 // A prefetch runs as long as the recording it follows, so it is not one of the
-// tasks a shutdown waits for: draining cancels it and the process job encodes
+// tasks a shutdown waits for, and it gives way to processing: draining or a
+// worker with no room for another job cancels it, and the process job encodes
 // the recording itself.
-function watchPrefetchesForDrain() {
+function watchPrefetches() {
 	if (prefetchDrainWatch) return;
 	prefetchDrainWatch = setInterval(() => {
-		if (isDraining())
+		if (isDraining() || !canAcceptNewVideoProcess())
 			for (const controller of activePrefetches) controller.abort();
 		if (activePrefetches.size === 0) {
 			clearInterval(prefetchDrainWatch);
@@ -1074,14 +1075,18 @@ video.post("/prefetch", async (c) => {
 	if (!parsed.success) {
 		return c.json({ error: "Invalid request", code: "INVALID_REQUEST" }, 400);
 	}
-	if (isDraining() || activePrefetches.size >= maxPrefetchesFromEnv()) {
+	if (
+		isDraining() ||
+		!canAcceptNewVideoProcess() ||
+		activePrefetches.size >= maxPrefetchesFromEnv()
+	) {
 		c.header("Retry-After", VIDEO_BUSY_RETRY_AFTER_SECONDS.toString());
 		return c.json({ error: "Prefetch capacity reached", code: "BUSY" }, 503);
 	}
 	const request = parsed.data;
 	const controller = new AbortController();
 	activePrefetches.add(controller);
-	watchPrefetchesForDrain();
+	watchPrefetches();
 	void runProgressivePrefetch(request, controller.signal)
 		.then((result) => {
 			logVideoEvent("video_prefetch_finished", {
