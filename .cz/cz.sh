@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# cz.sh <cap-gpui> <work> <rows-file>: real Cap Notes meetings on a hosted Mac, one launch per row.
+# Inputs are BlackHole devices; sox plays speech or room noise into "BlackHole 2ch" on a schedule.
+# A row: name|mic|input kinds|default input|extra env|seconds|play plan
+#   mic: auto | named:<device>
+#   play plan: comma list of speech:<s> | noise:<s> | gap:<s> | pick:<device|auto> (the note's picker, (c) rows)
+set -u
+BIN=$1; W=$2; ROWS=$3
+HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/.." && pwd)
+MEET_SCRIPTS=$ROOT/scripts/ci/meetings; FIX=$ROOT/apps/desktop-gpui/tests/fixtures/meetings
+mkdir -p "$W/audio"
+RES=$W/result.txt
+now() { python3 -c 'import time;print(f"{time.time():.3f}")'; }
+note() { echo "$(date -u +%H:%M:%S)Z $*" | tee -a "$RES"; }
+FF=${CZ_FFMPEG:?}
+"$FF" -v error -y -i "$FIX/you.opus" -ac 2 -ar 48000 -c:a pcm_s16le "$W/audio/speech.wav"
+"$FF" -v error -y -i "$FIX/others.opus" -ac 2 -ar 48000 -c:a pcm_s16le "$W/audio/speech2.wav"
+sox -n -r 48000 -c 2 -b 16 "$W/audio/noise.wav" synth 120 whitenoise vol 0.0003
+sox -n -r 48000 -c 2 -b 16 "$W/audio/toneA.wav" synth 90 sine 500 vol 0.3
+sox -n -r 48000 -c 2 -b 16 "$W/audio/toneB.wav" synth 90 sine 1500 vol 0.3
+M="$HOME/Library/Application Support/so.cap.desktop/transcription_models"
+mkdir -p "$M"; for f in "$CAP_MEETINGS_MODELS"/*; do [ -e "$M/$(basename "$f")" ] || ln -s "$f" "$M/"; done
+python3 "$MEET_SCRIPTS/stub_server.py" 8899 "$W/stub.jsonl" > /dev/null 2>&1 &
+STUB=$!
+sleep 1
+
+play() { # <plan> <log>
+  local pos=0 step kind secs
+  IFS=',' read -ra steps <<< "$1"
+  for step in "${steps[@]}"; do
+    kind=${step%%:*}; secs=${step#*:}
+    echo "$(now) $kind $secs" >> "$2"
+    case $kind in
+      speech) sox -q "$W/audio/speech.wav" -t coreaudio "BlackHole 2ch" trim "$pos" "$secs" 2>> "$W/sox.err"; pos=$((pos + secs)) ;;
+      speech16) sox -q "$W/audio/speech2.wav" -t coreaudio "BlackHole 16ch" trim 0 "$secs" 2>> "$W/sox.err" ;;
+      both) sox -q "$W/audio/speech.wav" -t coreaudio "BlackHole 2ch" trim "$pos" "$secs" 2>> "$W/sox.err" &
+            sox -q "$W/audio/speech2.wav" -t coreaudio "BlackHole 16ch" trim "$pos" "$secs" 2>> "$W/sox.err"; wait; pos=$((pos + secs)) ;;
+      tonesbg) sox -q "$W/audio/toneA.wav" -t coreaudio "BlackHole 2ch" trim 0 "$secs" 2>> "$W/sox.err" &
+               sox -q "$W/audio/toneB.wav" -t coreaudio "BlackHole 16ch" trim 0 "$secs" 2>> "$W/sox.err" & ;;
+      noise) sox -q "$W/audio/noise.wav" -t coreaudio "BlackHole 2ch" trim 0 "$secs" 2>> "$W/sox.err" ;;
+      gap) sleep "$secs" ;;
+      pick) echo "$secs" > "$W/pick-now.tmp" && mv "$W/pick-now.tmp" "$W/pick-now" ;;
+    esac
+  done
+  echo "$(now) end" >> "$2"
+}
+
+while IFS='|' read -r name mic kinds def extra secs plan; do
+  [ -z "$name" ] && continue
+  case $name in \#*) continue ;; esac
+  R=$W/$name; mkdir -p "$R/logs" "$R/data/meetings" "$R/data/rec"
+  if [ "$mic" = auto ]; then micjson='{"kind":"auto"}'; else micjson="{\"kind\":\"named\",\"name\":\"${mic#named:}\"}"; fi
+  echo "{\"enabled\": true, \"setupCompleted\": true, \"notifications\": {\"scheduled\": false, \"detected\": false, \"leadSecs\": 120}, \"transcription\": {\"engine\": \"local\", \"live\": true}, \"recording\": {\"microphone\": $micjson}}" > "$R/data/meetings/settings.json"
+  printf '%s' "{\"general_settings\":{\"hasCompletedOnboarding\":true,\"hasCompletedStartup\":true,\"enableNotifications\":false,\"enableTelemetry\":false,\"recordingCountdown\":0,\"serverUrl\":\"http://127.0.0.1:8899\"},\"auth\":{\"secret\":{\"api_key\":\"ci-test-key\"},\"user_id\":\"citestuser0001\",\"plan\":{\"upgraded\":true,\"manual\":false,\"last_checked\":$(date +%s)},\"organizations\":[]}}" > "$R/data/store"
+  [ -n "$def" ] && SwitchAudioSource -t input -s "$def" > /dev/null
+  note "row $name: mic=$mic kinds=[$kinds] default_in=$(SwitchAudioSource -t input -c) extra=[$extra] secs=$secs plan=[$plan]"
+  rm -f "$W/pick-now"
+  # shellcheck disable=SC2086
+  env CAP_GPUI_APP_DATA_DIR="$R/data" CAP_GPUI_RECORDINGS_DIR="$R/data/rec" CAP_GPUI_TAURI_STORE="$R/data/store" CAP_GPUI_NO_TRAY=1 \
+    CAP_GPUI_LOCALE=en CAP_GPUI_TEST_SERVER_IS_CAP=1 NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
+    RUST_LOG=warn,cap_gpui=info,cap_desktop_gpui=info,cap_meetings=info,cap_recording=info \
+    CAP_GPUI_LOG_DIR="$R/logs" CAP_GPUI_DOCS_OPEN=live CAP_GPUI_MEETING_INPUT_KIND="$kinds" CAP_GPUI_MEETING_PICK_FILE="$W/pick-now" \
+    CAP_GPUI_AUTO_MEETING="$secs" CAP_GPUI_AUTO_MEETING_OUT="$R/summary.json" $extra \
+    "$BIN" < /dev/null > "$R/app.out" 2> "$R/app.err" &
+  P=$!
+  python3 "$HERE/wait_for.py" recording "$P" "$R" 120
+  echo "$(now) recording" > "$R/plan.txt"
+  play "$plan" "$R/plan.txt" &
+  PL=$!
+  python3 "$HERE/wait_for.py" exit "$P" "$R" 360 || { note "row $name: app did not quit, killing"; kill -9 $P; }
+  kill $PL 2> /dev/null; pkill -x sox 2> /dev/null
+  python3 "$HERE/cz_row.py" "$R" | tee -a "$RES"
+  case $name in TT*) python3 "$HERE/tones.py" "$R" "$FF" | tee -a "$RES" ;; esac
+  sleep 2
+done < "$ROWS"
+kill $STUB 2> /dev/null
+exit 0
