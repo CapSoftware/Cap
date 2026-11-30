@@ -3879,11 +3879,66 @@ struct SegmentPipelineFactory {
     completion_tx: watch::Sender<Option<Result<(), PipelineDoneError>>>,
     #[cfg(windows)]
     encoder_preferences: crate::capture_pipeline::EncoderPreferences,
+    #[cfg(windows)]
+    display_identity: Option<scap_targets::DisplayIdentity>,
     /// The camera input of the segment built last, which a camera switch
     /// moves to another camera while that segment records.
     live_camera: Option<StudioCameraInput>,
     #[cfg(target_os = "macos")]
     screen_frames: sources::screen_capture::frame_accounting::ScreenFrameLedger,
+}
+
+/// A display's id changes when the graphics driver restarts, and Windows
+/// may hand the old one to another monitor. A segment resumed after that
+/// records the display the recording started on, under the id it has now.
+/// The target is left as it is when that display cannot be told for certain.
+#[cfg(windows)]
+fn follow_recorded_display(
+    target: &mut screen_capture::ScreenCaptureTarget,
+    identity: &scap_targets::DisplayIdentity,
+) {
+    let Some(display) = scap_targets::Display::matching(identity) else {
+        return;
+    };
+    match target {
+        screen_capture::ScreenCaptureTarget::Display { id } => *id = display.id(),
+        screen_capture::ScreenCaptureTarget::Area { screen, .. } => *screen = display.id(),
+        _ => {}
+    }
+}
+
+#[cfg(all(test, windows))]
+mod recorded_display_tests {
+    use super::*;
+
+    #[test]
+    fn device_loss_resumed_segment_records_the_display_under_its_current_id() {
+        let primary = scap_targets::Display::primary();
+        let Some(identity) = primary.identity() else {
+            return;
+        };
+        let stale = || "1".parse::<scap_targets::DisplayId>().unwrap();
+
+        let mut target = screen_capture::ScreenCaptureTarget::Display { id: stale() };
+        follow_recorded_display(&mut target, &identity);
+        assert!(matches!(
+            &target,
+            screen_capture::ScreenCaptureTarget::Display { id } if *id == primary.id()
+        ));
+
+        follow_recorded_display(&mut target, &identity);
+        assert!(matches!(
+            &target,
+            screen_capture::ScreenCaptureTarget::Display { id } if *id == primary.id()
+        ));
+
+        let mut window = screen_capture::ScreenCaptureTarget::CameraOnly;
+        follow_recorded_display(&mut window, &identity);
+        assert!(matches!(
+            window,
+            screen_capture::ScreenCaptureTarget::CameraOnly
+        ));
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -3906,6 +3961,19 @@ impl SegmentPipelineFactory {
         video_bitrate: Option<u32>,
         completion_tx: watch::Sender<Option<Result<(), PipelineDoneError>>>,
     ) -> Self {
+        #[cfg(windows)]
+        let display_identity = match &base_inputs.capture_target {
+            screen_capture::ScreenCaptureTarget::Display { .. }
+            | screen_capture::ScreenCaptureTarget::Area { .. }
+                if fragmented =>
+            {
+                base_inputs
+                    .capture_target
+                    .display()
+                    .and_then(|display| display.identity())
+            }
+            _ => None,
+        };
         Self {
             #[cfg(test)]
             prepare_override: None,
@@ -3924,6 +3992,8 @@ impl SegmentPipelineFactory {
             completion_tx,
             #[cfg(windows)]
             encoder_preferences: crate::capture_pipeline::EncoderPreferences::new(),
+            #[cfg(windows)]
+            display_identity,
             live_camera: None,
             #[cfg(target_os = "macos")]
             screen_frames: Default::default(),
@@ -3991,6 +4061,14 @@ impl SegmentPipelineFactory {
         cursors: Cursors,
         next_cursors_id: u32,
     ) -> anyhow::Result<Pipeline> {
+        #[cfg(windows)]
+        {
+            if self.index > 0
+                && let Some(identity) = &self.display_identity
+            {
+                follow_recorded_display(&mut self.base_inputs.capture_target, identity);
+            }
+        }
         let camera_input = self.next_camera_input();
         let startup = async {
             #[cfg(test)]
@@ -4614,6 +4692,17 @@ async fn create_segment_pipeline(
                             base_inputs.window_only,
                         ),
                         frame_size: screen_frame_size,
+                        #[cfg(windows)]
+                        display_identity: if segment_fragmented {
+                            cursor_display.identity()
+                        } else {
+                            None
+                        },
+                        #[cfg(windows)]
+                        whole_display: matches!(
+                            base_inputs.capture_target,
+                            screen_capture::ScreenCaptureTarget::Display { .. }
+                        ),
                     },
                     cursors_dir.to_path_buf(),
                     prev_cursors,

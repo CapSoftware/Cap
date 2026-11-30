@@ -112,6 +112,13 @@ jobs:
           CAP_REQUIRE_INPUT_INJECTION: "1"
         run: cargo test --locked -p cap-recording --lib late_stop_ -- --nocapture
 
+      # The variable lets one test remove a software device, the way an
+      # out-of-bounds copy does, to see the removal reach the capture thread.
+      - name: Screen capture is rebuilt after its device is lost
+        env:
+          CAP_TEST_DEVICE_REMOVAL: "1"
+        run: cargo test --locked -p cap-recording --lib device_loss_ -- --nocapture
+
       - name: Screen capture device lost at stop
         run: cargo test --locked -p cap-recording --lib screen_stop_ -- --nocapture
 
