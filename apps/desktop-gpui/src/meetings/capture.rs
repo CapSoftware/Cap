@@ -2302,8 +2302,6 @@ struct SystemPlatform {
     /// Picks the output to read (`sink.rs`) and restarts the reader on a change.
     /// Started by the monitor's thread once the first look is done.
     watch: Arc<std::sync::Mutex<Option<JoinHandle<()>>>>,
-    /// The monitor's thread is still taking its first look at the sound server.
-    starting: Arc<AtomicBool>,
     /// The default output and the one followed, as the watch last saw them.
     outputs: Arc<std::sync::Mutex<Option<String>>>,
     dropped: Arc<AtomicU64>,
@@ -2450,7 +2448,6 @@ impl SystemPlatform {
         let target: SinkTarget = Arc::new(std::sync::Mutex::new(None));
         let outputs = Arc::new(std::sync::Mutex::new(None));
         let watch = Arc::new(std::sync::Mutex::new(None));
-        let starting = Arc::new(AtomicBool::new(true));
         // The first look at the sound server can take seconds (pactl, and a
         // reader-free capture when a screen reader speaks), so it runs on the
         // monitor's thread, not on the one starting the meeting (the app's).
@@ -2464,16 +2461,13 @@ impl SystemPlatform {
                     counters.clone(),
                     target.clone(),
                 );
-                let (outputs, watch, starting) = (outputs.clone(), watch.clone(), starting.clone());
+                let (outputs, watch) = (outputs.clone(), watch.clone());
                 move || {
                     let reader = open_first(&stop, &child, &target, &tx, &counters);
-                    // Under the watch's lock, so Drop sees either a start
-                    // still looking or the watch it has to wait for.
-                    let Ok(mut slot) = watch.lock() else { return };
-                    starting.store(false, Ordering::Release);
                     if stop.load(Ordering::Acquire) {
                         return;
                     }
+                    let Ok(mut slot) = watch.lock() else { return };
                     let monitor = std::thread::current();
                     *slot = std::thread::Builder::new()
                         .name("cap-meeting-sink-watch".into())
@@ -2494,7 +2488,6 @@ impl SystemPlatform {
                 child,
                 thread: Some(thread),
                 watch,
-                starting,
                 outputs,
                 dropped: counters.dropped,
                 callbacks: counters.callbacks,
@@ -2579,7 +2572,7 @@ fn open_first(
         if let Ok(mut current) = target.lock() {
             *current = Some(reader_free::NODE.to_string());
         }
-    } else {
+    } else if !stop.load(Ordering::Acquire) {
         match spawn_monitor_reader(None) {
             Ok(mut first) => {
                 // Checked under the lock Drop takes, so a reader started while
@@ -2881,17 +2874,14 @@ impl Drop for SystemPlatform {
             let _ = child.kill();
             let _ = child.wait();
         }
-        // A first look still running ends on its own once it sees `stop` and
-        // leaves nothing behind; waiting for it would hold the app for as
-        // long as the sound server takes to answer.
-        let watch = match self.watch.lock() {
-            Ok(mut slot) if !self.starting.load(Ordering::Acquire) => slot.take(),
-            _ => return,
-        };
+        // Waits for a first look still running (it sees `stop` and leaves
+        // nothing behind), so a reader-free capture never outlives its
+        // meeting and overlaps the next one's.
         if let Some(thread) = self.thread.take() {
             thread.thread().unpark();
             let _ = thread.join();
         }
+        let watch = self.watch.lock().ok().and_then(|mut slot| slot.take());
         if let Some(watch) = watch {
             watch.thread().unpark();
             let _ = watch.join();
@@ -3252,21 +3242,12 @@ mod tests {
         assert_eq!(queued.len(), 1);
     }
 
+    /// Runs `test` in its own process with a sound server whose pactl takes
+    /// `pactl_secs` to answer and a parec that reads nothing (its pid in
+    /// `parec.pid`), so the PATH change reaches no other test. Returns what
+    /// the child printed after `marker`.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_computer_audio_starts_without_waiting_on_the_sound_server() {
-        const CHILD: &str = "CAP_GPUI_TEST_SLOW_PACTL_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            let started = Instant::now();
-            let result = SystemPlatform::start();
-            println!(
-                "SLOW_PACTL_START ok={} ms={}",
-                result.is_ok(),
-                started.elapsed().as_millis()
-            );
-            return;
-        }
-        // A sound server that takes 3 s to answer pactl; parec reads nothing.
+    fn with_slow_sound_server(test: &str, pactl_secs: u32, marker: &str) -> String {
         use std::os::unix::fs::PermissionsExt;
         let bin = tempfile::tempdir().unwrap();
         let script = |name: &str, body: &str| {
@@ -3274,40 +3255,110 @@ mod tests {
             std::fs::write(&path, body).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
-        script("pactl", "#!/bin/sh\nsleep 3\n");
+        script("pactl", &format!("#!/bin/sh\nsleep {pactl_secs}\n"));
         script(
             "parec",
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo parec; exit 0; fi\nexec sleep 30\n",
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo parec; exit 0; fi\necho $$ > {}\nexec sleep 30\n",
+                bin.path().join("parec.pid").display()
+            ),
         );
         let path = format!(
             "{}:{}",
             bin.path().display(),
             std::env::var("PATH").unwrap_or_default()
         );
-        // Its own process, so the PATH change reaches no other test.
+        let name = format!("meetings::capture::tests::{test}");
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "meetings::capture::tests::linux_computer_audio_starts_without_waiting_on_the_sound_server",
-                "--exact",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env(CHILD, "1")
+            .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+            .env(SLOW_SOUND_SERVER_CHILD, bin.path())
             .env("PATH", path)
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         let result = stdout
-            .split("SLOW_PACTL_START ")
+            .split(marker)
             .nth(1)
             .and_then(|rest| rest.lines().next())
-            .unwrap_or_else(|| panic!("no result from the child: {stdout}"));
-        println!("{result}");
+            .unwrap_or_else(|| panic!("no result from the child: {stdout}"))
+            .trim()
+            .to_string();
+        println!("{marker}{result}");
+        result
+    }
+
+    #[cfg(target_os = "linux")]
+    const SLOW_SOUND_SERVER_CHILD: &str = "CAP_GPUI_TEST_SLOW_SOUND_SERVER";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_computer_audio_starts_without_waiting_on_the_sound_server() {
+        if std::env::var_os(SLOW_SOUND_SERVER_CHILD).is_some() {
+            let started = Instant::now();
+            let result = SystemPlatform::start();
+            println!(
+                "SLOW_START ok={} ms={}",
+                result.is_ok(),
+                started.elapsed().as_millis()
+            );
+            return;
+        }
+        let result = with_slow_sound_server(
+            "linux_computer_audio_starts_without_waiting_on_the_sound_server",
+            2,
+            "SLOW_START ",
+        );
         assert!(result.starts_with("ok=true "), "{result}");
-        let ms: u128 = result.rsplit("ms=").next().unwrap().trim().parse().unwrap();
+        let ms: u128 = result.rsplit("ms=").next().unwrap().parse().unwrap();
         assert!(
             ms < 1_000,
-            "starting computer audio waited {ms} ms on a sound server that takes 3 s to answer"
+            "starting computer audio waited {ms} ms on a sound server that takes 2 s to answer"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_computer_audio_stopped_while_starting_leaves_nothing_running() {
+        if let Some(dir) = std::env::var_os(SLOW_SOUND_SERVER_CHILD) {
+            let threads = || {
+                std::fs::read_dir("/proc/self/task")
+                    .unwrap()
+                    .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+                    .filter(|name| name.starts_with("cap-meeting"))
+                    .count()
+            };
+            let pid_file = std::path::Path::new(&dir).join("parec.pid");
+            // Stopped during the first look, then once its reader started
+            // (pactl answers in 1 s, twice before parec).
+            let mut seen = Vec::new();
+            for wait in [Duration::ZERO, Duration::from_millis(3_500)] {
+                let _ = std::fs::remove_file(&pid_file);
+                let (platform, _chunks) = SystemPlatform::start().unwrap();
+                std::thread::sleep(wait);
+                drop(platform);
+                let pid = std::fs::read_to_string(&pid_file)
+                    .ok()
+                    .map(|pid| pid.trim().to_string());
+                let alive = pid
+                    .as_ref()
+                    .is_some_and(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
+                seen.push(format!(
+                    "reader={} alive={alive} threads={}",
+                    pid.is_some(),
+                    threads()
+                ));
+            }
+            println!("STOPPED {}", seen.join(" | "));
+            return;
+        }
+        let result = with_slow_sound_server(
+            "linux_computer_audio_stopped_while_starting_leaves_nothing_running",
+            1,
+            "STOPPED ",
+        );
+        assert_eq!(
+            result,
+            "reader=false alive=false threads=0 | reader=true alive=false threads=0"
         );
     }
 }
