@@ -1173,6 +1173,7 @@ fn validate_timeline(
 /// camera segments, or a screen drawn more than 2x smaller than its source.
 /// A project this gets wrong still renders the same pixels: its first draw
 /// that needs the full pipeline compiles it.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn export_may_need_layer_filters(
     options: &RenderOptions,
     project: &ProjectConfiguration,
@@ -1234,6 +1235,7 @@ pub(crate) fn export_may_need_layer_filters(
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn export_segments_may_need_layer_filters(
     constants: &RenderVideoConstants,
     project: &ProjectConfiguration,

@@ -522,6 +522,8 @@ async function shouldRetainEditorSource(
 		.where(eq(videos.id, Video.VideoId.make(videoId)));
 	const sources = video?.metadata?.editorSources;
 	return sources?.version === 1 && sources.display?.key === rawFileKey;
+}
+
 async function prefetchStorage(
 	videoId: string,
 	rawFileKey: string,

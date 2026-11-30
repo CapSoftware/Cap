@@ -1376,6 +1376,15 @@ impl CompositeVideoFramePipeline {
             }
         };
         let full_pipeline = std::sync::OnceLock::new();
+        // The browser has no threads and never gets the plain pipeline, so it
+        // compiles the full one here.
+        #[cfg(target_arch = "wasm32")]
+        let full_pipeline_build: Option<FullPipelineBuild> = {
+            let _ = full_in_background;
+            let _ = full_pipeline.set(build_full());
+            None
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         let full_pipeline_build = if plain_pipeline.is_some() && !full_in_background {
             Some(FullPipelineBuild::OnFirstUse(Box::new(build_full)))
         } else if plain_pipeline.is_some() {
