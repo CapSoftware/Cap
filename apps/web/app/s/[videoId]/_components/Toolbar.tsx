@@ -42,9 +42,8 @@ interface EmojiButtonProps {
 	onClick: () => void;
 }
 
-// Phones: equal cells across the card, a full 44px tall so a thumb lands on
-// the one it meant. Wider screens: round buttons in the pill. Hover only
-// paints on devices that can hover, so a tap never leaves a grey disc behind.
+// Hover is gated on (hover: hover): on touch screens a tap leaves :hover set,
+// which would paint a grey disc behind the emoji until the next tap elsewhere.
 const EmojiButton = ({ label, emoji, onClick }: EmojiButtonProps) => (
 	<motion.button
 		layout
@@ -356,8 +355,6 @@ export const Toolbar = ({
 
 							{canComment && (
 								<>
-									{/* Phones get what a comment box looks like, not a second
-									    black button competing with Share up top. */}
 									<button
 										type="button"
 										onClick={handleCommentClick}

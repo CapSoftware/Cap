@@ -24,11 +24,6 @@ const plural = (count: number, one: string, many: string) =>
 
 type StatIcon = ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
 
-/**
- * The strip at the top of the comments panel: how far this Cap has travelled,
- * and the way into the full numbers. Sized and spaced like the tab bar above
- * it so the two read as one header.
- */
 const Strip = (props: { stats: ReactNode; href?: string }) => (
 	<div className="flex h-11 flex-none items-center justify-between gap-3 border-b border-gray-4 px-4">
 		<dl className="flex min-w-0 items-center gap-4">{props.stats}</dl>
