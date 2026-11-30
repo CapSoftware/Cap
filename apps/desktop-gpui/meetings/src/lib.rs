@@ -50,3 +50,6 @@ impl Now {
         Self { mono, wall }
     }
 }
+
+#[cfg(test)]
+mod bughunt_fuzz;
