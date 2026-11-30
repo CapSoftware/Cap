@@ -1052,6 +1052,9 @@ struct DeviceRemovedWatch {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+// The event is a process-wide kernel handle, usable from any thread.
+unsafe impl Send for DeviceRemovedWatch {}
+
 impl DeviceRemovedWatch {
     /// `None` leaves the recording without this trigger and changes nothing
     /// else about it: capture has already started when this runs.
@@ -1158,10 +1161,548 @@ impl DeviceLossRecovery {
     }
 }
 
-enum DeviceLossRecoveryEnd {
+/// Everything a capturer is built from, owned, so that it can be built on a
+/// thread other than the capture thread.
+struct CapturerSetup {
+    window_id: Option<WindowId>,
+    settings: scap_direct3d::Settings,
+    video_tx: mpsc::Sender<VideoFrame>,
+    video_frame_counter: Arc<AtomicU32>,
+    video_drop_counter: Arc<AtomicU32>,
+    video_decimated_counter: Arc<AtomicU32>,
+    cadence_interval_hns: Option<i64>,
+    refresh_pacing: bool,
+    expected_width: u32,
+    expected_height: u32,
+    frame_scaler: Arc<Mutex<WindowsFrameScaler>>,
+    scaling_logged: Arc<AtomicBool>,
+    scaled_frame_count: Arc<AtomicU32>,
+    stall_health_tx: output_pipeline::HealthSender,
+    first_frame: FirstScreenFrame,
+}
+
+impl CapturerSetup {
+    fn params<'a>(
+        &'a self,
+        display_id: &'a DisplayId,
+        d3d_device: &'a ID3D11Device,
+        generation: u64,
+    ) -> CreateCapturerParams<'a> {
+        CreateCapturerParams {
+            display_id,
+            window_id: self.window_id.as_ref(),
+            settings: &self.settings,
+            d3d_device,
+            video_tx: &self.video_tx,
+            video_frame_counter: &self.video_frame_counter,
+            video_drop_counter: &self.video_drop_counter,
+            video_decimated_counter: &self.video_decimated_counter,
+            cadence_interval_hns: self.cadence_interval_hns,
+            refresh_pacing: self.refresh_pacing,
+            expected_width: self.expected_width,
+            expected_height: self.expected_height,
+            frame_scaler: self.frame_scaler.clone(),
+            scaling_logged: self.scaling_logged.clone(),
+            scaled_frame_count: self.scaled_frame_count.clone(),
+            stall_health_tx: self.stall_health_tx.clone(),
+            first_frame: self.first_frame.clone(),
+            generation,
+        }
+    }
+}
+
+/// What the recovery worker tells the capture thread, which reads it and
+/// never waits for the worker.
+#[derive(Default)]
+struct RecoveryProgress {
+    signals_received: AtomicU64,
+    signals_answered: AtomicU64,
+    capturing: AtomicBool,
+    in_device_call: Mutex<Option<(&'static str, Instant)>>,
+}
+
+impl RecoveryProgress {
+    fn in_device_call(&self) -> Option<(&'static str, Instant)> {
+        *self
+            .in_device_call
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_device_call(&self, call: Option<(&'static str, Instant)>) {
+        *self
+            .in_device_call
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = call;
+    }
+
+    /// Runs a call into the graphics device, or one that releases what it
+    /// owns, marked as in flight for as long as it has not returned.
+    fn device_call<T>(&self, name: &'static str, call: impl FnOnce() -> T) -> T {
+        self.set_device_call(Some((name, Instant::now())));
+        let result = call();
+        self.set_device_call(None);
+        result
+    }
+
+    fn delivering(&self) -> bool {
+        worker_capture_delivers(
+            self.capturing.load(atomic::Ordering::Acquire),
+            self.signals_received.load(atomic::Ordering::Acquire),
+            self.signals_answered.load(atomic::Ordering::Acquire),
+            self.in_device_call().is_some(),
+        )
+    }
+}
+
+/// Whether a Stop finds the screen being captured once a worker owns capture:
+/// the worker holds a capturer built for the target, has answered every loss
+/// signal so far, and is not inside a call into the device, where it may stay.
+fn worker_capture_delivers(
+    capturing: bool,
+    signals_received: u64,
+    signals_answered: u64,
+    in_device_call: bool,
+) -> bool {
+    capturing && signals_answered == signals_received && !in_device_call
+}
+
+struct StopWake {
+    replied_at: Instant,
+    device: ID3D11Device,
+    frame_scaler: Arc<Mutex<WindowsFrameScaler>>,
+}
+
+enum RecoveryWake {
+    LossSignalled,
+    Stop(StopWake),
+}
+
+enum RecoveryEnd {
     Settled,
-    Stop(oneshot::Sender<anyhow::Result<()>>),
-    Disconnected,
+    Stop(Option<StopWake>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkerRoute {
+    AnswerStop,
+    Forward,
+    Ignore,
+}
+
+/// Where a control message goes once a worker owns capture: the capture
+/// thread then has no capturer and makes no call into a device.
+fn worker_route(control: &VideoControl) -> WorkerRoute {
+    match control {
+        VideoControl::Stop(_) => WorkerRoute::AnswerStop,
+        VideoControl::DeviceLost | VideoControl::Restart | VideoControl::RecreateDevice => {
+            WorkerRoute::Forward
+        }
+        VideoControl::Start(_) => WorkerRoute::Ignore,
+    }
+}
+
+/// Ends the frame channel and the closure-event channel for every holder, so
+/// the pipeline tasks that read them finish while a worker still holds
+/// senders of both.
+fn close_capture_channels(
+    video_tx: &mpsc::Sender<VideoFrame>,
+    error_tx: &mut mpsc::Sender<CaptureClosureEvent>,
+) {
+    video_tx.clone().close_channel();
+    error_tx.close_channel();
+}
+
+/// The capture thread's side of the thread that owns capture from the first
+/// loss signal on. Calls into a removed device have been seen never to
+/// return, so every such call is made there, and the capture thread goes on
+/// reading its control channel.
+struct RecoveryWorker {
+    wake: SyncSender<RecoveryWake>,
+    progress: Arc<RecoveryProgress>,
+}
+
+impl RecoveryWorker {
+    /// Starts the thread first and hands it capture afterwards, so a thread
+    /// that cannot be started leaves capture where it is.
+    fn spawn() -> Option<(Self, SyncSender<RecoveryContext>)> {
+        let (wake, wake_rx) = std::sync::mpsc::sync_channel::<RecoveryWake>(8);
+        let (hand_over, context_rx) = std::sync::mpsc::sync_channel::<RecoveryContext>(1);
+        let progress = Arc::new(RecoveryProgress::default());
+        progress
+            .signals_received
+            .store(1, atomic::Ordering::Release);
+        let span = Span::current();
+        std::thread::Builder::new()
+            .name("d3d-capture-recovery".to_string())
+            .spawn({
+                let progress = progress.clone();
+                move || {
+                    let _span = span.enter();
+                    cap_mediafoundation_utils::thread_init();
+                    if let Ok(context) = context_rx.recv() {
+                        context.run(&wake_rx, &progress);
+                    }
+                }
+            })
+            .inspect_err(|error| warn!(%error, "Could not start the capture recovery thread"))
+            .ok()?;
+        Some((Self { wake, progress }, hand_over))
+    }
+
+    fn loss_signalled(&self) {
+        self.progress
+            .signals_received
+            .fetch_add(1, atomic::Ordering::AcqRel);
+        let _ = self.wake.try_send(RecoveryWake::LossSignalled);
+    }
+
+    /// Whether capture was delivering, read without waiting for the worker,
+    /// which stops its capturer afterwards. This thread's last references to
+    /// the device go to the worker, so that releasing them is not a call this
+    /// thread makes.
+    fn answer_stop(
+        self,
+        device: ID3D11Device,
+        frame_scaler: Arc<Mutex<WindowsFrameScaler>>,
+    ) -> bool {
+        let delivering = self.progress.delivering();
+        if let Some((call, since)) = self.progress.in_device_call() {
+            warn!(
+                call,
+                for_ms = since.elapsed().as_millis() as u64,
+                "Capture recovery is inside a call into the graphics device; stop does not wait for it"
+            );
+        }
+        let wake = RecoveryWake::Stop(StopWake {
+            replied_at: Instant::now(),
+            device,
+            frame_scaler,
+        });
+        if let Err(
+            std::sync::mpsc::TrySendError::Full(unsent)
+            | std::sync::mpsc::TrySendError::Disconnected(unsent),
+        ) = self.wake.try_send(wake)
+        {
+            std::mem::forget(unsent);
+        }
+        delivering
+    }
+}
+
+type RecoveryTarget = (DisplayId, (u32, u32));
+
+struct RecoveryContext {
+    recovery: DeviceLossRecovery,
+    capturer: Option<scap_direct3d::Capturer>,
+    d3d_device: ID3D11Device,
+    display_id: DisplayId,
+    setup: CapturerSetup,
+    capturer_generation: CapturerGeneration,
+    error_tx: mpsc::Sender<CaptureClosureEvent>,
+}
+
+impl RecoveryContext {
+    fn run(
+        mut self,
+        wake_rx: &std::sync::mpsc::Receiver<RecoveryWake>,
+        progress: &RecoveryProgress,
+    ) {
+        progress
+            .capturing
+            .store(self.capturer.is_some(), atomic::Ordering::Release);
+        let mut signalled = true;
+        loop {
+            if !std::mem::take(&mut signalled) {
+                match wake_rx.recv() {
+                    Ok(RecoveryWake::LossSignalled) => {}
+                    Ok(RecoveryWake::Stop(stop)) => return self.stop(progress, Some(stop)),
+                    Err(_) => return self.stop(progress, None),
+                }
+            }
+            let received = progress.signals_received.load(atomic::Ordering::Acquire);
+            let device_removed = progress.device_call("device state", || {
+                unsafe { self.d3d_device.GetDeviceRemovedReason() }.is_err()
+            });
+            if !self.recovery.signal.begin_recovery(device_removed) {
+                progress
+                    .signals_answered
+                    .store(received, atomic::Ordering::Release);
+                continue;
+            }
+            match self.recover(wake_rx, progress) {
+                RecoveryEnd::Settled => {
+                    self.recovery.signal.set_recovering(false);
+                    self.recovery.signal.rearm();
+                }
+                RecoveryEnd::Stop(stop) => return self.stop(progress, stop),
+            }
+        }
+    }
+
+    fn recover(
+        &mut self,
+        wake_rx: &std::sync::mpsc::Receiver<RecoveryWake>,
+        progress: &RecoveryProgress,
+    ) -> RecoveryEnd {
+        let mut lost_at: Option<Instant> = None;
+        let mut phase_started = Instant::now();
+        let mut settling_since: Option<Instant> = None;
+        let mut built_for: Option<RecoveryTarget> = None;
+        let mut seen: Option<(RecoveryTarget, Instant)> = None;
+        let mut failed_attempts = 0u32;
+        let mut no_hardware_adapter = false;
+        let mut target_missing_logged = false;
+
+        loop {
+            let received = progress.signals_received.load(atomic::Ordering::Acquire);
+            let pass_started = Instant::now();
+            let removed = progress.device_call("device state", || {
+                unsafe { self.d3d_device.GetDeviceRemovedReason() }.err()
+            });
+            if let Some(error) = removed {
+                let asked_us = pass_started.elapsed().as_micros() as u64;
+                progress.capturing.store(false, atomic::Ordering::Release);
+                if lost_at.is_none() {
+                    info!(
+                        hresult = format!("0x{:08x}", error.code().0),
+                        "Windows capture device lost, holding the last frame until capture is rebuilt"
+                    );
+                    output_pipeline::emit_health(
+                        &self.setup.stall_health_tx,
+                        output_pipeline::PipelineHealthEvent::DeviceLost {
+                            subsystem: "d3d11".to_string(),
+                        },
+                    );
+                    lost_at = Some(Instant::now());
+                    phase_started = Instant::now();
+                    settling_since = None;
+                    built_for = None;
+                    seen = None;
+                }
+                let step = Instant::now();
+                progress.device_call("removal watch", || self.recovery.unwatch());
+                let unwatch_us = step.elapsed().as_micros() as u64;
+                let step = Instant::now();
+                if let Some(mut old) = self.capturer.take() {
+                    progress.device_call("capturer stop", move || {
+                        let _ = old.stop();
+                    });
+                }
+                let capturer_stop_us = step.elapsed().as_micros() as u64;
+                // While the driver restarts only a software adapter is left,
+                // and a device made on it would carry the rest of the
+                // recording.
+                let step = Instant::now();
+                let hardware_adapter = progress.device_call("adapter selection", || {
+                    cap_d3d_adapter::select_capture_adapter(None).is_ok()
+                });
+                let adapter_us = step.elapsed().as_micros() as u64;
+                debug!(
+                    asked_us,
+                    unwatch_us,
+                    capturer_stop_us,
+                    adapter_us,
+                    hardware_adapter,
+                    "Capture device loss pass"
+                );
+                let adapter_ready = hardware_adapter
+                    || lost_at.is_some_and(|at| at.elapsed() >= DEVICE_LOSS_FAST_POLLS);
+                if adapter_ready {
+                    let step = Instant::now();
+                    let created = progress.device_call(
+                        "device creation",
+                        crate::capture_pipeline::create_d3d_device,
+                    );
+                    debug!(
+                        device_us = step.elapsed().as_micros() as u64,
+                        created = created.is_ok(),
+                        "Capture device creation after a loss"
+                    );
+                    match created {
+                        Ok(new_device) => {
+                            no_hardware_adapter = !hardware_adapter;
+                            phase_started = Instant::now();
+                            progress.device_call("device swap", || {
+                                self.d3d_device = new_device;
+                                self.setup
+                                    .frame_scaler
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .replace_device(self.d3d_device.clone());
+                                self.recovery.watch(&self.d3d_device);
+                            });
+                        }
+                        Err(error) => {
+                            debug!(%error, "No capture device to rebuild on yet");
+                        }
+                    }
+                }
+            }
+
+            if self.capturer.is_some()
+                && self
+                    .recovery
+                    .signal
+                    .take_closed(self.capturer_generation.current())
+            {
+                built_for = None;
+            }
+
+            let device_ready = progress.device_call("device state", || {
+                unsafe { self.d3d_device.GetDeviceRemovedReason() }.is_ok()
+            });
+            let target_size = if device_ready {
+                recovered_capture_target(
+                    &mut self.display_id,
+                    self.setup.window_id.as_ref(),
+                    self.recovery.display.as_ref(),
+                )
+            } else {
+                None
+            };
+            let target: Option<RecoveryTarget> =
+                target_size.map(|size| (self.display_id.clone(), size));
+
+            let mut settled = false;
+            match target {
+                None => {
+                    seen = None;
+                    if !target_missing_logged && self.setup.window_id.is_none() && device_ready {
+                        target_missing_logged = true;
+                        debug!(
+                            recorded = ?self.recovery.display,
+                            connected = ?Display::list()
+                                .iter()
+                                .filter_map(Display::identity)
+                                .collect::<Vec<_>>(),
+                            "Recorded display not found among the connected displays yet"
+                        );
+                    }
+                }
+                Some(target) if self.capturer.is_some() && built_for.as_ref() == Some(&target) => {
+                    settled = device_loss_settled(settling_since.map(|since| since.elapsed()));
+                }
+                Some(target) if seen.as_ref().is_none_or(|(seen, _)| *seen != target) => {
+                    seen = Some((target, Instant::now()));
+                }
+                Some(_)
+                    if seen
+                        .as_ref()
+                        .is_some_and(|(_, at)| at.elapsed() < DEVICE_LOSS_POLL) => {}
+                Some(target) => {
+                    progress.capturing.store(false, atomic::Ordering::Release);
+                    if let Some(mut old) = self.capturer.take() {
+                        progress.device_call("capturer stop", move || {
+                            let _ = old.stop();
+                        });
+                    }
+                    self.capturer_generation.replace();
+                    let generation = self.capturer_generation.current();
+                    let step = Instant::now();
+                    let rebuilt = progress.device_call("capturer creation", || {
+                        create_d3d_capturer(
+                            &self
+                                .setup
+                                .params(&self.display_id, &self.d3d_device, generation),
+                            &self.error_tx,
+                        )
+                        .and_then(|mut rebuilt| {
+                            rebuilt.start()?;
+                            Ok(rebuilt)
+                        })
+                    });
+                    let rebuild_us = step.elapsed().as_micros() as u64;
+                    match rebuilt {
+                        Ok(rebuilt) => {
+                            debug!(target = ?target, rebuild_us, "Windows capture rebuilt");
+                            CAPTURE_REBUILDS_AFTER_DEVICE_LOSS
+                                .fetch_add(1, atomic::Ordering::Relaxed);
+                            self.capturer = Some(rebuilt);
+                            built_for = Some(target);
+                            settling_since = Some(Instant::now());
+                            phase_started = Instant::now();
+                            failed_attempts = 0;
+                            match lost_at.take() {
+                                Some(lost_at) => {
+                                    info!(
+                                        held_secs =
+                                            format!("{:.1}", lost_at.elapsed().as_secs_f64()),
+                                        "Windows capture resumed after device loss"
+                                    );
+                                    if no_hardware_adapter {
+                                        let adapter = progress
+                                            .device_call("adapter name", || {
+                                                adapter_name(&self.d3d_device)
+                                            })
+                                            .unwrap_or_default();
+                                        warn!(
+                                            adapter,
+                                            "No hardware adapter came back after the device loss; capture continues on a fallback adapter"
+                                        );
+                                    }
+                                    output_pipeline::emit_health(
+                                        &self.setup.stall_health_tx,
+                                        output_pipeline::PipelineHealthEvent::SourceRestarted,
+                                    );
+                                }
+                                None => debug!("Windows capture rebuilt after the display changed"),
+                            }
+                        }
+                        Err(error) => {
+                            failed_attempts += 1;
+                            if failed_attempts == 1 || failed_attempts.is_multiple_of(20) {
+                                warn!(
+                                    %error,
+                                    attempts = failed_attempts,
+                                    "Windows capture not rebuilt yet"
+                                );
+                            }
+                            seen = None;
+                        }
+                    }
+                }
+            }
+
+            progress.capturing.store(
+                recovering_capture_delivers(self.capturer.is_some(), built_for.is_some()),
+                atomic::Ordering::Release,
+            );
+            progress
+                .signals_answered
+                .store(received, atomic::Ordering::Release);
+            if settled {
+                return RecoveryEnd::Settled;
+            }
+
+            match wake_rx.recv_timeout(device_loss_poll_interval(phase_started.elapsed())) {
+                Ok(RecoveryWake::Stop(stop)) => return RecoveryEnd::Stop(Some(stop)),
+                Err(RecvTimeoutError::Disconnected) => return RecoveryEnd::Stop(None),
+                Ok(RecoveryWake::LossSignalled) | Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
+    /// Runs after the capture thread has answered Stop, or has gone.
+    fn stop(mut self, progress: &RecoveryProgress, stop: Option<StopWake>) {
+        let had_capturer = self.capturer.is_some();
+        if let Some(mut capturer) = self.capturer.take() {
+            progress.device_call("capturer stop", move || {
+                let _ = capturer.stop();
+            });
+        }
+        if let Some(stop) = &stop {
+            debug!(
+                after_reply_us = stop.replied_at.elapsed().as_micros() as u64,
+                had_capturer, "Capture stopped after the stop reply"
+            );
+        }
+        progress.device_call("release", move || {
+            self.recovery.unwatch();
+            drop(stop);
+            drop(self);
+        });
+    }
 }
 
 /// What a rebuilt capturer has to match: a display's size under whatever id
@@ -1473,7 +2014,6 @@ impl output_pipeline::VideoSource for VideoSource {
                 let cancel_token = CancellationToken::new();
                 let mut error_tx = error_tx;
                 let mut d3d_device = d3d_device;
-                let mut display_id = display_id;
 
                 macro_rules! build_params {
                     ($device:expr) => {
@@ -1603,9 +2143,30 @@ impl output_pipeline::VideoSource for VideoSource {
                 if let Some(recovery) = recovery.as_mut() {
                     recovery.watch(&d3d_device);
                 }
+                let mut worker: Option<RecoveryWorker> = None;
 
                 loop {
                     match ctrl_rx.recv() {
+                        Ok(control) if worker.is_some() => match worker_route(&control) {
+                            WorkerRoute::AnswerStop => {
+                                let (VideoControl::Stop(reply), Some(worker)) =
+                                    (control, worker.take())
+                                else {
+                                    continue;
+                                };
+                                let delivering = worker.answer_stop(d3d_device, frame_scaler);
+                                close_capture_channels(&video_tx, &mut error_tx);
+                                capture_at_stop.report(delivering);
+                                let _ = reply.send(Ok(()));
+                                break;
+                            }
+                            WorkerRoute::Forward => {
+                                if let Some(worker) = &worker {
+                                    worker.loss_signalled();
+                                }
+                            }
+                            WorkerRoute::Ignore => {}
+                        },
                         Ok(VideoControl::Stop(reply)) => {
                             let at_stop = capture_at_stop.clone();
                             ask_device_state_at_stop(&d3d_device, move |delivering| {
@@ -1721,259 +2282,47 @@ impl output_pipeline::VideoSource for VideoSource {
                             }
                         }
                         Ok(VideoControl::DeviceLost) => {
-                            let Some(recovery) = recovery.as_mut() else {
+                            let Some(lost) = recovery.take() else {
                                 continue;
                             };
-                            let device_removed =
-                                unsafe { d3d_device.GetDeviceRemovedReason() }.is_err();
-                            if !recovery.signal.begin_recovery(device_removed) {
+                            let Some((started, hand_over)) = RecoveryWorker::spawn() else {
+                                recovery = Some(lost);
                                 continue;
-                            }
-
-                            type Target = (DisplayId, (u32, u32));
-                            let mut lost_at: Option<Instant> = None;
-                            let mut phase_started = Instant::now();
-                            let mut settling_since: Option<Instant> = None;
-                            let mut built_for: Option<Target> = None;
-                            let mut seen: Option<(Target, Instant)> = None;
-                            let mut failed_attempts = 0u32;
-                            let mut no_hardware_adapter = false;
-                            let mut target_missing_logged = false;
-
-                            let ended = loop {
-                                let pass_started = Instant::now();
-                                if let Err(error) = unsafe { d3d_device.GetDeviceRemovedReason() } {
-                                    let asked_us = pass_started.elapsed().as_micros() as u64;
-                                    if lost_at.is_none() {
-                                        info!(
-                                            hresult = format!("0x{:08x}", error.code().0),
-                                            "Windows capture device lost, holding the last frame until capture is rebuilt"
-                                        );
-                                        output_pipeline::emit_health(
-                                            &stats_health_tx,
-                                            output_pipeline::PipelineHealthEvent::DeviceLost {
-                                                subsystem: "d3d11".to_string(),
-                                            },
-                                        );
-                                        lost_at = Some(Instant::now());
-                                        phase_started = Instant::now();
-                                        settling_since = None;
-                                        built_for = None;
-                                        seen = None;
-                                    }
-                                    let step = Instant::now();
-                                    recovery.unwatch();
-                                    let unwatch_us = step.elapsed().as_micros() as u64;
-                                    let step = Instant::now();
-                                    if let Some(mut old) = capturer.take() {
-                                        let _ = old.stop();
-                                    }
-                                    let capturer_stop_us = step.elapsed().as_micros() as u64;
-                                    // While the driver restarts only a software
-                                    // adapter is left, and a device made on it
-                                    // would carry the rest of the recording.
-                                    let step = Instant::now();
-                                    let hardware_adapter =
-                                        cap_d3d_adapter::select_capture_adapter(None).is_ok();
-                                    let adapter_us = step.elapsed().as_micros() as u64;
-                                    debug!(
-                                        asked_us,
-                                        unwatch_us,
-                                        capturer_stop_us,
-                                        adapter_us,
-                                        hardware_adapter,
-                                        "Capture device loss pass"
-                                    );
-                                    let adapter_ready = hardware_adapter
-                                        || lost_at.is_some_and(|at| {
-                                            at.elapsed() >= DEVICE_LOSS_FAST_POLLS
-                                        });
-                                    if adapter_ready {
-                                        let step = Instant::now();
-                                        let created = crate::capture_pipeline::create_d3d_device();
-                                        debug!(
-                                            device_us = step.elapsed().as_micros() as u64,
-                                            created = created.is_ok(),
-                                            "Capture device creation after a loss"
-                                        );
-                                        match created {
-                                            Ok(new_device) => {
-                                                no_hardware_adapter = !hardware_adapter;
-                                                phase_started = Instant::now();
-                                                d3d_device = new_device;
-                                                frame_scaler
-                                                    .lock()
-                                                    .unwrap_or_else(PoisonError::into_inner)
-                                                    .replace_device(d3d_device.clone());
-                                                recovery.watch(&d3d_device);
-                                            }
-                                            Err(error) => {
-                                                debug!(%error, "No capture device to rebuild on yet");
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if capturer.is_some()
-                                    && recovery.signal.take_closed(capturer_generation.current())
-                                {
-                                    built_for = None;
-                                }
-
-                                let target = unsafe { d3d_device.GetDeviceRemovedReason() }
-                                    .ok()
-                                    .and_then(|()| {
-                                        recovered_capture_target(
-                                            &mut display_id,
-                                            window_id.as_ref(),
-                                            recovery.display.as_ref(),
-                                        )
-                                    });
-                                let target: Option<Target> =
-                                    target.map(|size| (display_id.clone(), size));
-
-                                match target {
-                                    None => {
-                                        seen = None;
-                                        if !target_missing_logged
-                                            && window_id.is_none()
-                                            && unsafe { d3d_device.GetDeviceRemovedReason() }.is_ok()
-                                        {
-                                            target_missing_logged = true;
-                                            debug!(
-                                                recorded = ?recovery.display,
-                                                connected = ?Display::list()
-                                                    .iter()
-                                                    .filter_map(Display::identity)
-                                                    .collect::<Vec<_>>(),
-                                                "Recorded display not found among the connected displays yet"
-                                            );
-                                        }
-                                    }
-                                    Some(target)
-                                        if capturer.is_some()
-                                            && built_for.as_ref() == Some(&target) =>
-                                    {
-                                        if device_loss_settled(
-                                            settling_since.map(|since| since.elapsed()),
-                                        ) {
-                                            break DeviceLossRecoveryEnd::Settled;
-                                        }
-                                    }
-                                    Some(target)
-                                        if seen.as_ref().is_none_or(|(seen, _)| *seen != target) =>
-                                    {
-                                        seen = Some((target, Instant::now()));
-                                    }
-                                    Some(_)
-                                        if seen
-                                            .as_ref()
-                                            .is_some_and(|(_, at)| at.elapsed() < DEVICE_LOSS_POLL) => {}
-                                    Some(target) => {
-                                        if let Some(mut old) = capturer.take() {
-                                            let _ = old.stop();
-                                        }
-                                        capturer_generation.replace();
-                                        let step = Instant::now();
-                                        let rebuilt = create_d3d_capturer(
-                                            &build_params!(&d3d_device),
-                                            &error_tx,
-                                        )
-                                        .and_then(|mut rebuilt| {
-                                            rebuilt.start()?;
-                                            Ok(rebuilt)
-                                        });
-                                        let rebuild_us = step.elapsed().as_micros() as u64;
-                                        match rebuilt {
-                                            Ok(rebuilt) => {
-                                                debug!(target = ?target, rebuild_us, "Windows capture rebuilt");
-                                                CAPTURE_REBUILDS_AFTER_DEVICE_LOSS
-                                                    .fetch_add(1, atomic::Ordering::Relaxed);
-                                                capturer = Some(rebuilt);
-                                                built_for = Some(target);
-                                                settling_since = Some(Instant::now());
-                                                phase_started = Instant::now();
-                                                failed_attempts = 0;
-                                                match lost_at.take() {
-                                                    Some(lost_at) => {
-                                                        info!(
-                                                            held_secs = format!(
-                                                                "{:.1}",
-                                                                lost_at.elapsed().as_secs_f64()
-                                                            ),
-                                                            "Windows capture resumed after device loss"
-                                                        );
-                                                        if no_hardware_adapter {
-                                                            warn!(
-                                                                adapter = adapter_name(&d3d_device)
-                                                                    .unwrap_or_default(),
-                                                                "No hardware adapter came back after the device loss; capture continues on a fallback adapter"
-                                                            );
-                                                        }
-                                                        output_pipeline::emit_health(
-                                                            &stats_health_tx,
-                                                            output_pipeline::PipelineHealthEvent::SourceRestarted,
-                                                        );
-                                                    }
-                                                    None => debug!(
-                                                        "Windows capture rebuilt after the display changed"
-                                                    ),
-                                                }
-                                            }
-                                            Err(error) => {
-                                                failed_attempts += 1;
-                                                if failed_attempts == 1
-                                                    || failed_attempts.is_multiple_of(20)
-                                                {
-                                                    warn!(
-                                                        %error,
-                                                        attempts = failed_attempts,
-                                                        "Windows capture not rebuilt yet"
-                                                    );
-                                                }
-                                                seen = None;
-                                            }
-                                        }
-                                    }
-                                }
-
-                                match ctrl_rx
-                                    .recv_timeout(device_loss_poll_interval(phase_started.elapsed()))
-                                {
-                                    Ok(VideoControl::Stop(reply)) => {
-                                        break DeviceLossRecoveryEnd::Stop(reply);
-                                    }
-                                    Err(RecvTimeoutError::Disconnected) => {
-                                        break DeviceLossRecoveryEnd::Disconnected;
-                                    }
-                                    Ok(_) | Err(RecvTimeoutError::Timeout) => {}
-                                }
                             };
-
-                            match ended {
-                                DeviceLossRecoveryEnd::Settled => {
-                                    recovery.signal.set_recovering(false);
-                                    recovery.signal.rearm();
-                                }
-                                DeviceLossRecoveryEnd::Stop(reply) => {
-                                    let delivering = recovering_capture_delivers(
-                                        capturer.is_some(),
-                                        built_for.is_some(),
-                                    );
-                                    let stopped: anyhow::Result<()> = match capturer.take() {
-                                        Some(mut capturer) => capturer.stop().map_err(Into::into),
-                                        None => Ok(()),
-                                    };
-                                    capture_at_stop.report(delivering);
-                                    let _ = reply.send(stopped);
-                                    break;
-                                }
-                                DeviceLossRecoveryEnd::Disconnected => break,
-                            }
+                            let _ = hand_over.send(RecoveryContext {
+                                recovery: lost,
+                                capturer: capturer.take(),
+                                d3d_device: d3d_device.clone(),
+                                display_id: display_id.clone(),
+                                setup: CapturerSetup {
+                                    window_id: window_id.clone(),
+                                    settings: settings.clone(),
+                                    video_tx: video_tx.clone(),
+                                    video_frame_counter: video_frame_counter.clone(),
+                                    video_drop_counter: video_drop_counter.clone(),
+                                    video_decimated_counter: video_decimated_counter.clone(),
+                                    cadence_interval_hns,
+                                    refresh_pacing,
+                                    expected_width,
+                                    expected_height,
+                                    frame_scaler: frame_scaler.clone(),
+                                    scaling_logged: scaling_logged.clone(),
+                                    scaled_frame_count: scaled_frame_count.clone(),
+                                    stall_health_tx: stats_health_tx.clone(),
+                                    first_frame: first_frame.clone(),
+                                },
+                                capturer_generation: capturer_generation.clone(),
+                                error_tx: error_tx.clone(),
+                            });
+                            worker = Some(started);
                         }
                         Ok(VideoControl::Start(_)) => {}
                         Err(_) => break,
                     }
+                }
+
+                if worker.take().is_some() {
+                    close_capture_channels(&video_tx, &mut error_tx);
                 }
 
                 drop(drop_guard);
