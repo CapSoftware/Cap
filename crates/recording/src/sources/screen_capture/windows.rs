@@ -820,7 +820,6 @@ fn device_loss_poll_interval(waited: Duration) -> Duration {
     }
 }
 
-/// The longest Stop waits to learn whether the capture device was removed.
 const DEVICE_STATE_LIMIT: Duration = Duration::from_millis(200);
 
 /// Asks the capture device, once at stop, whether it was removed. A removed

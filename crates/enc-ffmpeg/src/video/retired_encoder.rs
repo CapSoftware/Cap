@@ -113,7 +113,6 @@ pub(crate) enum HoldStage {
     Freed,
 }
 
-/// Keeps a retired encoder's free from starting until the test lets it.
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct DropHold {
@@ -251,8 +250,6 @@ mod tests {
         Box::leak(Box::default())
     }
 
-    /// libx264 standing in for `codec` with a live hardware session, about
-    /// to fail on its next frame.
     fn failing_encoder(
         directory: &Path,
         codec: &'static str,
