@@ -1,0 +1,6 @@
+TTo1-pick-mid-note|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|20|tonesbg:22,gap:9,pick:BlackHole 16ch,gap:1,obs16:8,gap:9
+TTo2-pick-mid-note|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|20|tonesbg:22,gap:9,pick:BlackHole 16ch,gap:1,obs16:8,gap:9
+TTo3-pick-mid-note|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|20|tonesbg:22,gap:9,pick:BlackHole 16ch,gap:1,obs16:8,gap:9
+TTo4-pick-mid-note|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|20|tonesbg:22,gap:9,pick:BlackHole 16ch,gap:1,obs16:8,gap:9
+TTo5-pick-mid-note|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|20|tonesbg:22,gap:9,pick:BlackHole 16ch,gap:1,obs16:8,gap:9
+TTo6-pick-mid-note|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|20|tonesbg:22,gap:9,pick:BlackHole 16ch,gap:1,obs16:8,gap:9
