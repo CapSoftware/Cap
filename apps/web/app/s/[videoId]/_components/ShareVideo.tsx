@@ -395,9 +395,10 @@ export const ShareVideo = forwardRef<
 		const savedFromWebEditor = !!(
 			data.metadata?.renderFarmSave || data.metadata?.webEditorBrowserSave
 		);
+		const sourceRevision = isMp4Source ? shareVideoRevision(data.source) : null;
 		const { updateAvailable, showLatest } = useShareVideoUpdates({
 			videoId: data.id,
-			revision: isMp4Source ? shareVideoRevision(data.source) : null,
+			revision: sourceRevision,
 			videoRef,
 			enabled:
 				(savedFromWebEditor ||
@@ -581,6 +582,7 @@ export const ShareVideo = forwardRef<
 				rawFallbackSrc={rawFallbackSrc}
 				initialPlaybackUrl={initialPlaybackUrl}
 				serverPlaybackUrl={serverPlaybackUrl}
+				sourceRevision={sourceRevision}
 				duration={data.duration}
 				defaultPlaybackSpeed={defaultPlaybackSpeed}
 				showPlaybackStatusBadge={showPlaybackStatusBadge}
