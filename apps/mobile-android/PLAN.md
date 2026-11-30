@@ -264,7 +264,7 @@ Pipeline B, live segments ([K]/SegmentWriter.swift, [K]/Recording.swift, [K]/Rec
 
 ### Data models ([K]/Models.swift)
 
-Decoding is deliberately lenient: unknown enum values fall back to a safe default, bad array elements are dropped, counts accept strings or doubles, dates are ISO 8601 with or without fractional seconds ([K]/Decoding.swift:19-66). The Android models must copy that behaviour; the five JSON fixtures in [T]/Fixtures pin it.
+Decoding is deliberately lenient: unknown enum values fall back to a safe default, bad array elements are dropped, counts accept whole or fractional JSON numbers (rounded, and clamped to zero and above) but not a number sent as a string, which fails or falls back to the field's default, dates are ISO 8601 with or without fractional seconds ([K]/Decoding.swift:19-66). The Android models must copy that behaviour; the five JSON fixtures in [T]/Fixtures pin it.
 
 | Model | Lines | Fields that matter |
 |---|---|---|
@@ -510,7 +510,7 @@ Package and application id: `so.cap.mobile`, matching the iOS bundle id, with a 
 | Background URLSession | [K]/BackgroundUploads.swift, [K]/RecordingUploads.swift | WorkManager long-running work with a foreground notification (dataSync type); OkHttp inside | On Android 14 and later also evaluate user-initiated data transfer jobs |
 | beginBackgroundTask | [A]/UploadCenter.swift:350-368 | Covered by the same worker | |
 | handleEventsForBackgroundURLSession relaunch | [A]/CapApp.swift:40-55 | WorkManager restarts the worker after process death and reboot | |
-| AVPlayer | [F]/Cap/CapDetailModel.swift:310-349 | Media3 ExoPlayer with a data source that adds Bearer for same-origin URLs only | |
+| AVPlayer | [F]/Cap/CapDetailModel.swift:310-349 | Media3 ExoPlayer with a data source that adds Bearer for same-origin URLs only. capkit decides the origin with OkHttp's URL parser, so the player must load through OkHttp or be given the URL in the form SafeUrl.media returns: Media3's default data source opens a java.net.URL, which reads `https://cap.so\@evil.example/x` as evil.example where OkHttp reads cap.so | |
 | AVPictureInPictureController | [F]/Cap/CapPlayer.swift:29-36 | Activity Picture in Picture with auto-enter | |
 | AirPlay picker | [F]/Cap/CapPlayer.swift:62-72 | Leave out in v1; Cast needs Google Play services and a receiver app | Not behaviourally required (Q12) |
 | Now Playing and remote commands, background audio mode | [F]/Cap/CapPlayer.swift:567-639, [C]/Info.plist:28-31 | Media3 MediaSession; a MediaSessionService if background audio should continue | |
@@ -715,13 +715,13 @@ Emulator: install the debug APK on API 37 and API 29, launch, see a blank screen
 
 ### PR 2. CapKit core
 
-Scope: everything a screen needs to talk to the server, with no UI. Environment and URL rules, CapID, share links, deep-link and auth-callback parsing, validators, lenient decoding, all models, the error model, the client transport (headers, Bearer, video-access header, 401 stream, single GET retry, refused redirects) and every endpoint.
+Scope: everything a screen needs to talk to the server, with no UI. Environment and URL rules, CapID, share links, deep-link and auth-callback parsing, validators, lenient decoding, all models, the error model, the client transport (headers, Bearer, video-access header, an unauthorised callback that carries the credentials that failed, single GET retry, refused redirects) and every endpoint.
 
 Files: capkit/src/main/kotlin/so/cap/kit/{Environment.kt, Links.kt, Decoding.kt, Models.kt, ApiError.kt, ApiClient.kt, Formatting.kt}; tests ApiClientTest, DecodingTest, LinkTest, UtilityTest; test resources pointing at [T]/Fixtures.
 
 Commits: (1) environment and base URL validation; (2) CapID, share URLs and the deep-link parser; (3) email, code and auth-callback validators; (4) lenient decoding helpers; (5) user, bootstrap, organisation, space and folder models; (6) Cap summary, upload progress, detail, comment and viewer models; (7) analytics, organisation settings, playback and upload-target models; (8) error model and status mapping; (9) client transport; (10) endpoints; (11) formatting helpers; (12) decode the shared iOS fixtures.
 
-Acceptance: `./gradlew :capkit:test` passes with the iOS suites APIClientTests (19), DecodingTests (8), LinkTests (14) and the formatting and validator parts of UtilityTests ported test for test, plus request-shape tests for the endpoints iOS leaves untested (ios-tests-config.md section 6.2); the module has no Android import (enforced by it being a plain JVM module); tests use a loopback HTTP server from the JDK, no mocks and no sleeps.
+Acceptance: `./gradlew :capkit:test` passes with the 16 tests of the APIClientTests suite, DecodingTests (8), LinkTests (14) and the 3 FormattingTests in UtilityTests.swift ported test for test (the other 3 tests in APIClientTests.swift are CredentialVaultTests and belong with the vault in PR 4; UtilityTests has no validator tests, the validators are covered by LinkTests), plus request-shape tests for the endpoints iOS leaves untested (ios-tests-config.md section 6.2); the module has no Android import (enforced by it being a plain JVM module); tests use a loopback HTTP server from the JDK, no mocks and no sleeps.
 
 Emulator: none needed; the app is unchanged. This PR is reviewed from the tests.
 
