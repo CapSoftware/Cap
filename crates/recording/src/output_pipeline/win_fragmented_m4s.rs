@@ -331,6 +331,7 @@ pub struct WindowsFragmentedM4SMuxer {
     health_tx: SharedHealthSender,
     finish_wait: Option<EncoderFinishWait>,
     stop_cut: Option<super::core::StopCut>,
+    device_loss: Option<screen_capture::DeviceLossSignal>,
 }
 
 pub struct WindowsFragmentedM4SMuxerConfig {
@@ -346,6 +347,9 @@ pub struct WindowsFragmentedM4SMuxerConfig {
         Option<std::sync::mpsc::Sender<cap_enc_ffmpeg::segmented_stream::SegmentCompletedEvent>>,
     pub offload_segment_bookkeeping: bool,
     pub finish_wait: Option<EncoderFinishWait>,
+    /// Told when a captured frame cannot be read back because its device is
+    /// gone, so the capture source can rebuild on a new one.
+    pub device_loss: Option<screen_capture::DeviceLossSignal>,
 }
 
 impl Default for WindowsFragmentedM4SMuxerConfig {
@@ -362,6 +366,7 @@ impl Default for WindowsFragmentedM4SMuxerConfig {
             segment_tx: None,
             offload_segment_bookkeeping: false,
             finish_wait: None,
+            device_loss: None,
         }
     }
 }
@@ -416,6 +421,7 @@ impl Muxer for WindowsFragmentedM4SMuxer {
             health_tx: SharedHealthSender::new(),
             finish_wait: config.finish_wait,
             stop_cut: super::core::StopCut::current(),
+            device_loss: config.device_loss,
         };
 
         muxer.start_encoder()?;
@@ -500,6 +506,7 @@ impl WindowsFragmentedM4SMuxer {
         let base_path = self.base_path.clone();
         let pause_flag = self.pause.flag();
         let stop_cut = self.stop_cut.clone();
+        let device_loss = self.device_loss.clone();
         let encoder_handle = std::thread::Builder::new()
             .name("win-m4s-segment-encoder".to_string())
             .spawn(move || {
@@ -605,6 +612,9 @@ impl WindowsFragmentedM4SMuxer {
                             }
                             Err(e) => {
                                 warn!("Failed to convert D3D11 frame: {e:?}");
+                                if let Some(device_loss) = &device_loss {
+                                    device_loss.report_readback_failure(&e);
+                                }
                                 duplicated_frames += 1;
                                 (last_ffmpeg_frame.as_ref().map(reference_video_frame), ts)
                             }

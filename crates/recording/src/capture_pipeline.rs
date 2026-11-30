@@ -335,8 +335,11 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                     })
                     .await
             } else {
+                let device_loss = screen_capture::DeviceLossSignal::new();
                 OutputPipeline::builder(fragments_dir)
-                    .with_video::<screen_capture::VideoSource>(screen_capture)
+                    .with_video::<screen_capture::VideoSource>(
+                        screen_capture.recovering_from_device_loss(device_loss.clone()),
+                    )
                     .with_timestamps(start_time)
                     .with_start_gate(start_gate.clone())
                     .build::<WindowsFragmentedM4SMuxer>(WindowsFragmentedM4SMuxerConfig {
@@ -351,6 +354,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                         segment_tx: None,
                         offload_segment_bookkeeping: true,
                         finish_wait: Some(encoder_preferences.finish_wait()),
+                        device_loss: Some(device_loss),
                     })
                     .await
             }
@@ -388,8 +392,11 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
         start_gate: Option<RecordingStartGate>,
         segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
     ) -> anyhow::Result<OutputPipeline> {
+        let device_loss = screen_capture::DeviceLossSignal::new();
         OutputPipeline::builder(segments_dir)
-            .with_video::<screen_capture::VideoSource>(screen_capture)
+            .with_video::<screen_capture::VideoSource>(
+                screen_capture.recovering_from_device_loss(device_loss.clone()),
+            )
             .with_timestamps(start_time)
             .with_start_gate(start_gate.clone())
             .build::<WindowsFragmentedM4SMuxer>(WindowsFragmentedM4SMuxerConfig {
@@ -404,6 +411,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                 segment_tx,
                 offload_segment_bookkeeping: false,
                 finish_wait: None,
+                device_loss: Some(device_loss),
             })
             .await
     }
