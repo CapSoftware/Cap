@@ -1209,6 +1209,7 @@ pub(crate) fn export_may_need_layer_filters(
             audio_segments: _,
             image_segments: _,
             shape_segments: _,
+            waveform_segments: _,
         } = timeline;
         !zoom_segments.is_empty()
             || !scene_segments.is_empty()
