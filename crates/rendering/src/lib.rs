@@ -1223,10 +1223,11 @@ pub async fn render_video_to_channel(
         frame_renderer.deliver_owned_frames();
     }
 
-    let mut layers = RendererLayers::new_with_options(
+    let mut layers = RendererLayers::new_for_export(
         &constants.device,
         &constants.queue,
         constants.is_software_adapter,
+        &constants._adapter.get_info(),
     );
 
     if let Some(first_segment) = render_segments.first() {
@@ -1685,6 +1686,7 @@ fn take_pooled_layers(device: &wgpu::Device, key: &str) -> Option<RendererLayers
 pub fn prebuild_spare_layers(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
+    adapter: &wgpu::AdapterInfo,
     is_software_adapter: bool,
 ) {
     let has_spare = LAYERS_POOL.lock().is_ok_and(|pool| {
@@ -1694,7 +1696,7 @@ pub fn prebuild_spare_layers(
     if has_spare {
         return;
     }
-    let layers = RendererLayers::new_with_options(device, queue, is_software_adapter);
+    let layers = RendererLayers::new_for_export(device, queue, is_software_adapter, adapter);
     return_pooled_layers(device.clone(), SPARE_LAYERS.to_string(), layers);
 }
 
@@ -1812,10 +1814,11 @@ pub async fn render_video_to_channel_nv12(
             layers
         })
         .unwrap_or_else(|| {
-            RendererLayers::new_with_options(
+            RendererLayers::new_for_export(
                 &constants.device,
                 &constants.queue,
                 constants.is_software_adapter,
+                &constants._adapter.get_info(),
             )
         });
 
@@ -9165,7 +9168,18 @@ impl RendererLayers {
         queue: &wgpu::Queue,
         prefer_cpu_conversion: bool,
     ) -> Self {
-        Self::new_with_overlay_layers(device, queue, prefer_cpu_conversion, true)
+        Self::new_with_overlay_layers(device, queue, prefer_cpu_conversion, true, None)
+    }
+
+    /// Layers for an export, with
+    /// [`composite_frame::CompositeVideoFramePipeline::new_for_export`].
+    pub fn new_for_export(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        prefer_cpu_conversion: bool,
+        adapter: &wgpu::AdapterInfo,
+    ) -> Self {
+        Self::new_with_overlay_layers(device, queue, prefer_cpu_conversion, true, Some(adapter))
     }
 
     pub fn new_for_preparing_preview(
@@ -9180,6 +9194,7 @@ impl RendererLayers {
             queue,
             prefer_cpu_conversion,
             false,
+            None,
         ))
     }
 
@@ -9188,6 +9203,7 @@ impl RendererLayers {
         queue: &wgpu::Queue,
         prefer_cpu_conversion: bool,
         include_overlays: bool,
+        export_adapter: Option<&wgpu::AdapterInfo>,
     ) -> Self {
         let layers_phase = readiness::Phase::start("layers.new");
         // Each layer compiles its own shaders and pipelines, and none reads
@@ -9219,7 +9235,12 @@ impl RendererLayers {
                 })
             });
             let shared_composite_pipeline = readiness::measure("layers.shared_composite", || {
-                Arc::new(composite_frame::CompositeVideoFramePipeline::new(device))
+                Arc::new(match export_adapter {
+                    Some(adapter) => composite_frame::CompositeVideoFramePipeline::new_for_export(
+                        device, adapter,
+                    ),
+                    None => composite_frame::CompositeVideoFramePipeline::new(device),
+                })
             });
             let shared_yuv_pipelines = join_layer(shared_yuv_pipelines);
 

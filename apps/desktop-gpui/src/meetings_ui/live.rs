@@ -36,6 +36,7 @@ struct ActiveKey {
     state: ActiveState,
     warning: Option<MeetingWarning>,
     resume_until: Option<Instant>,
+    resumed_after_sleep: bool,
     mic: SourceHealth,
     system: SourceHealth,
     engine_issue: Option<String>,
@@ -49,6 +50,7 @@ impl ActiveKey {
             state: active.state,
             warning: active.warning,
             resume_until: active.resume_offer_until,
+            resumed_after_sleep: active.resumed_after_sleep,
             mic: active.mic.health.clone(),
             system: active.system.health.clone(),
             engine_issue: active.engine.issue.clone(),
@@ -166,7 +168,10 @@ impl Live {
             MeetingEvent::WantsAttention { reason } => {
                 tracing::info!(?reason, "meeting wants attention");
                 cx.emit(LiveEvent::Attention(reason.clone()));
-                cx.defer(bring_note_forward);
+                // A recording that started on its own or is about to stop may
+                // come while the person types in the call: shown, not focused.
+                let quietly = !matches!(reason, AttentionReason::ResumeOffered);
+                cx.defer(move |cx| bring_note_forward(quietly, cx));
             }
             MeetingEvent::AutoStartFailed { error } => {
                 let error = error.clone();
@@ -414,6 +419,7 @@ pub fn toggle(cx: &mut App) {
 }
 
 pub fn accept_prompt(id: u64, join: Option<String>, cx: &mut App) {
+    let joining = join.is_some();
     if let Some(url) = join {
         cx.open_url(&url);
     }
@@ -423,7 +429,7 @@ pub fn accept_prompt(id: u64, join: Option<String>, cx: &mut App) {
         debug::start(StartSource::Prompt(id), cx);
         return;
     }
-    let accepted = update_meetings(cx, |meetings, cx| meetings.accept_prompt(id, cx));
+    let accepted = update_meetings(cx, |meetings, cx| meetings.accept_prompt(id, joining, cx));
     let started = Meetings::try_global(cx).and_then(|meetings| {
         meetings
             .read(cx)
@@ -478,14 +484,18 @@ pub fn mute_app(id: u64, app_id: &str, cx: &mut App) {
 /// "Bring Cap forward": a recording that needs the person (it started on its
 /// own, or is about to stop) brings its note up, never over a video
 /// recording in progress.
-fn bring_note_forward(cx: &mut App) {
+fn bring_note_forward(quietly: bool, cx: &mut App) {
     if !settings(cx).is_some_and(|settings| settings.automation.bring_up_window) {
         return;
     }
     if crate::session::RecordingSession::global(cx).read(cx).phase != crate::session::Phase::Idle {
         return;
     }
-    crate::meetings_ui::documents::open(None, cx);
+    if quietly {
+        crate::meetings_ui::documents::open_quietly(cx);
+    } else {
+        crate::meetings_ui::documents::open(None, cx);
+    }
 }
 
 pub fn open_document(doc_id: Option<String>, cx: &mut App) {

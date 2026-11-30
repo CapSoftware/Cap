@@ -301,6 +301,11 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::dialog::saving::in_background(),
             "Your recording is still saving and will appear in your library when it is done. You can start a new recording now.",
         ),
+        (
+            tr::dialog::saving::stalled(),
+            "Your recording stopped making progress while it was saving. Nothing was deleted. If it does not appear in your library, Cap will offer to recover it the next time it starts. You can start a new recording now.",
+        ),
+        (tr::dialog::saving::stalled_title(), "Not saved yet"),
         (tr::dialog::saving::title(), "Still saving"),
         (
             tr::dialog::storage::stopped_kept(),
@@ -347,6 +352,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         (tr::upload::status::paused(), "Upload paused"),
         (tr::upload::status::prepared(), "Upload prepared"),
         (tr::upload::status::processing(), "Processing upload"),
+        (tr::upload::status::replaced(), "Replaced on the web"),
         (tr::upload::status::retrying(), "Upload will retry"),
         (tr::upload::status::sign_in(), "Sign in to retry upload"),
         (tr::upload::status::uploaded(), "Uploaded"),

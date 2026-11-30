@@ -155,6 +155,21 @@ pub struct MeetingDetails {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// How many people a meeting's transcript heard, kept in
+/// [`MeetingDetails::extra`] so the notes list can say so without reading it.
+pub const SPEAKER_COUNT_KEY: &str = "speakerCount";
+
+impl MeetingDetails {
+    pub fn speaker_count(&self) -> Option<u64> {
+        self.extra.get(SPEAKER_COUNT_KEY).and_then(Value::as_u64)
+    }
+
+    pub fn set_speaker_count(&mut self, count: usize) {
+        self.extra
+            .insert(SPEAKER_COUNT_KEY.to_string(), Value::from(count as u64));
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", from = "DocMetaRaw")]
 pub struct DocMeta {
@@ -511,7 +526,10 @@ impl Library {
             .unwrap_or_default();
         let audio = recovered_audio(&dir.join(AUDIO_DIR));
         let transcript_chars = fs::metadata(dir.join(TRANSCRIPT_FILE)).map_or(0, |m| m.len());
-        let kind = if transcript_chars > 0 || !audio.is_empty() {
+        // Only meetings have a summary, so one on disk makes this a meeting
+        // even when its audio wasn't kept and nobody spoke.
+        let has_enhanced = dir.join(ENHANCED_FILE).exists();
+        let kind = if transcript_chars > 0 || !audio.is_empty() || has_enhanced {
             DocKind::Meeting
         } else {
             DocKind::Note
@@ -521,6 +539,9 @@ impl Library {
             meeting.started_at = Some(created_at);
             meeting.transcript_chars = transcript_chars;
             meeting.audio = audio;
+            // A summary on disk stays the meeting's summary, so it is shown
+            // and never written over as if the meeting had none.
+            meeting.has_enhanced = has_enhanced;
         }
         meta.extra.insert(DAMAGED_KEY.into(), Value::Bool(true));
         Ok(meta)

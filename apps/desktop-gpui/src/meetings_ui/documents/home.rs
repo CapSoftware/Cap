@@ -761,11 +761,14 @@ pub fn people_line(meta: &DocMeta) -> Option<String> {
         }
         return Some(names);
     }
+    if let Some(app) = meeting.app_name.as_deref().filter(|a| !a.trim().is_empty()) {
+        return Some(app.to_string());
+    }
+    // No call app and no names: the voices the transcript heard.
     meeting
-        .app_name
-        .as_deref()
-        .filter(|a| !a.trim().is_empty())
-        .map(str::to_string)
+        .speaker_count()
+        .filter(|count| *count > 1)
+        .map(|count| tr::documents::home::people(count as usize).to_string())
 }
 
 impl Home {
@@ -1528,6 +1531,7 @@ impl Home {
                                 "documents-search-clear",
                                 "icons/x.svg",
                                 28.,
+                                tr::documents::home::clear_search(),
                             )
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.clear_search(window, cx)),
@@ -1541,6 +1545,7 @@ impl Home {
 
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.palette.keyboard = crate::ui::keyboard_nav::active(window, cx);
         let sidebar_open = self
             .root
             .upgrade()
@@ -1616,6 +1621,7 @@ impl Render for Home {
                     // for when the sidebar is closed.
                     .when(!sidebar_open, |el| el.child(self.start.clone())),
             )
+            .children(super::window::notice_bar(&self.root, &palette, cx))
             .child(
                 div()
                     .id("documents-list")
