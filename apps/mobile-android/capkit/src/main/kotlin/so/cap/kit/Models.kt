@@ -409,6 +409,145 @@ data class Bootstrap(
         }
 }
 
+@Serializable(with = PlaybackKind.Serializer::class)
+enum class PlaybackKind(override val rawValue: String) : RawValue {
+    MP4("mp4"),
+    HLS("hls");
+
+    internal object Serializer : RawValueSerializer<PlaybackKind>("PlaybackKind", entries, MP4)
+}
+
+@Serializable
+data class Playback(val kind: PlaybackKind, val url: String, val transcriptUrl: String?)
+
+@Serializable data class DownloadLink(val fileName: String, val url: String)
+
+enum class AnalyticsRange(override val rawValue: String) : RawValue {
+    DAY("24h"),
+    WEEK("7d"),
+    MONTH("30d"),
+    LIFETIME("lifetime");
+
+    val title: String
+        get() =
+            when (this) {
+                DAY -> "24H"
+                WEEK -> "7D"
+                MONTH -> "30D"
+                LIFETIME -> "All"
+            }
+
+    val accessibilityTitle: String
+        get() =
+            when (this) {
+                DAY -> "Last 24 hours"
+                WEEK -> "Last 7 days"
+                MONTH -> "Last 30 days"
+                LIFETIME -> "All time"
+            }
+
+    val usesHourlyBuckets: Boolean
+        get() = this == DAY
+}
+
+@Serializable
+data class AnalyticsBreakdown(
+    val name: String,
+    val subtitle: String?,
+    @Serializable(with = LenientCountSerializer::class) val views: Int = 0,
+    @Serializable(with = LenientNumberSerializer::class) val percentage: Double = 0.0,
+    @SerialName("id") val capId: String? = null,
+) {
+    val id: String
+        get() = listOf(capId.orEmpty(), name, subtitle.orEmpty()).joinToString("|")
+}
+
+@Serializable
+data class AnalyticsCounts(
+    @Serializable(with = LenientCountSerializer::class) val caps: Int = 0,
+    @Serializable(with = LenientCountSerializer::class) val views: Int = 0,
+    @Serializable(with = LenientCountSerializer::class) val comments: Int = 0,
+    @Serializable(with = LenientCountSerializer::class) val reactions: Int = 0,
+)
+
+@Serializable
+data class AnalyticsPoint(
+    val bucket: String,
+    @Serializable(with = LenientCountSerializer::class) val caps: Int = 0,
+    @Serializable(with = LenientCountSerializer::class) val views: Int = 0,
+    @Serializable(with = LenientCountSerializer::class) val comments: Int = 0,
+    @Serializable(with = LenientCountSerializer::class) val reactions: Int = 0,
+) {
+    val date: Instant?
+        get() = CapJson.parseDate(bucket)
+}
+
+@Serializable
+data class AnalyticsBreakdowns(
+    @Serializable(with = LossyListSerializer::class)
+    val countries: List<AnalyticsBreakdown> = emptyList(),
+    @Serializable(with = LossyListSerializer::class)
+    val cities: List<AnalyticsBreakdown> = emptyList(),
+    @Serializable(with = LossyListSerializer::class)
+    val browsers: List<AnalyticsBreakdown> = emptyList(),
+    @Serializable(with = LossyListSerializer::class)
+    val operatingSystems: List<AnalyticsBreakdown> = emptyList(),
+    @Serializable(with = LossyListSerializer::class)
+    val devices: List<AnalyticsBreakdown> = emptyList(),
+    @Serializable(with = LossyListSerializer::class)
+    val topCaps: List<AnalyticsBreakdown> = emptyList(),
+)
+
+@Serializable
+data class AnalyticsData(
+    val capName: String?,
+    val counts: AnalyticsCounts,
+    @Serializable(with = LossyListSerializer::class) val chart: List<AnalyticsPoint> = emptyList(),
+    val breakdowns: AnalyticsBreakdowns,
+)
+
+@Serializable data class AnalyticsResponse(val available: Boolean, val data: AnalyticsData?)
+
+@Serializable
+data class OrganizationSettings(
+    val id: String,
+    val name: String,
+    val role: MemberRole,
+    val canManage: Boolean,
+    val iconUrl: String?,
+    val allowedEmailDomain: String?,
+    val customDomain: String?,
+    val domainVerified: Boolean,
+)
+
+@Serializable data class LoomImportResult(val id: String, val shareUrl: String)
+
+@Serializable
+sealed interface UploadTarget {
+    val url: String
+
+    @Serializable
+    @SerialName("s3Post")
+    data class S3Post(override val url: String, val fields: Map<String, String>) : UploadTarget
+
+    @Serializable
+    @SerialName("put")
+    data class Put(override val url: String, val headers: Map<String, String>) : UploadTarget
+
+    @Serializable
+    @SerialName("driveResumable")
+    data class DriveResumable(override val url: String, val headers: Map<String, String>) :
+        UploadTarget
+}
+
+@Serializable
+data class UploadCreated(
+    val id: String,
+    val shareUrl: String,
+    val rawFileKey: String,
+    val upload: UploadTarget,
+)
+
 @Serializable data class ApiKeySession(val apiKey: String, val userId: String)
 
 @Serializable
@@ -428,3 +567,23 @@ data class AuthConfig(
 }
 
 @Serializable data class PlanStatus(val upgraded: Boolean, val stripeSubscriptionStatus: String?)
+
+enum class ContentReportReason(override val rawValue: String) : RawValue {
+    HARASSMENT("harassment"),
+    HATE("hate"),
+    SEXUAL("sexual"),
+    VIOLENCE("violence"),
+    COPYRIGHT("copyright"),
+    OTHER("other");
+
+    val title: String
+        get() =
+            when (this) {
+                HARASSMENT -> "Harassment or bullying"
+                HATE -> "Hate speech"
+                SEXUAL -> "Sexual content"
+                VIOLENCE -> "Violence or threats"
+                COPYRIGHT -> "Copyright infringement"
+                OTHER -> "Other concern"
+            }
+}

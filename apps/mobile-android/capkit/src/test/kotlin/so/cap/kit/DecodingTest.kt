@@ -520,6 +520,159 @@ class DecodingTest {
             )
         }
     }
+
+    @Test
+    fun uploadTargetsDecodeAllVariantsAndRejectUnknown() {
+        val post =
+            json.decodeFromString<UploadTarget>(
+                """{"type":"s3Post","url":"https://s3.example.com","fields":{"key":"a"}}"""
+            )
+        assertEquals(
+            UploadTarget.S3Post(url = "https://s3.example.com", fields = mapOf("key" to "a")),
+            post,
+        )
+        val put =
+            json.decodeFromString<UploadTarget>(
+                """{"type":"put","url":"https://r2.example.com/x","headers":{"Content-Type":"video/mp4"}}"""
+            )
+        assertEquals("https://r2.example.com/x", put.url)
+        assertThrows(SerializationException::class.java) {
+            json.decodeFromString<UploadTarget>("""{"type":"ftp","url":"ftp://x"}""")
+        }
+    }
+
+    @Test
+    fun uploadTargetsKeepTheirTypeWhenEncoded() {
+        val created =
+            json.decodeFromString<UploadCreated>(
+                """{"id":"cap_1","shareUrl":"https://cap.so/s/cap_1","rawFileKey":"u/cap_1/raw-upload.mp4","upload":{"type":"driveResumable","url":"https://drive.example.com/x","headers":{"X-Upload":"1"}}}"""
+            )
+        assertEquals(
+            UploadTarget.DriveResumable("https://drive.example.com/x", mapOf("X-Upload" to "1")),
+            created.upload,
+        )
+        assertEquals(created, json.decodeFromString<UploadCreated>(json.encodeToString(created)))
+        for (broken in
+            listOf(
+                """{"url":"https://x"}""",
+                """{"type":"put","url":"https://x"}""",
+                """{"type":"s3Post","url":"https://x","fields":{"key":7}}""",
+                """{"type":"put","headers":{}}""",
+            )) {
+            assertThrows(broken, SerializationException::class.java) {
+                json.decodeFromString<UploadTarget>(broken)
+            }
+        }
+    }
+
+    @Test
+    fun analyticsToleratesBadNumbersAndRows() {
+        val data =
+            json.decodeFromString<AnalyticsData>(
+                """{"capName":null,"counts":{"views":"9","comments":2.4},"chart":[{"bucket":"2026-10-27T00:00:00Z","views":4},{"bucket":"2026-10-27","views":"x"},{"views":1}],"breakdowns":{"countries":[{"name":"GB","views":7,"percentage":"58"},{"views":1}],"topCaps":[{"id":"cap_1","name":"Launch","subtitle":null,"views":3,"percentage":100}],"devices":null}}"""
+            )
+        assertEquals(AnalyticsCounts(caps = 0, views = 0, comments = 2, reactions = 0), data.counts)
+        assertEquals(listOf("2026-10-27T00:00:00Z", "2026-10-27"), data.chart.map { it.bucket })
+        assertEquals(
+            listOf(Instant.parse("2026-10-27T00:00:00Z"), null),
+            data.chart.map { it.date },
+        )
+        assertEquals(listOf(4, 0), data.chart.map { it.views })
+        assertEquals(
+            listOf(AnalyticsBreakdown("GB", subtitle = null, views = 7, percentage = 0.0)),
+            data.breakdowns.countries,
+        )
+        assertEquals("|GB|", data.breakdowns.countries[0].id)
+        assertEquals("cap_1|Launch|", data.breakdowns.topCaps[0].id)
+        assertEquals("|London|GB", AnalyticsBreakdown("London", "GB", 1, 1.0).id)
+        assertEquals(emptyList<AnalyticsBreakdown>(), data.breakdowns.devices)
+        assertEquals(emptyList<AnalyticsBreakdown>(), data.breakdowns.cities)
+        assertEquals(
+            AnalyticsResponse(available = false, data = null),
+            json.decodeFromString<AnalyticsResponse>("""{"available":false,"data":null}"""),
+        )
+        for (broken in
+            listOf(
+                """{"counts":{},"chart":[]}""",
+                """{"chart":[],"breakdowns":{}}""",
+                """{"counts":{},"chart":{},"breakdowns":{}}""",
+            )) {
+            assertThrows(broken, SerializationException::class.java) {
+                json.decodeFromString<AnalyticsData>(broken)
+            }
+        }
+    }
+
+    @Test
+    fun analyticsRangesCarryTheirQueryValueAndTitles() {
+        assertEquals(
+            listOf("24h", "7d", "30d", "lifetime"),
+            AnalyticsRange.entries.map { it.rawValue },
+        )
+        assertEquals(listOf("24H", "7D", "30D", "All"), AnalyticsRange.entries.map { it.title })
+        assertEquals(
+            listOf("Last 24 hours", "Last 7 days", "Last 30 days", "All time"),
+            AnalyticsRange.entries.map { it.accessibilityTitle },
+        )
+        assertEquals(
+            listOf(true, false, false, false),
+            AnalyticsRange.entries.map { it.usesHourlyBuckets },
+        )
+    }
+
+    @Test
+    fun playbackDownloadAndImportResponsesDecode() {
+        assertEquals(
+            Playback(
+                PlaybackKind.HLS,
+                "https://cap.so/api/playlist?videoId=cap_1",
+                transcriptUrl = null,
+            ),
+            json.decodeFromString<Playback>(
+                """{"kind":"hls","url":"https://cap.so/api/playlist?videoId=cap_1","transcriptUrl":null}"""
+            ),
+        )
+        assertEquals(
+            PlaybackKind.MP4,
+            json.decodeFromString<Playback>("""{"kind":"dash","url":"https://x/y.mpd"}""").kind,
+        )
+        assertEquals(
+            DownloadLink(fileName = "Demo.mp4", url = "https://s3.example.com/x"),
+            json.decodeFromString<DownloadLink>(
+                """{"fileName":"Demo.mp4","url":"https://s3.example.com/x"}"""
+            ),
+        )
+        assertEquals(
+            LoomImportResult(id = "cap_1", shareUrl = "https://cap.so/s/cap_1"),
+            json.decodeFromString<LoomImportResult>(
+                """{"id":"cap_1","shareUrl":"https://cap.so/s/cap_1"}"""
+            ),
+        )
+        assertThrows(SerializationException::class.java) {
+            json.decodeFromString<OrganizationSettings>(
+                """{"id":"org_1","name":"Cap","role":"owner","canManage":true,"domainVerified":"true"}"""
+            )
+        }
+    }
+
+    @Test
+    fun reportReasonsCarryTheirValueAndTitle() {
+        assertEquals(
+            listOf("harassment", "hate", "sexual", "violence", "copyright", "other"),
+            ContentReportReason.entries.map { it.rawValue },
+        )
+        assertEquals(
+            listOf(
+                "Harassment or bullying",
+                "Hate speech",
+                "Sexual content",
+                "Violence or threats",
+                "Copyright infringement",
+                "Other concern",
+            ),
+            ContentReportReason.entries.map { it.title },
+        )
+    }
 }
 
 @Serializable private data class Item(val id: String)
