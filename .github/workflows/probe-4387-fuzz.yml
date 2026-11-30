@@ -1,0 +1,52 @@
+name: Probe 4387 fuzz
+
+on:
+  push:
+    branches:
+      - "probe/pr4387-fuzz*"
+
+jobs:
+  fuzz-linux:
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-unknown-linux-gnu
+          prefix-key: v1-rust-gpui
+          save-cache: false
+          workspaces: apps/desktop-gpui -> target
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: x86_64-unknown-linux-gnu
+      - name: Prepare GPUI dependency
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Fuzz the editor
+        shell: bash
+        env:
+          CAP_FUZZ_SEEDS: ${{ vars.CAP_FUZZ_SEEDS || '40' }}
+          CAP_FUZZ_STEPS: "400"
+          RUST_BACKTRACE: "1"
+        run: |
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/x86_64-unknown-linux-gnu/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" \
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked \
+              --target x86_64-unknown-linux-gnu --bin cap-gpui fuzz_tests -- --nocapture --test-threads 3 2>&1 | tee fuzz.log
+          exit "${PIPESTATUS[0]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: fuzz-log
+          path: fuzz.log

@@ -81,6 +81,9 @@ use crate::{
 
 mod blank_start;
 mod enhance;
+// gpui's test windows have no platform window handle on macOS or Windows.
+#[cfg(all(test, target_os = "linux"))]
+mod fuzz_tests;
 mod frame;
 mod loading;
 mod markers;
