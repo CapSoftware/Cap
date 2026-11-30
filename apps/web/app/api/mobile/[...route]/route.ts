@@ -62,6 +62,7 @@ import {
 	inArray,
 	isNotNull,
 	isNull,
+	ne,
 	or,
 	sql,
 } from "drizzle-orm";
@@ -951,33 +952,56 @@ const getAccessibleOrganizations = Effect.fn(
 	const database = yield* Database;
 	const imageUploads = yield* ImageUploads;
 
-	const rows = yield* database.use((db) =>
-		db
-			.select({
-				id: Db.organizations.id,
-				name: Db.organizations.name,
-				ownerId: Db.organizations.ownerId,
-				iconUrl: Db.organizations.iconUrl,
-				role: Db.organizationMembers.role,
-			})
-			.from(Db.organizations)
-			.leftJoin(
-				Db.organizationMembers,
-				and(
-					eq(Db.organizationMembers.organizationId, Db.organizations.id),
-					eq(Db.organizationMembers.userId, userId),
-				),
-			)
-			.where(
-				and(
-					isNull(Db.organizations.tombstoneAt),
-					or(
-						eq(Db.organizations.ownerId, userId),
-						eq(Db.organizationMembers.userId, userId),
+	const columns = {
+		id: Db.organizations.id,
+		name: Db.organizations.name,
+		ownerId: Db.organizations.ownerId,
+		iconUrl: Db.organizations.iconUrl,
+		role: Db.organizationMembers.role,
+	};
+	// An OR across owner and membership scans every organization row, so each
+	// side uses its own index. Member rows skip owned organizations to return
+	// the same rows as the single query did.
+	const [ownedRows, memberRows] = yield* Effect.all(
+		[
+			database.use((db) =>
+				db
+					.select(columns)
+					.from(Db.organizations)
+					.leftJoin(
+						Db.organizationMembers,
+						and(
+							eq(Db.organizationMembers.organizationId, Db.organizations.id),
+							eq(Db.organizationMembers.userId, userId),
+						),
+					)
+					.where(
+						and(
+							eq(Db.organizations.ownerId, userId),
+							isNull(Db.organizations.tombstoneAt),
+						),
 					),
-				),
 			),
+			database.use((db) =>
+				db
+					.select(columns)
+					.from(Db.organizationMembers)
+					.innerJoin(
+						Db.organizations,
+						eq(Db.organizations.id, Db.organizationMembers.organizationId),
+					)
+					.where(
+						and(
+							eq(Db.organizationMembers.userId, userId),
+							isNull(Db.organizations.tombstoneAt),
+							ne(Db.organizations.ownerId, userId),
+						),
+					),
+			),
+		],
+		{ concurrency: 2 },
 	);
+	const rows = [...ownedRows, ...memberRows];
 
 	return yield* Effect.forEach(
 		rows,

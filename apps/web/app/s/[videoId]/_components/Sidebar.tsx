@@ -239,7 +239,6 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 								setOptimisticComments={setOptimisticComments}
 								handleCommentSuccess={handleCommentSuccess}
 								isOwnerOrMember={isOwnerOrMember}
-								isOwner={isOwner}
 								onSeek={onSeek}
 								hideTimestamps={isNote}
 								videoId={data.id}

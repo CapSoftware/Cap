@@ -1,12 +1,14 @@
 use cap_rendering::composite_frame::{
-    CompositeVideoFramePipeline, CompositeVideoFrameUniforms, plain_pipeline_measured,
+    CompositeUniformsBuffer, CompositeVideoFramePipeline, CompositeVideoFrameUniforms,
+    editor_plain_pipeline_enabled, plain_pipeline_enabled,
 };
 
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: CompositeVideoFramePipeline,
-    plain_measured: bool,
+    plain_enabled: bool,
+    adapter: wgpu::AdapterInfo,
 }
 
 fn gpu() -> Option<Gpu> {
@@ -22,12 +24,13 @@ fn gpu() -> Option<Gpu> {
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
             .expect("create downscale filter test device");
     let info = adapter.get_info();
-    let pipeline = CompositeVideoFramePipeline::new_for_export(&device, &info);
+    let pipeline = CompositeVideoFramePipeline::new_for_export(&device, &info, true);
     Some(Gpu {
         device,
         queue,
         pipeline,
-        plain_measured: plain_pipeline_measured(&info),
+        plain_enabled: plain_pipeline_enabled(&info),
+        adapter: info,
     })
 }
 
@@ -102,6 +105,19 @@ fn render_with(
     draw: &Draw,
     render_pipeline: &wgpu::RenderPipeline,
 ) -> Vec<u8> {
+    let uniforms_buffer = uniforms_for(source, draw).to_buffer(&gpu.device);
+    render_from_buffer(gpu, source, draw, render_pipeline, &uniforms_buffer)
+}
+
+/// Draws `source` with the uniforms already in `uniforms_buffer`; `draw` only
+/// gives the output size.
+fn render_from_buffer(
+    gpu: &Gpu,
+    source: &Source,
+    draw: &Draw,
+    render_pipeline: &wgpu::RenderPipeline,
+    uniforms_buffer: &wgpu::Buffer,
+) -> Vec<u8> {
     let Gpu {
         device,
         queue,
@@ -138,10 +154,8 @@ fn render_with(
         frame.size(),
     );
     let [width, height] = draw.output;
-    let uniforms = uniforms_for(source, draw);
     let frame_view = frame.create_view(&Default::default());
-    let uniforms_buffer = uniforms.to_buffer(device);
-    let bind_group = pipeline.bind_group(device, &uniforms_buffer, &frame_view);
+    let bind_group = pipeline.bind_group(device, uniforms_buffer, &frame_view);
     let output = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -594,7 +608,7 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
                         );
                     let zoom_blur = uniforms.motion_blur_params[0] > 1.5;
                     let filtered =
-                        !gpu.plain_measured || zoom_blur || (shrink > 2.19 && !preserve_alpha);
+                        !gpu.plain_enabled || zoom_blur || (shrink > 2.19 && !preserve_alpha);
                     assert_eq!(
                         std::ptr::eq(chosen, gpu.pipeline.render_pipeline()),
                         filtered,
@@ -613,9 +627,89 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
         }
     }
     assert!(
-        !gpu.plain_measured || checked > 100,
+        !gpu.plain_enabled || checked > 100,
         "{checked} draws compared"
     );
+}
+
+#[test]
+fn full_pipeline_compiled_on_first_use_draws_the_same_pixels() {
+    let Some(gpu) = gpu() else { return };
+    let on_first_use =
+        CompositeVideoFramePipeline::new_for_export(&gpu.device, &gpu.adapter, false);
+    let source = text_like(440, 220);
+    for ratio in [1.0, 3.0] {
+        let draw = shrunk_draw(&source, ratio);
+        let uniforms = uniforms_for(&source, &draw);
+        assert_eq!(uniforms.uses_layer_filters(), ratio > 2.19);
+        assert!(
+            render_with(&gpu, &source, &draw, on_first_use.pipeline_for(&uniforms))
+                == render_with(&gpu, &source, &draw, gpu.pipeline.pipeline_for(&uniforms)),
+            "ratio {ratio}"
+        );
+    }
+}
+
+/// The editor redraws one layer while the project changes under it: a crop, a
+/// zoom with zoom blur, Enhance in the paused preview, the preview quality.
+/// Every write has to pick the pipeline its uniforms need and draw the full
+/// pipeline's pixels.
+#[test]
+fn editor_pipeline_draws_the_same_pixels_through_live_changes() {
+    let Some(gpu) = gpu() else { return };
+    let editor = CompositeVideoFramePipeline::new_for_editor(&gpu.device, &gpu.adapter);
+    let mut uniforms_buffer = CompositeUniformsBuffer::new(&gpu.device);
+    let source = text_like(800, 600);
+    let none: fn(&mut CompositeVideoFrameUniforms) = |_| {};
+    let crop: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.crop_bounds = [200.0, 150.0, 600.0, 450.0];
+    };
+    let zoom_blur: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.motion_blur_params = [2.0, 1.0, 0.08, 0.0];
+    };
+    let enhance: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.enhance_params = [0.0, 1.0, 0.0, 0.0];
+    };
+    let steps = [
+        ("full quality", 0.85, none),
+        ("crop", 0.85, crop),
+        ("half quality", 1.7, none),
+        ("large source in a small preview", 3.0, none),
+        ("zoom blur", 0.85, zoom_blur),
+        ("Enhance in the paused preview", 0.85, enhance),
+        ("Enhance off again", 0.85, none),
+        ("half quality, cropped", 1.7, crop),
+    ];
+    let mut plain_draws = 0;
+    for (step, ratio, adjust) in steps {
+        let draw = Draw {
+            adjust,
+            ..shrunk_draw(&source, ratio)
+        };
+        let uniforms = uniforms_for(&source, &draw);
+        uniforms_buffer.write(&gpu.queue, &uniforms);
+        let chosen = uniforms_buffer.pipeline(&editor);
+        assert!(
+            std::ptr::eq(chosen, editor.pipeline_for(&uniforms)),
+            "{step}"
+        );
+        if !std::ptr::eq(chosen, editor.render_pipeline()) {
+            plain_draws += 1;
+        }
+        // Drawn from the buffer the write filled, so the pixels also check
+        // that the write uploaded these uniforms.
+        assert!(
+            render_from_buffer(&gpu, &source, &draw, chosen, uniforms_buffer.buffer())
+                == render(&gpu, &source, &draw),
+            "{step}"
+        );
+    }
+    let expected = if editor_plain_pipeline_enabled(&gpu.adapter) {
+        5
+    } else {
+        0
+    };
+    assert_eq!(plain_draws, expected);
 }
 
 #[test]
