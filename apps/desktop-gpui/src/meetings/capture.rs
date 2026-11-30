@@ -2334,18 +2334,21 @@ type SinkTarget = Arc<std::sync::Mutex<Option<String>>>;
 #[cfg(target_os = "linux")]
 const SINK_CHECK_EVERY: Duration = Duration::from_secs(2);
 
-/// How long a question to the sound server (`pactl`, `pw-dump`, `pw-link`)
-/// may take. One not answered by then is ended and counts as no answer, so a
-/// sound server that hangs never holds a meeting's threads.
+/// How long the reader-free capture's questions to PipeWire (`pw-dump`,
+/// `pw-link`) may take before they count as no answer.
 #[cfg(target_os = "linux")]
 const SOUND_SERVER_ANSWER: Duration = Duration::from_secs(1);
 
 /// What `program` printed and how it exited, or `None` when it could not run
-/// or did not finish within [`SOUND_SERVER_ANSWER`].
+/// or was ended unanswered once `give_up` said so, so a sound server that
+/// hangs never holds a meeting's threads.
 #[cfg(target_os = "linux")]
-fn ask_sound_server(program: &str, args: &[&str]) -> Option<(std::process::ExitStatus, Vec<u8>)> {
+fn ask_sound_server(
+    program: &str,
+    args: &[&str],
+    give_up: impl Fn() -> bool,
+) -> Option<(std::process::ExitStatus, Vec<u8>)> {
     use std::io::Read;
-    let asked = Instant::now();
     let mut child = std::process::Command::new(program)
         .args(args)
         .env("LC_ALL", "C")
@@ -2366,13 +2369,18 @@ fn ask_sound_server(program: &str, args: &[&str]) -> Option<(std::process::ExitS
                 let _ = tx.send(out);
             });
     }
-    if let Ok(out) = rx.recv_timeout(SOUND_SERVER_ANSWER) {
+    let answer = loop {
+        match rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(out) => break Some(out),
+            Err(flume::RecvTimeoutError::Timeout) if !give_up() => {}
+            Err(_) => break None,
+        }
+    };
+    if let Some(out) = answer {
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => return Some((status, out)),
-                Ok(None) if asked.elapsed() < SOUND_SERVER_ANSWER => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                Ok(None) if !give_up() => std::thread::sleep(Duration::from_millis(5)),
                 _ => break,
             }
         }
@@ -2382,15 +2390,17 @@ fn ask_sound_server(program: &str, args: &[&str]) -> Option<(std::process::ExitS
     None
 }
 
-/// What pactl printed, or `None` when it did not answer.
+/// What pactl printed, however long it takes, or `None` when it did not
+/// answer before the meeting stopped.
 #[cfg(target_os = "linux")]
-fn pactl_answer(args: &[&str]) -> Option<String> {
-    ask_sound_server("pactl", args).map(|(_, out)| String::from_utf8_lossy(&out).into_owned())
+fn pactl_answer(args: &[&str], stop: &AtomicBool) -> Option<String> {
+    ask_sound_server("pactl", args, || stop.load(Ordering::Acquire))
+        .map(|(_, out)| String::from_utf8_lossy(&out).into_owned())
 }
 
 #[cfg(target_os = "linux")]
-fn pactl(args: &[&str]) -> String {
-    pactl_answer(args).unwrap_or_default()
+fn pactl(args: &[&str], stop: &AtomicBool) -> String {
+    pactl_answer(args, stop).unwrap_or_default()
 }
 
 /// One look at the sound server (see [`look_at_outputs`]).
@@ -2409,13 +2419,14 @@ struct OutputsLook {
 }
 
 /// One look at the sound server, with `reader` the `parec` pid. `None` when
-/// a question went unanswered: nothing is known that look, so nothing changes.
+/// a question went unanswered before the meeting stopped: nothing changes.
 #[cfg(target_os = "linux")]
-fn look_at_outputs(reader: Option<u32>) -> Option<OutputsLook> {
-    let info = pactl_answer(&["info"])?;
+fn look_at_outputs(reader: Option<u32>, stop: &AtomicBool) -> Option<OutputsLook> {
+    let info = pactl_answer(&["info"], stop)?;
     let default = sink::parse_default_sink(&info);
-    let recording = sink::parse_streams(&pactl_answer(&["list", "source-outputs"])?, "Source");
-    let playing = sink::parse_streams(&pactl_answer(&["list", "sink-inputs"])?, "Sink");
+    let recording =
+        sink::parse_streams(&pactl_answer(&["list", "source-outputs"], stop)?, "Source");
+    let playing = sink::parse_streams(&pactl_answer(&["list", "sink-inputs"], stop)?, "Sink");
     // A screen reader's speech stream, and a screen reader running: the
     // process scan only happens when such a stream exists.
     let reading_aloud = playing
@@ -2423,7 +2434,7 @@ fn look_at_outputs(reader: Option<u32>) -> Option<OutputsLook> {
         .any(|stream| reader_free::is_reader_stream(&stream.app))
         && reader_free::screen_reader_running();
     let target = sink::choose(
-        &sink::parse_sinks(&pactl_answer(&["list", "short", "sinks"])?),
+        &sink::parse_sinks(&pactl_answer(&["list", "short", "sinks"], stop)?),
         default.as_deref(),
         &playing,
         &recording,
@@ -2431,7 +2442,7 @@ fn look_at_outputs(reader: Option<u32>) -> Option<OutputsLook> {
     );
     let placed = match reader.zip(target.clone().or(default.clone())) {
         Some((pid, output)) => {
-            let sources = sink::parse_sinks(&pactl_answer(&["list", "short", "sources"])?);
+            let sources = sink::parse_sinks(&pactl_answer(&["list", "short", "sources"], stop)?);
             sink::reader_on_monitor(&sources, &recording, pid, &output)
         }
         None => None,
@@ -2446,10 +2457,13 @@ fn look_at_outputs(reader: Option<u32>) -> Option<OutputsLook> {
 }
 
 #[cfg(target_os = "linux")]
-fn spawn_monitor_reader(sink: Option<&str>) -> std::io::Result<std::process::Child> {
+fn spawn_monitor_reader(
+    sink: Option<&str>,
+    stop: &AtomicBool,
+) -> std::io::Result<std::process::Child> {
     let default = match sink {
         Some(_) => None,
-        None => sink::parse_default_sink(&pactl(&["info"])),
+        None => sink::parse_default_sink(&pactl(&["info"], stop)),
     };
     let device = format!(
         "--device={}",
@@ -2637,23 +2651,15 @@ fn open_first(
     counters: &MonitorCounters,
     first: &flume::Sender<Result<(), HealthIssue>>,
 ) -> ReaderState {
-    // Chosen from the sound server's answer: a reader opened before it
-    // answers can start late, or read the wrong device. A meeting stopped
-    // meanwhile asks no more.
-    let info = loop {
-        if let Some(info) = pactl_answer(&["info"]) {
-            break info;
-        }
-        if stop.load(Ordering::Acquire) {
-            break String::new();
-        }
-        std::thread::park_timeout(Duration::from_millis(250));
-    };
+    // Chosen from the sound server's answer, however long it takes: a reader
+    // opened before it answers can start late, or read the wrong device. A
+    // meeting stopped meanwhile stops asking.
+    let info = pactl(&["info"], stop);
     let pipewire = reader_free::on_pipewire(&info);
     let mut free = None;
     let mut told = false;
     if pipewire
-        && sink::parse_streams(&pactl(&["list", "sink-inputs"]), "Sink")
+        && sink::parse_streams(&pactl(&["list", "sink-inputs"], stop), "Sink")
             .iter()
             .any(|stream| reader_free::is_reader_stream(&stream.app))
         && reader_free::screen_reader_running()
@@ -2679,7 +2685,7 @@ fn open_first(
             *current = Some(reader_free::NODE.to_string());
         }
     } else if !stop.load(Ordering::Acquire) {
-        match spawn_monitor_reader(sink::parse_default_sink(&info).as_deref()) {
+        match spawn_monitor_reader(sink::parse_default_sink(&info).as_deref(), stop) {
             Ok(mut reader) => {
                 // Checked under the lock Drop takes, so a reader started while
                 // stopping is never left behind.
@@ -2790,7 +2796,7 @@ fn watch_sink(
             default,
             reading_aloud,
             pipewire,
-        }) = look_at_outputs(reader)
+        }) = look_at_outputs(reader, stop)
         else {
             std::thread::park_timeout(SINK_CHECK_EVERY);
             continue;
@@ -2958,7 +2964,7 @@ fn run_monitor(
             // Cap's reader-free capture delivers meanwhile.
             continue;
         }
-        match spawn_monitor_reader(sink.as_deref()) {
+        match spawn_monitor_reader(sink.as_deref(), stop) {
             Ok(mut next) => {
                 counters.restarts.fetch_add(1, Ordering::Relaxed);
                 // Checked under the lock Drop takes, so a reader started while
@@ -3538,7 +3544,7 @@ mod tests {
             drop(stopped);
             // A look the server does not answer changes nothing.
             let asked = Instant::now();
-            let unanswered = look_at_outputs(None).is_none();
+            let unanswered = look_at_outputs(None, &AtomicBool::new(true)).is_none();
             let look_ms = asked.elapsed().as_millis();
             // The server answers again: the stopped meetings' looks hold no
             // later one.

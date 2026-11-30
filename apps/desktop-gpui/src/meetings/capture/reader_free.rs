@@ -251,8 +251,11 @@ mod platform {
 
     fn run(program: &str, args: &[&str]) -> Result<String, String> {
         let asked = || format!("{program} {}", args.first().unwrap_or(&""));
-        let (status, out) = super::super::ask_sound_server(program, args)
-            .ok_or_else(|| format!("{} did not answer", asked()))?;
+        let started = Instant::now();
+        let (status, out) = super::super::ask_sound_server(program, args, || {
+            started.elapsed() >= super::super::SOUND_SERVER_ANSWER
+        })
+        .ok_or_else(|| format!("{} did not answer", asked()))?;
         if !status.success() {
             return Err(format!("{} failed", asked()));
         }
