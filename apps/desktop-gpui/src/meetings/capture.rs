@@ -2637,7 +2637,18 @@ fn open_first(
     counters: &MonitorCounters,
     first: &flume::Sender<Result<(), HealthIssue>>,
 ) -> ReaderState {
-    let info = pactl(&["info"]);
+    // Chosen from the sound server's answer: a reader opened before it
+    // answers can start late, or read the wrong device. A meeting stopped
+    // meanwhile asks no more.
+    let info = loop {
+        if let Some(info) = pactl_answer(&["info"]) {
+            break info;
+        }
+        if stop.load(Ordering::Acquire) {
+            break String::new();
+        }
+        std::thread::park_timeout(Duration::from_millis(250));
+    };
     let pipewire = reader_free::on_pipewire(&info);
     let mut free = None;
     let mut told = false;
@@ -2668,7 +2679,7 @@ fn open_first(
             *current = Some(reader_free::NODE.to_string());
         }
     } else if !stop.load(Ordering::Acquire) {
-        match spawn_monitor_reader(None) {
+        match spawn_monitor_reader(sink::parse_default_sink(&info).as_deref()) {
             Ok(mut reader) => {
                 // Checked under the lock Drop takes, so a reader started while
                 // stopping is never left behind.
@@ -3353,7 +3364,7 @@ mod tests {
     /// in `parec.pid`) on PATH, so the change reaches no other test. Returns
     /// what the child printed after `marker`.
     #[cfg(target_os = "linux")]
-    fn with_slow_sound_server(test: &str, pactl_secs: u32, marker: &str) -> String {
+    fn with_slow_sound_server(test: &str, pactl_secs: &str, marker: &str) -> String {
         use std::os::unix::fs::PermissionsExt;
         let bin = tempfile::tempdir().unwrap();
         let script = |name: &str, body: &str| {
@@ -3409,7 +3420,7 @@ mod tests {
         }
         let result = with_slow_sound_server(
             "linux_computer_audio_starts_without_waiting_on_the_sound_server",
-            2,
+            "2",
             "SLOW_START ",
         );
         assert!(result.starts_with("ok=true "), "{result}");
@@ -3473,7 +3484,7 @@ mod tests {
         }
         let result = with_slow_sound_server(
             "linux_computer_audio_stopped_while_starting_leaves_nothing_running",
-            1,
+            "0.5",
             "STOPPED ",
         );
         assert_eq!(
@@ -3503,7 +3514,7 @@ mod tests {
         }
         let result = with_slow_sound_server(
             "linux_computer_audio_that_cannot_open_is_the_first_open",
-            1,
+            "0.5",
             "FIRST ",
         );
         assert!(result.starts_with("refused "), "{result}");
@@ -3512,31 +3523,33 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_a_sound_server_that_never_answers_holds_no_later_meeting() {
-        if std::env::var_os(SLOW_SOUND_SERVER_CHILD).is_some() {
-            let opened = |platform: &mut SystemPlatform| {
+        if let Some(dir) = std::env::var_os(SLOW_SOUND_SERVER_CHILD) {
+            let opened = |platform: &mut SystemPlatform, wait: Duration| {
                 let asked = Instant::now();
-                let answer = platform
-                    .first
-                    .take()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(20));
+                let answer = platform.first.take().unwrap().recv_timeout(wait);
                 (answer == Ok(Ok(())), asked.elapsed().as_millis())
             };
-            // Alone: every question to the server is given up on in time.
-            let (mut alone, _chunks) = SystemPlatform::start().unwrap();
-            let (alone_opened, alone_ms) = opened(&mut alone);
-            drop(alone);
-            // Stopped while its first look waits on the server, then the next
-            // meeting's first look.
+            // Nothing is opened before the server answers.
+            let (mut stuck, _chunks) = SystemPlatform::start().unwrap();
+            let (stuck_opened, _) = opened(&mut stuck, Duration::from_secs(3));
+            drop(stuck);
+            // Stopped while its first look waits on the server.
             let (stopped, _chunks) = SystemPlatform::start().unwrap();
             drop(stopped);
-            let (mut next, _chunks) = SystemPlatform::start().unwrap();
-            let (next_opened, next_ms) = opened(&mut next);
-            drop(next);
             // A look the server does not answer changes nothing.
             let asked = Instant::now();
             let unanswered = look_at_outputs(None).is_none();
             let look_ms = asked.elapsed().as_millis();
+            // The server answers again: the stopped meetings' looks hold no
+            // later one.
+            std::fs::write(
+                std::path::Path::new(&dir).join("pactl"),
+                "#!/bin/sh\nexit 0\n",
+            )
+            .unwrap();
+            let (mut next, _chunks) = SystemPlatform::start().unwrap();
+            let (next_opened, next_ms) = opened(&mut next, Duration::from_secs(20));
+            drop(next);
             let threads = || {
                 std::fs::read_dir("/proc/self/task")
                     .unwrap()
@@ -3564,7 +3577,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
             println!(
-                "NEVER alone={alone_opened} alone_ms={alone_ms} next={next_opened} next_ms={next_ms} unanswered={unanswered} look_ms={look_ms} threads={} children={}",
+                "NEVER stuck={stuck_opened} next={next_opened} next_ms={next_ms} unanswered={unanswered} look_ms={look_ms} threads={} children={}",
                 threads(),
                 children()
             );
@@ -3572,7 +3585,7 @@ mod tests {
         }
         let result = with_slow_sound_server(
             "linux_a_sound_server_that_never_answers_holds_no_later_meeting",
-            30,
+            "30",
             "NEVER ",
         );
         let field = |name: &str| {
@@ -3582,19 +3595,15 @@ mod tests {
                 .unwrap_or_else(|| panic!("no {name} in {result}"))
                 .to_string()
         };
-        assert_eq!(field("alone"), "true", "{result}");
+        assert_eq!(field("stuck"), "false", "{result}");
         assert_eq!(field("next"), "true", "{result}");
         assert_eq!(field("threads"), "0", "{result}");
         assert_eq!(field("children"), "0", "{result}");
         assert_eq!(field("unanswered"), "true", "{result}");
         let look_ms: u128 = field("look_ms").parse().unwrap();
         assert!(look_ms < 2_000, "{result}");
-        // Two questions in a first look, each given up on after a second.
-        let alone_ms: u128 = field("alone_ms").parse().unwrap();
-        assert!(alone_ms < 4_000, "{result}");
-        // The stopped meeting's look ends after one question, then the next
-        // meeting's two.
+        // The stopped meetings' looks end within a question of their stop.
         let next_ms: u128 = field("next_ms").parse().unwrap();
-        assert!(next_ms < 6_000, "{result}");
+        assert!(next_ms < 4_000, "{result}");
     }
 }
