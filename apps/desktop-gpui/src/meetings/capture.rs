@@ -2302,6 +2302,8 @@ struct SystemPlatform {
     /// Picks the output to read (`sink.rs`) and restarts the reader on a change.
     /// Started by the monitor's thread once the first look is done.
     watch: Arc<std::sync::Mutex<Option<JoinHandle<()>>>>,
+    /// The monitor's thread is still taking its first look at the sound server.
+    starting: Arc<AtomicBool>,
     /// What came of the first open, sent once (see
     /// [`MeetingCapture::take_first_open`]).
     first: Option<flume::Receiver<Result<(), HealthIssue>>>,
@@ -2315,6 +2317,10 @@ struct SystemPlatform {
 
 #[cfg(target_os = "linux")]
 const MONITOR_RATE: u32 = 48_000;
+
+/// Held through a meeting's first look at the sound server (Linux).
+#[cfg(target_os = "linux")]
+static FIRST_LOOK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(any(target_os = "linux", test))]
 mod reader_free;
@@ -2451,6 +2457,7 @@ impl SystemPlatform {
         let target: SinkTarget = Arc::new(std::sync::Mutex::new(None));
         let outputs = Arc::new(std::sync::Mutex::new(None));
         let watch = Arc::new(std::sync::Mutex::new(None));
+        let starting = Arc::new(AtomicBool::new(true));
         let (first_tx, first) = flume::bounded(1);
         // The first look at the sound server can take seconds (pactl, and a
         // reader-free capture when a screen reader speaks), so it runs on the
@@ -2465,14 +2472,25 @@ impl SystemPlatform {
                     counters.clone(),
                     target.clone(),
                 );
-                let (outputs, watch) = (outputs.clone(), watch.clone());
+                let (outputs, watch, starting) = (outputs.clone(), watch.clone(), starting.clone());
                 move || {
+                    // One first look at a time: a stopped meeting's undoes
+                    // its reader-free capture before the next one's looks,
+                    // so the two never overlap.
+                    let look = FIRST_LOOK.lock().unwrap_or_else(|e| e.into_inner());
                     let reader = open_first(&stop, &child, &target, &tx, &counters, &first_tx);
                     drop(first_tx);
+                    // Under the watch's lock, so Drop sees either a first
+                    // look still running or the watch it has to wait for.
+                    let Ok(mut slot) = watch.lock() else { return };
+                    starting.store(false, Ordering::Release);
                     if stop.load(Ordering::Acquire) {
+                        drop(slot);
+                        drop(reader);
+                        drop(look);
                         return;
                     }
-                    let Ok(mut slot) = watch.lock() else { return };
+                    drop(look);
                     let monitor = std::thread::current();
                     *slot = std::thread::Builder::new()
                         .name("cap-meeting-sink-watch".into())
@@ -2493,6 +2511,7 @@ impl SystemPlatform {
                 child,
                 thread: Some(thread),
                 watch,
+                starting,
                 first: Some(first),
                 outputs,
                 dropped: counters.dropped,
@@ -2883,14 +2902,18 @@ impl Drop for SystemPlatform {
             let _ = child.kill();
             let _ = child.wait();
         }
-        // Waits for a first look still running (it sees `stop` and leaves
-        // nothing behind), so a reader-free capture never outlives its
-        // meeting and overlaps the next one's.
+        // A first look still running is not waited for: the sound server may
+        // not answer for a long time, and this runs on the app's thread. It
+        // sees `stop` and leaves nothing behind, and FIRST_LOOK keeps the next
+        // meeting's from starting before it has.
+        let watch = match self.watch.lock() {
+            Ok(mut slot) if !self.starting.load(Ordering::Acquire) => slot.take(),
+            _ => return,
+        };
         if let Some(thread) = self.thread.take() {
             thread.thread().unpark();
             let _ = thread.join();
         }
-        let watch = self.watch.lock().ok().and_then(|mut slot| slot.take());
         if let Some(watch) = watch {
             watch.thread().unpark();
             let _ = watch.join();
@@ -3344,8 +3367,21 @@ mod tests {
                 if late {
                     let opened = first.recv_timeout(Duration::from_secs(30));
                     assert_eq!(opened, Ok(Ok(())), "the reader never started");
+                    let waited = Instant::now();
+                    while !pid_file.exists() && waited.elapsed() < Duration::from_secs(10) {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
                 }
+                let dropped = Instant::now();
                 drop(platform);
+                // Not held by a first look still running (after it, the
+                // watch is waited for as before).
+                let quick = late || dropped.elapsed() < Duration::from_millis(500);
+                // A first look still running ends on its own.
+                let waited = Instant::now();
+                while threads() > 0 && waited.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
                 let pid = std::fs::read_to_string(&pid_file)
                     .ok()
                     .map(|pid| pid.trim().to_string());
@@ -3353,7 +3389,7 @@ mod tests {
                     .as_ref()
                     .is_some_and(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
                 seen.push(format!(
-                    "reader={} alive={alive} threads={}",
+                    "reader={} alive={alive} threads={} quick={quick}",
                     pid.is_some(),
                     threads()
                 ));
@@ -3368,7 +3404,7 @@ mod tests {
         );
         assert_eq!(
             result,
-            "reader=false alive=false threads=0 | reader=true alive=false threads=0"
+            "reader=false alive=false threads=0 quick=true | reader=true alive=false threads=0 quick=true"
         );
     }
 
