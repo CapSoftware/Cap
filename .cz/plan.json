@@ -1,0 +1,14 @@
+{
+  "build": [
+    { "label": "pr1f", "ref": "2c6a17c1dffa29de0c98e3a149a644223e4027a8" },
+    { "label": "pr2f", "ref": "c8267b45f1d1162038aa585d1331c529a7b978f2" },
+    { "label": "pr3f", "ref": "c0e5decb44c89edaaf95ccafdd2aaf12ba95068d" }
+  ],
+  "drive": [
+    { "build": "pr1f", "rows": "rows-pr1.txt", "run": "" },
+    { "build": "pr2f", "rows": "rows-pr2.txt", "run": "" },
+    { "build": "pr3f", "rows": "rows-pr3.txt", "run": "" },
+    { "build": "pr3f", "rows": "rows-tones.txt", "run": "" },
+    { "build": "base3", "rows": "rows-tones.txt", "run": "46440538438" }
+  ]
+}

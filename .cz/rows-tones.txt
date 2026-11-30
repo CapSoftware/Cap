@@ -1,0 +1,6 @@
+TT1-control-no-pick|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|20|tonesbg:22,gap:19
+TT2-pick-mid-note|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|20|tonesbg:22,gap:9,pick:BlackHole 16ch,gap:10
+TT3-pick-and-back|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|24|tonesbg:26,gap:8,pick:BlackHole 16ch,gap:8,pick:BlackHole 2ch,gap:7
+TT4-pick-missing|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|16|tonesbg:18,gap:7,pick:Unplugged USB Mic,gap:8
+TT5-pick-same|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|16|tonesbg:18,gap:7,pick:BlackHole 2ch,gap:8
+TT6-pick-mid-note-again|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|20|tonesbg:22,gap:11,pick:BlackHole 16ch,gap:8
