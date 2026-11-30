@@ -50,6 +50,7 @@ mod glass_switch;
 mod hint;
 mod hover_fade;
 mod kbd;
+mod kept_text;
 pub mod keyboard_nav;
 mod menu;
 mod microphone_level;
@@ -95,6 +96,7 @@ pub use hint::{Hint, Hints, Side as HintSide};
 pub use hover_fade::{blend as hover_blend, hover_fade};
 
 pub use kbd::{KbdChip, KbdSize, kbd_symbol};
+pub use kept_text::{KeptText, SharedTextCache, TextCache, kept_text};
 #[allow(unused_imports)]
 pub use menu::{Menu, MenuItem, MenuKey, MenuState};
 pub(crate) use microphone_level::{MicrophoneLevel, MicrophoneLevelKind, moves_a_device_pixel};

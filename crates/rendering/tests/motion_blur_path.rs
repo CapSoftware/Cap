@@ -124,7 +124,7 @@ fn render(gpu: &Gpu, uniforms: CompositeVideoFrameUniforms, output: [u32; 2]) ->
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(&pipeline.render_pipeline);
+        pass.set_pipeline(pipeline.render_pipeline());
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
