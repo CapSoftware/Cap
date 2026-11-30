@@ -119,7 +119,7 @@ fn welcome_scene_moves(focused: bool, reduce_motion: bool, software: bool) -> bo
 
 /// A renderer that draws on the CPU: one that says so, or Windows' Basic
 /// Render Driver (WARP), which DXGI does not always flag as software.
-fn draws_on_cpu(specs: &gpui::GpuSpecs) -> bool {
+pub(crate) fn draws_on_cpu(specs: &gpui::GpuSpecs) -> bool {
     specs.is_software_emulated || specs.device_name.contains("Basic Render Driver")
 }
 
