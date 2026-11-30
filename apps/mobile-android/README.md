@@ -51,10 +51,11 @@ Read from each artefact's published POM on 30 November 2026.
 | Scope | Dependency | Licence |
 |---|---|---|
 | Shipped in the app | Jetpack Compose (BOM 2026.11.01, Material 3 1.5.0), AndroidX Activity Compose 1.13.0 and what they bring in: 100 artefacts on the release runtime classpath, all AndroidX, Kotlin and kotlinx libraries apart from JSpecify, JetBrains annotations and Guava's ListenableFuture | Apache 2.0 for all 100. 99 state it in their own POM; `com.google.guava:listenablefuture:1.0` states none and inherits it from `guava-parent` |
+| `capkit` | kotlinx.serialization JSON 1.13.0 and the kotlinx-serialization-core it brings in | Apache 2.0 |
 | Tests only | JUnit 4.13.2 | Eclipse Public License 1.0 |
 | Tests only | Hamcrest core 1.3, brought in by JUnit | New BSD, stated in `hamcrest-parent` |
 | Build | Android Gradle plugin 9.5.3 | Apache 2.0 |
-| Build | Kotlin Gradle plugin and Compose compiler plugin 2.4.21 | Apache 2.0 |
+| Build | Kotlin Gradle plugin, Compose compiler plugin and serialization plugin 2.4.21 | Apache 2.0 |
 | Build | Spotless Gradle plugin 8.12.0, ktfmt 0.64 | Apache 2.0 |
 
 The build plugins' own dependencies were not surveyed; they run on the build machine and are not part of the app. To list what ships:
