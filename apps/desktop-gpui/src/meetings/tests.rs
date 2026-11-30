@@ -1570,6 +1570,64 @@ fn keep_audio_as_it_is_when_the_note_finishes_decides_what_stays() {
 }
 
 #[test]
+fn audio_moved_by_a_pass_whose_save_failed_is_still_kept() {
+    let (_dir, library, meta, root) = note_recorded_both_ways(false);
+    let unsaved = meta.clone();
+    let mut first = meta;
+    assert!(persist::settle_audio_in(&library, &root, &mut first, true));
+    // The save did not land: the next pass starts from the old record.
+    let mut again = unsaved;
+    assert!(persist::settle_audio_in(&library, &root, &mut again, true));
+    assert_eq!(persist::audio_parts_with(&library, &again, &root), persist::audio_parts_with(&library, &first, &root));
+    assert_eq!(again.meeting.as_ref().unwrap().audio.len(), 3);
+    assert!(!persist::flag(&again, persist::SCRATCH_KEY));
+}
+
+#[cfg(unix)]
+#[test]
+fn audio_that_could_not_be_deleted_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, library, mut meta, root) = note_recorded_both_ways(true);
+    let audio = library.audio_dir(&meta.id).unwrap();
+    std::fs::set_permissions(&audio, std::fs::Permissions::from_mode(0o555)).unwrap();
+    assert!(persist::settle_audio_in(&library, &root, &mut meta, false));
+    std::fs::set_permissions(&audio, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(ogg_names(&audio), vec!["you-2.ogg", "you.ogg"], "nothing could go");
+    assert_eq!(meta.meeting.as_ref().unwrap().extra.get(persist::KEPT_FROM_KEY), Some(&serde_json::json!(1)));
+    assert!(persist::settle_audio_in(&library, &root, &mut meta, false));
+    assert_eq!(ogg_names(&audio), vec!["you.ogg"], "the earlier recording's audio stays");
+    assert!(!meta.meeting.as_ref().unwrap().extra.contains_key(persist::KEPT_FROM_KEY));
+}
+
+#[test]
+fn a_launch_settles_notes_an_earlier_run_finished_but_not_the_rest() {
+    let (_dir, library, meta, root) = note_recorded_both_ways(false);
+    let mut finished = meta.clone();
+    finished.meeting.as_mut().unwrap().ended_at = Some(Utc::now());
+    library.save(&finished).unwrap();
+    let mut repairing = library.create(DocKind::Meeting, Utc::now(), 14).unwrap();
+    let mut details = MeetingDetails { ended_at: Some(Utc::now()), ..Default::default() };
+    details.extra.insert(persist::SCRATCH_KEY.into(), serde_json::json!(true));
+    details.extra.insert(persist::REPAIR_KEY.into(), serde_json::json!(true));
+    repairing.meeting = Some(details);
+    library.save(&repairing).unwrap();
+    let mut recording = library.create(DocKind::Meeting, Utc::now(), 15).unwrap();
+    let mut details = MeetingDetails::default();
+    details.extra.insert(persist::KEPT_FROM_KEY.into(), serde_json::json!(0));
+    recording.meeting = Some(details);
+    library.save(&recording).unwrap();
+
+    let opened = persist::OpenedHere::default();
+    assert_eq!(persist::settle_finished(&library, &root, true, &opened), vec![finished.id.clone()]);
+    let settled = library.load(&finished.id).unwrap();
+    assert_eq!(ogg_names(&library.audio_dir(&settled.id).unwrap()).len(), 3);
+    assert!(!persist::flag(&settled, persist::SCRATCH_KEY));
+    assert!(persist::flag(&library.load(&repairing.id).unwrap(), persist::SCRATCH_KEY), "its repair still reads it");
+    assert!(library.load(&recording.id).unwrap().meeting.unwrap().extra.contains_key(persist::KEPT_FROM_KEY));
+    assert!(persist::settle_finished(&library, &root, true, &opened).is_empty(), "once");
+}
+
+#[test]
 fn a_note_from_before_keeps_its_audio_whatever_keep_audio_says() {
     let dir = tempfile::tempdir().unwrap();
     let library = Library::open(dir.path().join("documents")).unwrap();

@@ -112,13 +112,12 @@ pub fn settle_audio_in(library: &Library, root: &Path, meta: &mut DocMeta, keep:
                 continue;
             };
             let (from, to) = (scratch.join(&name), audio_dir.join(&name));
-            if !from.exists() {
-                continue;
-            }
-            let moved = if to.exists() {
-                Err(io::Error::from(io::ErrorKind::AlreadyExists))
-            } else {
-                fs::rename(&from, &to)
+            // Moved by an earlier pass whose save did not land: it is kept.
+            let moved = match (from.exists(), to.exists()) {
+                (false, false) => continue,
+                (false, true) => Ok(()),
+                (true, true) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+                (true, false) => fs::rename(&from, &to),
             };
             match moved {
                 Ok(()) => {
@@ -135,6 +134,7 @@ pub fn settle_audio_in(library: &Library, root: &Path, meta: &mut DocMeta, keep:
     } else if !keep && let Some(from) = kept_from.and_then(|v| v.as_u64()) {
         let since = kept.split_off((from as usize).min(kept.len()));
         files_changed = !since.is_empty();
+        let boundary = kept.len();
         for part in since {
             match part_file(&part).map(|file| fs::remove_file(base.join(file))) {
                 Some(Err(error)) if error.kind() != io::ErrorKind::NotFound => {
@@ -143,6 +143,10 @@ pub fn settle_audio_in(library: &Library, root: &Path, meta: &mut DocMeta, keep:
                 }
                 _ => {}
             }
+        }
+        // What could not be deleted is tried again at the next pass.
+        if kept.len() > boundary {
+            meeting.extra.insert(KEPT_FROM_KEY.into(), boundary.into());
         }
     }
     if files_changed {
@@ -160,6 +164,43 @@ pub fn settle_audio_in(library: &Library, root: &Path, meta: &mut DocMeta, keep:
         }
     }
     true
+}
+
+/// Meetings an earlier run finished without applying Keep audio (it quit or
+/// crashed while their notes were being written): settled now, before the
+/// sweep of old scratch copies. Returns the ids settled.
+pub fn settle_finished(library: &Library, root: &Path, keep: bool, opened: &OpenedHere) -> Vec<String> {
+    let Ok(listing) = library.list(&ListFilter {
+        kind: Some(DocKind::Meeting),
+        trash: TrashFilter::Include,
+        folder_id: None,
+    }) else {
+        return Vec::new();
+    };
+    let mut settled = Vec::new();
+    for listed in listing.docs {
+        let waiting = listed.meeting.as_ref().is_some_and(|m| {
+            m.ended_at.is_some() && (m.extra.contains_key(KEPT_FROM_KEY) || flag(&listed, SCRATCH_KEY))
+        });
+        if !waiting || flag(&listed, REPAIR_KEY) {
+            continue;
+        }
+        let opened = opened.lock();
+        let _meta = cap_meetings::library::lock_meta();
+        if opened.contains(&listed.id) {
+            continue;
+        }
+        let Ok(mut meta) = library.load(&listed.id) else {
+            continue;
+        };
+        if flag(&meta, REPAIR_KEY) || !settle_audio_in(library, root, &mut meta, keep) {
+            continue;
+        }
+        if library.save(&meta).is_ok() {
+            settled.push(meta.id.clone());
+        }
+    }
+    settled
 }
 
 fn parts_list(meeting: &cap_meetings::library::MeetingDetails, key: &str) -> Vec<serde_json::Value> {

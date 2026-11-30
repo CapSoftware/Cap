@@ -5067,6 +5067,7 @@ impl Meetings {
             return;
         }
         let opened = self.opened_here.clone();
+        let keep = self.settings.recording.keep_audio;
         self.recovery = Some(cx.spawn(async move |this, cx| {
             let recovered = cx
                 .background_executor()
@@ -5074,6 +5075,10 @@ impl Meetings {
                     Library::open(dir)
                         .map(|library| {
                             let recovered = persist::recover_unfinished(&library, &opened);
+                            let settled = persist::settle_finished(&library, &persist::scratch_root(), keep, &opened);
+                            if !settled.is_empty() {
+                                tracing::info!(count = settled.len(), keep, "earlier meetings' audio follows Keep audio");
+                            }
                             let pending = persist::pending_repairs(&library);
                             // Scratch copies only a pending repair still needs.
                             let removed = persist::drop_stale_scratch_in(&persist::scratch_root(), |id| {
