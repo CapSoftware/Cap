@@ -33,10 +33,11 @@ pub(crate) const SETTINGS_LABEL_INSET: f32 = if cfg!(target_os = "windows") {
     13.
 };
 
-/// `NSPopUpButton` at the regular size: 24pt tall, title 13pt in from the
-/// bezel's leading edge.
+/// `NSPopUpButton` at the regular size is 24pt tall. Its menu opens with the
+/// checked row's text 17pt in from the button's leading edge (measured on
+/// macOS 27), so the frame starts that far before our value.
 const MAC_BEZEL_HEIGHT: f32 = 24.;
-const MAC_TITLE_INSET: f32 = 13.;
+const MAC_TITLE_INSET: f32 = 17.;
 const MAC_CHIP: f32 = 20.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -295,7 +296,13 @@ impl Select {
 /// value, so the system menu opens with the checked row over it.
 fn appkit_frame(shape: Shape, trigger: Bounds<Pixels>, anchor: Bounds<Pixels>) -> Bounds<Pixels> {
     match shape {
-        Shape::Bezel => anchor,
+        Shape::Bezel => {
+            let shift = px(MAC_TITLE_INSET - SETTINGS_LABEL_INSET);
+            Bounds::new(
+                point(anchor.left() - shift, anchor.top()),
+                size(anchor.size.width + shift, anchor.size.height),
+            )
+        }
         Shape::Form => {
             let left = anchor.left() - px(MAC_TITLE_INSET);
             Bounds::new(
@@ -417,7 +424,6 @@ impl RenderOnce for Select {
             .map(|this| match chip {
                 Some(fill) => this.child(
                     div()
-                        .id("select-chip")
                         .size(px(MAC_CHIP))
                         .flex_shrink_0()
                         .flex()
@@ -425,11 +431,6 @@ impl RenderOnce for Select {
                         .justify_center()
                         .rounded_full()
                         .bg(fill)
-                        .when(interactive, |this| {
-                            let mut pressed = fill;
-                            pressed.a *= 2.;
-                            this.group_active(group.clone(), move |style| style.bg(pressed))
-                        })
                         .child(glyph),
                 ),
                 None => this.child(glyph),
