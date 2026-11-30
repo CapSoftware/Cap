@@ -143,7 +143,10 @@ fn config(shape: Shape) -> ProjectConfiguration {
             { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 30.0 }
         ]),
     };
-    serde_json::from_value(serde_json::json!({ "timeline": { "segments": segments } })).unwrap()
+    serde_json::from_value(serde_json::json!({
+        "timeline": { "segments": segments, "zoomSegments": [] }
+    }))
+    .unwrap()
 }
 
 fn open(
