@@ -6,7 +6,9 @@
 //! - macOS elsewhere: `NSPopUpButton` at the regular control size, a 24pt
 //!   rounded rectangle with a soft fill.
 //! - Windows: the Fluent `ComboBox`, 32 tall with an elevation border.
-//! - Linux: the libadwaita `GtkDropDown` button.
+//! - Linux settings rows: libadwaita's `AdwComboRow`, the value and a
+//!   pan-down arrow, no frame.
+//! - Linux elsewhere: the libadwaita `GtkDropDown` button.
 //!
 //! On macOS the open list is the system menu ([`super::native_menu`]); the
 //! frame handed to `on_open` there is the `NSPopUpButton` frame that lines
@@ -112,6 +114,23 @@ impl Select {
                 active_bg: gpui::transparent_black(),
                 chip: Some(ink(dark, 0.08)),
                 gap: px(11.),
+                ..base
+            }
+        } else if cfg!(target_os = "linux") {
+            // libadwaita `AdwComboRow`: the value in the row's own text and
+            // the pan-down arrow 6px after it, no button behind them.
+            let text = theme.settings_text();
+            Self {
+                shape: Shape::Form,
+                padding_left: px(8.),
+                padding_right: px(0.),
+                bg: gpui::transparent_black(),
+                hover_bg: gpui::transparent_black(),
+                active_bg: gpui::transparent_black(),
+                weight: FontWeight::NORMAL,
+                text,
+                chevron: text,
+                gap: px(6.),
                 ..base
             }
         } else {
