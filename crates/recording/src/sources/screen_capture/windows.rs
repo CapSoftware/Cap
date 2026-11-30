@@ -795,6 +795,13 @@ fn device_loss_settled(since_last_rebuild: Option<Duration>) -> bool {
     since_last_rebuild.is_some_and(|elapsed| elapsed >= DEVICE_LOSS_SETTLE)
 }
 
+/// Whether a Stop that arrives during recovery finds the screen being
+/// captured: a capturer exists, and it was built for the target as it is now.
+/// Otherwise the picture ended at the loss and never resumed.
+fn recovering_capture_delivers(has_capturer: bool, built_for_target: bool) -> bool {
+    has_capturer && built_for_target
+}
+
 fn adapter_name(device: &ID3D11Device) -> Option<String> {
     let adapter = unsafe { device.cast::<IDXGIDevice>().ok()?.GetAdapter() }.ok()?;
     let description = unsafe { adapter.GetDesc() }.ok()?.Description;
@@ -1901,11 +1908,15 @@ impl output_pipeline::VideoSource for VideoSource {
                                     recovery.signal.rearm();
                                 }
                                 DeviceLossRecoveryEnd::Stop(reply) => {
+                                    let delivering = recovering_capture_delivers(
+                                        capturer.is_some(),
+                                        built_for.is_some(),
+                                    );
                                     let stopped: anyhow::Result<()> = match capturer.take() {
                                         Some(mut capturer) => capturer.stop().map_err(Into::into),
                                         None => Ok(()),
                                     };
-                                    if lost_at.is_some() {
+                                    if !delivering {
                                         device_report.device_removed();
                                     }
                                     let _ = reply.send(stopped);
@@ -3347,6 +3358,14 @@ mod device_loss_tests {
             ),
             ClosureHandling::AsBefore
         );
+    }
+
+    #[test]
+    fn device_loss_stop_during_recovery_knows_whether_the_picture_resumed() {
+        assert!(!recovering_capture_delivers(false, false));
+        assert!(!recovering_capture_delivers(false, true));
+        assert!(!recovering_capture_delivers(true, false));
+        assert!(recovering_capture_delivers(true, true));
     }
 
     #[test]
