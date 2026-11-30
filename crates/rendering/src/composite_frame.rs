@@ -805,13 +805,34 @@ impl CompositeUniformsBuffer {
 //     pub sampler: wgpu::Sampler,
 // }
 
+/// composite-video-frame.wgsl with each region between `// layer filters:
+/// begin <name>` and `// layer filters: end <name>` replaced by the section of
+/// composite-video-frame-plain.wgsl headed `// stand-in: <name>`.
+fn plain_composite_shader() -> String {
+    let mut shader = include_str!("shaders/composite-video-frame.wgsl").to_string();
+    let stand_ins = include_str!("shaders/composite-video-frame-plain.wgsl");
+    for section in stand_ins.split("// stand-in: ").skip(1) {
+        let (name, stand_in) = section.split_once('\n').expect("stand-in name line");
+        let name = name.trim();
+        let begin = format!("// layer filters: begin {name}");
+        let end = format!("// layer filters: end {name}");
+        let start = shader.find(&begin).expect("layer filter region begins");
+        let stop = start
+            + shader[start..]
+                .find(&end)
+                .expect("layer filter region ends")
+            + end.len();
+        shader.replace_range(start..stop, stand_in.trim());
+    }
+    shader
+}
+
 fn create_composite_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     cache: Option<&wgpu::PipelineCache>,
     label: &'static str,
-    layer_filters: bool,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -834,7 +855,7 @@ fn create_composite_pipeline(
                 write_mask: wgpu::ColorWrites::ALL,
             })],
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &[("LAYER_FILTERS", if layer_filters { 1.0 } else { 0.0 })],
+                constants: &[],
                 zero_initialize_workgroup_memory: false,
             },
         }),
@@ -892,8 +913,6 @@ impl CompositeVideoFramePipeline {
     fn build(device: &wgpu::Device, plain: bool) -> Self {
         let pipeline_cache = load_pipeline_cache(device);
         let bind_group_layout = Self::bind_group_layout(device);
-        let shader_desc = include_wgsl!("shaders/composite-video-frame.wgsl");
-        let shader = device.create_shader_module(shader_desc);
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Composite Render Pipeline Layout"),
@@ -902,13 +921,16 @@ impl CompositeVideoFramePipeline {
         });
 
         let plain_pipeline = plain.then(|| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("composite-video-frame.wgsl (plain stand-ins)"),
+                source: wgpu::ShaderSource::Wgsl(plain_composite_shader().into()),
+            });
             create_composite_pipeline(
                 device,
                 &pipeline_layout,
                 &shader,
                 pipeline_cache.as_ref(),
                 "Composite Render Pipeline (plain sample)",
-                false,
             )
         });
         // With the plain pipeline, the usual case, the full one compiles off
@@ -920,16 +942,16 @@ impl CompositeVideoFramePipeline {
             let device = device.clone();
             let cache_path = cache_path.clone();
             let layout = pipeline_layout.clone();
-            let shader = shader.clone();
             let cache = pipeline_cache.clone();
             move || {
+                let shader = device
+                    .create_shader_module(include_wgsl!("shaders/composite-video-frame.wgsl"));
                 let pipeline = create_composite_pipeline(
                     &device,
                     &layout,
                     &shader,
                     cache.as_ref(),
                     "Composite Render Pipeline",
-                    true,
                 );
                 if let Some(cache) = &cache {
                     save_pipeline_cache(cache_path.as_deref(), cache);
