@@ -398,6 +398,50 @@ fn a_wrapped_address_joins_only_as_one_block_of_text() {
 }
 
 #[test]
+fn the_strict_join_takes_only_a_whole_address_that_wraps() {
+    let at = |text, y, w| LineContext {
+        text,
+        x: 0.1,
+        y,
+        w,
+        h: 0.02,
+    };
+    let joined = |lines: &[LineContext<'_>]| {
+        crate::classify::strict_email_joins(lines)
+            .iter()
+            .map(Vec::len)
+            .collect::<Vec<_>>()
+    };
+    let wrapped = [
+        at("Write to jane.doe@ex", 0.10, 0.2),
+        at("ample.com today", 0.125, 0.15),
+    ];
+    assert_eq!(joined(&wrapped), vec![1, 1]);
+    let name_over_handle = [at("Display Name", 0.10, 0.12), at("@handle", 0.125, 0.07)];
+    assert_eq!(joined(&name_over_handle), vec![0, 0]);
+    let handle_tail = [
+        at("Say hi to @example_user.", 0.10, 0.2),
+        at("Questions: you", 0.125, 0.15),
+    ];
+    assert_eq!(joined(&handle_tail), vec![0, 0]);
+    let word_before_address = [
+        at("Learn more about site settings", 0.10, 0.3),
+        at("john@corp.example", 0.125, 0.18),
+    ];
+    assert_eq!(joined(&word_before_address), vec![0, 0]);
+    let word_after_address = [
+        at("jane@mail.example", 0.10, 0.3),
+        at("Jane Doe | Developer", 0.125, 0.2),
+    ];
+    assert_eq!(joined(&word_after_address), vec![0, 0]);
+    let separator_before_address = [
+        at("Write to jane.", 0.10, 0.2),
+        at("doe@example.com", 0.125, 0.15),
+    ];
+    assert_eq!(joined(&separator_before_address), vec![1, 1]);
+}
+
+#[test]
 fn unicode_offsets_are_chars() {
     let text = "Ünïcödé jane@example.com";
     let found = classify_line(text);
@@ -459,13 +503,13 @@ fn a_nearly_skipped_space_does_not_hide_an_address() {
 
 #[test]
 fn an_at_sign_read_as_something_else_is_found() {
-    let text = "mail jesse.kim\u{a9}acme.io now";
-    let alternatives = alternatives_for(text, &[(14, '@', 0.2)], &[]);
+    let text = "mail jane.doe\u{a9}corp.example now";
+    let alternatives = alternatives_for(text, &[(13, '@', 0.2)], &[]);
     let found = classify_line_with_alternatives(text, &alternatives);
     assert!(
         found
             .iter()
-            .any(|f| f.category == Email && f.start == 5 && f.end == 22),
+            .any(|f| f.category == Email && f.start == 5 && f.end == 26),
         "{found:?}"
     );
 }
@@ -847,4 +891,83 @@ fn words_near_the_word_password_are_not_a_password() {
     let own = masked.iter().map(|l| classify_line(l.text)).collect();
     let found = classify_frame_with(&masked, own);
     assert!(found[1].iter().any(|f| f.category == Secret), "{found:?}");
+}
+
+fn row(text: &str, x: f32, y: f32, w: f32) -> LineContext<'_> {
+    LineContext {
+        text,
+        x,
+        y,
+        w,
+        h: 0.02,
+    }
+}
+
+#[test]
+fn a_card_the_line_reads_spreads() {
+    let line = row("Card 4111 1111 1111 1111", 0.1, 0.1, 0.3);
+    let own = classify_line(line.text);
+    let card = own.iter().find(|f| f.category == Card).copied().unwrap();
+    assert!(spreads_card(&line, &own, &card));
+}
+
+#[test]
+fn a_card_made_only_by_joining_two_lines_does_not_spread() {
+    let upper = row("Ref 41111111", 0.1, 0.1, 0.15);
+    let lower = row("11111111", 0.1, 0.125, 0.1);
+    let lines = [upper, lower];
+    let found = classify_frame(&lines);
+    let card = found[0].iter().find(|f| f.category == Card).copied();
+    let Some(card) = card else {
+        panic!("the join makes a card: {found:?}");
+    };
+    assert!(!spreads_card(&lines[0], &[], &card));
+}
+
+#[test]
+fn two_rows_of_bare_digits_do_not_join_into_a_card() {
+    let lines = [
+        row("41111111", 0.1, 0.1, 0.1),
+        row("11111111", 0.1, 0.125, 0.1),
+    ];
+    let found = classify_frame(&lines);
+    assert!(
+        found.iter().flatten().all(|f| f.category != Card),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_card_cut_by_the_frame_edge_spreads() {
+    let line = row("Card 4111 1111", 0.8, 0.1, 0.2);
+    let found = classify_frame(&[row(line.text, line.x, line.y, line.w)]);
+    let card = found[0].iter().find(|f| f.category == Card).copied();
+    let Some(card) = card else {
+        panic!("the edge cut makes a card: {found:?}");
+    };
+    assert!(spreads_card(&line, &classify_line(line.text), &card));
+}
+
+#[test]
+fn a_phone_wrapped_after_its_country_code_joins() {
+    let lines = [
+        row("Call +44 20", 0.1, 0.1, 0.12),
+        row("7946 0958", 0.1, 0.125, 0.1),
+    ];
+    let found = classify_frame(&lines);
+    assert!(found[0].iter().any(|f| f.category == Phone), "{found:?}");
+    assert!(found[1].iter().any(|f| f.category == Phone), "{found:?}");
+}
+
+#[test]
+fn two_rows_of_digits_do_not_join_into_a_phone() {
+    let lines = [
+        row("020 7946", 0.1, 0.1, 0.1),
+        row("0958 123", 0.1, 0.125, 0.1),
+    ];
+    let found = classify_frame(&lines);
+    assert!(
+        found.iter().flatten().all(|f| f.category != Phone),
+        "{found:?}"
+    );
 }
