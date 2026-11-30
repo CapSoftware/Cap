@@ -150,7 +150,9 @@ fn save_pipeline_cache(path: Option<&std::path::Path>, cache: &wgpu::PipelineCac
 
 #[cfg(test)]
 mod plain_pipeline_gate_tests {
-    use super::{CompositeVideoFrameUniforms, plain_pipeline_enabled};
+    use super::{
+        CompositeVideoFrameUniforms, editor_plain_pipeline_enabled, plain_pipeline_enabled,
+    };
 
     /// Fails to compile when a uniform is added, until someone decides whether
     /// it can give a layer filter work: then uses_layer_filters(), the
@@ -209,6 +211,54 @@ mod plain_pipeline_gate_tests {
             driver: String::new(),
             driver_info: String::new(),
             backend,
+        }
+    }
+
+    #[test]
+    fn only_software_adapters_get_the_plain_pipeline_in_the_editor() {
+        use wgpu::{Backend::*, DeviceType::*};
+        let cases = [
+            (Dx12, Cpu, 0x1414, "Microsoft Basic Render Driver", true),
+            (
+                Vulkan,
+                Cpu,
+                0x10005,
+                "llvmpipe (LLVM 20.1.2, 256 bits)",
+                true,
+            ),
+            (Vulkan, Cpu, 0x1ae0, "SwiftShader Device", false),
+            (Gl, Cpu, 0x10005, "llvmpipe (LLVM 20.1.2, 256 bits)", false),
+            (Dx12, DiscreteGpu, 0x10de, "NVIDIA Tesla T4", false),
+            (
+                Dx12,
+                DiscreteGpu,
+                0x1002,
+                "AMD Radeon PRO V710 MxGPU",
+                false,
+            ),
+            (
+                Dx12,
+                IntegratedGpu,
+                0x8086,
+                "Intel(R) UHD Graphics 770",
+                false,
+            ),
+            (Dx12, VirtualGpu, 0x1414, "Microsoft Hyper-V Video", false),
+            (Metal, IntegratedGpu, 0, "Apple M4", false),
+            (
+                Vulkan,
+                DiscreteGpu,
+                0x10de,
+                "NVIDIA GeForce RTX 4090",
+                false,
+            ),
+        ];
+        for (backend, device_type, vendor, name, expected) in cases {
+            assert_eq!(
+                editor_plain_pipeline_enabled(&adapter(backend, device_type, vendor, name)),
+                expected,
+                "{name} on {backend:?}"
+            );
         }
     }
 
@@ -811,6 +861,15 @@ pub fn plain_pipeline_enabled(adapter: &wgpu::AdapterInfo) -> bool {
     }
 }
 
+/// Adapters whose editor preview also draws with the plain pipeline: the
+/// software renderers [`plain_pipeline_enabled`] accepts, where every draw's
+/// shader runs on the CPU. GPUs keep the single full pipeline in the editor,
+/// where a second pipeline cost memory and lengthened the worst playback frame
+/// on Apple GPUs.
+pub fn editor_plain_pipeline_enabled(adapter: &wgpu::AdapterInfo) -> bool {
+    adapter.device_type == wgpu::DeviceType::Cpu && plain_pipeline_enabled(adapter)
+}
+
 /// A layer's composite uniforms on the GPU and the pipeline their last write
 /// needs, so the layer always draws with the one that matches its buffer.
 pub struct CompositeUniformsBuffer {
@@ -938,9 +997,8 @@ impl CompositeVideoFramePipeline {
     /// For exports: adds a pipeline compiled without the layer filters, which
     /// draws the same pixels for less work when none applies, as in most
     /// frames of most exports, on the adapters [`plain_pipeline_enabled`]
-    /// accepts. Any other adapter gets exactly [`Self::new`]. The editor keeps
-    /// [`Self::new`]: there the second pipeline cost memory, and its worst
-    /// playback frame got longer on Apple GPUs.
+    /// accepts. Any other adapter gets exactly [`Self::new`]. The editor uses
+    /// [`Self::new_for_editor`].
     ///
     /// `may_need_layer_filters` false, from [`crate::export_may_need_layer_filters`],
     /// leaves the full pipeline uncompiled until a draw needs it, which then
@@ -966,6 +1024,27 @@ impl CompositeVideoFramePipeline {
             }
         );
         Self::build(device, plain, may_need_layer_filters)
+    }
+
+    /// For the editor's preview: on the adapters [`editor_plain_pipeline_enabled`]
+    /// accepts, adds the plain pipeline and compiles the full one in the
+    /// background, as an export that may need it does. Any other adapter gets
+    /// exactly [`Self::new`].
+    pub fn new_for_editor(device: &wgpu::Device, adapter: &wgpu::AdapterInfo) -> Self {
+        let plain = editor_plain_pipeline_enabled(adapter);
+        tracing::info!(
+            adapter = %adapter.name,
+            backend = ?adapter.backend,
+            device_type = ?adapter.device_type,
+            plain,
+            "editor composite pipelines: {}",
+            if plain {
+                "plain, full compiling in the background (software adapter)"
+            } else {
+                "full only"
+            }
+        );
+        Self::build(device, plain, true)
     }
 
     fn build(device: &wgpu::Device, plain: bool, full_in_background: bool) -> Self {
