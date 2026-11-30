@@ -5077,18 +5077,8 @@ impl Meetings {
                     Library::open(dir)
                         .map(|library| {
                             let recovered = persist::recover_unfinished(&library, &opened);
-                            let settled = persist::settle_finished(&library, &persist::scratch_root(), keep, &opened);
-                            if !settled.is_empty() {
-                                tracing::info!(count = settled.len(), keep, "earlier meetings' audio follows Keep audio");
-                            }
-                            let pending = persist::pending_repairs(&library);
-                            // Scratch copies only a pending repair still needs.
-                            let removed = persist::drop_stale_scratch_in(&persist::scratch_root(), |id| {
-                                pending.iter().any(|p| persist::scratch_dir_in(std::path::Path::new(""), p).as_os_str() == id)
-                            });
-                            if !removed.is_empty() {
-                                tracing::info!(count = removed.len(), "deleted scratch audio nothing needs any more");
-                            }
+                            let (settled, pending) =
+                                persist::settle_and_sweep_at_launch(&library, &persist::scratch_root(), keep, &opened);
                             (recovered, pending, !settled.is_empty())
                         })
                         .unwrap_or_default()

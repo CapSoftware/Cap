@@ -687,6 +687,32 @@ fn tail_gaps(library: &Library, meta: &DocMeta, transcript: &Transcript) -> Vec<
     gaps
 }
 
+/// Launch tidy-up after recovery: applies Keep audio to meetings an earlier
+/// run finished, then deletes scratch copies nothing needs any more. Returns
+/// the meetings settled and the repairs still pending.
+pub fn settle_and_sweep_at_launch(
+    library: &Library,
+    root: &Path,
+    keep: bool,
+    opened: &OpenedHere,
+) -> (Vec<String>, Vec<String>) {
+    let settled = settle_finished(library, root, keep, opened);
+    if !settled.is_empty() {
+        tracing::info!(count = settled.len(), keep, "earlier meetings' audio follows Keep audio");
+    }
+    let pending = pending_repairs(library);
+    let needed: Vec<String> = pending.clone();
+    let removed = drop_stale_scratch_in(root, |id| {
+        needed
+            .iter()
+            .any(|p| scratch_dir_in(Path::new(""), p).as_os_str() == id)
+    });
+    if !removed.is_empty() {
+        tracing::info!(count = removed.len(), "deleted scratch audio nothing needs any more");
+    }
+    (settled, pending)
+}
+
 /// Meetings whose ledger still holds audio to transcribe again.
 pub fn pending_repairs(library: &Library) -> Vec<String> {
     let Ok(listing) = library.list(&ListFilter {
