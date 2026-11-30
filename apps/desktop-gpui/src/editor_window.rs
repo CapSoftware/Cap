@@ -687,9 +687,9 @@ pub(crate) enum ArrivingFrame {
 }
 
 /// Whether the preview goes up as one image per frame rather than through
-/// the streamed texture: on Windows drawing on the CPU (WARP), where writing
-/// the one texture each frame cost more than the conversion it saves. Linux
-/// on llvmpipe measured no such cost and keeps the stream.
+/// the streamed texture: on Windows drawing on the CPU (WARP), where the
+/// streamed preview played slower than the image path. Linux on llvmpipe
+/// measured no difference and keeps the stream.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn preview_as_image(specs: Option<gpui::GpuSpecs>) -> bool {
     cfg!(target_os = "windows")
