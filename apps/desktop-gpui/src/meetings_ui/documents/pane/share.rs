@@ -463,7 +463,7 @@ impl Pane {
         let anchor = self.share_anchor.clone();
         let probe = gpui::canvas(
             move |bounds, _, _| {
-                anchor.set(Some(point(bounds.right(), bounds.bottom() + px(6.))));
+                anchor.set(Some(point(bounds.right(), bounds.bottom())));
             },
             |_, _, _, _| {},
         )
