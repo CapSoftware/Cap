@@ -1,0 +1,150 @@
+name: Scratch CZ notes mic
+# Temporary branch (deleted after use): real Cap Notes meetings on hosted Macs with BlackHole
+# inputs, base vs PR heads, for the dead-mic / lid-closed / mid-note mic PRs. Nothing ships.
+
+on:
+  push:
+    branches: [ci/cz-*]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.p.outputs.build }}
+      drive: ${{ steps.p.outputs.drive }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: p
+        run: |
+          echo "build=$(jq -c .build .cz/plan.json)" >> "$GITHUB_OUTPUT"
+          echo "drive=$(jq -c .drive .cz/plan.json)" >> "$GITHUB_OUTPUT"
+
+  build-mac:
+    needs: plan
+    if: needs.plan.outputs.build != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.build) }}
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-gpui
+          workspaces: apps/desktop-gpui -> target
+      - run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: aarch64-apple-darwin
+      - name: Build
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/stage"
+          mkdir -p "$stage/bin" "$stage/Frameworks" "$stage/lib"
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --release --bin cap-gpui 2>&1 | tail -3
+          cp apps/desktop-gpui/target/release/cap-gpui "$stage/bin/cap-gpui"
+          codesign --force -s - "$stage/bin/cap-gpui"
+          cp -RL target/Frameworks/Spacedrive.framework "$stage/Frameworks/"
+          cp target/native-deps/onnxruntime/lib/libonnxruntime.dylib "$stage/lib/"
+          git rev-parse HEAD > "$stage/sha.txt"
+          tar -C "$stage" -czf "$RUNNER_TEMP/cz-mac-app.tgz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cz-mac-${{ matrix.label }}
+          path: ${{ runner.temp }}/cz-mac-app.tgz
+          retention-days: 3
+
+  drive-mac:
+    needs: [plan, build-mac]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build-mac.result != 'failure' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.drive) }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tgz"
+          run="${{ matrix.run }}"; [ -n "$run" ] || run="${{ github.run_id }}"
+          gh run download "$run" -R "${{ github.repository }}" -n "cz-mac-${{ matrix.build }}" -D "$RUNNER_TEMP/tgz"
+      - name: Unpack, tools, grants
+        run: |
+          set -euo pipefail
+          S="$RUNNER_TEMP/s"; mkdir -p "$S"
+          tar xzf "$RUNNER_TEMP/tgz/cz-mac-app.tgz" -C "$S"
+          cat "$S/sha.txt"
+          echo "S=$S" >> "$GITHUB_ENV"
+          brew install sox switchaudio-osx > /dev/null
+          brew install --cask blackhole-2ch blackhole-16ch > /dev/null
+          if [ "${{ matrix.devices }}" = "many" ]; then brew install --cask blackhole-64ch > /dev/null; fi
+          sudo killall coreaudiod 2> /dev/null || true; sleep 3
+          if [ "${{ matrix.devices }}" = "many" ]; then swiftc -O -o "$RUNNER_TEMP/aggs" .cz/aggs.swift && "$RUNNER_TEMP/aggs" 3; sleep 2; fi
+          python3 -m pip install -q --break-system-packages imageio-ffmpeg || python3 -m pip install -q --user imageio-ffmpeg
+          echo "CZ_FFMPEG=$(python3 -c 'import imageio_ffmpeg;print(imageio_ffmpeg.get_ffmpeg_exe())')" >> "$GITHUB_ENV"
+          U="$HOME/Library/Application Support/com.apple.TCC/TCC.db"; SY="/Library/Application Support/com.apple.TCC/TCC.db"
+          for client in /usr/local/opt/runner/provisioner/provisioner /usr/local/opt/runner/runprovisioner.sh \
+            /opt/hca/hosted-compute-agent /opt/hca/start_hca.sh /bin/bash /bin/zsh /bin/sh "$S/bin/cap-gpui"; do
+            for service in kTCCServiceMicrophone kTCCServiceAudioCapture kTCCServiceScreenCapture; do
+              row="'$service','$client',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,1687786159,NULL,NULL,'UNUSED',1687786159"
+              sqlite3 "$U" "insert or replace into access values ($row)" 2> /dev/null || true
+              sudo sqlite3 "$SY" "insert or replace into access values ($row)" 2> /dev/null || true
+            done
+          done
+          sudo killall tccd 2> /dev/null || true; killall tccd 2> /dev/null || true; sleep 2
+          SwitchAudioSource -a -t input
+          system_profiler SPAudioDataType | grep -E "^\s{8}[^ ].*:$|Default (Output|Input)|Transport" || true
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/meeting-models
+          key: meeting-models-v1-${{ hashFiles('scripts/ci/meetings/models.sh') }}
+      - run: bash scripts/ci/meetings/models.sh "$RUNNER_TEMP/meeting-models" > /dev/null
+      - name: Rows
+        run: |
+          set +e
+          export CAP_MEETINGS_MODELS="$RUNNER_TEMP/meeting-models"
+          export ORT_DYLIB_PATH="$S/lib/libonnxruntime.dylib"
+          bash .cz/cz.sh "$S/bin/cap-gpui" "$RUNNER_TEMP/out" ".cz/${{ matrix.rows }}"
+          echo "=== $(cat "$S/sha.txt") ${{ matrix.build }} ${{ matrix.rows }} devices=${{ matrix.devices }}"; SwitchAudioSource -a -t input
+          cat "$RUNNER_TEMP/out/result.txt"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cz-out-${{ matrix.build }}-${{ matrix.rows }}-${{ matrix.devices }}
+          path: |
+            ${{ runner.temp }}/out
+            !${{ runner.temp }}/out/audio
+            !${{ runner.temp }}/out/*/data/rec
+          retention-days: 4

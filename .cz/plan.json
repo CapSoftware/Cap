@@ -1,0 +1,11 @@
+{
+  "build": [
+    { "label": "main27", "ref": "d2b503299e770429a5c67a9fa35a45cbcc19e9bc" }
+  ],
+  "drive": [
+    { "build": "main27", "rows": "rows-lt.txt", "run": "", "devices": "few" },
+    { "build": "main27", "rows": "rows-lt.txt", "run": "", "devices": "many" },
+    { "build": "pr2f2", "rows": "rows-lt.txt", "run": "46459006212", "devices": "few" },
+    { "build": "pr2f2", "rows": "rows-lt.txt", "run": "46459006212", "devices": "many" }
+  ]
+}
