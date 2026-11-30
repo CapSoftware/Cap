@@ -96,18 +96,35 @@ impl DisplayIdentity {
 
 impl DisplayImpl {
     pub fn identity(&self) -> Option<DisplayIdentity> {
-        DisplayIdentity::read(*self, Self::list().len() == 1)
+        let started = std::time::Instant::now();
+        let displays = Self::list().len();
+        let identity = DisplayIdentity::read(*self, displays == 1);
+        tracing::debug!(
+            micros = started.elapsed().as_micros() as u64,
+            displays,
+            read = identity.is_some(),
+            "Read a display's identity"
+        );
+        identity
     }
 
     /// The display `identity` was read from, under whatever handle it has now.
     pub fn matching(identity: &DisplayIdentity) -> Option<Self> {
         let displays = Self::list();
         let only_display = displays.len() == 1;
+        let started = std::time::Instant::now();
         let present = displays
             .iter()
             .map(|display| DisplayIdentity::read(*display, only_display))
             .collect::<Option<Vec<_>>>()?;
-        identity.position_in(&present).map(|index| displays[index])
+        let found = identity.position_in(&present);
+        tracing::debug!(
+            micros = started.elapsed().as_micros() as u64,
+            displays = displays.len(),
+            found = found.is_some(),
+            "Looked for a display by its identity"
+        );
+        found.map(|index| displays[index])
     }
 }
 

@@ -1146,6 +1146,7 @@ impl DeviceRemovedWatch {
 
 impl Drop for DeviceRemovedWatch {
     fn drop(&mut self) {
+        let started = Instant::now();
         self.cancelled.store(true, atomic::Ordering::Release);
         unsafe {
             self.device.UnregisterDeviceRemoved(self.cookie);
@@ -1155,6 +1156,10 @@ impl Drop for DeviceRemovedWatch {
             let _ = thread.join();
         }
         let _ = unsafe { CloseHandle(self.event) };
+        debug!(
+            unwatch_us = started.elapsed().as_micros() as u64,
+            "Capture device removal watch ended"
+        );
     }
 }
 
@@ -1167,7 +1172,13 @@ struct DeviceLossRecovery {
 impl DeviceLossRecovery {
     fn watch(&mut self, device: &ID3D11Device) {
         self.unwatch();
+        let started = Instant::now();
         self.watch = DeviceRemovedWatch::register(device, &self.signal);
+        debug!(
+            register_us = started.elapsed().as_micros() as u64,
+            watching = self.watch.is_some(),
+            "Capture device removal watch"
+        );
     }
 
     fn unwatch(&mut self) {
@@ -1757,7 +1768,9 @@ impl output_pipeline::VideoSource for VideoSource {
                             let mut target_missing_logged = false;
 
                             let ended = loop {
+                                let pass_started = Instant::now();
                                 if let Err(error) = unsafe { d3d_device.GetDeviceRemovedReason() } {
+                                    let asked_us = pass_started.elapsed().as_micros() as u64;
                                     if lost_at.is_none() {
                                         info!(
                                             hresult = format!("0x{:08x}", error.code().0),
@@ -1775,21 +1788,42 @@ impl output_pipeline::VideoSource for VideoSource {
                                         built_for = None;
                                         seen = None;
                                     }
+                                    let step = Instant::now();
                                     recovery.unwatch();
+                                    let unwatch_us = step.elapsed().as_micros() as u64;
+                                    let step = Instant::now();
                                     if let Some(mut old) = capturer.take() {
                                         let _ = old.stop();
                                     }
+                                    let capturer_stop_us = step.elapsed().as_micros() as u64;
                                     // While the driver restarts only a software
                                     // adapter is left, and a device made on it
                                     // would carry the rest of the recording.
+                                    let step = Instant::now();
                                     let hardware_adapter =
                                         cap_d3d_adapter::select_capture_adapter(None).is_ok();
+                                    let adapter_us = step.elapsed().as_micros() as u64;
+                                    debug!(
+                                        asked_us,
+                                        unwatch_us,
+                                        capturer_stop_us,
+                                        adapter_us,
+                                        hardware_adapter,
+                                        "Capture device loss pass"
+                                    );
                                     let adapter_ready = hardware_adapter
                                         || lost_at.is_some_and(|at| {
                                             at.elapsed() >= DEVICE_LOSS_FAST_POLLS
                                         });
                                     if adapter_ready {
-                                        match crate::capture_pipeline::create_d3d_device() {
+                                        let step = Instant::now();
+                                        let created = crate::capture_pipeline::create_d3d_device();
+                                        debug!(
+                                            device_us = step.elapsed().as_micros() as u64,
+                                            created = created.is_ok(),
+                                            "Capture device creation after a loss"
+                                        );
+                                        match created {
                                             Ok(new_device) => {
                                                 no_hardware_adapter = !hardware_adapter;
                                                 phase_started = Instant::now();
@@ -1867,6 +1901,7 @@ impl output_pipeline::VideoSource for VideoSource {
                                             let _ = old.stop();
                                         }
                                         capturer_generation.replace();
+                                        let step = Instant::now();
                                         let rebuilt = create_d3d_capturer(
                                             &build_params!(&d3d_device),
                                             &error_tx,
@@ -1875,9 +1910,10 @@ impl output_pipeline::VideoSource for VideoSource {
                                             rebuilt.start()?;
                                             Ok(rebuilt)
                                         });
+                                        let rebuild_us = step.elapsed().as_micros() as u64;
                                         match rebuilt {
                                             Ok(rebuilt) => {
-                                                debug!(target = ?target, "Windows capture rebuilt");
+                                                debug!(target = ?target, rebuild_us, "Windows capture rebuilt");
                                                 capturer = Some(rebuilt);
                                                 built_for = Some(target);
                                                 settling_since = Some(Instant::now());
