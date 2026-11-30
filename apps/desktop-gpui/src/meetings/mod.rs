@@ -1148,6 +1148,14 @@ impl Meetings {
         self.recording.is_some()
     }
 
+    /// A note records or is starting, so the app's microphone feed is its.
+    pub fn holds_microphone(cx: &App) -> bool {
+        Self::try_global(cx).is_some_and(|meetings| {
+            let meetings = meetings.read(cx);
+            meetings.recording.is_some() || meetings.starting_doc.is_some()
+        })
+    }
+
     pub fn active_calls(&self) -> &[cap_meetings::detect::ActiveCall] {
         self.detector.active_calls()
     }
@@ -2134,11 +2142,15 @@ impl Meetings {
     fn point_feed_at(&mut self, name: &str, cx: &mut Context<Self>) {
         let feeds = crate::feeds::Feeds::global(cx);
         let current = feeds.read(cx).microphone.clone();
+        let released = feeds.read(cx).mic_input_released();
         let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
             == crate::session::Phase::Idle;
-        if current.as_deref() != Some(name) && (screen_idle || current.is_none()) {
+        if (released || current.as_deref() != Some(name)) && (screen_idle || current.is_none()) {
             feeds.update(cx, |feeds, cx| {
-                feeds.set_microphone(Some(name.to_string()), cx)
+                feeds.set_microphone(Some(name.to_string()), cx);
+                if released {
+                    feeds.defer_mic_release();
+                }
             });
             let slot = match self.recording.as_mut() {
                 Some(recording) => &mut recording.restore_mic,
@@ -2724,9 +2736,7 @@ impl Meetings {
                 .unwrap_or_else(|| "no audio source is available".into());
             drop(capture);
             drop(engine);
-            if let Some((previous, ours)) = restore_mic {
-                self.restore_microphone(previous, ours, cx);
-            }
+            self.give_back_microphone(restore_mic, cx);
             self.fail_start(MeetingError::NoAudioSource(reason), cx);
             return;
         }
@@ -2954,9 +2964,7 @@ impl Meetings {
                         if created {
                             this.discard_created(&waited, &start_title, cx);
                         }
-                        if let Some((previous, ours)) = restore_mic {
-                            this.restore_microphone(previous, ours, cx);
-                        }
+                        this.give_back_microphone(restore_mic, cx);
                         this.refuse_late_start(error, cx);
                     }
                 }
@@ -3054,6 +3062,27 @@ impl Meetings {
         }
     }
 
+    /// The note gives the microphone back: to what the feed was on before,
+    /// and released again if the main window had released it.
+    fn give_back_microphone(
+        &mut self,
+        restore_mic: Option<(Option<String>, Option<String>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((previous, ours)) = restore_mic {
+            self.restore_microphone(previous, ours, cx);
+        }
+        // Another note that started meanwhile keeps it.
+        if self.recording.is_some() || self.starting_doc.is_some() {
+            return;
+        }
+        let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
+            == crate::session::Phase::Idle;
+        crate::feeds::Feeds::global(cx).update(cx, |feeds, cx| {
+            feeds.finish_deferred_mic_release(screen_idle, cx)
+        });
+    }
+
     fn end_capture(&mut self, reason: StopReason, cx: &mut Context<Self>) {
         let Some(mut recording) = self.recording.take() else {
             self.starting_doc = None;
@@ -3072,9 +3101,7 @@ impl Meetings {
             })
             .detach();
         }
-        if let Some((previous, ours)) = recording.restore_mic.take() {
-            self.restore_microphone(previous, ours, cx);
-        }
+        self.give_back_microphone(recording.restore_mic.take(), cx);
         let _ = recording.engine.send(EngineCommand::EchoStretches(
             recording.echo.stretches().to_vec(),
         ));
