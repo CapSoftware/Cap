@@ -1121,7 +1121,7 @@ impl output_pipeline::VideoSource for VideoSource {
         };
 
         let stats_health_tx = ctx.health_tx().clone();
-        let device_report = ctx.screen_device_report();
+        let capture_at_stop = ctx.screen_capture_at_stop();
         ctx.tasks().spawn_thread("d3d-capture-thread", {
             let restart_counter = restart_counter.clone();
             let frame_scaler = frame_scaler.clone();
@@ -1262,9 +1262,8 @@ impl output_pipeline::VideoSource for VideoSource {
                                 Some(mut cap) => cap.stop().map_err(Into::into),
                                 None => Ok(()),
                             };
-                            if device_state.is_some_and(DeviceStateQuestion::removed) {
-                                device_report.device_removed();
-                            }
+                            capture_at_stop
+                                .report(!device_state.is_some_and(DeviceStateQuestion::removed));
                             let _ = reply.send(stopped);
                             break;
                         }
