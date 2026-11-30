@@ -3129,8 +3129,6 @@ impl Pane {
     }
 }
 
-/// The note's microphone menu. `next_note_only`: a note records and a pick
-/// doesn't move it (Windows, Linux), so the menu says when it applies.
 fn mic_entries(
     current: &Microphone,
     microphones: &[String],
