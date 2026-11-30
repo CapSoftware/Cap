@@ -33,9 +33,7 @@ pub(crate) fn frees_off_thread(failed_codec: &str) -> bool {
     failed_codec == "h264_nvenc"
 }
 
-/// What a replaced hardware encoder leaves behind. The fields drop in the
-/// order the encoder itself frees them in: codec context, session marker,
-/// upload context.
+/// What a replaced hardware encoder leaves behind.
 pub(crate) struct RetiredEncoder {
     pub(crate) encoder: encoder::Video,
     pub(crate) hardware_session: Option<HardwareEncoderSession>,
@@ -45,16 +43,23 @@ pub(crate) struct RetiredEncoder {
 }
 
 impl RetiredEncoder {
+    /// Frees in the order the encoder itself does: codec context, session
+    /// marker, upload context.
     fn release(self, codec: &str) {
+        let Self {
+            encoder,
+            hardware_session,
+            hw_upload,
+            #[cfg(test)]
+            hold,
+        } = self;
         info!(encoder = %codec, "Freeing the failed hardware video encoder");
         let started = Instant::now();
-        #[cfg(test)]
-        let hold = self.hold;
         #[cfg(test)]
         if let Some(hold) = hold {
             hold.block();
         }
-        drop(self);
+        drop((encoder, hardware_session, hw_upload));
         PENDING.fetch_sub(1, Ordering::SeqCst);
         info!(
             encoder = %codec,
