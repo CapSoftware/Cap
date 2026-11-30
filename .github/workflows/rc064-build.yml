@@ -38,6 +38,14 @@ jobs:
             ref: 5a1b9c73a5b63fe6ab349a1c849c579c961f645a
           - name: ship
             ref: 5a1b9c73a5b63fe6ab349a1c849c579c961f645a
+          - name: shipb4385
+            ref: f0d5767c16e1a309d521bec7d224f94107dd463a
+          - name: shipa4398
+            ref: 0b5171276ba19ee3974489016de18308b933c690
+          - name: shipb4509
+            ref: da2591acf7ee38405478156f85b7356b31acaeda
+          - name: shipa4509
+            ref: c97e2df4544d7e01902e2f8c58261643cd68cb4c
           - name: s2adbg
             ref: 98fb6a55bc6960e9eadf280a6434081edb07b131
           - name: pre4506dbg
