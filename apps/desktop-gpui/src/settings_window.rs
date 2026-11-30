@@ -1713,10 +1713,9 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pick = cx.listener(move |this, index: &usize, window, cx| {
-            this.choose(kind, *index, window, cx);
-        });
-        if ui::native_menu::pop_up_items(trigger, &self.menu_items(kind), window, cx, pick) {
+        let items = self.menu_items(kind);
+        let pick = cx.listener(Self::native_pick(kind, &items));
+        if ui::native_menu::pop_up_items(trigger, &items, window, cx, pick) {
             return;
         }
         self.open_menu_state(
@@ -1725,6 +1724,18 @@ impl SettingsWindow {
             window,
             cx,
         );
+    }
+
+    /// A pick from `kind`'s system menu, which showed `shown`.
+    pub(crate) fn native_pick(
+        kind: MenuKind,
+        shown: &[ui::MenuItem],
+    ) -> impl Fn(&mut Self, &usize, &mut Window, &mut Context<Self>) + 'static {
+        ui::native_menu::follow_row(
+            shown,
+            move |this: &Self| this.menu_items(kind),
+            move |this, index, window, cx| this.choose(kind, index, window, cx),
+        )
     }
 
     fn open_menu_state(

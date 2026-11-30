@@ -13,7 +13,7 @@
 //! and recordings keep running. The pick crosses back through a channel and is
 //! applied by a gpui task with a clean borrow, as `tray.rs` does.
 
-use gpui::{App, Bounds, Pixels, SharedString, Window};
+use gpui::{App, Bounds, Context, Pixels, SharedString, Window};
 
 /// One row of a native menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +73,73 @@ pub fn pop_up_items(
         cx,
         on_pick,
     )
+}
+
+/// A view's pick handler for a select whose list can change while the system
+/// menu is open (devices come and go, a sweep finishes): the pick goes to the
+/// row that was shown, wherever it is now, and is dropped when it is gone.
+pub fn follow_row<V: 'static>(
+    shown: &[super::MenuItem],
+    items_now: impl Fn(&V) -> Vec<super::MenuItem> + 'static,
+    on_pick: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + 'static,
+) -> impl Fn(&mut V, &usize, &mut Window, &mut Context<V>) + 'static {
+    let shown: Vec<SharedString> = shown.iter().map(|item| item.label.clone()).collect();
+    move |view, index, window, cx| {
+        if let Some(index) = picked_row(&shown, &items_now(view), *index) {
+            on_pick(view, index, window, cx);
+        }
+    }
+}
+
+fn picked_row(shown: &[SharedString], now: &[super::MenuItem], index: usize) -> Option<usize> {
+    let label = shown.get(index)?;
+    if now.get(index).is_some_and(|item| &item.label == label) {
+        return Some(index);
+    }
+    let mut rows = now
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| &item.label == label);
+    match (rows.next(), rows.next()) {
+        (Some((row, _)), None) => Some(row),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::MenuItem;
+
+    fn shown(labels: &[&str]) -> Vec<SharedString> {
+        labels.iter().map(|label| SharedString::from(label.to_string())).collect()
+    }
+
+    fn now(labels: &[&str]) -> Vec<MenuItem> {
+        labels.iter().map(|label| MenuItem::new(label.to_string(), false)).collect()
+    }
+
+    #[test]
+    fn a_pick_keeps_its_row_when_the_list_is_unchanged() {
+        let labels = ["Auto", "Desk Mic", "Headset"];
+        assert_eq!(picked_row(&shown(&labels), &now(&labels), 2), Some(2));
+    }
+
+    #[test]
+    fn a_pick_follows_its_row_when_rows_are_added_or_removed() {
+        let before = shown(&["Auto", "Desk Mic", "Headset"]);
+        assert_eq!(picked_row(&before, &now(&["Auto", "AirPods", "Desk Mic", "Headset"]), 2), Some(3));
+        assert_eq!(picked_row(&before, &now(&["Auto", "Headset"]), 2), Some(1));
+    }
+
+    #[test]
+    fn a_pick_whose_row_is_gone_or_ambiguous_is_dropped() {
+        let before = shown(&["Auto", "Desk Mic", "Headset"]);
+        assert_eq!(picked_row(&before, &now(&["Auto", "Headset"]), 1), None);
+        assert_eq!(picked_row(&before, &now(&["Auto", "Mic", "Desk Mic", "Desk Mic"]), 1), None);
+        assert_eq!(picked_row(&before, &now(&[]), 0), None);
+        assert_eq!(picked_row(&before, &now(&["Auto"]), 7), None);
+    }
 }
 
 #[cfg(target_os = "macos")]

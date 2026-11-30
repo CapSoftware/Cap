@@ -705,7 +705,11 @@ impl SetupWindow {
         cx: &mut Context<Self>,
     ) {
         let items = self.menu_items(kind);
-        let pick = cx.listener(move |this, index: &usize, _, cx| this.choose(kind, *index, cx));
+        let pick = cx.listener(ui::native_menu::follow_row(
+            &items,
+            move |this: &Self| this.menu_items(kind),
+            move |this, index, _, cx| this.choose(kind, index, cx),
+        ));
         if ui::native_menu::pop_up_items(trigger, &items, window, cx, pick) {
             return;
         }
