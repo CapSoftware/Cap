@@ -1219,6 +1219,9 @@ struct RecoveryProgress {
     signals_answered: AtomicU64,
     capturing: AtomicBool,
     in_device_call: Mutex<Option<(&'static str, Instant)>>,
+    /// Set once Stop has been answered. The wake that tells the worker can
+    /// be lost to a full queue, so every pass reads this first.
+    stop_answered: AtomicBool,
 }
 
 impl RecoveryProgress {
@@ -1243,6 +1246,15 @@ impl RecoveryProgress {
         let result = call();
         self.set_device_call(None);
         result
+    }
+
+    fn stop_answered(&self) -> bool {
+        self.stop_answered.load(atomic::Ordering::Acquire)
+    }
+
+    /// Runs a device call that starts capture, unless Stop has been answered.
+    fn unless_stopped<T>(&self, name: &'static str, call: impl FnOnce() -> T) -> Option<T> {
+        (!self.stop_answered()).then(|| self.device_call(name, call))
     }
 
     fn delivering(&self) -> bool {
@@ -1279,6 +1291,15 @@ enum RecoveryWake {
 enum RecoveryEnd {
     Settled,
     Stop(Option<StopWake>),
+}
+
+/// The Stop wake of a worker that has read the stop flag, when the wake
+/// reached its queue. Loss wakes queued before it no longer matter.
+fn queued_stop(wake_rx: &std::sync::mpsc::Receiver<RecoveryWake>) -> Option<StopWake> {
+    wake_rx.try_iter().find_map(|wake| match wake {
+        RecoveryWake::Stop(stop) => Some(stop),
+        RecoveryWake::LossSignalled => None,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1365,6 +1386,9 @@ impl RecoveryWorker {
         frame_scaler: Arc<Mutex<WindowsFrameScaler>>,
     ) -> bool {
         let delivering = self.progress.delivering();
+        self.progress
+            .stop_answered
+            .store(true, atomic::Ordering::Release);
         if let Some((call, since)) = self.progress.in_device_call() {
             warn!(
                 call,
@@ -1418,6 +1442,9 @@ impl RecoveryContext {
                     Err(_) => return self.stop(progress, None),
                 }
             }
+            if progress.stop_answered() {
+                return self.stop(progress, queued_stop(wake_rx));
+            }
             let received = progress.signals_received.load(atomic::Ordering::Acquire);
             let device_removed = progress.device_call("device state", || {
                 unsafe { self.d3d_device.GetDeviceRemovedReason() }.is_err()
@@ -1453,6 +1480,9 @@ impl RecoveryContext {
         let mut target_missing_logged = false;
 
         loop {
+            if progress.stop_answered() {
+                return RecoveryEnd::Stop(queued_stop(wake_rx));
+            }
             let received = progress.signals_received.load(atomic::Ordering::Acquire);
             let pass_started = Instant::now();
             let removed = progress.device_call("device state", || {
@@ -1598,7 +1628,7 @@ impl RecoveryContext {
                     self.capturer_generation.replace();
                     let generation = self.capturer_generation.current();
                     let step = Instant::now();
-                    let rebuilt = progress.device_call("capturer creation", || {
+                    let Some(rebuilt) = progress.unless_stopped("capturer creation", || {
                         create_d3d_capturer(
                             &self
                                 .setup
@@ -1609,9 +1639,15 @@ impl RecoveryContext {
                             rebuilt.start()?;
                             Ok(rebuilt)
                         })
-                    });
+                    }) else {
+                        return RecoveryEnd::Stop(queued_stop(wake_rx));
+                    };
                     let rebuild_us = step.elapsed().as_micros() as u64;
                     match rebuilt {
+                        Ok(rebuilt) if progress.stop_answered() => {
+                            self.capturer = Some(rebuilt);
+                            return RecoveryEnd::Stop(queued_stop(wake_rx));
+                        }
                         Ok(rebuilt) => {
                             debug!(target = ?target, rebuild_us, "Windows capture rebuilt");
                             CAPTURE_REBUILDS_AFTER_DEVICE_LOSS
@@ -3867,6 +3903,51 @@ mod device_loss_tests {
                 .fetch_add(1, atomic::Ordering::AcqRel);
             assert!(!settling.delivering());
         });
+    }
+
+    fn stop_answered_by(worker: RecoveryWorker) {
+        let scaler = Arc::new(Mutex::new(WindowsFrameScaler::new(
+            64,
+            36,
+            Direct3DCapture::PIXEL_FORMAT,
+            frame_scaler_tests::warp_device(),
+        )));
+        worker.answer_stop(frame_scaler_tests::warp_device(), scaler);
+    }
+
+    #[test]
+    fn device_loss_stop_answered_mid_pass_starts_no_capturer() {
+        for (case, queue, wake_delivered) in [
+            ("the wake does not fit the queue", 1, false),
+            ("the wake is queued behind a loss wake", 8, true),
+        ] {
+            let (wake, wake_rx) = sync_channel::<RecoveryWake>(queue);
+            wake.try_send(RecoveryWake::LossSignalled).unwrap();
+            let progress = Arc::new(RecoveryProgress::default());
+            let worker = RecoveryWorker {
+                wake,
+                progress: progress.clone(),
+            };
+            assert!(!progress.stop_answered(), "{case}");
+            assert_eq!(
+                progress.unless_stopped("capturer creation", || 7),
+                Some(7),
+                "{case}"
+            );
+
+            while_in_a_device_call(&progress, || stop_answered_by(worker));
+
+            assert!(progress.stop_answered(), "{case}");
+            assert_eq!(
+                progress.unless_stopped("capturer creation", || -> u32 {
+                    panic!("a capturer was created after Stop was answered")
+                }),
+                None,
+                "{case}"
+            );
+            assert_eq!(queued_stop(&wake_rx).is_some(), wake_delivered, "{case}");
+            assert!(wake_rx.try_recv().is_err(), "{case}");
+        }
     }
 
     #[test]
