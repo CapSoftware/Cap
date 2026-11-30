@@ -632,6 +632,33 @@ fn a_key_added_by_hand_sounds_only_its_own_keys_over_recorded_typing() {
 }
 
 #[test]
+fn a_function_key_shortcut_added_by_hand_sounds_once_per_key() {
+    let keyboard = KeyboardEvents { presses: vec![] };
+    let takes = [InputSoundTake {
+        keyboard: &keyboard,
+        keyboard_offset_secs: 0.0,
+        clicks: &[],
+    }];
+    let mut project = project(
+        serde_json::json!({
+            "segments": [{ "start": 0.0, "end": 10.0, "timescale": 1.0, "recordingSegment": 0 }],
+            "zoomSegments": []
+        }),
+        true,
+        false,
+    );
+    let mut shortcut = shown(2.0, 3.0);
+    shortcut.id = format!("{}0", crate::keyboard::MANUAL_KEYBOARD_PREFIX);
+    shortcut.display_text = crate::keyboard::manual_key_text("ctrl F5");
+    shortcut.keys = crate::keyboard::manual_key_presses(&shortcut.display_text);
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![shortcut];
+    let events = input_sound_events(&project, &takes);
+    // Control, then F5 once: two presses and two releases.
+    assert_eq!(key_times(&events, true).len(), 2);
+    assert_eq!(key_times(&events, false).len(), 2);
+}
+
+#[test]
 fn a_joined_character_typed_by_hand_sounds_once() {
     let keyboard = KeyboardEvents { presses: vec![] };
     let takes = [InputSoundTake {

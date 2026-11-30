@@ -304,12 +304,26 @@ pub fn manual_key_presses(display_text: &str) -> Vec<KeyPressDisplay> {
         }
     };
     let shortcut = display_text.chars().any(|c| matches!(c, '⌘' | '⌥' | '⌃'));
+    let chars: Vec<char> = display_text.chars().filter(|c| !c.is_control()).collect();
+    // A shortcut's key after its modifiers is one key even when its name
+    // takes several characters, as F5 does, and strikes once.
+    let modifiers = chars
+        .iter()
+        .take_while(|c| matches!(c, '⌘' | '⌥' | '⇧' | '⌃'))
+        .count();
+    let tail: String = chars[modifiers..].iter().collect();
+    let keys: Vec<String> = if shortcut && is_function_key_name(&tail) {
+        chars[..modifiers]
+            .iter()
+            .map(|c| key_name(*c))
+            .chain(std::iter::once(tail))
+            .collect()
+    } else {
+        chars.iter().map(|c| key_name(*c)).collect()
+    };
     let mut offset = 0.0;
-    display_text
-        .chars()
-        .filter(|c| !c.is_control())
-        .map(|c| {
-            let key = key_name(c);
+    keys.into_iter()
+        .map(|key| {
             let time_offset = if shortcut {
                 if is_modifier_key(&key) {
                     0.0
@@ -324,6 +338,12 @@ pub fn manual_key_presses(display_text: &str) -> Vec<KeyPressDisplay> {
             KeyPressDisplay { key, time_offset }
         })
         .collect()
+}
+
+fn is_function_key_name(name: &str) -> bool {
+    name.strip_prefix('F')
+        .and_then(|number| number.parse::<u8>().ok())
+        .is_some_and(|number| (1..=24).contains(&number))
 }
 
 pub(crate) fn is_modifier_key(key: &str) -> bool {
@@ -2990,5 +3010,32 @@ mod manual_key_tests {
                 .collect::<Vec<_>>(),
             vec![("H", 0.0), ("I", 110.0), ("Space", 220.0), ("Enter", 330.0)]
         );
+    }
+
+    #[test]
+    fn a_function_key_in_a_hand_made_shortcut_is_one_key() {
+        let keys = |text: &str| -> Vec<(String, f64)> {
+            manual_key_presses(text)
+                .into_iter()
+                .map(|key| (key.key, key.time_offset))
+                .collect()
+        };
+        assert_eq!(manual_key_text("ctrl F5"), "⌃F5");
+        assert_eq!(
+            keys("⌃F5"),
+            vec![("LControl".into(), 0.0), ("F5".into(), 70.0)]
+        );
+        assert_eq!(
+            keys("⌘⇧F12"),
+            vec![
+                ("Meta".into(), 0.0),
+                ("LShift".into(), 0.0),
+                ("F12".into(), 70.0)
+            ]
+        );
+        // Not a function key: each character is still its own key.
+        assert_eq!(keys("⌘F25").len(), 4);
+        // Typed text stays one key per character.
+        assert_eq!(keys("F5").len(), 2);
     }
 }
