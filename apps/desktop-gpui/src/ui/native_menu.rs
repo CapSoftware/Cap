@@ -15,7 +15,6 @@
 
 use gpui::{App, Bounds, Context, Pixels, SharedString, Window};
 
-/// One row of a native menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NativeEntry {
     Item {
@@ -78,11 +77,16 @@ pub fn pop_up_items(
 /// A view's pick handler for a select whose list can change while the system
 /// menu is open (devices come and go, a sweep finishes): the pick goes to the
 /// row that was shown, wherever it is now, and is dropped when it is gone.
-pub fn follow_row<V: 'static>(
+pub fn follow_row<V, Now, Pick>(
     shown: &[super::MenuItem],
-    items_now: impl Fn(&V) -> Vec<super::MenuItem> + 'static,
-    on_pick: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + 'static,
-) -> impl Fn(&mut V, &usize, &mut Window, &mut Context<V>) + 'static {
+    items_now: Now,
+    on_pick: Pick,
+) -> impl Fn(&mut V, &usize, &mut Window, &mut Context<V>) + 'static + use<V, Now, Pick>
+where
+    V: 'static,
+    Now: Fn(&V) -> Vec<super::MenuItem> + 'static,
+    Pick: Fn(&mut V, usize, &mut Window, &mut Context<V>) + 'static,
+{
     let shown: Vec<SharedString> = shown.iter().map(|item| item.label.clone()).collect();
     move |view, index, window, cx| {
         if let Some(index) = picked_row(&shown, &items_now(view), *index) {
@@ -112,11 +116,17 @@ mod tests {
     use crate::ui::MenuItem;
 
     fn shown(labels: &[&str]) -> Vec<SharedString> {
-        labels.iter().map(|label| SharedString::from(label.to_string())).collect()
+        labels
+            .iter()
+            .map(|label| SharedString::from(label.to_string()))
+            .collect()
     }
 
     fn now(labels: &[&str]) -> Vec<MenuItem> {
-        labels.iter().map(|label| MenuItem::new(label.to_string(), false)).collect()
+        labels
+            .iter()
+            .map(|label| MenuItem::new(label.to_string(), false))
+            .collect()
     }
 
     #[test]
@@ -128,7 +138,14 @@ mod tests {
     #[test]
     fn a_pick_follows_its_row_when_rows_are_added_or_removed() {
         let before = shown(&["Auto", "Desk Mic", "Headset"]);
-        assert_eq!(picked_row(&before, &now(&["Auto", "AirPods", "Desk Mic", "Headset"]), 2), Some(3));
+        assert_eq!(
+            picked_row(
+                &before,
+                &now(&["Auto", "AirPods", "Desk Mic", "Headset"]),
+                2
+            ),
+            Some(3)
+        );
         assert_eq!(picked_row(&before, &now(&["Auto", "Headset"]), 2), Some(1));
     }
 
@@ -136,7 +153,10 @@ mod tests {
     fn a_pick_whose_row_is_gone_or_ambiguous_is_dropped() {
         let before = shown(&["Auto", "Desk Mic", "Headset"]);
         assert_eq!(picked_row(&before, &now(&["Auto", "Headset"]), 1), None);
-        assert_eq!(picked_row(&before, &now(&["Auto", "Mic", "Desk Mic", "Desk Mic"]), 1), None);
+        assert_eq!(
+            picked_row(&before, &now(&["Auto", "Mic", "Desk Mic", "Desk Mic"]), 1),
+            None
+        );
         assert_eq!(picked_row(&before, &now(&[]), 0), None);
         assert_eq!(picked_row(&before, &now(&["Auto"]), 7), None);
     }

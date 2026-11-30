@@ -1730,7 +1730,7 @@ impl SettingsWindow {
     pub(crate) fn native_pick(
         kind: MenuKind,
         shown: &[ui::MenuItem],
-    ) -> impl Fn(&mut Self, &usize, &mut Window, &mut Context<Self>) + 'static {
+    ) -> impl Fn(&mut Self, &usize, &mut Window, &mut Context<Self>) + 'static + use<> {
         ui::native_menu::follow_row(
             shown,
             move |this: &Self| this.menu_items(kind),
