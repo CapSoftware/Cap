@@ -17,6 +17,15 @@ android {
         versionName = "1.0.0"
     }
 
+    buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+        }
+        release {
+            isMinifyEnabled = false
+        }
+    }
+
     buildFeatures {
         compose = true
     }
