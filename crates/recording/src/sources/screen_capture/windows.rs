@@ -764,50 +764,75 @@ const DEVICE_STATE_LIMIT: Duration = Duration::from_millis(200);
 
 /// Asks the capture device, once at stop, whether it was removed. A removed
 /// device delivers no frame and reports nothing while recording, so the
-/// picture ends at its last frame. The question runs on a thread of its own:
-/// calls into a removed device have been seen never to return, and Stop must
-/// not wait on one. No answer in time counts as not removed.
-fn capture_device_removed_at_stop(device: &ID3D11Device) -> bool {
-    let (answer_tx, answer_rx) = std::sync::mpsc::channel();
-    let device = device.clone();
-    let asked = std::time::Instant::now();
-    let spawned = std::thread::Builder::new()
-        .name("cap-capture-device-state".to_owned())
-        .spawn(move || {
-            let called = std::time::Instant::now();
-            let removed = unsafe { device.GetDeviceRemovedReason() }
-                .err()
-                .map(|error| error.code().0);
-            let _ = answer_tx.send((removed, called.elapsed()));
-        });
-    if let Err(error) = spawned {
-        warn!(%error, "Could not ask the screen capture device for its state at stop");
-        return false;
+/// picture ends at its last frame. The question runs on a thread of its own,
+/// started before the capturer is stopped: calls into a removed device have
+/// been seen never to return, and Stop must not wait on one. No answer in
+/// time counts as not removed.
+struct DeviceStateQuestion {
+    asked: std::time::Instant,
+    answer: std::sync::mpsc::Receiver<(Option<i32>, Duration)>,
+}
+
+impl DeviceStateQuestion {
+    fn ask(device: &ID3D11Device) -> Option<Self> {
+        let (answer_tx, answer) = std::sync::mpsc::channel();
+        let device = device.clone();
+        let asked = std::time::Instant::now();
+        let spawned = std::thread::Builder::new()
+            .name("cap-capture-device-state".to_owned())
+            .spawn(move || {
+                let called = std::time::Instant::now();
+                let removed = unsafe { device.GetDeviceRemovedReason() }
+                    .err()
+                    .map(|error| error.code().0);
+                let _ = answer_tx.send((removed, called.elapsed()));
+            });
+        match spawned {
+            Ok(_) => Some(Self { asked, answer }),
+            Err(error) => {
+                warn!(%error, "Could not ask the screen capture device for its state at stop");
+                None
+            }
+        }
     }
-    match answer_rx.recv_timeout(DEVICE_STATE_LIMIT) {
-        Ok((Some(hresult), call)) => {
-            warn!(
-                hresult = format!("0x{hresult:08x}"),
-                call_us = call.as_micros() as u64,
-                waited_us = asked.elapsed().as_micros() as u64,
-                "Screen capture device was removed before the recording stopped"
-            );
-            true
-        }
-        Ok((None, call)) => {
-            debug!(
-                call_us = call.as_micros() as u64,
-                waited_us = asked.elapsed().as_micros() as u64,
-                "Screen capture device is present at stop"
-            );
-            false
-        }
-        Err(_) => {
-            warn!(
-                limit_ms = DEVICE_STATE_LIMIT.as_millis() as u64,
-                "Screen capture device did not report its state at stop"
-            );
-            false
+
+    /// Call once the capturer has stopped. Waits only for what is left of
+    /// the limit since the question was asked.
+    fn removed(self) -> bool {
+        let capturer_stopped = std::time::Instant::now();
+        let asked_before_stop_us = self.asked.elapsed().as_micros() as u64;
+        let left = DEVICE_STATE_LIMIT.saturating_sub(self.asked.elapsed());
+        let answer = self.answer.recv_timeout(left);
+        let waited_after_stop_us = capturer_stopped.elapsed().as_micros() as u64;
+        match answer {
+            Ok((Some(hresult), call)) => {
+                warn!(
+                    hresult = format!("0x{hresult:08x}"),
+                    call_us = call.as_micros() as u64,
+                    asked_before_stop_us,
+                    waited_after_stop_us,
+                    "Screen capture device was removed before the recording stopped"
+                );
+                true
+            }
+            Ok((None, call)) => {
+                debug!(
+                    call_us = call.as_micros() as u64,
+                    asked_before_stop_us,
+                    waited_after_stop_us,
+                    "Screen capture device is present at stop"
+                );
+                false
+            }
+            Err(_) => {
+                warn!(
+                    limit_ms = DEVICE_STATE_LIMIT.as_millis() as u64,
+                    asked_before_stop_us,
+                    waited_after_stop_us,
+                    "Screen capture device did not report its state at stop"
+                );
+                false
+            }
         }
     }
 }
@@ -1232,11 +1257,12 @@ impl output_pipeline::VideoSource for VideoSource {
                 loop {
                     match ctrl_rx.recv() {
                         Ok(VideoControl::Stop(reply)) => {
+                            let device_state = DeviceStateQuestion::ask(&d3d_device);
                             let stopped: anyhow::Result<()> = match capturer.take() {
                                 Some(mut cap) => cap.stop().map_err(Into::into),
                                 None => Ok(()),
                             };
-                            if capture_device_removed_at_stop(&d3d_device) {
+                            if device_state.is_some_and(DeviceStateQuestion::removed) {
                                 device_report.device_removed();
                             }
                             let _ = reply.send(stopped);
