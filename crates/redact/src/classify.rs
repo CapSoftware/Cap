@@ -567,45 +567,70 @@ pub fn classify_frame_with(
 /// needs digits and both cases, so plain words never match.
 fn cut_by_the_frame(lines: &[LineContext<'_>], results: &mut [Vec<Finding>]) {
     for (index, line) in lines.iter().enumerate() {
-        let left = line.x <= FRAME_EDGE;
-        let right = line.x + line.w >= 1.0 - FRAME_EDGE;
-        let found = [(right, &*CUT_RIGHT), (left, &*CUT_LEFT)]
-            .into_iter()
-            .filter(|(cut, _)| *cut)
-            .filter_map(|(_, pattern)| pattern.captures(line.text)?.get(1))
-            .next();
-        let Some(found) = found else { continue };
-        let value = found.as_str();
-        let digits = digits_outside_dates(value, 0, value.len());
-        let token = value.len() >= 20
-            && value.chars().any(|c| c.is_ascii_uppercase())
-            && value.chars().any(|c| c.is_ascii_lowercase());
-        let category = if digits >= 8 && !token {
-            RedactCategory::Card
-        } else if token && digits > 0 {
-            RedactCategory::Secret
-        } else if value.chars().take(2).all(|c| c.is_ascii_uppercase())
-            && value.chars().filter(char::is_ascii_digit).count() >= 6
-        {
-            RedactCategory::Card
-        } else {
+        let Some(finding) = frame_cut(line) else {
             continue;
         };
-        let start = line.text[..found.start()].chars().count();
-        let end = start + value.trim_end().chars().count();
         if results[index]
             .iter()
-            .any(|f| f.start <= start && f.end >= end)
+            .any(|f| f.start <= finding.start && f.end >= finding.end)
         {
             continue;
         }
-        results[index].push(Finding {
-            category,
-            start,
-            end,
-        });
+        results[index].push(finding);
         results[index] = resolve_overlaps(std::mem::take(&mut results[index]));
     }
+}
+
+/// The visible part of a number or key running out of the frame on `line`
+/// (see [`cut_by_the_frame`]).
+fn frame_cut(line: &LineContext<'_>) -> Option<Finding> {
+    let left = line.x <= FRAME_EDGE;
+    let right = line.x + line.w >= 1.0 - FRAME_EDGE;
+    let found = [(right, &*CUT_RIGHT), (left, &*CUT_LEFT)]
+        .into_iter()
+        .filter(|(cut, _)| *cut)
+        .filter_map(|(_, pattern)| pattern.captures(line.text)?.get(1))
+        .next()?;
+    let value = found.as_str();
+    let digits = digits_outside_dates(value, 0, value.len());
+    let token = value.len() >= 20
+        && value.chars().any(|c| c.is_ascii_uppercase())
+        && value.chars().any(|c| c.is_ascii_lowercase());
+    let category = if digits >= 8 && !token {
+        RedactCategory::Card
+    } else if token && digits > 0 {
+        RedactCategory::Secret
+    } else if value.chars().take(2).all(|c| c.is_ascii_uppercase())
+        && value.chars().filter(char::is_ascii_digit).count() >= 6
+    {
+        RedactCategory::Card
+    } else {
+        return None;
+    };
+    let start = line.text[..found.start()].chars().count();
+    let end = start + value.trim_end().chars().count();
+    Some(Finding {
+        category,
+        start,
+        end,
+    })
+}
+
+/// Whether a card `finding` on `line` may be spread to other readings as a
+/// known value: when the line's own read (`own`) finds a card there, or the
+/// line runs out of the frame with the visible part of one. A card made only
+/// by joining two lines, a column or a label still masks where it is, but two
+/// rows of plain digits that happen to join into a valid number must not mask
+/// the same digits wherever else they appear.
+pub fn spreads_card(line: &LineContext<'_>, own: &[Finding], finding: &Finding) -> bool {
+    let overlaps = |f: &Finding| f.start < finding.end && finding.start < f.end;
+    own.iter()
+        .any(|f| f.category == RedactCategory::Card && overlaps(f))
+        || frame_cut(line).is_some_and(|cut| {
+            cut.category == RedactCategory::Card
+                && overlaps(&cut)
+                && !own.iter().any(|f| f.start <= cut.start && f.end >= cut.end)
+        })
 }
 
 /// Three octets alone on a line, in the same column as a line holding an IP
@@ -760,6 +785,15 @@ fn join_wrapped_lines(lines: &[LineContext<'_>], results: &mut [Vec<Finding>]) {
                 {
                     continue;
                 }
+                // Two lines that are each nothing but digits are rows of a
+                // table, not one number wrapped in two: they can join into a
+                // number that passes the checksum by chance.
+                if finding.category == RedactCategory::Card
+                    && digits_only(upper.text)
+                    && digits_only(lower.text)
+                {
+                    continue;
+                }
                 let already = |found: &[Finding], start: usize, end: usize| {
                     found
                         .iter()
@@ -787,6 +821,15 @@ fn join_wrapped_lines(lines: &[LineContext<'_>], results: &mut [Vec<Finding>]) {
     for found in results.iter_mut() {
         *found = resolve_overlaps(std::mem::take(found));
     }
+}
+
+/// Whether `text` is digits, with spaces or dashes between them, and nothing else.
+fn digits_only(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ' ' || c == '-')
 }
 
 /// Emails joined across a wrap for the strict mode: per line, the part of a

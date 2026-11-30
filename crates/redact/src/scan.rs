@@ -980,8 +980,8 @@ impl Scan {
                 }
             }
         }
-        let found = classify_frame_with(&contexts, own);
-        for (&index, findings) in near.iter().zip(found) {
+        let found = classify_frame_with(&contexts, own.clone());
+        for (position, (&index, findings)) in near.iter().zip(found).enumerate() {
             if findings.is_empty() {
                 continue;
             }
@@ -995,7 +995,9 @@ impl Scan {
                 .entry(live.reading)
                 .or_default();
             for finding in findings {
-                if finding.end <= text.len() {
+                let spreads = finding.category != RedactCategory::Card
+                    || crate::classify::spreads_card(&contexts[position], &own[position], &finding);
+                if spreads && finding.end <= text.len() {
                     record_known(
                         &mut self.known,
                         finding.category,

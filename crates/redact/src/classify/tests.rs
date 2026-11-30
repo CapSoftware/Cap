@@ -892,3 +892,58 @@ fn words_near_the_word_password_are_not_a_password() {
     let found = classify_frame_with(&masked, own);
     assert!(found[1].iter().any(|f| f.category == Secret), "{found:?}");
 }
+
+fn row(text: &str, x: f32, y: f32, w: f32) -> LineContext<'_> {
+    LineContext {
+        text,
+        x,
+        y,
+        w,
+        h: 0.02,
+    }
+}
+
+#[test]
+fn a_card_the_line_reads_spreads() {
+    let line = row("Card 4111 1111 1111 1111", 0.1, 0.1, 0.3);
+    let own = classify_line(line.text);
+    let card = own.iter().find(|f| f.category == Card).copied().unwrap();
+    assert!(spreads_card(&line, &own, &card));
+}
+
+#[test]
+fn a_card_made_only_by_joining_two_lines_does_not_spread() {
+    let upper = row("Ref 41111111", 0.1, 0.1, 0.15);
+    let lower = row("11111111", 0.1, 0.125, 0.1);
+    let lines = [upper, lower];
+    let found = classify_frame(&lines);
+    let card = found[0].iter().find(|f| f.category == Card).copied();
+    let Some(card) = card else {
+        panic!("the join makes a card: {found:?}");
+    };
+    assert!(!spreads_card(&lines[0], &[], &card));
+}
+
+#[test]
+fn two_rows_of_bare_digits_do_not_join_into_a_card() {
+    let lines = [
+        row("41111111", 0.1, 0.1, 0.1),
+        row("11111111", 0.1, 0.125, 0.1),
+    ];
+    let found = classify_frame(&lines);
+    assert!(
+        found.iter().flatten().all(|f| f.category != Card),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_card_cut_by_the_frame_edge_spreads() {
+    let line = row("Card 4111 1111", 0.8, 0.1, 0.2);
+    let found = classify_frame(&[row(line.text, line.x, line.y, line.w)]);
+    let card = found[0].iter().find(|f| f.category == Card).copied();
+    let Some(card) = card else {
+        panic!("the edge cut makes a card: {found:?}");
+    };
+    assert!(spreads_card(&line, &classify_line(line.text), &card));
+}
