@@ -179,6 +179,18 @@ pub fn float_above(position: Point<Pixels>, child: AnyElement) -> AnyElement {
     .into_any_element()
 }
 
+pub fn float_from_right(position: Point<Pixels>, child: AnyElement) -> AnyElement {
+    deferred(
+        anchored()
+            .anchor(gpui::Anchor::TopRight)
+            .position(position)
+            .snap_to_window_with_margin(px(8.))
+            .child(child),
+    )
+    .with_priority(2)
+    .into_any_element()
+}
+
 pub fn float(position: Point<Pixels>, child: AnyElement) -> AnyElement {
     deferred(
         anchored()

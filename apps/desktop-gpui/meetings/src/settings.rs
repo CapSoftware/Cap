@@ -292,7 +292,6 @@ impl Default for TranscriptionSettings {
 #[serde(default, rename_all = "camelCase")]
 pub struct NotesSettings {
     pub auto_generate: bool,
-    /// Create a link on Cap Web when a meeting's notes are ready.
     pub auto_share: bool,
     pub default_template_id: String,
     pub summary_language: Option<String>,

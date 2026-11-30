@@ -124,7 +124,6 @@ pub fn word_speaker(label: &SpeakerLabel, self_name: Option<&str>) -> String {
     }
 }
 
-/// One line of a transcript as Export writes it: who spoke, when, what.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub speaker: String,

@@ -5256,8 +5256,6 @@ impl Meetings {
         self.rearm(cx);
     }
 
-    /// "Create a link after every meeting": the notes Cap wrote when the
-    /// meeting ended get a link, unless the note already has one.
     fn share_after_meeting(&mut self, doc_id: &str, cx: &mut Context<Self>) {
         if !self.settings.notes.auto_share || !crate::store::auth_snapshot().signed_in() {
             return;
@@ -5266,19 +5264,9 @@ impl Meetings {
             return;
         };
         let doc_id = doc_id.to_string();
-        cx.spawn(async move |this, cx| {
-            match share::create_if_unshared(library, doc_id.clone(), cx).await {
-                Ok(true) => {
-                    this.update(cx, |_, cx| cx.emit(MeetingEvent::LibraryChanged))
-                        .ok();
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(doc_id, ?error, "no link was created for the meeting's notes")
-                }
-            }
-        })
-        .detach();
+        share::Sharing::global(cx).update(cx, |sharing, cx| {
+            sharing.request(library, doc_id, share::ShareOp::Auto, false, cx)
+        });
     }
 
     fn request_auto_notes(&mut self, doc_id: String, cx: &mut Context<Self>) {

@@ -4302,6 +4302,7 @@ error_conflict = "Ce lien appartient maintenant à un autre compte."
 error_unavailable = "Le partage des notes n'est pas encore disponible sur ce serveur."
 error_failed = "La note n'a pas pu être partagée. Réessayez."
 error_stop_failed = "Le partage n'a pas pu être arrêté. Réessayez."
+error_transcript = "La transcription n'a pas pu être lue, rien n'a donc été partagé."
 
 [settings.meetings.accounts]
 google = "Google Agenda"

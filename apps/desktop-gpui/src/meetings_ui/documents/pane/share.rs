@@ -4,15 +4,15 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, point,
-    prelude::FluentBuilder, px, svg,
+    AnyElement, App, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    point, prelude::FluentBuilder, px, svg,
 };
 
 use super::{Pane, PaneAction};
 use crate::{
     i18n::tr,
-    meetings::share::{self, ShareError, ShareLink, ShareState},
+    meetings::share::{self, Outcome, ShareError, ShareOp, ShareState, Sharing, SharingEvent},
     meetings_ui::{
         cap_ai,
         documents::{
@@ -25,17 +25,8 @@ use crate::{
     theme::{Appearance, Theme},
 };
 
-const SHARE_MENU: &str = "documents-share-menu";
-/// How long after the last edit the open note is compared with its link.
+pub(super) const SHARE_MENU: &str = "documents-share-menu";
 pub(super) const CHECK_AFTER: Duration = Duration::from_millis(1200);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ShareOp {
-    Create,
-    Update,
-    Transcript(bool),
-    Stop,
-}
 
 pub(super) fn share_error_text(
     error: &ShareError,
@@ -66,12 +57,12 @@ pub(super) fn share_error_text(
         ShareError::Unavailable => tr::documents::share::error_unavailable().into(),
         ShareError::Offline => tr::documents::notes::error_offline().into(),
         ShareError::NothingToShare => tr::documents::share::nothing().into(),
+        ShareError::TranscriptUnreadable => tr::documents::share::error_transcript().into(),
         ShareError::Failed if stopping => tr::documents::share::error_stop_failed().into(),
         ShareError::Failed => tr::documents::share::error_failed().into(),
     }
 }
 
-/// The shared note's menu. An edit not sent yet leads it, quietly.
 pub(super) fn share_entries(
     state: &ShareState,
     changed: bool,
@@ -111,51 +102,27 @@ pub(super) fn share_entries(
 }
 
 impl Pane {
-    fn share_op(&self) -> Option<ShareOp> {
+    fn share_op(&self, cx: &App) -> Option<ShareOp> {
         let id = &self.doc.as_ref()?.id;
-        self.share_tasks.get(id).map(|(op, _)| *op)
+        if self.share_asking.as_ref().is_some_and(|(doc, _)| doc == id) {
+            return Some(ShareOp::Stop);
+        }
+        Sharing::try_global(cx)?.read(cx).running(id)
     }
 
     fn share_differs(&self) -> bool {
         self.share.link.is_some() && (self.share_changed.0 || self.share_changed.1)
     }
 
-    /// Takes the open note's share state from its meta. A link that
-    /// appeared without this window asking was made after a meeting.
-    pub(super) fn sync_share(&mut self, cx: &mut Context<Self>) {
-        let Some(meta) = self.doc.as_ref() else {
-            self.share = ShareState::default();
-            return;
-        };
-        let state = ShareState::of(meta);
-        let made_elsewhere = self.share.link.is_none()
-            && state.link.is_some()
-            && !self.share_tasks.contains_key(&meta.id);
-        self.share = state;
-        if made_elsewhere && let Some(link) = self.share.link.clone() {
-            let copy: ToastAction = Rc::new(move |_, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(link.url.clone()));
-            });
-            self.root
-                .update(cx, |root, cx| {
-                    root.show_toast(
-                        tr::documents::share::link_created(),
-                        Some((tr::documents::share::copy_link().into(), copy)),
-                        None,
-                        cx,
-                    )
-                })
-                .ok();
-        }
+    pub(super) fn sync_share(&mut self) {
+        self.share = self.doc.as_ref().map(ShareState::of).unwrap_or_default();
     }
 
-    /// The Share control and its shortcut: one press makes the link, and a
-    /// note that has one opens its menu.
     pub fn share_action(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let Some(meta) = self.doc.as_ref() else {
             return;
         };
-        if self.share_op().is_some() {
+        if self.share_op(cx).is_some() {
             return;
         }
         if self.share.link.is_some() {
@@ -212,7 +179,7 @@ impl Pane {
         let Some(id) = self.doc_id() else {
             return;
         };
-        if self.share_tasks.contains_key(&id) {
+        if self.share_op(cx).is_some() {
             return;
         }
         let include = match op {
@@ -234,24 +201,23 @@ impl Pane {
             }
             self.share_retry_at = None;
         }
+        self.request_share(id, op, include, cx);
+    }
+
+    pub(in crate::meetings_ui::documents) fn request_share(
+        &mut self,
+        id: String,
+        op: ShareOp,
+        include_transcript: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(library) = self.library(cx) else {
             return;
         };
         self.flush_saves(cx);
-        let transcript = (include && self.is_meeting()).then(|| commands::load_transcript(&id, cx));
-        let doc = id.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let transcript = match transcript {
-                Some(task) => task.await,
-                None => None,
-            };
-            let result = share::send(library, doc.clone(), transcript, cx).await;
-            this.update(cx, |this, cx| {
-                this.finish_share(doc, op, include, result, cx)
-            })
-            .ok();
+        Sharing::global(cx).update(cx, |sharing, cx| {
+            sharing.request(library, id, op, include_transcript, cx)
         });
-        self.share_tasks.insert(id, (op, task));
         cx.notify();
     }
 
@@ -273,7 +239,6 @@ impl Pane {
         }
     }
 
-    /// Signing in from the Share control finishes what it started.
     pub(super) fn on_sign_in(&mut self, event: &SignInEvent, cx: &mut Context<Self>) {
         let SignInEvent::Finished { outcome, .. } = event else {
             return;
@@ -286,22 +251,74 @@ impl Pane {
         }
     }
 
-    fn finish_share(
-        &mut self,
-        id: String,
-        op: ShareOp,
-        include: bool,
-        result: Result<(ShareLink, bool), ShareError>,
-        cx: &mut Context<Self>,
-    ) {
-        self.share_tasks.remove(&id);
+    pub(super) fn on_sharing(&mut self, event: &SharingEvent, cx: &mut Context<Self>) {
+        let SharingEvent::Finished { doc_id, op, result } = event else {
+            cx.notify();
+            return;
+        };
         cx.notify();
-        let (link, created) = match result {
-            Ok(sent) => sent,
-            Err(error) => {
-                match &error {
+        let open = self.doc_id().as_deref() == Some(doc_id.as_str());
+        if open && let Some(state) = result.as_ref().ok().and_then(|outcome| outcome.state()) {
+            if let Some(doc) = self.doc.as_mut() {
+                state.store(doc);
+            }
+            self.share = state.clone();
+            self.share_changed = (false, false);
+        }
+        match (op, result) {
+            (ShareOp::Auto, Ok(Outcome::Shared { state, .. })) if open => {
+                let Some(url) = state.link.as_ref().map(|link| link.url.clone()) else {
+                    return;
+                };
+                let copy: ToastAction = Rc::new(move |_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                });
+                self.show_toast(
+                    tr::documents::share::link_created(),
+                    Some((tr::documents::share::copy_link().into(), copy)),
+                    cx,
+                );
+            }
+            (ShareOp::Auto, _) => {}
+            (ShareOp::Stop, Ok(_)) => self.toast(tr::documents::share::stopped(), cx),
+            (ShareOp::Stop, Err(error)) => self.toast(share_error_text(error, false, true), cx),
+            (
+                _,
+                Ok(Outcome::Shared {
+                    state,
+                    new_link,
+                    replaced,
+                }),
+            ) => {
+                let Some(url) = state.link.as_ref().map(|link| link.url.clone()) else {
+                    return;
+                };
+                if !new_link {
+                    self.toast(tr::documents::share::updated(), cx);
+                    return;
+                }
+                cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                let message = if *replaced {
+                    tr::documents::share::new_link()
+                } else {
+                    tr::documents::share::link_copied()
+                };
+                let open: ToastAction = Rc::new(move |_, cx| commands::open_link(&url, cx));
+                self.show_toast(
+                    message,
+                    Some((tr::documents::share::open_link().into(), open)),
+                    cx,
+                );
+            }
+            (_, Ok(_)) => {}
+            (op, Err(error)) => {
+                let include = match op {
+                    ShareOp::Transcript(on) => *on,
+                    _ => self.share.include_transcript,
+                };
+                match error {
                     ShareError::NotSignedIn => {
-                        self.share_signed_out(id, op, include, true, cx);
+                        self.share_signed_out(doc_id.clone(), *op, include, true, cx);
                         return;
                     }
                     ShareError::RateLimited { retry_after_secs } => {
@@ -310,47 +327,20 @@ impl Pane {
                     }
                     _ => {}
                 }
-                self.toast(share_error_text(&error, include, false), cx);
-                return;
+                self.toast(share_error_text(error, include, false), cx);
             }
-        };
-        let before = self
-            .store
-            .read(cx)
-            .get(&id)
-            .map(ShareState::of)
-            .unwrap_or_default();
-        let state = before.shared(link.clone(), include);
-        if let Some(doc) = self.doc.as_mut().filter(|doc| doc.id == id) {
-            state.store(doc);
-            self.share = state.clone();
-            self.share_changed = (false, false);
         }
-        self.store.update(cx, |store, cx| {
-            store.update_meta(&id, move |meta| state.store(meta), cx)
-        });
-        let new_link = before.link.is_none() || created;
-        if !new_link {
-            self.toast(tr::documents::share::updated(), cx);
-            return;
-        }
-        cx.write_to_clipboard(ClipboardItem::new_string(link.url.clone()));
-        let message = if before.link.is_some() {
-            tr::documents::share::new_link()
-        } else {
-            tr::documents::share::link_copied()
-        };
-        let url = link.url;
-        let open: ToastAction = Rc::new(move |_, cx| commands::open_link(&url, cx));
+    }
+
+    fn show_toast(
+        &self,
+        message: impl Into<SharedString>,
+        action: Option<(SharedString, ToastAction)>,
+        cx: &mut Context<Self>,
+    ) {
+        let message = message.into();
         self.root
-            .update(cx, |root, cx| {
-                root.show_toast(
-                    message,
-                    Some((tr::documents::share::open_link().into(), open)),
-                    None,
-                    cx,
-                )
-            })
+            .update(cx, |root, cx| root.show_toast(message, action, None, cx))
             .ok();
     }
 
@@ -358,7 +348,7 @@ impl Pane {
         let Some(id) = self.doc_id() else {
             return;
         };
-        if self.share.link.is_none() || self.share_tasks.contains_key(&id) {
+        if self.share.link.is_none() || self.share_op(cx).is_some() {
             return;
         }
         let answer = window.prompt(
@@ -373,59 +363,26 @@ impl Pane {
         );
         let doc = id.clone();
         let task = cx.spawn(async move |this, cx| {
-            let result = if answer.await.ok() == Some(0) {
-                let request = share::unpublish(share::document_id(&doc));
-                Some(
-                    gpui_tokio::Tokio::spawn(cx, request)
-                        .await
-                        .unwrap_or(Err(ShareError::Failed)),
-                )
-            } else {
-                None
-            };
-            this.update(cx, |this, cx| this.finish_stop(doc, result, cx))
-                .ok();
+            let confirmed = answer.await.ok() == Some(0);
+            this.update(cx, |this, cx| {
+                this.share_asking = None;
+                if confirmed {
+                    this.request_share(doc, ShareOp::Stop, false, cx);
+                }
+                cx.notify();
+            })
+            .ok();
         });
-        self.share_tasks.insert(id, (ShareOp::Stop, task));
+        self.share_asking = Some((id, task));
         cx.notify();
     }
 
-    fn finish_stop(
+    pub(in crate::meetings_ui::documents) fn check_share(
         &mut self,
-        id: String,
-        result: Option<Result<bool, ShareError>>,
+        transcript: bool,
+        wait: Duration,
         cx: &mut Context<Self>,
     ) {
-        self.share_tasks.remove(&id);
-        cx.notify();
-        match result {
-            None => {}
-            Some(Ok(_)) => {
-                let state = self
-                    .store
-                    .read(cx)
-                    .get(&id)
-                    .map(ShareState::of)
-                    .unwrap_or_default()
-                    .stopped();
-                if let Some(doc) = self.doc.as_mut().filter(|doc| doc.id == id) {
-                    state.store(doc);
-                    self.share = state.clone();
-                    self.share_changed = (false, false);
-                }
-                self.store.update(cx, |store, cx| {
-                    store.update_meta(&id, move |meta| state.store(meta), cx)
-                });
-                self.toast(tr::documents::share::stopped(), cx);
-            }
-            Some(Err(error)) => self.toast(share_error_text(&error, false, true), cx),
-        }
-    }
-
-    /// Compares the open note with what its link holds, off the main thread
-    /// and only for a note that has a link. The transcript is read again
-    /// only when asked, never for an edit to the text.
-    pub(super) fn check_share(&mut self, transcript: bool, wait: Duration, cx: &mut Context<Self>) {
         if self.share.link.is_none() {
             self.share_changed = (false, false);
             self.share_check = None;
@@ -436,20 +393,18 @@ impl Pane {
             return;
         };
         self.share_check_transcript |= transcript && self.share.include_transcript;
+        let with_transcript = self.share_check_transcript;
         self.share_check = Some(cx.spawn(async move |this, cx| {
             if !wait.is_zero() {
                 cx.background_executor().timer(wait).await;
             }
-            let Ok(load) = this.update(cx, |this, cx| {
-                std::mem::take(&mut this.share_check_transcript)
-                    .then(|| commands::load_transcript(&id, cx))
-            }) else {
-                return;
-            };
-            let with_transcript = load.is_some();
-            let transcript = match load {
-                Some(task) => task.await,
-                None => None,
+            let transcript = if with_transcript {
+                let Ok(load) = this.update(cx, |_, cx| commands::load_transcript(&id, cx)) else {
+                    return;
+                };
+                load.await
+            } else {
+                None
             };
             let doc = id.clone();
             let prints = after_queued_saves(move || {
@@ -458,6 +413,9 @@ impl Pane {
             .await
             .flatten();
             this.update(cx, |this, cx| {
+                if with_transcript {
+                    this.share_check_transcript = false;
+                }
                 if this.doc_id().as_deref() != Some(id.as_str()) {
                     return;
                 }
@@ -492,23 +450,20 @@ impl Pane {
         }
         let palette = self.palette;
         let capsule = glass::Capsule::new(&palette);
-        let op = self.share_op();
+        let op = self.share_op(cx);
         let busy = op.is_some();
         let changed = self.share_differs() && !busy;
         let label = match op {
-            Some(ShareOp::Create) => tr::documents::share::creating(),
+            Some(ShareOp::Create | ShareOp::Auto) => tr::documents::share::creating(),
             Some(ShareOp::Update | ShareOp::Transcript(_)) => tr::documents::share::updating(),
             _ if shared => tr::documents::share::shared(),
             _ => tr::documents::share::share(),
         };
-        let menu_open = self
-            .menu
-            .as_ref()
-            .is_some_and(|menu| menu.id == SHARE_MENU);
+        let menu_open = self.menu.as_ref().is_some_and(|menu| menu.id == SHARE_MENU);
         let anchor = self.share_anchor.clone();
         let probe = gpui::canvas(
             move |bounds, _, _| {
-                anchor.set(Some(point(bounds.left(), bounds.bottom() + px(6.))));
+                anchor.set(Some(point(bounds.right(), bounds.bottom() + px(6.))));
             },
             |_, _, _, _| {},
         )
@@ -583,7 +538,6 @@ impl Pane {
 
 #[cfg(test)]
 impl Pane {
-    /// Whether the open note has a link, and whether it differs from it.
     pub fn share_status(&self) -> (bool, bool) {
         (self.share.link.is_some(), self.share_differs())
     }
@@ -645,7 +599,7 @@ mod tests {
         assert_eq!(off[3].action, Some(PaneAction::ShareTranscript(true)));
         let on = ShareState {
             include_transcript: true,
-            link: None,
+            ..ShareState::default()
         };
         let on = share_entries(&on, false, true, false);
         assert!(on[3].checked);
@@ -718,6 +672,10 @@ mod tests {
             "Cap can't be reached. Check your connection."
         );
         assert_eq!(text(ShareError::NothingToShare), "Nothing to share yet");
+        assert_eq!(
+            text(ShareError::TranscriptUnreadable),
+            "The transcript couldn't be read, so nothing was shared."
+        );
         assert_eq!(
             text(ShareError::Failed),
             "The note couldn't be shared. Try again."

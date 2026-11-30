@@ -4302,6 +4302,7 @@ error_conflict = "Dieser Link gehört jetzt zu einem anderen Konto."
 error_unavailable = "Das Teilen von Notizen ist auf diesem Server noch nicht verfügbar."
 error_failed = "Die Notiz konnte nicht geteilt werden. Versuchen Sie es erneut."
 error_stop_failed = "Das Teilen konnte nicht beendet werden. Versuchen Sie es erneut."
+error_transcript = "Das Transkript konnte nicht gelesen werden, daher wurde nichts geteilt."
 
 [settings.meetings.accounts]
 google = "Google Kalender"

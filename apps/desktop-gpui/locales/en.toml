@@ -4304,6 +4304,7 @@ error_conflict = "This link now belongs to another account."
 error_unavailable = "Sharing notes isn't available on this server yet."
 error_failed = "The note couldn't be shared. Try again."
 error_stop_failed = "Sharing couldn't be stopped. Try again."
+error_transcript = "The transcript couldn't be read, so nothing was shared."
 
 [settings.meetings.accounts]
 google = "Google Calendar"

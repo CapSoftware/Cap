@@ -2987,9 +2987,6 @@ fn a_meeting_row_says_just_you_only_when_one_voice_was_heard() {
     assert_eq!(row(None, None, &[]), None);
 }
 
-/// A note with a link says when it was edited since, after the save has
-/// landed, and still says so when it is opened again. A note without a link
-/// is never compared.
 #[gpui::test]
 fn a_shared_note_says_when_an_edit_is_not_shared_yet(cx: &mut TestAppContext) {
     use crate::meetings::share::{ShareLink, ShareState, fingerprints};
@@ -3044,4 +3041,214 @@ fn a_shared_note_says_when_an_edit_is_not_shared_yet(cx: &mut TestAppContext) {
     f.store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
     cx.run_until_parked();
     assert_eq!(status(cx), (true, true));
+}
+
+fn shared(id: &str) -> crate::meetings::share::Published {
+    crate::meetings::share::Published {
+        id: id.into(),
+        share_url: format!("https://cap.test/s/{id}"),
+        created: true,
+    }
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..4 {
+        after_queued_saves(cx);
+    }
+}
+
+fn meeting_id(f: &Fixture, cx: &mut VisualTestContext) -> String {
+    f.store.read_with(cx, |s, _| {
+        s.snapshot
+            .docs
+            .iter()
+            .find(|d| d.kind == DocKind::Meeting)
+            .unwrap()
+            .id
+            .clone()
+    })
+}
+
+#[gpui::test]
+fn a_link_the_server_made_is_kept_after_the_window_closes(cx: &mut TestAppContext) {
+    use crate::meetings::share::{Call, ShareOp, ShareState, Sharing};
+    let (f, cx) = fixture(cx);
+    let id = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    let script = cx.update(|_, cx| Sharing::script(cx));
+    let answer = script.answer_later();
+    f.pane.update(cx, |pane, cx| {
+        pane.request_share(id.clone(), ShareOp::Create, false, cx)
+    });
+    settle(cx);
+    assert!(matches!(script.calls().as_slice(), [Call::Publish(_)]));
+
+    let Fixture {
+        _dir,
+        library,
+        store,
+        pane,
+    } = f;
+    let closed = pane.downgrade();
+    drop(pane);
+    drop(store);
+    cx.run_until_parked();
+    assert!(closed.upgrade().is_none());
+
+    let _ = answer.send(Ok(Some(shared("cap1"))));
+    settle(cx);
+    let saved = ShareState::of(&library.load(&id).unwrap());
+    assert_eq!(
+        saved.link.map(|link| link.url).as_deref(),
+        Some("https://cap.test/s/cap1")
+    );
+}
+
+#[gpui::test]
+fn stop_sharing_wins_over_a_share_after_the_meeting(cx: &mut TestAppContext) {
+    use crate::meetings::share::{Call, ShareOp, ShareState, Sharing};
+    let (f, cx) = fixture(cx);
+    let id = meeting_id(&f, cx);
+    let script = cx.update(|_, cx| Sharing::script(cx));
+    let after_meeting = script.answer_later();
+    script.answer_now(Ok(None));
+    let request = |op: ShareOp, cx: &mut VisualTestContext| {
+        let (library, id) = (f.library.clone(), id.clone());
+        cx.update(|_, cx| {
+            Sharing::global(cx).update(cx, |s, cx| s.request(library, id, op, false, cx))
+        });
+    };
+
+    request(ShareOp::Auto, cx);
+    settle(cx);
+    request(ShareOp::Create, cx);
+    request(ShareOp::Stop, cx);
+    request(ShareOp::Auto, cx);
+    let _ = after_meeting.send(Ok(Some(shared("cap1"))));
+    settle(cx);
+
+    let calls = script.calls();
+    assert!(
+        matches!(calls.as_slice(), [Call::Publish(_), Call::Unpublish(doc)] if *doc == id),
+        "{calls:?}"
+    );
+    let saved = ShareState::of(&f.library.load(&id).unwrap());
+    assert!(saved.link.is_none());
+    assert!(saved.stopped);
+
+    request(ShareOp::Auto, cx);
+    settle(cx);
+    assert_eq!(script.calls().len(), 2);
+    assert_eq!(ShareState::of(&f.library.load(&id).unwrap()), saved);
+}
+
+#[gpui::test]
+fn a_transcript_change_is_still_noticed_when_an_edit_checks_again(cx: &mut TestAppContext) {
+    use crate::meetings::share::{ShareLink, ShareState, fingerprints};
+    use cap_meetings::transcript::append_jsonl;
+    let (f, cx) = fixture(cx);
+    let id = meeting_id(&f, cx);
+    f.store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    cx.run_until_parked();
+    let path = f.library.transcript_path(&id).unwrap();
+    append_jsonl(
+        &path,
+        &[utterance("u1", Source::Mic, 0, "Shall we start", true)],
+    )
+    .unwrap();
+    let (sent, _) = Transcript::load_jsonl(&path).unwrap();
+    let (fingerprint, transcript_fingerprint) = fingerprints(&f.library, &id, Some(&sent)).unwrap();
+    let state = ShareState::default().shared(
+        ShareLink {
+            id: "cap1".into(),
+            url: "https://cap.test/s/cap1".into(),
+            shared_at: Utc::now(),
+            fingerprint,
+            transcript_fingerprint,
+        },
+        true,
+    );
+    f.store.update(cx, |s, cx| {
+        s.update_meta(&id, move |meta| state.store(meta), cx)
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(1300));
+    after_queued_saves(cx);
+    let status = |cx: &mut VisualTestContext| f.pane.read_with(cx, |pane, _| pane.share_status());
+    assert_eq!(status(cx), (true, false));
+
+    append_jsonl(
+        &path,
+        &[utterance("u1", Source::Mic, 0, "Shall we begin", true)],
+    )
+    .unwrap();
+    super::hold_writer();
+    f.pane.update(cx, |pane, cx| {
+        pane.check_share(true, std::time::Duration::ZERO, cx)
+    });
+    cx.run_until_parked();
+    f.pane.update(cx, |pane, cx| {
+        pane.check_share(false, std::time::Duration::ZERO, cx)
+    });
+    cx.run_until_parked();
+    super::release_writer();
+    after_queued_saves(cx);
+    assert_eq!(status(cx), (true, true));
+}
+
+#[gpui::test]
+fn an_unreadable_transcript_sends_nothing_and_keeps_the_shared_copy(cx: &mut TestAppContext) {
+    use crate::meetings::share::{
+        Outcome, ShareError, ShareLink, ShareOp, ShareState, Sharing, SharingEvent,
+    };
+    let (f, cx) = fixture(cx);
+    let id = meeting_id(&f, cx);
+    let mut meta = f.library.load(&id).unwrap();
+    ShareState::default()
+        .shared(
+            ShareLink {
+                id: "cap1".into(),
+                url: "https://cap.test/s/cap1".into(),
+                shared_at: Utc::now(),
+                fingerprint: "f".repeat(32),
+                transcript_fingerprint: None,
+            },
+            false,
+        )
+        .store(&mut meta);
+    f.library.save(&meta).unwrap();
+    std::fs::create_dir_all(f.library.transcript_path(&id).unwrap()).unwrap();
+    let script = cx.update(|_, cx| Sharing::script(cx));
+    script.answer_now(Ok(Some(shared("cap1"))));
+    let results = std::rc::Rc::new(std::cell::RefCell::new(
+        Vec::<Result<Outcome, ShareError>>::new(),
+    ));
+    let seen = results.clone();
+    cx.update(|_, cx| {
+        let sharing = Sharing::global(cx);
+        cx.subscribe(&sharing, move |_, event: &SharingEvent, _| {
+            if let SharingEvent::Finished { result, .. } = event {
+                seen.borrow_mut().push(result.clone());
+            }
+        })
+        .detach();
+    });
+
+    let library = f.library.clone();
+    let doc = id.clone();
+    cx.update(|_, cx| {
+        Sharing::global(cx).update(cx, |s, cx| {
+            s.request(library, doc, ShareOp::Transcript(true), true, cx)
+        })
+    });
+    settle(cx);
+
+    assert_eq!(
+        *results.borrow(),
+        vec![Err(ShareError::TranscriptUnreadable)]
+    );
+    assert!(script.calls().is_empty());
+    assert_eq!(
+        ShareState::of(&f.library.load(&id).unwrap()),
+        ShareState::of(&meta)
+    );
 }

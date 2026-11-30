@@ -4302,6 +4302,7 @@ error_conflict = "このリンクは現在、別のアカウントのもので�
 error_unavailable = "このサーバーではメモの共有はまだ利用できません。"
 error_failed = "メモを共有できませんでした。もう一度お試しください。"
 error_stop_failed = "共有を停止できませんでした。もう一度お試しください。"
+error_transcript = "文字起こしを読み込めなかったため、何も共有されませんでした。"
 
 [settings.meetings.accounts]
 google = "Googleカレンダー"

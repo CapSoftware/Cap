@@ -1,11 +1,11 @@
-use std::time::Duration;
+use std::{borrow::Cow, collections::HashMap, time::Duration};
 
 use cap_meetings::{
     library::{DocKind, DocMeta, Library, lock_meta},
     transcript::Transcript,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
-use gpui::AsyncApp;
+use gpui::{App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -27,14 +27,12 @@ const NAME_MAX_CHARS: usize = 200;
 const PARTICIPANTS_MAX: usize = 100;
 const MEETING_MAX_SECONDS: u64 = 172_800;
 
-/// A note's link on Cap Web, kept with the note.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareLink {
     pub id: String,
     pub url: String,
     pub shared_at: DateTime<Utc>,
-    /// What was sent, so an edit made since shows as not shared yet.
     pub fingerprint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript_fingerprint: Option<String>,
@@ -43,11 +41,12 @@ pub struct ShareLink {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ShareState {
-    /// The person's choice for this note. It outlives the link.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub include_transcript: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<ShareLink>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 impl ShareState {
@@ -71,6 +70,7 @@ impl ShareState {
         Self {
             include_transcript,
             link: Some(link),
+            stopped: false,
         }
     }
 
@@ -78,7 +78,12 @@ impl ShareState {
         Self {
             include_transcript: self.include_transcript,
             link: None,
+            stopped: true,
         }
+    }
+
+    pub fn may_share_by_itself(&self) -> bool {
+        self.link.is_none() && !self.stopped
     }
 }
 
@@ -92,6 +97,7 @@ pub enum ShareError {
     Unavailable,
     Offline,
     NothingToShare,
+    TranscriptUnreadable,
     Failed,
 }
 
@@ -143,7 +149,6 @@ pub struct Turn {
     pub text: String,
 }
 
-/// What leaves the device for a shared note: its text, never its audio.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Note {
@@ -179,7 +184,6 @@ fn clean(text: String) -> String {
     }
 }
 
-/// The id the server keeps a note under: the note's own id when it fits.
 pub fn document_id(id: &str) -> String {
     let fits = !id.is_empty()
         && id.len() <= DOCUMENT_ID_MAX
@@ -197,7 +201,6 @@ pub fn document_id(id: &str) -> String {
 }
 
 impl Note {
-    /// The note as Export writes it, section by section.
     pub fn compose(
         meta: &DocMeta,
         notes_markdown: Option<String>,
@@ -376,7 +379,6 @@ pub async fn unpublish(document_id: String) -> Result<bool, ShareError> {
         .unwrap_or(false))
 }
 
-/// The organisation the app already shares to, when the account still has it.
 fn preferred_org() -> Option<String> {
     let saved = crate::store::load()
         .export
@@ -388,8 +390,6 @@ fn preferred_org() -> Option<String> {
         .then_some(saved)
 }
 
-/// Reads the note from disk as Export does. Runs on the documents writer,
-/// behind every save already queued.
 pub fn read(
     library: &Library,
     id: &str,
@@ -413,7 +413,6 @@ pub fn read(
     Ok((note, ShareState::of(&meta)))
 }
 
-/// What the note would send now, to compare with what was sent.
 pub fn fingerprints(
     library: &Library,
     id: &str,
@@ -423,63 +422,381 @@ pub fn fingerprints(
     Some((note.fingerprint(), note.transcript_fingerprint()))
 }
 
-/// Sends the note as it is on disk and returns its link.
-pub async fn send(
-    library: Library,
-    id: String,
-    transcript: Option<Transcript>,
-    cx: &AsyncApp,
-) -> Result<(ShareLink, bool), ShareError> {
-    let note = after_queued_saves(move || {
-        read(&library, &id, transcript.as_ref(), preferred_org()).map(|(note, _)| note)
-    })
-    .await
-    .ok_or(ShareError::Failed)??;
-    let published = gpui_tokio::Tokio::spawn(cx, publish(note.clone()))
-        .await
-        .map_err(|_| ShareError::Failed)??;
-    Ok((note.link(&published), published.created))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShareOp {
+    Create,
+    Update,
+    Transcript(bool),
+    Stop,
+    Auto,
 }
 
-/// Creates a link for a note that has none, for the "after every meeting"
-/// setting. True when one was made.
-pub async fn create_if_unshared(
-    library: Library,
-    id: String,
-    cx: &AsyncApp,
-) -> Result<bool, ShareError> {
-    let state = {
-        let (library, id) = (library.clone(), id.clone());
-        after_queued_saves(move || library.load(&id).map(|meta| ShareState::of(&meta)))
-            .await
-            .ok_or(ShareError::Failed)?
-            .map_err(|_| ShareError::Failed)?
-    };
-    if state.link.is_some() {
-        return Ok(false);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Shared {
+        state: ShareState,
+        new_link: bool,
+        replaced: bool,
+    },
+    Stopped {
+        state: ShareState,
+    },
+    Skipped,
+}
+
+impl Outcome {
+    pub fn state(&self) -> Option<&ShareState> {
+        match self {
+            Outcome::Shared { state, .. } | Outcome::Stopped { state } => Some(state),
+            Outcome::Skipped => None,
+        }
     }
-    let transcript = if state.include_transcript {
-        let path = library.transcript_path(&id).ok();
-        cx.background_executor()
-            .spawn(async move { Transcript::load_jsonl(&path?).ok().map(|(t, _)| t) })
-            .await
+}
+
+#[derive(Clone, Debug)]
+pub enum SharingEvent {
+    Started {
+        doc_id: String,
+    },
+    Finished {
+        doc_id: String,
+        op: ShareOp,
+        result: Result<Outcome, ShareError>,
+    },
+}
+
+struct Slot<T> {
+    running: ShareOp,
+    next: Option<(ShareOp, T)>,
+}
+
+struct Queue<T> {
+    slots: HashMap<String, Slot<T>>,
+}
+
+impl<T> Default for Queue<T> {
+    fn default() -> Self {
+        Self {
+            slots: HashMap::new(),
+        }
+    }
+}
+
+impl<T> Queue<T> {
+    fn push(&mut self, id: &str, op: ShareOp, payload: T) -> Option<(ShareOp, T)> {
+        let Some(slot) = self.slots.get_mut(id) else {
+            self.slots.insert(
+                id.to_string(),
+                Slot {
+                    running: op,
+                    next: None,
+                },
+            );
+            return Some((op, payload));
+        };
+        let person_waiting = slot
+            .next
+            .as_ref()
+            .is_some_and(|(queued, _)| *queued != ShareOp::Auto);
+        if op != ShareOp::Auto || !person_waiting {
+            slot.next = Some((op, payload));
+        }
+        None
+    }
+
+    fn done(&mut self, id: &str) -> Option<(ShareOp, T)> {
+        let slot = self.slots.get_mut(id)?;
+        match slot.next.take() {
+            Some((op, payload)) => {
+                slot.running = op;
+                Some((op, payload))
+            }
+            None => {
+                self.slots.remove(id);
+                None
+            }
+        }
+    }
+
+    fn running(&self, id: &str) -> Option<ShareOp> {
+        self.slots.get(id).map(|slot| slot.running)
+    }
+}
+
+#[derive(Clone)]
+enum Transport {
+    Http,
+    #[cfg(test)]
+    Scripted(std::sync::Arc<Scripted>),
+}
+
+impl Transport {
+    async fn publish(&self, note: Note, cx: &AsyncApp) -> Result<Published, ShareError> {
+        match self {
+            Transport::Http => gpui_tokio::Tokio::spawn(cx, publish(note))
+                .await
+                .map_err(|_| ShareError::Failed)?,
+            #[cfg(test)]
+            Transport::Scripted(script) => script
+                .answer(Call::Publish(note))
+                .await
+                .and_then(|published| published.ok_or(ShareError::Failed)),
+        }
+    }
+
+    async fn unpublish(&self, document_id: String, cx: &AsyncApp) -> Result<(), ShareError> {
+        match self {
+            Transport::Http => gpui_tokio::Tokio::spawn(cx, unpublish(document_id))
+                .await
+                .map_err(|_| ShareError::Failed)?
+                .map(|_| ()),
+            #[cfg(test)]
+            Transport::Scripted(script) => script
+                .answer(Call::Unpublish(document_id))
+                .await
+                .map(|_| ()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Call {
+    Publish(Note),
+    Unpublish(String),
+}
+
+#[cfg(test)]
+pub type Answer = Result<Option<Published>, ShareError>;
+
+#[cfg(test)]
+#[derive(Default)]
+pub struct Scripted {
+    calls: std::sync::Mutex<Vec<Call>>,
+    answers: std::sync::Mutex<std::collections::VecDeque<tokio::sync::oneshot::Receiver<Answer>>>,
+}
+
+#[cfg(test)]
+impl Scripted {
+    pub fn answer_now(&self, answer: Answer) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = tx.send(answer);
+        self.answers.lock().unwrap().push_back(rx);
+    }
+
+    pub fn answer_later(&self) -> tokio::sync::oneshot::Sender<Answer> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.answers.lock().unwrap().push_back(rx);
+        tx
+    }
+
+    pub fn calls(&self) -> Vec<Call> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    async fn answer(&self, call: Call) -> Answer {
+        self.calls.lock().unwrap().push(call);
+        let next = self.answers.lock().unwrap().pop_front();
+        match next {
+            Some(answer) => answer.await.unwrap_or(Err(ShareError::Failed)),
+            None => Err(ShareError::Failed),
+        }
+    }
+}
+
+struct Request {
+    library: Library,
+    include_transcript: bool,
+}
+
+pub struct Sharing {
+    queue: Queue<Request>,
+    transport: Transport,
+}
+
+struct SharingGlobal(Entity<Sharing>);
+
+impl Global for SharingGlobal {}
+
+impl EventEmitter<SharingEvent> for Sharing {}
+
+impl Sharing {
+    pub fn global(cx: &mut App) -> Entity<Self> {
+        if let Some(global) = cx.try_global::<SharingGlobal>() {
+            return global.0.clone();
+        }
+        let sharing = cx.new(|_| Self {
+            queue: Queue::default(),
+            transport: Transport::Http,
+        });
+        cx.set_global(SharingGlobal(sharing.clone()));
+        sharing
+    }
+
+    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<SharingGlobal>()
+            .map(|global| global.0.clone())
+    }
+
+    #[cfg(test)]
+    pub fn script(cx: &mut App) -> std::sync::Arc<Scripted> {
+        let script = std::sync::Arc::new(Scripted::default());
+        let transport = Transport::Scripted(script.clone());
+        Self::global(cx).update(cx, |sharing, _| sharing.transport = transport);
+        script
+    }
+
+    pub fn running(&self, id: &str) -> Option<ShareOp> {
+        self.queue.running(id)
+    }
+
+    pub fn request(
+        &mut self,
+        library: Library,
+        id: String,
+        op: ShareOp,
+        include_transcript: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let request = Request {
+            library,
+            include_transcript,
+        };
+        if let Some((op, request)) = self.queue.push(&id, op, request) {
+            self.start(id, op, request, cx);
+        }
+    }
+
+    fn start(&mut self, id: String, op: ShareOp, request: Request, cx: &mut Context<Self>) {
+        cx.emit(SharingEvent::Started { doc_id: id.clone() });
+        let transport = self.transport.clone();
+        cx.spawn(async move |this, cx| {
+            let result = run(request, &id, op, &transport, cx).await;
+            if op == ShareOp::Auto
+                && let Err(error) = &result
+            {
+                tracing::warn!(doc_id = %id, ?error, "no link was created for the meeting's notes");
+            }
+            this.update(cx, |this, cx| {
+                let next = this.queue.done(&id);
+                cx.emit(SharingEvent::Finished {
+                    doc_id: id.clone(),
+                    op,
+                    result,
+                });
+                if let Some((op, request)) = next {
+                    this.start(id, op, request, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+async fn run(
+    request: Request,
+    id: &str,
+    op: ShareOp,
+    transport: &Transport,
+    cx: &mut AsyncApp,
+) -> Result<Outcome, ShareError> {
+    let Request {
+        library,
+        include_transcript,
+    } = request;
+    if op == ShareOp::Stop {
+        transport.unpublish(document_id(id), cx).await?;
+        let (_, state) = save_state(library, id.to_string(), ShareState::stopped).await?;
+        return Ok(Outcome::Stopped { state });
+    }
+    let (is_meeting, state) = {
+        let (library, id) = (library.clone(), id.to_string());
+        after_queued_saves(move || {
+            library
+                .load_or_recover(&id)
+                .map(|meta| (meta.kind == DocKind::Meeting, ShareState::of(&meta)))
+        })
+        .await
+        .ok_or(ShareError::Failed)?
+        .map_err(|_| ShareError::Failed)?
+    };
+    let include = match op {
+        ShareOp::Auto if !state.may_share_by_itself() => return Ok(Outcome::Skipped),
+        ShareOp::Auto => state.include_transcript,
+        _ => include_transcript,
+    };
+    let transcript = if include && is_meeting {
+        read_transcript(&library, id, cx).await?
     } else {
         None
     };
-    let (link, _) = send(library.clone(), id.clone(), transcript, cx).await?;
+    let note = {
+        let (library, id) = (library.clone(), id.to_string());
+        after_queued_saves(move || {
+            read(&library, &id, transcript.as_ref(), preferred_org()).map(|(note, _)| note)
+        })
+        .await
+        .ok_or(ShareError::Failed)??
+    };
+    let published = transport.publish(note.clone(), cx).await?;
+    let link = note.link(&published);
+    let (before, state) = save_state(library, id.to_string(), move |before| {
+        before.shared(link, include)
+    })
+    .await?;
+    Ok(Outcome::Shared {
+        new_link: before.link.is_none() || published.created,
+        replaced: before.link.is_some() && published.created,
+        state,
+    })
+}
+
+async fn read_transcript(
+    library: &Library,
+    id: &str,
+    cx: &mut AsyncApp,
+) -> Result<Option<Transcript>, ShareError> {
+    let live = cx.update(|cx| {
+        super::Meetings::try_global(cx).and_then(|meetings| {
+            meetings.update(cx, |meetings, _| {
+                if meetings.is_finishing(id) {
+                    meetings.transcript(id).map(Cow::into_owned)
+                } else {
+                    None
+                }
+            })
+        })
+    });
+    if live.is_some() {
+        return Ok(live);
+    }
+    let path = library
+        .transcript_path(id)
+        .map_err(|_| ShareError::TranscriptUnreadable)?;
+    cx.background_executor()
+        .spawn(async move { Transcript::load_jsonl(&path) })
+        .await
+        .map(|(transcript, _)| Some(transcript))
+        .map_err(|_| ShareError::TranscriptUnreadable)
+}
+
+async fn save_state(
+    library: Library,
+    id: String,
+    change: impl FnOnce(&ShareState) -> ShareState + Send + 'static,
+) -> Result<(ShareState, ShareState), ShareError> {
     after_queued_saves(move || {
         let _lock = lock_meta();
-        let mut meta = library.load(&id).map_err(|_| ShareError::Failed)?;
-        let state = ShareState::of(&meta);
-        if state.link.is_some() {
-            return Ok(false);
-        }
-        state
-            .shared(link, state.include_transcript)
-            .store(&mut meta);
+        let mut meta = library
+            .load_or_recover(&id)
+            .map_err(|_| ShareError::Failed)?;
+        let before = ShareState::of(&meta);
+        let after = change(&before);
+        after.store(&mut meta);
         meta.updated_at = Utc::now();
         library.save(&meta).map_err(|_| ShareError::Failed)?;
-        Ok(true)
+        Ok((before, after))
     })
     .await
     .ok_or(ShareError::Failed)?
@@ -663,11 +980,20 @@ mod tests {
         let json = serde_json::to_string(&meta).unwrap();
         let back: DocMeta = serde_json::from_str(&json).unwrap();
         assert_eq!(ShareState::of(&back), state);
-        state.stopped().store(&mut meta);
+        assert!(!state.may_share_by_itself());
+        let stopped = state.stopped();
+        stopped.store(&mut meta);
         assert_eq!(
             meta.extra.get(SHARE_KEY),
-            Some(&serde_json::json!({"includeTranscript": true}))
+            Some(&serde_json::json!({"includeTranscript": true, "stopped": true}))
         );
+        assert!(!stopped.may_share_by_itself());
+        assert!(ShareState::default().may_share_by_itself());
+        let link_again = ShareLink {
+            id: "def456".into(),
+            ..link.clone()
+        };
+        assert!(!stopped.shared(link_again, true).stopped);
         ShareState::default().store(&mut meta);
         assert!(!meta.extra.contains_key(SHARE_KEY));
         meta.extra
@@ -735,6 +1061,28 @@ mod tests {
             ShareError::Failed
         );
         assert_eq!(classify(502, "Bad Gateway"), ShareError::Failed);
+    }
+
+    #[test]
+    fn one_share_runs_per_note_and_the_latest_choice_runs_next() {
+        let mut queue = Queue::default();
+        assert_eq!(queue.push("a", ShareOp::Auto, 1), Some((ShareOp::Auto, 1)));
+        assert_eq!(
+            queue.push("b", ShareOp::Create, 2),
+            Some((ShareOp::Create, 2))
+        );
+        assert_eq!(queue.push("a", ShareOp::Create, 3), None);
+        assert_eq!(queue.push("a", ShareOp::Stop, 4), None);
+        assert_eq!(queue.push("a", ShareOp::Auto, 5), None);
+        assert_eq!(queue.running("a"), Some(ShareOp::Auto));
+        assert_eq!(queue.done("a"), Some((ShareOp::Stop, 4)));
+        assert_eq!(queue.running("a"), Some(ShareOp::Stop));
+        assert_eq!(queue.push("a", ShareOp::Auto, 6), None);
+        assert_eq!(queue.push("a", ShareOp::Update, 7), None);
+        assert_eq!(queue.done("a"), Some((ShareOp::Update, 7)));
+        assert_eq!(queue.done("a"), None);
+        assert_eq!(queue.running("a"), None);
+        assert_eq!(queue.running("b"), Some(ShareOp::Create));
     }
 
     #[test]

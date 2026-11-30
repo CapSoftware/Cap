@@ -4302,6 +4302,7 @@ error_conflict = "此链接现在属于另一个账户。"
 error_unavailable = "此服务器尚不支持分享笔记。"
 error_failed = "无法分享这条笔记。请重试。"
 error_stop_failed = "无法停止分享。请重试。"
+error_transcript = "无法读取转录内容，因此没有共享任何内容。"
 
 [settings.meetings.accounts]
 google = "Google 日历"

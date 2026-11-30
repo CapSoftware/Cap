@@ -4302,6 +4302,7 @@ error_conflict = "Este enlace pertenece ahora a otra cuenta."
 error_unavailable = "Compartir notas aún no está disponible en este servidor."
 error_failed = "No se pudo compartir la nota. Vuelve a intentarlo."
 error_stop_failed = "No se pudo dejar de compartir. Vuelve a intentarlo."
+error_transcript = "No se pudo leer la transcripción, así que no se compartió nada."
 
 [settings.meetings.accounts]
 google = "Google Calendar"

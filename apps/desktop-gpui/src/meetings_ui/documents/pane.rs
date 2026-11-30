@@ -1,6 +1,6 @@
 use std::{
     cell::Cell,
-    collections::{HashMap, hash_map::DefaultHasher},
+    collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
     rc::Rc,
     time::{Duration, Instant},
@@ -46,7 +46,7 @@ use crate::{
 };
 
 mod share;
-use share::ShareOp;
+use crate::meetings::share::ShareOp;
 
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(800);
 const SAVE_MAX_WAIT: Duration = Duration::from_secs(3);
@@ -357,18 +357,13 @@ pub struct Pane {
     /// The page's header as its own view, so a key typed in the summary
     /// below does not rebuild it (made when the page first shows).
     header_view: Option<Entity<HeaderView>>,
-    /// The open note's link on Cap Web and its transcript choice.
     share: crate::meetings::share::ShareState,
-    /// Share requests under way, by note.
-    share_tasks: HashMap<String, (ShareOp, Task<()>)>,
-    /// The open note differs from its shared copy: its text, its transcript.
+    share_asking: Option<(String, Task<()>)>,
     share_changed: (bool, bool),
     share_check: Option<Task<()>>,
     share_check_transcript: bool,
-    /// The server asked to wait until then before sharing again.
     share_retry_at: Option<Instant>,
     share_after_sign_in: Option<(String, ShareOp)>,
-    /// Where the Share control's menu opens, from its last paint.
     share_anchor: Rc<Cell<Option<Point<Pixels>>>>,
     #[cfg(debug_assertions)]
     debug_stream_text: String,
@@ -605,6 +600,10 @@ impl Pane {
                 this.on_sign_in(event, cx)
             }));
         }
+        let sharing = crate::meetings::share::Sharing::global(cx);
+        subscriptions.push(cx.subscribe(&sharing, |this, _, event, cx| {
+            this.on_sharing(event, cx)
+        }));
         let mut this = Self {
             store,
             root,
@@ -676,7 +675,7 @@ impl Pane {
             banner_height: Rc::new(Cell::new(0.)),
             header_view: None,
             share: Default::default(),
-            share_tasks: HashMap::new(),
+            share_asking: None,
             share_changed: (false, false),
             share_check: None,
             share_check_transcript: false,
@@ -816,7 +815,7 @@ impl Pane {
         if has_enhanced_now && !had_enhanced && !self.streaming {
             self.settle_enhanced(cx);
         }
-        self.sync_share(cx);
+        self.sync_share();
         self.check_share(false, share::CHECK_AFTER, cx);
         self.sync_bar(cx);
         cx.notify();
@@ -2490,10 +2489,10 @@ impl Pane {
             return;
         };
         match event {
-            MeetingEvent::TranscriptChanged { doc_id } if *doc_id == id => {
-                if !self.bar.read(cx).recording(cx) {
-                    self.check_share(true, share::CHECK_AFTER, cx);
-                }
+            MeetingEvent::TranscriptChanged { doc_id }
+                if *doc_id == id && !self.bar.read(cx).recording(cx) =>
+            {
+                self.check_share(true, share::CHECK_AFTER, cx)
             }
             MeetingEvent::SpeakerRenamed { doc_id, .. }
             | MeetingEvent::RecordingStopped { doc_id, .. }
@@ -4775,6 +4774,8 @@ impl Render for Pane {
             );
             if matches!(open.id, "documents-mic-menu" | "documents-language-menu") {
                 menu::float_above(open.position, panel)
+            } else if open.id == share::SHARE_MENU {
+                menu::float_from_right(open.position, panel)
             } else {
                 menu::float(open.position, panel)
             }

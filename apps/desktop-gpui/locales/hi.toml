@@ -4302,6 +4302,7 @@ error_conflict = "यह लिंक अब किसी दूसरे खा
 error_unavailable = "इस सर्वर पर नोट शेयर करना अभी उपलब्ध नहीं है।"
 error_failed = "नोट शेयर नहीं हो सका। फिर से कोशिश करें।"
 error_stop_failed = "शेयर करना बंद नहीं हो सका। फिर से कोशिश करें।"
+error_transcript = "ट्रांसक्रिप्ट पढ़ी नहीं जा सकी, इसलिए कुछ भी शेयर नहीं हुआ।"
 
 [settings.meetings.accounts]
 google = "Google Calendar"
