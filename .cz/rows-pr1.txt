@@ -1,0 +1,5 @@
+A-dead-builtin|named:BlackHole 2ch|BlackHole 2ch=builtin|||10|gap:10
+B-quiet-room|named:BlackHole 2ch|BlackHole 2ch=builtin|||12|noise:12
+C-mute-then-sound|named:BlackHole 2ch|BlackHole 2ch=builtin|||20|speech:4,gap:7,speech:8
+D-gated-virtual|named:BlackHole 2ch||||16|gap:9,speech:6
+E-usb-muted|named:BlackHole 2ch|BlackHole 2ch=wired|||10|gap:10
