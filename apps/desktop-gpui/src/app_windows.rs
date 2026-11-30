@@ -1194,7 +1194,20 @@ fn park_idle_camera_preview(cx: &mut App) {
             .ok();
     }
     close_camera_window(cx);
-    crate::feeds::Feeds::global(cx).update(cx, |feeds, cx| feeds.release_inputs(cx));
+    release_inputs(cx);
+}
+
+/// `Feeds::release_inputs`, except that a Cap Notes note recording or
+/// starting keeps the microphone it records from.
+fn release_inputs(cx: &mut App) {
+    let note_holds_mic = crate::meetings::Meetings::holds_microphone(cx);
+    crate::feeds::Feeds::global(cx).update(cx, |feeds, cx| {
+        if note_holds_mic {
+            feeds.release_inputs_except_note_mic(cx);
+        } else {
+            feeds.release_inputs(cx);
+        }
+    });
 }
 
 fn camera_preview_can_be_parked(phase: Phase) -> bool {
@@ -1238,7 +1251,7 @@ pub fn request_close_main(cx: &mut App) {
     // Closing the main window explicitly is not a picker dismissal; a stale
     // flag here would reveal the window the user just closed.
     cx.global_mut::<AppWindows>().main_hidden_for_picker = false;
-    crate::feeds::Feeds::global(cx).update(cx, |feeds, cx| feeds.release_inputs(cx));
+    release_inputs(cx);
 }
 
 /// `RunEvent::Reopen` (`lib.rs:6089-6133`) -- the dock icon clicked while the
