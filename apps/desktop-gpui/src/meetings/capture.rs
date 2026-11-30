@@ -450,15 +450,15 @@ impl MeetingCapture {
         }
     }
 
-    /// Windows: what came of the computer audio's first open (it runs off
-    /// the thread starting the meeting), once. `None` elsewhere, and when
-    /// there is no computer-audio capture.
+    /// Windows and Linux: what came of the computer audio's first open (it
+    /// runs off the thread starting the meeting), once. `None` elsewhere, and
+    /// when there is no computer-audio capture.
     pub fn take_first_open(&mut self) -> Option<flume::Receiver<Result<(), HealthIssue>>> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.platform.as_mut()?.first.take()
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             None
         }
@@ -2302,6 +2302,9 @@ struct SystemPlatform {
     /// Picks the output to read (`sink.rs`) and restarts the reader on a change.
     /// Started by the monitor's thread once the first look is done.
     watch: Arc<std::sync::Mutex<Option<JoinHandle<()>>>>,
+    /// What came of the first open, sent once (see
+    /// [`MeetingCapture::take_first_open`]).
+    first: Option<flume::Receiver<Result<(), HealthIssue>>>,
     /// The default output and the one followed, as the watch last saw them.
     outputs: Arc<std::sync::Mutex<Option<String>>>,
     dropped: Arc<AtomicU64>,
@@ -2448,6 +2451,7 @@ impl SystemPlatform {
         let target: SinkTarget = Arc::new(std::sync::Mutex::new(None));
         let outputs = Arc::new(std::sync::Mutex::new(None));
         let watch = Arc::new(std::sync::Mutex::new(None));
+        let (first_tx, first) = flume::bounded(1);
         // The first look at the sound server can take seconds (pactl, and a
         // reader-free capture when a screen reader speaks), so it runs on the
         // monitor's thread, not on the one starting the meeting (the app's).
@@ -2463,7 +2467,8 @@ impl SystemPlatform {
                 );
                 let (outputs, watch) = (outputs.clone(), watch.clone());
                 move || {
-                    let reader = open_first(&stop, &child, &target, &tx, &counters);
+                    let reader = open_first(&stop, &child, &target, &tx, &counters, &first_tx);
+                    drop(first_tx);
                     if stop.load(Ordering::Acquire) {
                         return;
                     }
@@ -2488,6 +2493,7 @@ impl SystemPlatform {
                 child,
                 thread: Some(thread),
                 watch,
+                first: Some(first),
                 outputs,
                 dropped: counters.dropped,
                 callbacks: counters.callbacks,
@@ -2533,8 +2539,8 @@ struct MonitorCounters {
 /// The meeting's first reading of computer audio. A screen reader already
 /// speaking (PipeWire): Cap's reader-free capture comes first, so its speech
 /// never reaches the meeting even for a moment. Otherwise the default; the
-/// watch looks again at once. A reader that cannot open is told, and the
-/// monitor loop keeps trying.
+/// watch looks again at once. What came of it goes to `first`; a reader
+/// that cannot open is also told, and the monitor loop keeps trying.
 #[cfg(target_os = "linux")]
 fn open_first(
     stop: &AtomicBool,
@@ -2542,6 +2548,7 @@ fn open_first(
     target: &SinkTarget,
     tx: &flume::Sender<SystemChunk>,
     counters: &MonitorCounters,
+    first: &flume::Sender<Result<(), HealthIssue>>,
 ) -> ReaderState {
     let info = pactl(&["info"]);
     let pipewire = reader_free::on_pipewire(&info);
@@ -2569,27 +2576,29 @@ fn open_first(
         }
     }
     if free.is_some() {
+        let _ = first.try_send(Ok(()));
         if let Ok(mut current) = target.lock() {
             *current = Some(reader_free::NODE.to_string());
         }
     } else if !stop.load(Ordering::Acquire) {
         match spawn_monitor_reader(None) {
-            Ok(mut first) => {
+            Ok(mut reader) => {
                 // Checked under the lock Drop takes, so a reader started while
                 // stopping is never left behind.
                 if let Ok(mut slot) = child.lock() {
                     if stop.load(Ordering::Acquire) {
-                        let _ = first.kill();
-                        let _ = first.wait();
+                        let _ = reader.kill();
+                        let _ = reader.wait();
                     } else {
-                        *slot = Some(first);
+                        *slot = Some(reader);
+                        let _ = first.try_send(Ok(()));
                     }
                 }
             }
             Err(e) => {
-                let _ = tx.try_send(SystemChunk::Unavailable(HealthIssue::Failed(format!(
-                    "Computer audio capture failed: {e}"
-                ))));
+                let issue = HealthIssue::Failed(format!("Computer audio capture failed: {e}"));
+                let _ = tx.try_send(SystemChunk::Unavailable(issue.clone()));
+                let _ = first.try_send(Err(issue));
             }
         }
     }
@@ -3242,10 +3251,10 @@ mod tests {
         assert_eq!(queued.len(), 1);
     }
 
-    /// Runs `test` in its own process with a sound server whose pactl takes
-    /// `pactl_secs` to answer and a parec that reads nothing (its pid in
-    /// `parec.pid`), so the PATH change reaches no other test. Returns what
-    /// the child printed after `marker`.
+    /// Runs `test` in its own process with only a sound server whose pactl
+    /// takes `pactl_secs` to answer and a parec that reads nothing (its pid
+    /// in `parec.pid`) on PATH, so the change reaches no other test. Returns
+    /// what the child printed after `marker`.
     #[cfg(target_os = "linux")]
     fn with_slow_sound_server(test: &str, pactl_secs: u32, marker: &str) -> String {
         use std::os::unix::fs::PermissionsExt;
@@ -3255,24 +3264,22 @@ mod tests {
             std::fs::write(&path, body).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
-        script("pactl", &format!("#!/bin/sh\nsleep {pactl_secs}\n"));
+        script(
+            "pactl",
+            &format!("#!/bin/sh\nexec /bin/sleep {pactl_secs}\n"),
+        );
         script(
             "parec",
             &format!(
-                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo parec; exit 0; fi\necho $$ > {}\nexec sleep 30\n",
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo parec; exit 0; fi\necho $$ > {}\nexec /bin/sleep 30\n",
                 bin.path().join("parec.pid").display()
             ),
-        );
-        let path = format!(
-            "{}:{}",
-            bin.path().display(),
-            std::env::var("PATH").unwrap_or_default()
         );
         let name = format!("meetings::capture::tests::{test}");
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
             .env(SLOW_SOUND_SERVER_CHILD, bin.path())
-            .env("PATH", path)
+            .env("PATH", bin.path())
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -3328,13 +3335,16 @@ mod tests {
                     .count()
             };
             let pid_file = std::path::Path::new(&dir).join("parec.pid");
-            // Stopped during the first look, then once its reader started
-            // (pactl answers in 1 s, twice before parec).
+            // Stopped during the first look, then once its reader started.
             let mut seen = Vec::new();
-            for wait in [Duration::ZERO, Duration::from_millis(3_500)] {
+            for late in [false, true] {
                 let _ = std::fs::remove_file(&pid_file);
-                let (platform, _chunks) = SystemPlatform::start().unwrap();
-                std::thread::sleep(wait);
+                let (mut platform, _chunks) = SystemPlatform::start().unwrap();
+                let first = platform.first.take().unwrap();
+                if late {
+                    let opened = first.recv_timeout(Duration::from_secs(30));
+                    assert_eq!(opened, Ok(Ok(())), "the reader never started");
+                }
                 drop(platform);
                 let pid = std::fs::read_to_string(&pid_file)
                     .ok()
@@ -3360,5 +3370,32 @@ mod tests {
             result,
             "reader=false alive=false threads=0 | reader=true alive=false threads=0"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_computer_audio_that_cannot_open_is_the_first_open() {
+        if let Some(dir) = std::env::var_os(SLOW_SOUND_SERVER_CHILD) {
+            let (mut platform, _chunks) = SystemPlatform::start().unwrap();
+            // Gone after the start checked it, before the first look opens it.
+            std::fs::remove_file(std::path::Path::new(&dir).join("parec")).unwrap();
+            let first = platform.first.take().unwrap();
+            let opened = first.recv_timeout(Duration::from_secs(30));
+            println!(
+                "FIRST {}",
+                match opened {
+                    Ok(Ok(())) => "opened".to_string(),
+                    Ok(Err(issue)) => format!("refused {}", issue.describe()),
+                    Err(error) => format!("no answer {error}"),
+                }
+            );
+            return;
+        }
+        let result = with_slow_sound_server(
+            "linux_computer_audio_that_cannot_open_is_the_first_open",
+            1,
+            "FIRST ",
+        );
+        assert!(result.starts_with("refused "), "{result}");
     }
 }

@@ -2731,10 +2731,10 @@ impl Meetings {
             return;
         }
 
-        // Windows with no microphone: the note can hold only the computer's
-        // audio, which opens off this thread. The start waits for its first
-        // open (the session stays starting) and is refused, as when nothing
-        // can record, if it does not open.
+        // Windows and Linux with no microphone: the note can hold only the
+        // computer's audio, which opens off this thread. The start waits for
+        // its first open (the session stays starting) and is refused, as when
+        // nothing can record, if it does not open.
         let first_open = if capture.has_source(Source::Mic) {
             None
         } else {
