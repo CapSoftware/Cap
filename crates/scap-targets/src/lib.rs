@@ -2,6 +2,8 @@ pub mod bounds;
 pub mod platform;
 
 use bounds::*;
+#[cfg(windows)]
+pub use platform::DisplayIdentity;
 pub use platform::{DisplayIdImpl, DisplayImpl, WindowIdImpl, WindowImpl};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -35,6 +37,17 @@ impl Display {
 
     pub fn get_containing_cursor() -> Option<Self> {
         DisplayImpl::get_containing_cursor().map(Self)
+    }
+
+    #[cfg(windows)]
+    pub fn identity(&self) -> Option<DisplayIdentity> {
+        self.0.identity()
+    }
+
+    /// The display `identity` was read from, under whatever id it has now.
+    #[cfg(windows)]
+    pub fn matching(identity: &DisplayIdentity) -> Option<Self> {
+        DisplayImpl::matching(identity).map(Self)
     }
 
     pub fn name(&self) -> Option<String> {
