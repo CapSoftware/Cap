@@ -643,3 +643,7 @@ mod tests {
         assert!(free_bytes(dir.path()).is_some_and(|b| b > 0));
     }
 }
+
+#[cfg(test)]
+#[path = "health_bughunt.rs"]
+mod bughunt;
