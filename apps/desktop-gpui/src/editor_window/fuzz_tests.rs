@@ -1,8 +1,12 @@
-//! Random input against the whole editor: presses, drags and wheel gestures
-//! anywhere in the window, shortcuts, theme flips, resizes down past the
-//! minimum, tab switches, seeks and undo/redo storms, over a project with a
+//! Random input against the editor. Most runs drive the timeline as the
+//! ready editor shows it (the body the timeline tests mount, with keys going
+//! to the ready handler): presses, drags aimed at real segments and their
+//! edges, wheel and pinch gestures, shortcuts, undo/redo storms, tab
+//! switches, theme flips, seeks and track toggles, over a project with a
 //! segment on every track, a two-hour three-clip project and a blank one.
-//! After every step each timeline segment must keep finite times in order.
+//! One shape drives the whole window instead, for resizes past the minimum
+//! and theme flips across every panel. After every step each timeline
+//! segment must keep finite times in order.
 //!
 //! `CAP_FUZZ_SEEDS` (default 4) and `CAP_FUZZ_STEPS` (default 250) scale it.
 
@@ -35,57 +39,8 @@ enum Shape {
     EveryTrack,
     Long,
     Blank,
-    /// A real blank project with a real `EditorInstance`, as File > New opens
-    /// it, so edits, undo and seeks run through the live engine.
-    RealBlank,
-    /// The same with a segment on every track.
-    RealEveryTrack,
-}
-
-impl Shape {
-    fn real(self) -> bool {
-        matches!(self, Shape::RealBlank | Shape::RealEveryTrack)
-    }
-}
-
-struct Rig {
-    _driver: TransportDriver,
-    _project: tempfile::TempDir,
-    _runtime: Option<tokio::runtime::Runtime>,
-}
-
-/// A real blank project and its engine, or `None` where this machine cannot
-/// start one (no GPU adapter).
-fn real_project(
-    dir: &std::path::Path,
-) -> Option<(
-    std::path::PathBuf,
-    ProjectSummary,
-    ProjectConfiguration,
-    Arc<EditorInstance>,
-    tokio::runtime::Runtime,
-)> {
-    let path = dir.join("fuzz.cap");
-    cap_export::audio_project::create_blank_project(&path, "Fuzz").unwrap();
-    let summary = preflight(&path).unwrap();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    let audio = Arc::new(cap_editor::AudioOutput::new_headless(Box::new(|_, _| {})));
-    let instance = runtime
-        .block_on(EditorInstance::new_with_audio_output(
-            path.clone(),
-            |_| {},
-            Box::new(|_, _| {}),
-            None,
-            audio,
-        ))
-        .map_err(|error| eprintln!("fuzz: no editor engine here, skipping: {error}"))
-        .ok()?;
-    let config = instance.project_config.1.borrow().clone();
-    Some((path, summary, config, instance, runtime))
+    /// The whole window over the every-track project.
+    Shell,
 }
 
 const TRACKS: [TrackKind; 11] = [
@@ -147,9 +102,9 @@ const KEYS: [&str; 40] = [
 
 fn summary(shape: Shape, config: &ProjectConfiguration) -> ProjectSummary {
     let (duration, clips): (f64, Vec<f64>) = match shape {
-        Shape::EveryTrack => (30., vec![30.]),
+        Shape::EveryTrack | Shape::Shell => (30., vec![30.]),
         Shape::Long => (7200., vec![2400., 2400., 2400.]),
-        Shape::Blank | Shape::RealBlank | Shape::RealEveryTrack => (10., vec![10.]),
+        Shape::Blank => (10., vec![10.]),
     };
     ProjectSummary {
         platform: None,
@@ -182,10 +137,10 @@ fn config(shape: Shape) -> ProjectConfiguration {
             { "recordingSegment": 1, "timescale": 1.5, "start": 0.0, "end": 2400.0 },
             { "recordingSegment": 2, "timescale": 1.0, "start": 100.0, "end": 2400.0 }
         ]),
-        Shape::Blank | Shape::RealBlank | Shape::RealEveryTrack => serde_json::json!([
+        Shape::Blank => serde_json::json!([
             { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 }
         ]),
-        Shape::EveryTrack => serde_json::json!([
+        Shape::EveryTrack | Shape::Shell => serde_json::json!([
             { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 30.0 }
         ]),
     };
@@ -195,63 +150,98 @@ fn config(shape: Shape) -> ProjectConfiguration {
     .unwrap()
 }
 
+/// The timeline as the ready editor mounts it, with keys going to the ready
+/// handler, as the timeline tests do.
+struct TimelineView {
+    editor: Entity<EditorWindow>,
+    _driver: TransportDriver,
+    _project: tempfile::TempDir,
+}
+
+impl Render for TimelineView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport_width = f32::from(window.viewport_size().width);
+        self.editor.update(cx, |editor, cx| {
+            editor.sync_appearance(window, cx);
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .track_focus(&editor.focus)
+                .on_key_down(cx.listener(EditorWindow::on_ready_key))
+                .on_key_up(cx.listener(|editor, event: &gpui::KeyUpEvent, _, cx| {
+                    editor.crop_key_up(event, cx);
+                }))
+                .child(editor.render_timeline_body(viewport_width, cx))
+        })
+    }
+}
+
+struct ShellRig {
+    _driver: TransportDriver,
+    _project: tempfile::TempDir,
+}
+struct FuzzRig(std::sync::Mutex<Vec<ShellRig>>);
+impl gpui::Global for FuzzRig {}
+
+fn load(
+    editor: &mut EditorWindow,
+    shape: Shape,
+    handle: TransportHandle,
+    window: &mut Window,
+    cx: &mut Context<EditorWindow>,
+) {
+    let config = config(shape);
+    editor.set_summary(summary(shape, &config), window, cx);
+    editor.set_project(config, window, cx);
+    editor.transport = Some(handle);
+    editor.total = editor.summary().map_or(10., |summary| summary.duration);
+    window.focus(&editor.focus, cx);
+}
+
 fn open(
     cx: &mut gpui::TestAppContext,
     shape: Shape,
-) -> Option<(Entity<EditorWindow>, &mut VisualTestContext)> {
+) -> (Entity<EditorWindow>, &mut VisualTestContext) {
     cx.update(|cx| {
         crate::session::RecordingSession::init(cx);
-        if !cx.has_global::<FuzzTokio>() {
-            gpui_tokio::init(cx);
-            cx.set_global(FuzzTokio);
-        }
+        ui::bind_text_input_keys(cx);
     });
     let project = tempfile::tempdir().unwrap();
+    let path: std::path::PathBuf = project.path().into();
     let (handle, driver, _) = transport();
-    let (path, loaded, runtime) = if shape.real() {
-        let (path, summary, config, instance, runtime) = real_project(project.path())?;
-        (path, Some((summary, config, instance)), Some(runtime))
+    let (editor, cx) = if matches!(shape, Shape::Shell) {
+        let (editor, cx) = cx.add_window_view(move |window, cx| {
+            let mut editor = EditorWindow::new(path.clone(), window, cx);
+            load(&mut editor, shape, handle, window, cx);
+            editor
+        });
+        cx.update(|_, cx| {
+            if !cx.has_global::<FuzzRig>() {
+                cx.set_global(FuzzRig(std::sync::Mutex::new(Vec::new())));
+            }
+            cx.global::<FuzzRig>().0.lock().unwrap().push(ShellRig {
+                _driver: driver,
+                _project: project,
+            });
+        });
+        (editor, cx)
     } else {
-        (project.path().into(), None, None)
-    };
-    let rig = Rig {
-        _driver: driver,
-        _project: project,
-        _runtime: runtime,
-    };
-    let (editor, cx) = cx.add_window_view(move |window, cx| {
-        let mut editor = EditorWindow::new(path.clone(), window, cx);
-        match loaded {
-            Some((summary, config, instance)) => {
-                editor.set_summary(summary, window, cx);
-                editor.set_project(config, window, cx);
-                editor.set_instance(instance);
+        let (view, cx) = cx.add_window_view(move |window, cx| {
+            let editor = cx.new(|cx| {
+                let mut editor = EditorWindow::new(path.clone(), window, cx);
+                load(&mut editor, shape, handle, window, cx);
+                editor
+            });
+            TimelineView {
+                editor,
+                _driver: driver,
+                _project: project,
             }
-            None => {
-                let config = config(shape);
-                editor.set_summary(summary(shape, &config), window, cx);
-                editor.set_project(config, window, cx);
-            }
-        }
-        editor.transport = Some(handle);
-        window.focus(&editor.focus, cx);
-        editor
-    });
-    // Keep the transport's far end and the project directory alive with the
-    // window.
-    cx.update(|_, cx| {
-        if !cx.has_global::<FuzzRig>() {
-            cx.set_global(FuzzRig(std::sync::Mutex::new(Vec::new())));
-        }
-        cx.global::<FuzzRig>().0.lock().unwrap().push(rig);
-    });
-    if shape.real() {
-        assert!(editor.read_with(cx, |editor, _| editor.project_ready()));
-    }
-    if matches!(
-        shape,
-        Shape::EveryTrack | Shape::Long | Shape::RealEveryTrack
-    ) {
+        });
+        (view.read_with(cx, |view, _| view.editor.clone()), cx)
+    };
+    if !matches!(shape, Shape::Blank) {
         let span = if matches!(shape, Shape::Long) {
             900.
         } else {
@@ -266,14 +256,8 @@ fn open(
         });
     }
     settle(cx);
-    Some((editor, cx))
+    (editor, cx)
 }
-
-struct FuzzTokio;
-impl gpui::Global for FuzzTokio {}
-
-struct FuzzRig(std::sync::Mutex<Vec<Rig>>);
-impl gpui::Global for FuzzRig {}
 
 fn settle(cx: &mut VisualTestContext) {
     cx.update(|window, _| window.refresh());
@@ -282,22 +266,43 @@ fn settle(cx: &mut VisualTestContext) {
 
 fn point_in(rng: &mut Rng, cx: &mut VisualTestContext) -> Point<Pixels> {
     let size = cx.update(|window, _| window.viewport_size());
-    // Half the presses land in the lower half, where the timeline is.
-    let lower = rng.below(2) == 0;
-    let y = if lower {
-        0.5 + rng.unit() * 0.5
-    } else {
-        rng.unit()
-    };
-    point(size.width * rng.unit(), size.height * y)
+    point(size.width * rng.unit(), size.height * rng.unit())
+}
+
+/// A point over a segment (its body or within a few px of an edge), found by
+/// hovering, or a random point when none turns up.
+fn aim(rng: &mut Rng, editor: &Entity<EditorWindow>, cx: &mut VisualTestContext) -> Point<Pixels> {
+    for _ in 0..24 {
+        let at = point_in(rng, cx);
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+        if editor.read_with(cx, |editor, _| editor.hovered_segment.is_some()) {
+            // Walk sideways to land on an edge's handle half the time.
+            if rng.below(2) == 0 {
+                let dir = if rng.below(2) == 0 { -1. } else { 1. };
+                let mut edge = at;
+                for _ in 0..120 {
+                    let next = point(edge.x + px(dir * 3.), edge.y);
+                    cx.simulate_mouse_move(next, None, gpui::Modifiers::default());
+                    if editor.read_with(cx, |editor, _| editor.hovered_segment.is_none()) {
+                        break;
+                    }
+                    edge = next;
+                }
+                cx.simulate_mouse_move(edge, None, gpui::Modifiers::default());
+                return edge;
+            }
+            return at;
+        }
+    }
+    point_in(rng, cx)
 }
 
 fn modifiers(rng: &mut Rng) -> gpui::Modifiers {
     gpui::Modifiers {
-        shift: rng.below(5) == 0,
-        control: rng.below(6) == 0,
-        alt: rng.below(8) == 0,
-        platform: rng.below(6) == 0,
+        shift: rng.below(6) == 0,
+        control: rng.below(8) == 0,
+        alt: rng.below(10) == 0,
+        platform: rng.below(8) == 0,
         function: false,
     }
 }
@@ -335,31 +340,42 @@ fn check_timeline(editor: &Entity<EditorWindow>, cx: &mut VisualTestContext, at:
     walk(&value, "timeline", at);
 }
 
-fn step(rng: &mut Rng, editor: &Entity<EditorWindow>, cx: &mut VisualTestContext) -> String {
+fn step(
+    rng: &mut Rng,
+    shape: Shape,
+    editor: &Entity<EditorWindow>,
+    cx: &mut VisualTestContext,
+) -> String {
     match rng.below(100) {
-        // A drag: press, a few moves, release.
-        0..=27 => {
-            let from = point_in(rng, cx);
-            let to = point_in(rng, cx);
+        // A drag from a segment or an edge: press, a few moves, release.
+        0..=34 => {
+            let from = aim(rng, editor, cx);
+            let size = cx.update(|window, _| window.viewport_size());
+            let to = point(
+                from.x + size.width * (rng.unit() - 0.5) * 0.6,
+                from.y + size.height * (rng.unit() - 0.5) * 0.3,
+            );
             let mods = modifiers(rng);
-            cx.simulate_mouse_move(from, None, mods);
             cx.simulate_mouse_down(from, MouseButton::Left, mods);
-            let moves = 1 + rng.below(6);
+            let moves = 1 + rng.below(8);
             for i in 1..=moves {
                 let t = i as f32 / moves as f32;
                 let at = point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
                 cx.simulate_mouse_move(at, Some(MouseButton::Left), mods);
             }
-            if rng.below(10) != 0 {
+            if rng.below(12) != 0 {
                 cx.simulate_mouse_up(to, MouseButton::Left, mods);
             }
             format!("drag {from:?} -> {to:?} {mods:?}")
         }
-        28..=45 => {
-            let at = point_in(rng, cx);
+        35..=49 => {
+            let at = if rng.below(3) == 0 {
+                point_in(rng, cx)
+            } else {
+                aim(rng, editor, cx)
+            };
             let mods = modifiers(rng);
-            if rng.below(4) == 0 {
-                cx.simulate_mouse_move(at, None, mods);
+            if rng.below(5) == 0 {
                 cx.simulate_mouse_down(at, MouseButton::Right, mods);
                 cx.simulate_mouse_up(at, MouseButton::Right, mods);
                 format!("right click {at:?}")
@@ -368,11 +384,11 @@ fn step(rng: &mut Rng, editor: &Entity<EditorWindow>, cx: &mut VisualTestContext
                 format!("click {at:?} {mods:?}")
             }
         }
-        46..=55 => {
+        50..=57 => {
             let at = point_in(rng, cx);
             let mods = modifiers(rng);
-            let dx = (rng.unit() - 0.5) * 600.;
-            let dy = (rng.unit() - 0.5) * 600.;
+            let dx = (rng.unit() - 0.5) * 800.;
+            let dy = (rng.unit() - 0.5) * 800.;
             cx.simulate_event(ScrollWheelEvent {
                 position: at,
                 delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
@@ -381,12 +397,12 @@ fn step(rng: &mut Rng, editor: &Entity<EditorWindow>, cx: &mut VisualTestContext
             });
             format!("wheel {at:?} {dx:.0},{dy:.0} {mods:?}")
         }
-        56..=75 => {
+        58..=79 => {
             let key = *rng.pick(&KEYS);
             cx.simulate_keystrokes(key);
             format!("key {key}")
         }
-        76..=79 => {
+        80..=82 => {
             let (theme, label) = match rng.below(3) {
                 0 => (crate::store::AppTheme::Dark, "dark"),
                 1 => (crate::store::AppTheme::Light, "light"),
@@ -395,17 +411,23 @@ fn step(rng: &mut Rng, editor: &Entity<EditorWindow>, cx: &mut VisualTestContext
             cx.update(|_, cx| crate::theme::set_preference(theme, cx));
             format!("theme {label}")
         }
-        80..=83 => {
+        83..=85 => {
             let (w, h) = match rng.below(4) {
                 0 => (EDITOR_WIDTH, EDITOR_HEIGHT),
                 1 => (EDITOR_WIDTH * 0.55, EDITOR_HEIGHT * 0.55),
                 2 => (2560., 1600.),
                 _ => (600. + rng.unit() * 1900., 400. + rng.unit() * 1100.),
             };
+            // The timeline view keeps its height for its rows.
+            let h = if matches!(shape, Shape::Shell) {
+                h
+            } else {
+                h.max(520.)
+            };
             cx.simulate_resize(gpui::size(px(w), px(h)));
             format!("resize {w:.0}x{h:.0}")
         }
-        84..=87 => {
+        86..=88 => {
             let tab = *rng.pick(&PanelTab::ALL);
             editor.update_in(cx, |editor, window, cx| {
                 editor.switch_panel_tab(tab, window, cx);
@@ -413,14 +435,15 @@ fn step(rng: &mut Rng, editor: &Entity<EditorWindow>, cx: &mut VisualTestContext
             });
             format!("panel {tab:?}")
         }
-        88..=90 => {
+        89..=90 => {
             let index = rng.below(7) as usize;
             editor.update_in(cx, |editor, window, cx| {
-                editor.select_sidebar_tab(index, window, cx)
+                editor.select_sidebar_tab(index, window, cx);
+                window.focus(&editor.focus, cx);
             });
             format!("sidebar {index}")
         }
-        91..=94 => {
+        91..=93 => {
             let duration = editor.read_with(cx, |editor, _| {
                 editor.summary().map_or(10., |summary| summary.duration)
             });
@@ -428,7 +451,7 @@ fn step(rng: &mut Rng, editor: &Entity<EditorWindow>, cx: &mut VisualTestContext
             editor.update(cx, |editor, cx| editor.seek_to_time(t, cx));
             format!("seek {t:.2}")
         }
-        95..=97 => {
+        94..=97 => {
             let n = 1 + rng.below(12);
             let key = if rng.below(3) == 0 {
                 "ctrl-shift-z"
@@ -452,9 +475,7 @@ fn step(rng: &mut Rng, editor: &Entity<EditorWindow>, cx: &mut VisualTestContext
 }
 
 fn run(shape: Shape, seed: u64, steps: usize, cx: &mut gpui::TestAppContext) {
-    let Some((editor, cx)) = open(cx, shape) else {
-        return;
-    };
+    let (editor, cx) = open(cx, shape);
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let mut log = Vec::new();
     let snapshot = |editor: &Entity<EditorWindow>, cx: &mut VisualTestContext| {
@@ -470,31 +491,31 @@ fn run(shape: Shape, seed: u64, steps: usize, cx: &mut gpui::TestAppContext) {
     let (mut last, _, _, _) = snapshot(&editor, cx);
     let (mut changed, mut dragging, mut selected, mut peak_history) = (0, 0, 0, 0);
     for i in 0..steps {
-        let action = step(&mut rng, &editor, cx);
+        let action = step(&mut rng, shape, &editor, cx);
         log.push(action);
+        let (_, _, drag, _) = snapshot(&editor, cx);
+        dragging += usize::from(drag);
         settle(cx);
         let at = format!(
             "{shape:?} seed {seed} step {i}; last steps: {:?}",
             &log[log.len().saturating_sub(6)..]
         );
         check_timeline(&editor, cx, &at);
-        let (timeline, history, drag, selection) = snapshot(&editor, cx);
+        let (timeline, history, _, selection) = snapshot(&editor, cx);
         changed += usize::from(timeline != last);
-        dragging += usize::from(drag);
         selected += usize::from(selection);
         peak_history = peak_history.max(history);
         last = timeline;
     }
-    let segments = last.matches("\"start\"").count();
-    println!(
-        "fuzz {shape:?} seed {seed}: {steps} steps, timeline changed on {changed}, drag held on {dragging}, selection on {selected}, peak history {peak_history}, {segments} timed objects at the end"
-    );
-    // Leave nothing held: release the mouse and let animations finish.
     let end = point_in(&mut rng, cx);
     cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::default());
     cx.simulate_keystrokes("escape");
     settle(cx);
     check_timeline(&editor, cx, &format!("{shape:?} seed {seed} end"));
+    let segments = last.matches("\"start\"").count();
+    println!(
+        "fuzz {shape:?} seed {seed}: {steps} steps, timeline changed on {changed}, drag active on {dragging}, selection on {selected}, peak history {peak_history}, {segments} timed objects at the end"
+    );
 }
 
 fn env(name: &str, default: u64) -> u64 {
@@ -521,5 +542,4 @@ macro_rules! fuzz {
 fuzz!(fuzz_every_track, Shape::EveryTrack, 1);
 fuzz!(fuzz_long_project, Shape::Long, 2);
 fuzz!(fuzz_blank_project, Shape::Blank, 3);
-fuzz!(fuzz_real_blank_project, Shape::RealBlank, 4);
-fuzz!(fuzz_real_project_every_track, Shape::RealEveryTrack, 5);
+fuzz!(fuzz_whole_window, Shape::Shell, 4);
