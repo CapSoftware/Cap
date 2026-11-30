@@ -985,11 +985,18 @@ struct DeviceRemovedWatch {
 }
 
 impl DeviceRemovedWatch {
+    /// `None` leaves the recording without this trigger and changes nothing
+    /// else about it: capture has already started when this runs.
     fn register(device: &ID3D11Device, signal: &DeviceLossSignal) -> Option<Self> {
         let device = device
             .cast::<ID3D11Device4>()
             .inspect_err(|error| debug!(%error, "No device-removed event on this capture device"))
-            .ok()?;
+            .ok();
+        Self::register_on(device, signal)
+    }
+
+    fn register_on(device: Option<ID3D11Device4>, signal: &DeviceLossSignal) -> Option<Self> {
+        let device = device?;
         let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }
             .inspect_err(|error| debug!(%error, "No event for the capture device's removal"))
             .ok()?;
@@ -1634,7 +1641,6 @@ impl output_pipeline::VideoSource for VideoSource {
                                 continue;
                             };
                             if unsafe { d3d_device.GetDeviceRemovedReason() }.is_ok() {
-                                recovery.signal.rearm();
                                 continue;
                             }
                             recovery.signal.set_recovering(true);
@@ -3334,6 +3340,21 @@ mod device_loss_tests {
             device_loss_poll_interval(DEVICE_LOSS_FAST_POLLS),
             DEVICE_LOSS_SLOW_POLL
         );
+    }
+
+    #[test]
+    fn device_loss_watch_is_absent_without_the_device_interface() {
+        let (signal, _control, rx) = connected(4);
+        assert!(DeviceRemovedWatch::register_on(None, &signal).is_none());
+        assert_eq!(device_lost_messages(&rx), 0);
+
+        let mut recovery = DeviceLossRecovery {
+            signal,
+            display: None,
+            watch: None,
+        };
+        recovery.unwatch();
+        assert!(recovery.watch.is_none());
     }
 
     #[test]
