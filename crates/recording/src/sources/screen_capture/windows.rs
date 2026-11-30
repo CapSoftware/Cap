@@ -11,7 +11,7 @@ use ::windows::Win32::Graphics::Direct3D11::{
 use ::windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use ::windows::Win32::{
     Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
-    Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET},
+    Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, IDXGIDevice},
     System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject},
 };
 use ::windows::core::{Interface as _, PCWSTR};
@@ -789,6 +789,22 @@ const DEVICE_LOSS_FAST_POLLS: Duration = Duration::from_secs(10);
 /// another, so a rebuilt capture is watched this long before it is trusted.
 const DEVICE_LOSS_SETTLE: Duration = Duration::from_secs(10);
 
+/// Recovery from a device loss is over, and a closed capturer is once more
+/// the lost target it is without recovery, this long after the last rebuild.
+fn device_loss_settled(since_last_rebuild: Option<Duration>) -> bool {
+    since_last_rebuild.is_some_and(|elapsed| elapsed >= DEVICE_LOSS_SETTLE)
+}
+
+fn adapter_name(device: &ID3D11Device) -> Option<String> {
+    let adapter = unsafe { device.cast::<IDXGIDevice>().ok()?.GetAdapter() }.ok()?;
+    let description = unsafe { adapter.GetDesc() }.ok()?.Description;
+    let len = description
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(description.len());
+    Some(String::from_utf16_lossy(&description[..len]))
+}
+
 fn device_loss_poll_interval(waited: Duration) -> Duration {
     if waited < DEVICE_LOSS_FAST_POLLS {
         DEVICE_LOSS_POLL
@@ -933,13 +949,15 @@ enum ClosureHandling {
     /// From a capturer that has since been replaced.
     Stale,
     Recover,
-    /// The display is still settling after a device loss; the recovery in
-    /// progress rebuilds the capturer.
+    /// Only between a reported device loss and `DEVICE_LOSS_SETTLE` after the
+    /// last rebuild: the display can be renumbered once more when the adapter
+    /// returns, and the recovery in progress rebuilds the capturer for it.
     LeftToRecovery,
     AsBefore,
 }
 
-/// `recovering` is `None` when device-loss recovery is off for this source.
+/// `recovering` is `None` when device-loss recovery is off for this source,
+/// and `Some(true)` only inside the window described on `LeftToRecovery`.
 fn closure_handling(
     kind: CaptureClosureKind,
     generation: u64,
@@ -1628,6 +1646,7 @@ impl output_pipeline::VideoSource for VideoSource {
                             let mut built_for: Option<Target> = None;
                             let mut seen: Option<(Target, Instant)> = None;
                             let mut failed_attempts = 0u32;
+                            let mut no_hardware_adapter = false;
 
                             let ended = loop {
                                 if let Err(error) = unsafe { d3d_device.GetDeviceRemovedReason() } {
@@ -1655,12 +1674,16 @@ impl output_pipeline::VideoSource for VideoSource {
                                     // While the driver restarts only a software
                                     // adapter is left, and a device made on it
                                     // would carry the rest of the recording.
-                                    let adapter_ready = lost_at
-                                        .is_some_and(|at| at.elapsed() >= DEVICE_LOSS_FAST_POLLS)
-                                        || cap_d3d_adapter::select_capture_adapter(None).is_ok();
+                                    let hardware_adapter =
+                                        cap_d3d_adapter::select_capture_adapter(None).is_ok();
+                                    let adapter_ready = hardware_adapter
+                                        || lost_at.is_some_and(|at| {
+                                            at.elapsed() >= DEVICE_LOSS_FAST_POLLS
+                                        });
                                     if adapter_ready {
                                         match crate::capture_pipeline::create_d3d_device() {
                                             Ok(new_device) => {
+                                                no_hardware_adapter = !hardware_adapter;
                                                 d3d_device = new_device;
                                                 frame_scaler
                                                     .lock()
@@ -1699,9 +1722,9 @@ impl output_pipeline::VideoSource for VideoSource {
                                         if capturer.is_some()
                                             && built_for.as_ref() == Some(&target) =>
                                     {
-                                        if settling_since
-                                            .is_some_and(|since| since.elapsed() >= DEVICE_LOSS_SETTLE)
-                                        {
+                                        if device_loss_settled(
+                                            settling_since.map(|since| since.elapsed()),
+                                        ) {
                                             break DeviceLossRecoveryEnd::Settled;
                                         }
                                     }
@@ -1743,6 +1766,13 @@ impl output_pipeline::VideoSource for VideoSource {
                                                             ),
                                                             "Windows capture resumed after device loss"
                                                         );
+                                                        if no_hardware_adapter {
+                                                            warn!(
+                                                                adapter = adapter_name(&d3d_device)
+                                                                    .unwrap_or_default(),
+                                                                "No hardware adapter came back after the device loss; capture continues on a fallback adapter"
+                                                            );
+                                                        }
                                                         output_pipeline::emit_health(
                                                             &stats_health_tx,
                                                             output_pipeline::PipelineHealthEvent::SourceRestarted,
@@ -3185,6 +3215,59 @@ mod device_loss_tests {
             closure_handling(lost, 3, 3, Some(true)),
             ClosureHandling::LeftToRecovery
         );
+    }
+
+    #[test]
+    fn device_loss_closed_event_is_left_to_recovery_only_inside_its_window() {
+        let signal = DeviceLossSignal::new();
+        assert!(!signal.is_recovering());
+        for kind in [
+            CaptureClosureKind::TargetLost,
+            CaptureClosureKind::Transient,
+        ] {
+            assert_eq!(
+                closure_handling(kind, 0, 0, Some(signal.is_recovering())),
+                ClosureHandling::AsBefore
+            );
+            assert_eq!(
+                closure_handling(kind, 0, 0, None),
+                ClosureHandling::AsBefore
+            );
+        }
+
+        signal.set_recovering(true);
+        assert_eq!(
+            closure_handling(
+                CaptureClosureKind::TargetLost,
+                0,
+                0,
+                Some(signal.is_recovering())
+            ),
+            ClosureHandling::LeftToRecovery
+        );
+
+        assert!(!device_loss_settled(None));
+        assert!(!device_loss_settled(Some(
+            DEVICE_LOSS_SETTLE.saturating_sub(Duration::from_millis(1))
+        )));
+        assert!(device_loss_settled(Some(DEVICE_LOSS_SETTLE)));
+
+        signal.set_recovering(false);
+        assert_eq!(
+            closure_handling(
+                CaptureClosureKind::TargetLost,
+                0,
+                0,
+                Some(signal.is_recovering())
+            ),
+            ClosureHandling::AsBefore
+        );
+    }
+
+    #[test]
+    fn device_loss_adapter_of_a_software_device_has_a_name() {
+        let device = frame_scaler_tests::warp_device();
+        assert!(adapter_name(&device).is_some_and(|name| !name.is_empty()));
     }
 
     #[test]
