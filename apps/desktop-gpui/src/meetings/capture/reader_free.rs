@@ -250,17 +250,13 @@ mod platform {
     }
 
     fn run(program: &str, args: &[&str]) -> Result<String, String> {
-        let out = Command::new(program)
-            .args(args)
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .map_err(|e| format!("{program}: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("{program} {} failed", args.first().unwrap_or(&"")));
+        let asked = || format!("{program} {}", args.first().unwrap_or(&""));
+        let (status, out) = super::super::ask_sound_server(program, args)
+            .ok_or_else(|| format!("{} did not answer", asked()))?;
+        if !status.success() {
+            return Err(format!("{} failed", asked()));
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
     /// The graph. Older pw-dump (0.3.65) can print a second document when

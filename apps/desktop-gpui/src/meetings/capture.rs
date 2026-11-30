@@ -2334,15 +2334,58 @@ type SinkTarget = Arc<std::sync::Mutex<Option<String>>>;
 #[cfg(target_os = "linux")]
 const SINK_CHECK_EVERY: Duration = Duration::from_secs(2);
 
+/// How long a question to the sound server (`pactl`, `pw-dump`, `pw-link`)
+/// may take. One not answered by then is ended and counts as no answer, so a
+/// sound server that hangs never holds a meeting's threads.
 #[cfg(target_os = "linux")]
-fn pactl(args: &[&str]) -> String {
-    std::process::Command::new("pactl")
+const SOUND_SERVER_ANSWER: Duration = Duration::from_secs(1);
+
+/// What `program` printed and how it exited, or `None` when it could not run
+/// or did not finish within [`SOUND_SERVER_ANSWER`].
+#[cfg(target_os = "linux")]
+fn ask_sound_server(program: &str, args: &[&str]) -> Option<(std::process::ExitStatus, Vec<u8>)> {
+    use std::io::Read;
+    let asked = Instant::now();
+    let mut child = std::process::Command::new(program)
         .args(args)
         .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .spawn()
+        .ok()?;
+    // Read off this thread, so a long answer never fills the pipe while the
+    // deadline is waited for.
+    let (tx, rx) = flume::bounded(1);
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = std::thread::Builder::new()
+            .name("cap-meeting-sound-server".into())
+            .spawn(move || {
+                let mut out = Vec::new();
+                let _ = stdout.read_to_end(&mut out);
+                let _ = tx.send(out);
+            });
+    }
+    if let Ok(out) = rx.recv_timeout(SOUND_SERVER_ANSWER) {
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Some((status, out)),
+                Ok(None) if asked.elapsed() < SOUND_SERVER_ANSWER => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                _ => break,
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn pactl(args: &[&str]) -> String {
+    ask_sound_server("pactl", args)
+        .map(|(_, out)| String::from_utf8_lossy(&out).into_owned())
         .unwrap_or_default()
 }
 
@@ -2352,7 +2395,12 @@ fn pactl(args: &[&str]) -> String {
 /// monitor (`None` when pactl does not say), the default output, and
 /// whether a screen reader's speech stream exists.
 fn look_at_outputs(reader: Option<u32>) -> (Option<String>, Option<bool>, Option<String>, bool) {
-    let default = sink::parse_default_sink(&pactl(&["info"]));
+    let info = pactl(&["info"]);
+    // A sound server that does not answer is asked nothing more this look.
+    if info.is_empty() {
+        return (None, None, None, false);
+    }
+    let default = sink::parse_default_sink(&info);
     let recording = sink::parse_streams(&pactl(&["list", "source-outputs"]), "Source");
     let playing = sink::parse_streams(&pactl(&["list", "sink-inputs"]), "Sink");
     // A screen reader's speech stream, and a screen reader running: the
@@ -3433,5 +3481,87 @@ mod tests {
             "FIRST ",
         );
         assert!(result.starts_with("refused "), "{result}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_a_sound_server_that_never_answers_holds_no_later_meeting() {
+        if std::env::var_os(SLOW_SOUND_SERVER_CHILD).is_some() {
+            let opened = |platform: &mut SystemPlatform| {
+                let asked = Instant::now();
+                let answer = platform
+                    .first
+                    .take()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(20));
+                (answer == Ok(Ok(())), asked.elapsed().as_millis())
+            };
+            // Alone: every question to the server is given up on in time.
+            let (mut alone, _chunks) = SystemPlatform::start().unwrap();
+            let (alone_opened, alone_ms) = opened(&mut alone);
+            drop(alone);
+            // Stopped while its first look waits on the server, then the next
+            // meeting's first look.
+            let (stopped, _chunks) = SystemPlatform::start().unwrap();
+            drop(stopped);
+            let (mut next, _chunks) = SystemPlatform::start().unwrap();
+            let (next_opened, next_ms) = opened(&mut next);
+            drop(next);
+            let threads = || {
+                std::fs::read_dir("/proc/self/task")
+                    .unwrap()
+                    .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+                    .filter(|name| name.starts_with("cap-meeting"))
+                    .count()
+            };
+            let children = || {
+                let ours = std::process::id().to_string();
+                std::fs::read_dir("/proc")
+                    .unwrap()
+                    .filter_map(|entry| {
+                        std::fs::read_to_string(entry.ok()?.path().join("stat")).ok()
+                    })
+                    .filter(|stat| {
+                        stat.rsplit(") ")
+                            .next()
+                            .and_then(|rest| rest.split(' ').nth(1))
+                            == Some(ours.as_str())
+                    })
+                    .count()
+            };
+            let waited = Instant::now();
+            while (threads() > 0 || children() > 0) && waited.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            println!(
+                "NEVER alone={alone_opened} alone_ms={alone_ms} next={next_opened} next_ms={next_ms} threads={} children={}",
+                threads(),
+                children()
+            );
+            return;
+        }
+        let result = with_slow_sound_server(
+            "linux_a_sound_server_that_never_answers_holds_no_later_meeting",
+            30,
+            "NEVER ",
+        );
+        let field = |name: &str| {
+            result
+                .split(' ')
+                .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+                .unwrap_or_else(|| panic!("no {name} in {result}"))
+                .to_string()
+        };
+        assert_eq!(field("alone"), "true", "{result}");
+        assert_eq!(field("next"), "true", "{result}");
+        assert_eq!(field("threads"), "0", "{result}");
+        assert_eq!(field("children"), "0", "{result}");
+        // Two questions in a first look, each given up on after a second.
+        let alone_ms: u128 = field("alone_ms").parse().unwrap();
+        assert!(alone_ms < 4_000, "{result}");
+        // The stopped meeting's look ends after one question, then the next
+        // meeting's two.
+        let next_ms: u128 = field("next_ms").parse().unwrap();
+        assert!(next_ms < 6_000, "{result}");
     }
 }
