@@ -89,12 +89,9 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 					Effect.gen(function* () {
 						const video = yield* loadEligibleEditorVideo(path.videoId);
 						const priorProject = video.metadata?.webEditorProject;
-						if (
+						const staleRevision =
 							payload.expectedSavedAt !== undefined &&
-							payload.expectedSavedAt !== (priorProject?.savedAt ?? null)
-						) {
-							return yield* new HttpApiError.Conflict();
-						}
+							payload.expectedSavedAt !== (priorProject?.savedAt ?? null);
 						const config = payload.config;
 						if (
 							typeof config !== "object" ||
@@ -116,6 +113,17 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 								: null;
 						const restored = restoreEditorCaptionConfig(input, priorCache);
 						if (!restored) return yield* new HttpApiError.Conflict();
+						if (staleRevision) {
+							// A retry of a write that was stored but whose response was
+							// lost carries the old revision with the stored content.
+							if (
+								priorProject &&
+								JSON.stringify(restored) === JSON.stringify(priorConfig)
+							) {
+								return { saved: true, savedAt: priorProject.savedAt };
+							}
+							return yield* new HttpApiError.Conflict();
+						}
 						if (!video.captionsEnabled && hasEditorCaptionContent(restored)) {
 							return yield* new HttpApiError.Forbidden();
 						}
