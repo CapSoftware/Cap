@@ -378,3 +378,7 @@ mod tests {
         assert_eq!(watch.due(at(11), false, false), None);
     }
 }
+
+#[cfg(test)]
+#[path = "mic_watch_bughunt.rs"]
+mod bughunt;
