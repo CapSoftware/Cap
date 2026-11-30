@@ -1315,7 +1315,7 @@ fn dialog_messages_format_like_the_code_they_replaced() {
         (
             tr::dialog::capture::stopped_updating("0:20"),
             format!(
-                "Your graphics driver restarted during this recording, so the picture stops changing at {}. Sound was recorded to the end.",
+                "Your graphics driver stopped or restarted during this recording, so the picture stops changing at {}. Sound was recorded to the end.",
                 "0:20"
             ),
         ),
