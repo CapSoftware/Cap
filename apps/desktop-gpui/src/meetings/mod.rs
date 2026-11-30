@@ -2847,6 +2847,12 @@ impl Meetings {
                         .get(key)
                         .and_then(|v| v.as_array().cloned())
                         .unwrap_or_default();
+                    if !scratch {
+                        meeting
+                            .extra
+                            .entry(persist::KEPT_FROM_KEY.to_string())
+                            .or_insert(json!(parts.len()));
+                    }
                     for source in [Source::Mic, Source::System] {
                         if capture.has_source(source) {
                             let name = capture::audio_file_name(source, &suffix);
@@ -3699,7 +3705,7 @@ impl Meetings {
         if finishing.repair && !heard_nothing && !finishing.generate_notes {
             self.notes_after_repair(&doc_id, cx);
         }
-        self.drop_scratch_when_done(&doc_id);
+        self.drop_scratch_when_done(&doc_id, cx);
         // A meeting sleep stopped keeps its indicator for the Resume that
         // wake offers.
         if self
@@ -3834,17 +3840,21 @@ impl Meetings {
         }
     }
 
-    /// A meeting that doesn't keep its audio loses its scratch copy once
-    /// nothing needs it: recorded, drained, repaired, and its notes written
-    /// (or no longer coming).
-    fn drop_scratch_when_done(&mut self, doc_id: &str) {
+    /// A meeting's audio follows Keep audio as it is once nothing needs it:
+    /// recorded, drained, repaired, and its notes written (or no longer
+    /// coming).
+    fn drop_scratch_when_done(&mut self, doc_id: &str, cx: &mut Context<Self>) {
         let busy = self.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
             || self.finishing.iter().any(|f| f.doc_id == doc_id)
             || self.auto_notes.contains_key(doc_id)
             || self.notes.get(doc_id).is_some_and(|s| s.running);
-        if busy {
-            return;
+        if !busy {
+            self.settle_audio(doc_id, cx);
         }
+    }
+
+    fn settle_audio(&mut self, doc_id: &str, cx: &mut Context<Self>) {
+        let keep = self.settings.recording.keep_audio;
         let Some(library) = self.library().cloned() else {
             return;
         };
@@ -3852,14 +3862,17 @@ impl Meetings {
         let Ok(mut meta) = library.load(doc_id) else {
             return;
         };
-        if !persist::flag(&meta, persist::SCRATCH_KEY) || persist::flag(&meta, persist::REPAIR_KEY) {
+        if persist::flag(&meta, persist::REPAIR_KEY)
+            || !persist::settle_audio_in(&library, &persist::scratch_root(), &mut meta, keep)
+        {
             return;
         }
-        persist::drop_scratch_in(&persist::scratch_root(), &mut meta);
-        tracing::info!(doc_id, "the meeting's scratch audio was deleted");
+        tracing::info!(doc_id, keep, "the meeting's audio follows Keep audio");
         if let Err(error) = library.save(&meta) {
-            tracing::warn!(%error, "could not record that the scratch audio is gone");
+            tracing::warn!(%error, "could not record where the meeting's audio went");
         }
+        // An open note shows its audio as it is now.
+        cx.emit(MeetingEvent::LibraryChanged);
     }
 
     /// One repair at a time, and none while a meeting records.
@@ -4913,6 +4926,7 @@ impl Meetings {
         let library = self.library().cloned();
         let min_chars = self.settings.session_config().min_transcript_chars;
         let mut unwritten = Vec::new();
+        let mut drained = Vec::new();
         for finishing in self.finishing.drain(..) {
             let wait = deadline.saturating_duration_since(Instant::now());
             let finished = finishing.engine.join_timeout(wait);
@@ -4929,6 +4943,9 @@ impl Meetings {
                     tracing::warn!(doc_id = finishing.doc_id, finished, "quitting before a meeting's transcript was finished");
                 }
                 persist::set_flag(&mut meta, persist::REPAIR_KEY, open);
+                if !open {
+                    drained.push(finishing.doc_id.clone());
+                }
                 let Some(meeting) = meta.meeting.as_mut() else {
                     continue;
                 };
@@ -4945,6 +4962,13 @@ impl Meetings {
             }
         }
         unwritten.extend(self.auto_notes.keys().cloned());
+        // Next launch sweeps away scratch audio, so Keep audio as it is now
+        // decides here. One still to repair decides after its repair.
+        drained.extend(self.auto_notes.keys().cloned());
+        drained.extend(self.notes.iter().filter(|(_, s)| s.running).map(|(id, _)| id.clone()));
+        for doc_id in drained {
+            self.settle_audio(&doc_id, cx);
+        }
         self.remember_unwritten(unwritten);
     }
 
@@ -5045,6 +5069,7 @@ impl Meetings {
             return;
         }
         let opened = self.opened_here.clone();
+        let keep = self.settings.recording.keep_audio;
         self.recovery = Some(cx.spawn(async move |this, cx| {
             let recovered = cx
                 .background_executor()
@@ -5052,6 +5077,10 @@ impl Meetings {
                     Library::open(dir)
                         .map(|library| {
                             let recovered = persist::recover_unfinished(&library, &opened);
+                            let settled = persist::settle_finished(&library, &persist::scratch_root(), keep, &opened);
+                            if !settled.is_empty() {
+                                tracing::info!(count = settled.len(), keep, "earlier meetings' audio follows Keep audio");
+                            }
                             let pending = persist::pending_repairs(&library);
                             // Scratch copies only a pending repair still needs.
                             let removed = persist::drop_stale_scratch_in(&persist::scratch_root(), |id| {
@@ -5060,16 +5089,18 @@ impl Meetings {
                             if !removed.is_empty() {
                                 tracing::info!(count = removed.len(), "deleted scratch audio nothing needs any more");
                             }
-                            (recovered, pending)
+                            (recovered, pending, !settled.is_empty())
                         })
                         .unwrap_or_default()
                 })
                 .await;
-            let (recovered, pending) = recovered;
+            let (recovered, pending, settled) = recovered;
             this.update(cx, |this, cx| {
                 this.recovery = None;
                 if !recovered.is_empty() {
                     tracing::info!(count = recovered.len(), "recovered unfinished meetings");
+                }
+                if !recovered.is_empty() || settled {
                     cx.emit(MeetingEvent::LibraryChanged);
                 }
                 for doc_id in pending {
@@ -5648,7 +5679,7 @@ impl Meetings {
             self.forget_unwritten(doc_id);
         }
         self.notes_finished(doc_id, &outcome, cx);
-        self.drop_scratch_when_done(doc_id);
+        self.drop_scratch_when_done(doc_id, cx);
         if let Some(renames) = self.late_summary_renames.remove(doc_id) {
             self.follow_late_renames(doc_id, renames, cx);
         }
