@@ -78,6 +78,106 @@ pub fn drop_scratch_in(root: &Path, meta: &mut DocMeta) {
     }
 }
 
+/// Where a recording that started with Keep audio on begins in the kept
+/// parts. It stays until the meeting is complete, when Keep audio as it is
+/// then decides whether that audio stays.
+pub const KEPT_FROM_KEY: &str = "keptAudioFrom";
+
+/// Applies Keep audio as it is once the meeting is complete: on, a scratch
+/// copy joins the note; off, the scratch copy goes, and so does the audio
+/// this recording kept. An earlier recording's kept audio stays. Returns
+/// whether `meta` changed.
+pub fn settle_audio_in(library: &Library, root: &Path, meta: &mut DocMeta, keep: bool) -> bool {
+    let (Ok(audio_dir), Some(meeting)) = (library.audio_dir(&meta.id), meta.meeting.as_mut()) else {
+        return false;
+    };
+    let Some(base) = audio_dir.parent() else {
+        return false;
+    };
+    let scratch = scratch_dir_in(root, &meta.id);
+    let kept_from = meeting.extra.remove(KEPT_FROM_KEY);
+    let had_scratch = meeting.extra.get(SCRATCH_KEY).and_then(|v| v.as_bool()) == Some(true);
+    if kept_from.is_none() && !had_scratch {
+        return false;
+    }
+    let mut kept = parts_list(meeting, AUDIO_PARTS_KEY);
+    let mut left = Vec::new();
+    let mut files_changed = false;
+    if keep && had_scratch {
+        if let Err(error) = fs::create_dir_all(&audio_dir) {
+            tracing::warn!(%error, "could not make a meeting's audio folder");
+        }
+        for mut part in parts_list(meeting, SCRATCH_PARTS_KEY) {
+            let Some(name) = part_file(&part).map(str::to_string) else {
+                continue;
+            };
+            let (from, to) = (scratch.join(&name), audio_dir.join(&name));
+            if !from.exists() {
+                continue;
+            }
+            let moved = if to.exists() {
+                Err(io::Error::from(io::ErrorKind::AlreadyExists))
+            } else {
+                fs::rename(&from, &to)
+            };
+            match moved {
+                Ok(()) => {
+                    part["file"] = format!("{}/{name}", cap_meetings::library::AUDIO_DIR).into();
+                    kept.push(part);
+                    files_changed = true;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "could not keep a meeting's scratch audio");
+                    left.push(part);
+                }
+            }
+        }
+    } else if !keep && let Some(from) = kept_from.and_then(|v| v.as_u64()) {
+        let since = kept.split_off((from as usize).min(kept.len()));
+        files_changed = !since.is_empty();
+        for part in since {
+            match part_file(&part).map(|file| fs::remove_file(base.join(file))) {
+                Some(Err(error)) if error.kind() != io::ErrorKind::NotFound => {
+                    tracing::warn!(%error, "could not delete a meeting's audio");
+                    kept.push(part);
+                }
+                _ => {}
+            }
+        }
+    }
+    if files_changed {
+        meeting.extra.insert(AUDIO_PARTS_KEY.into(), serde_json::Value::Array(kept));
+    }
+    if !left.is_empty() {
+        meeting.extra.insert(SCRATCH_PARTS_KEY.into(), serde_json::Value::Array(left));
+    } else if had_scratch {
+        drop_scratch_in(root, meta);
+    }
+    if files_changed {
+        let tracks = audio_tracks(library, &meta.id);
+        if let Some(meeting) = meta.meeting.as_mut() {
+            meeting.audio = tracks;
+        }
+    }
+    true
+}
+
+fn parts_list(meeting: &cap_meetings::library::MeetingDetails, key: &str) -> Vec<serde_json::Value> {
+    meeting
+        .extra
+        .get(key)
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+}
+
+/// A part's file, relative to its folder: only files inside the meeting's
+/// own folder.
+fn part_file(part: &serde_json::Value) -> Option<&str> {
+    let file = part.get("file")?.as_str()?;
+    let path = Path::new(file);
+    (!file.contains("..") && !path.is_absolute() && !path.has_root()).then_some(file)
+}
+
 /// A scratch copy written to this recently may belong to a meeting that is
 /// recording right now (its files change every 2 s).
 const SCRATCH_IN_USE: std::time::Duration = std::time::Duration::from_secs(120);
@@ -487,14 +587,7 @@ fn parts_under(meta: &DocMeta, key: &str, base: &Path) -> Vec<AudioPart> {
             parts
                 .iter()
                 .filter_map(|part| {
-                    let file = part.get("file")?.as_str()?;
-                    // Only files inside the meeting's own folder.
-                    if file.contains("..")
-                        || Path::new(file).is_absolute()
-                        || Path::new(file).has_root()
-                    {
-                        return None;
-                    }
+                    let file = part_file(part)?;
                     let source: Source =
                         serde_json::from_value(part.get("source")?.clone()).ok()?;
                     let offset_ms = part.get("offsetMs").and_then(|v| v.as_u64()).unwrap_or(0);
