@@ -70,6 +70,35 @@ run_case() { # <case> <close main at s, or -> <note start at s> <note stop at s>
   python3 "$HERE/gaps.py" "$R" | tee "$R/gaps.txt"
 }
 
+keep_case() { # <case> <keepAudio at start> <keepAudio set mid-note>: where the note's audio ends up
+  local C=$1 FROM=$2 TO=$3
+  local R=$WORK/$C; mkdir -p "$R/home" "$R/data/meetings"
+  local M=$R/home/.local/share/so.cap.desktop/transcription_models
+  mkdir -p "$M"; for f in "$MODELS"/*; do ln -s "$f" "$M/"; done
+  echo "{\"enabled\": true, \"setupCompleted\": true, \"transcription\": {\"engine\": \"local\", \"live\": true}, \"recording\": {\"keepAudio\": $FROM}}" > "$R/data/meetings/settings.json"
+  echo '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0}}' > "$R/data/store"
+  env HOME="$R/home" CAP_GPUI_APP_DATA_DIR="$R/data" CAP_GPUI_NO_TRAY=1 \
+    RUST_LOG=warn,cap_gpui=info,cap_meetings=info \
+    CAP_GPUI_AUTO_MEETING=25 CAP_GPUI_AUTO_MEETING_LINGER=40 CAP_GPUI_AUTO_MEETING_OUT="$R/summary.json" \
+    CAP_GPUI_BH_KEEP_AUDIO_AT="8:$TO" \
+    "$BIN" < /dev/null > "$R/app.log" 2>&1 &
+  local P=$!
+  : > "$R/marks.txt"
+  for _ in $(seq 600); do grep -qa "CAP_GPUI_AUTO_MEETING: recording" "$R/app.log" && break; sleep 0.2; done
+  sleep 15; echo "mid-note audio files:" >> "$R/marks.txt"; (cd "$R/data" && find . -name '*.ogg' | sort) >> "$R/marks.txt"
+  for _ in $(seq 600); do grep -qa "CAP_GPUI_AUTO_MEETING: drained" "$R/app.log" && break; sleep 0.2; done
+  sleep 30
+  echo "after the note finished:" >> "$R/marks.txt"; (cd "$R/data" && find . -name '*.ogg' | sort) >> "$R/marks.txt"
+  local doc; doc=$(find "$R/data" -name doc.json | head -1)
+  echo "doc.json meeting.audio: $(python3 -c "import json,sys;d=json.load(open('$doc'));print(json.dumps((d.get('meeting') or {}).get('audio')))" 2>&1)" >> "$R/marks.txt"
+  echo "doc.json flags: $(python3 -c "import json,sys;d=json.load(open('$doc'));print({k:v for k,v in d.items() if k not in ('meeting','title','id')})" 2>&1)" >> "$R/marks.txt"
+  kill $P; sleep 2; kill -9 $P 2> /dev/null
+  python3 "$HERE/gaps.py" "$R" > "$R/gaps.txt"
+  cat "$R/marks.txt"
+}
+
+CASES=${BH_CASES:-mic keep}
+if [[ " $CASES " == *" mic "* ]]; then
 # Control: main window open all along.
 run_case open-all-along - 12 42
 # The main window closed 15 s into the note.
@@ -78,6 +107,12 @@ run_case close-during-note 27 12 57
 run_case closed-before-note 8 16 46
 # Control for the leak check: main window closed, no note at all.
 run_case closed-no-note 8 - 20
+fi
+if [[ " $CASES " == *" keep "* ]]; then
+keep_case keep-turned-on false true
+keep_case keep-turned-off true false
+keep_case keep-control-off false false
+fi
 kill $TONE 2> /dev/null
 for c in "$WORK"/*/marks.txt; do echo "== $c"; cat "$c"; done
 for c in "$WORK"/*/gaps.txt; do echo "== $c"; cat "$c"; done

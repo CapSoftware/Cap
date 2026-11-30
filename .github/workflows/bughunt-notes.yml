@@ -48,7 +48,7 @@ jobs:
           env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 \
             LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib" \
             ORT_DYLIB_PATH="$GITHUB_WORKSPACE/target/native-deps/onnxruntime/lib/libonnxruntime.so" \
-            CAP_MEETINGS_MODELS="$RUNNER_TEMP/meeting-models" \
+            CAP_MEETINGS_MODELS="$RUNNER_TEMP/meeting-models" BH_CASES="${{ vars.BH_CASES_OVERRIDE || 'keep' }}" \
             dbus-run-session -- bash scripts/ci/bughunt/mic_release.sh \
             "$GITHUB_WORKSPACE/apps/desktop-gpui/target/release/cap-gpui" "$RUNNER_TEMP/bh"
       - if: always()
@@ -62,4 +62,5 @@ jobs:
             ${{ runner.temp }}/bh/*/source-outputs.txt
             ${{ runner.temp }}/bh/*/windows.txt
             ${{ runner.temp }}/bh/*/data/**/*.ogg
+            ${{ runner.temp }}/bh/*/data/**/doc.json
           retention-days: 7

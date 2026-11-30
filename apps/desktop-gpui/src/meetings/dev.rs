@@ -186,6 +186,22 @@ pub fn run_from_env(cx: &mut App) {
                 let marks = std::env::var("CAP_GPUI_AUTO_MEETING_MARKS").ok();
                 std::thread::spawn(move || feed_mic_script(script, tx, marks));
             }
+            // Scratch rig only: CAP_GPUI_BH_KEEP_AUDIO_AT=<secs>:<true|false> flips
+            // Keep audio mid-note through the same update the settings toggle makes.
+            if let Some((at, keep)) = std::env::var("CAP_GPUI_BH_KEEP_AUDIO_AT").ok().and_then(|v| {
+                let (at, keep) = v.split_once(':')?;
+                Some((at.parse::<u64>().ok()?, keep == "true"))
+            }) {
+                let meetings = meetings.clone();
+                cx.spawn(async move |cx| {
+                    sleep(cx, Duration::from_secs(at)).await;
+                    cx.update(|cx| {
+                        meetings.update(cx, |m, cx| m.update_settings(|s| s.recording.keep_audio = keep, cx))
+                    });
+                    tracing::info!(keep, "CAP_GPUI_BH: keep audio changed mid-note");
+                })
+                .detach();
+            }
             // CAP_GPUI_AUTO_MEETING_SLEEP=<at_s>:<secs>[:resume] runs the
             // computer's sleep and wake handlers once, `secs` apart, and
             // takes the Resume offer if asked.
