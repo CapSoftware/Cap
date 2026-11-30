@@ -61,6 +61,10 @@ pub struct CursorCaptureTarget {
     /// at the restart.
     #[cfg(windows)]
     pub display_identity: Option<scap_targets::DisplayIdentity>,
+    /// The recording is of the whole display, not an area or a window of it,
+    /// so the cursor's bounds are the display's size.
+    #[cfg(windows)]
+    pub whole_display: bool,
 }
 
 /// `frame_aspect` is the shape of the recording's frame, width over height.
@@ -95,8 +99,8 @@ fn macos_window_crop(
 struct LostDisplaySearch {
     identity: scap_targets::DisplayIdentity,
     searched_at: Option<Instant>,
-    /// The recording covers the whole display, so the cursor's bounds are the
-    /// display's size, which can differ once the display has come back.
+    /// The cursor's bounds are the display's size, which can differ once the
+    /// display has come back.
     whole_display: bool,
 }
 
@@ -788,7 +792,7 @@ pub fn spawn_cursor_recorder(
             .map(|identity| LostDisplaySearch {
                 identity,
                 searched_at: None,
-                whole_display: whole_display_crop(&target.display) == Some(crop_bounds),
+                whole_display: target.whole_display,
             });
         #[cfg(windows)]
         let mut follow_display_size = false;
@@ -3062,6 +3066,8 @@ mod stop_cut_input_tests {
                 frame_size: None,
                 #[cfg(windows)]
                 display_identity: None,
+                #[cfg(windows)]
+                whole_display: false,
             },
             dir.join("cursors"),
             Cursors::default(),

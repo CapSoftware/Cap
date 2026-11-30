@@ -4698,6 +4698,11 @@ async fn create_segment_pipeline(
                         } else {
                             None
                         },
+                        #[cfg(windows)]
+                        whole_display: matches!(
+                            base_inputs.capture_target,
+                            screen_capture::ScreenCaptureTarget::Display { .. }
+                        ),
                     },
                     cursors_dir.to_path_buf(),
                     prev_cursors,
