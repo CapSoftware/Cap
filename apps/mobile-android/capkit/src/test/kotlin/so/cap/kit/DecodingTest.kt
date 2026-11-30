@@ -122,6 +122,159 @@ class DecodingTest {
             json.decodeFromString(InstantSerializer, "\"yesterday\"")
         }
     }
+
+    @Test
+    fun userDisplayNameFallsBackToTheEmailName() {
+        fun user(name: String?, lastName: String?, email: String = "richie@cap.so") =
+            CapUser(
+                "user_1",
+                name,
+                lastName,
+                email,
+                imageUrl = null,
+                activeOrganizationId = "org_1",
+            )
+        assertEquals("Richie McIlroy", user(" Richie ", "McIlroy").displayName)
+        assertEquals("McIlroy", user("  ", "McIlroy").displayName)
+        assertEquals("richie", user(null, null).displayName)
+        assertEquals("cap.so", user(null, "", email = "@cap.so").displayName)
+        assertEquals("@", user(null, null, email = "@").displayName)
+    }
+
+    @Test
+    fun bootstrapDefaultsMissingListsAndFindsTheActiveOrganization() {
+        val bootstrap =
+            json.decodeFromString<Bootstrap>(
+                """
+                {"user":{"id":"user_1","name":null,"email":"r@cap.so","imageUrl":null,"activeOrganizationId":"org_2"},
+                 "organizations":[{"id":"org_1","name":"One","iconUrl":null,"role":"admin"},{"id":"org_2","name":"Two","iconUrl":null,"role":7},{"id":"org_2","name":"Two","iconUrl":null,"role":"owner"}],
+                 "activeOrganizationId":null,"rootFolders":null}
+                """
+            )
+        assertNull(bootstrap.user.lastName)
+        assertEquals(listOf("org_1", "org_2"), bootstrap.organizations.map { it.id })
+        assertEquals("Two", bootstrap.activeOrganization?.name)
+        assertEquals(emptyList<Folder>(), bootstrap.rootFolders)
+        assertEquals(emptyList<Space>(), bootstrap.spaces)
+        assertNull(
+            bootstrap
+                .copy(user = bootstrap.user.copy(activeOrganizationId = "org_9"))
+                .activeOrganization
+        )
+        assertEquals("One", bootstrap.copy(activeOrganizationId = "org_1").activeOrganization?.name)
+    }
+
+    @Test
+    fun rolesDecideWhoCanManage() {
+        assertEquals(listOf(true, true, false), MemberRole.entries.map { it.canManage })
+        assertEquals(listOf("Owner", "Admin", "Member"), MemberRole.entries.map { it.displayName })
+        assertEquals(MemberRole.MEMBER, json.decodeFromString<MemberRole>("\"superuser\""))
+        assertEquals("\"admin\"", json.encodeToString(MemberRole.ADMIN))
+    }
+
+    @Test
+    fun foldersTolerateUnknownColoursAndBadCounts() {
+        val folder =
+            json.decodeFromString<Folder>(
+                """{"id":"f","name":"Product","color":7,"videoCount":"4"}"""
+            )
+        assertEquals(
+            Folder("f", "Product", FolderColor.NORMAL, parentId = null, videoCount = 0),
+            folder,
+        )
+        val yellow =
+            json.decodeFromString<Folder>(
+                """{"id":"f","name":"Product","color":"yellow","parentId":"p","videoCount":3.6}"""
+            )
+        assertEquals(
+            Folder("f", "Product", FolderColor.YELLOW, parentId = "p", videoCount = 4),
+            yellow,
+        )
+        assertEquals(
+            listOf("Default", "Blue", "Red", "Yellow"),
+            FolderColor.entries.map { it.displayName },
+        )
+        assertThrows(SerializationException::class.java) {
+            json.decodeFromString<Folder>("""{"id":"f","name":"Product","parentId":7}""")
+        }
+    }
+
+    @Test
+    fun spacesDefaultUnknownKindAndPrivacy() {
+        val space =
+            json.decodeFromString<Space>(
+                """{"id":"s","name":"Design","iconUrl":null,"kind":"team","privacy":"Secret","role":"lead","canManage":false,"hasPassword":true}"""
+            )
+        assertEquals(SpaceKind.SPACE, space.kind)
+        assertEquals(SpacePrivacy.PRIVATE, space.privacy)
+        assertEquals(MemberRole.MEMBER, space.role)
+        assertThrows(SerializationException::class.java) {
+            json.decodeFromString<Space>(
+                """{"id":"s","name":"Design","kind":"space","privacy":"Public","canManage":"false","hasPassword":true}"""
+            )
+        }
+        assertThrows(SerializationException::class.java) {
+            json.decodeFromString<Space>(
+                """{"id":"s","name":"Design","kind":"space","privacy":"Public","hasPassword":true}"""
+            )
+        }
+    }
+
+    @Test
+    fun notificationPreferencesReadAndChangeOneKind() {
+        val preferences =
+            json.decodeFromString<NotificationPreferences>(
+                """{"comments":true,"replies":false,"views":true,"anonymousViews":false,"reactions":true}"""
+            )
+        assertEquals(
+            listOf(true, false, true, false, true),
+            NotificationPreferences.Kind.entries.map { preferences[it] },
+        )
+        for (kind in NotificationPreferences.Kind.entries) {
+            val changed = preferences.with(kind, !preferences[kind])
+            assertEquals(
+                NotificationPreferences.Kind.entries.map {
+                    if (it == kind) !preferences[it] else preferences[it]
+                },
+                NotificationPreferences.Kind.entries.map { changed[it] },
+            )
+        }
+        assertThrows(SerializationException::class.java) {
+            json.decodeFromString<NotificationPreferences>("""{"comments":true}""")
+        }
+    }
+
+    @Test
+    fun sessionAndPlanResponsesDecode() {
+        assertEquals(
+            ApiKeySession(apiKey = "key", userId = "user_1"),
+            json.decodeFromString<ApiKeySession>(
+                """{"type":"api_key","apiKey":"key","userId":"user_1"}"""
+            ),
+        )
+        assertEquals(
+            AuthConfig(
+                appleAuthAvailable = true,
+                googleAuthAvailable = false,
+                workosAuthAvailable = true,
+            ),
+            json.decodeFromString<AuthConfig>(
+                """{"appleAuthAvailable":true,"googleAuthAvailable":false,"workosAuthAvailable":true}"""
+            ),
+        )
+        assertEquals(
+            PlanStatus(upgraded = true, stripeSubscriptionStatus = null),
+            json.decodeFromString<PlanStatus>(
+                """{"upgraded":true,"stripeSubscriptionStatus":null}"""
+            ),
+        )
+        assertEquals(
+            listOf(true, true, true),
+            with(AuthConfig.FALLBACK) {
+                listOf(appleAuthAvailable, googleAuthAvailable, workosAuthAvailable)
+            },
+        )
+    }
 }
 
 @Serializable private data class Item(val id: String)

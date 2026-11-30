@@ -177,5 +177,7 @@ internal class LossyListSerializer<T>(private val element: KSerializer<T>) : KSe
     }
 }
 
+internal object LenientCountSerializer : LenientSerializer<Int>(CountSerializer, 0)
+
 private fun Decoder.asJson(): JsonDecoder =
     this as? JsonDecoder ?: throw SerializationException("Cap models decode from JSON only")
