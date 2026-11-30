@@ -106,6 +106,10 @@ const RESUMED_LINE: Duration = Duration::from_secs(20);
 /// stays in its ledger and is finished at the next launch.
 const QUIT_DRAIN: Duration = Duration::from_secs(10);
 const HEALTH_TICK: Duration = Duration::from_secs(1);
+/// The lid-closed input lookup waits for the note's first microphone sample,
+/// checked this often, at most this many times.
+const FIRST_SAMPLE_CHECK: Duration = Duration::from_millis(50);
+const FIRST_SAMPLE_CHECKS: u32 = 40;
 const DISK_CHECK_EVERY: Duration = Duration::from_secs(30);
 const NO_TAP_CALLBACKS_AFTER: Duration = Duration::from_secs(3);
 const LOCAL_MODELS: [&str; 4] = ["best", "best-max", "medium", "small"];
@@ -2161,6 +2165,24 @@ impl Meetings {
     fn move_off_built_in(&mut self, doc_id: &str, current: String, cx: &mut Context<Self>) {
         let doc_id = doc_id.to_string();
         cx.spawn(async move |this, cx| {
+            // Listing the inputs asks Core Audio about each one; asked while a
+            // cold launch opens its first microphone, it holds that open up.
+            for _ in 0..FIRST_SAMPLE_CHECKS {
+                let heard = this
+                    .update(cx, |this, _| {
+                        this.recording
+                            .as_ref()
+                            .filter(|r| r.doc_id == doc_id)
+                            .and_then(|r| r.capture.as_ref())
+                            .and_then(|capture| capture.stats().mic)
+                            .is_some_and(|mic| mic.real_at_ms > 0)
+                    })
+                    .unwrap_or(true);
+                if heard {
+                    break;
+                }
+                cx.background_executor().timer(FIRST_SAMPLE_CHECK).await;
+            }
             let step = cx
                 .background_executor()
                 .spawn(async move {
