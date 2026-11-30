@@ -3335,7 +3335,9 @@ mod tests {
         }
         let mut worker =
             SourceWorker::new(Source::Mic, shared, Arc::new(SourceCounters::default()));
-        worker.check_health();
+        // The first audio: the worker takes the input's kind, and its count
+        // starts.
+        mic_after(&mut worker, &[0.0; 480], Duration::ZERO);
         worker
     }
 
