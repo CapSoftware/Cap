@@ -567,45 +567,70 @@ pub fn classify_frame_with(
 /// needs digits and both cases, so plain words never match.
 fn cut_by_the_frame(lines: &[LineContext<'_>], results: &mut [Vec<Finding>]) {
     for (index, line) in lines.iter().enumerate() {
-        let left = line.x <= FRAME_EDGE;
-        let right = line.x + line.w >= 1.0 - FRAME_EDGE;
-        let found = [(right, &*CUT_RIGHT), (left, &*CUT_LEFT)]
-            .into_iter()
-            .filter(|(cut, _)| *cut)
-            .filter_map(|(_, pattern)| pattern.captures(line.text)?.get(1))
-            .next();
-        let Some(found) = found else { continue };
-        let value = found.as_str();
-        let digits = digits_outside_dates(value, 0, value.len());
-        let token = value.len() >= 20
-            && value.chars().any(|c| c.is_ascii_uppercase())
-            && value.chars().any(|c| c.is_ascii_lowercase());
-        let category = if digits >= 8 && !token {
-            RedactCategory::Card
-        } else if token && digits > 0 {
-            RedactCategory::Secret
-        } else if value.chars().take(2).all(|c| c.is_ascii_uppercase())
-            && value.chars().filter(char::is_ascii_digit).count() >= 6
-        {
-            RedactCategory::Card
-        } else {
+        let Some(finding) = frame_cut(line) else {
             continue;
         };
-        let start = line.text[..found.start()].chars().count();
-        let end = start + value.trim_end().chars().count();
         if results[index]
             .iter()
-            .any(|f| f.start <= start && f.end >= end)
+            .any(|f| f.start <= finding.start && f.end >= finding.end)
         {
             continue;
         }
-        results[index].push(Finding {
-            category,
-            start,
-            end,
-        });
+        results[index].push(finding);
         results[index] = resolve_overlaps(std::mem::take(&mut results[index]));
     }
+}
+
+/// The visible part of a number or key running out of the frame on `line`
+/// (see [`cut_by_the_frame`]).
+fn frame_cut(line: &LineContext<'_>) -> Option<Finding> {
+    let left = line.x <= FRAME_EDGE;
+    let right = line.x + line.w >= 1.0 - FRAME_EDGE;
+    let found = [(right, &*CUT_RIGHT), (left, &*CUT_LEFT)]
+        .into_iter()
+        .filter(|(cut, _)| *cut)
+        .filter_map(|(_, pattern)| pattern.captures(line.text)?.get(1))
+        .next()?;
+    let value = found.as_str();
+    let digits = digits_outside_dates(value, 0, value.len());
+    let token = value.len() >= 20
+        && value.chars().any(|c| c.is_ascii_uppercase())
+        && value.chars().any(|c| c.is_ascii_lowercase());
+    let category = if digits >= 8 && !token {
+        RedactCategory::Card
+    } else if token && digits > 0 {
+        RedactCategory::Secret
+    } else if value.chars().take(2).all(|c| c.is_ascii_uppercase())
+        && value.chars().filter(char::is_ascii_digit).count() >= 6
+    {
+        RedactCategory::Card
+    } else {
+        return None;
+    };
+    let start = line.text[..found.start()].chars().count();
+    let end = start + value.trim_end().chars().count();
+    Some(Finding {
+        category,
+        start,
+        end,
+    })
+}
+
+/// Whether a card `finding` on `line` may be spread to other readings as a
+/// known value: when the line's own read (`own`) finds a card there, or the
+/// line runs out of the frame with the visible part of one. A card made only
+/// by joining two lines, a column or a label still masks where it is, but two
+/// rows of plain digits that happen to join into a valid number must not mask
+/// the same digits wherever else they appear.
+pub fn spreads_card(line: &LineContext<'_>, own: &[Finding], finding: &Finding) -> bool {
+    let overlaps = |f: &Finding| f.start < finding.end && finding.start < f.end;
+    own.iter()
+        .any(|f| f.category == RedactCategory::Card && overlaps(f))
+        || frame_cut(line).is_some_and(|cut| {
+            cut.category == RedactCategory::Card
+                && overlaps(&cut)
+                && !own.iter().any(|f| f.start <= cut.start && f.end >= cut.end)
+        })
 }
 
 /// Three octets alone on a line, in the same column as a line holding an IP
@@ -760,6 +785,26 @@ fn join_wrapped_lines(lines: &[LineContext<'_>], results: &mut [Vec<Finding>]) {
                 {
                     continue;
                 }
+                // Two lines that are each nothing but digits are rows of a
+                // table, not one number wrapped in two: they can join into a
+                // number that passes the checksum by chance.
+                if finding.category == RedactCategory::Card
+                    && digits_only(upper.text)
+                    && digits_only(lower.text)
+                {
+                    continue;
+                }
+                // A phone number wrapped across two lines keeps its country
+                // code or bracketed area code on one of the pieces; without
+                // one, the two lines are more likely separate numbers.
+                if finding.category == RedactCategory::Phone {
+                    let chars = joined.chars().collect::<Vec<_>>();
+                    let upper_piece = &chars[finding.start..upper_len];
+                    let lower_piece = &chars[upper_len + gap..finding.end];
+                    if !starts_phone_prefix(upper_piece) && !starts_phone_prefix(lower_piece) {
+                        continue;
+                    }
+                }
                 let already = |found: &[Finding], start: usize, end: usize| {
                     found
                         .iter()
@@ -787,6 +832,101 @@ fn join_wrapped_lines(lines: &[LineContext<'_>], results: &mut [Vec<Finding>]) {
     for found in results.iter_mut() {
         *found = resolve_overlaps(std::mem::take(found));
     }
+}
+
+/// Whether `piece` starts, after spaces, with '+' or '('.
+fn starts_phone_prefix(piece: &[char]) -> bool {
+    piece
+        .iter()
+        .find(|c| !c.is_whitespace())
+        .is_some_and(|c| matches!(c, '+' | '('))
+}
+
+/// Whether `text` is digits, with spaces or dashes between them, and nothing else.
+fn digits_only(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ' ' || c == '-')
+}
+
+/// Emails joined across a wrap for the strict mode: per line, the part of a
+/// whole address that runs from the line above or below, when the two lines
+/// are one block of text. Nothing else is joined and no misread character is
+/// tolerated.
+pub fn strict_email_joins(lines: &[LineContext<'_>]) -> Vec<Vec<Finding>> {
+    let mut results = vec![Vec::new(); lines.len()];
+    for (upper_index, upper) in lines.iter().enumerate() {
+        let Some((lower_index, lower)) = lines.iter().enumerate().find(|(index, line)| {
+            *index != upper_index
+                && line.y > upper.y
+                && line.y - (upper.y + upper.h) < upper.h * 0.8
+                && (line.x - upper.x).abs() < upper.h * 1.5
+                && (line.h - upper.h).abs() < upper.h * 0.35
+        }) else {
+            continue;
+        };
+        let upper_len = upper.text.chars().count();
+        for joiner in [" ", ""] {
+            let gap = joiner.len();
+            let joined = format!("{}{joiner}{}", upper.text, lower.text);
+            let index = CharIndex::new(&joined);
+            for found in EMAIL.find_iter(&joined) {
+                let (start, end) = index.chars(found.start(), found.end());
+                if found.as_str().chars().any(char::is_whitespace)
+                    || glues_word_onto_address(upper.text, lower.text)
+                    || glues_word_after_address(upper.text, lower.text)
+                    || start >= upper_len
+                    || end <= upper_len + gap
+                    || !same_left_edge(upper, lower)
+                    || !(no_wider(upper, lower)
+                        || mostly_on_one_line(&joined, start, end, upper_len, gap))
+                {
+                    continue;
+                }
+                let upper_part = Finding {
+                    category: RedactCategory::Email,
+                    start,
+                    end: upper_len,
+                };
+                let lower_part = Finding {
+                    category: RedactCategory::Email,
+                    start: 0,
+                    end: end - upper_len - gap,
+                };
+                if !results[upper_index].contains(&upper_part) {
+                    results[upper_index].push(upper_part);
+                }
+                if !results[lower_index].contains(&lower_part) {
+                    results[lower_index].push(lower_part);
+                }
+            }
+        }
+    }
+    results
+}
+
+/// Whether `upper` only glues a word onto an address `lower` already holds
+/// whole from its first character: the join would grow the local part with
+/// text that is not part of it, unless `upper` ends with an address
+/// separator (`.`, `_`, `-`, `+`).
+fn glues_word_onto_address(upper: &str, lower: &str) -> bool {
+    let lower = lower.trim_start();
+    let whole_at_start = EMAIL.find(lower).is_some_and(|found| found.start() == 0);
+    whole_at_start && !upper.trim_end().ends_with(['.', '_', '-', '+'])
+}
+
+/// Whether `lower` only glues a word onto an address `upper` already holds
+/// whole up to its last character: the join would grow the domain with text
+/// that is not part of it, unless `lower` starts with an address separator
+/// (`.`, `_`, `-`, `+`).
+fn glues_word_after_address(upper: &str, lower: &str) -> bool {
+    let upper = upper.trim_end();
+    let whole_at_end = EMAIL
+        .find_iter(upper)
+        .any(|found| found.end() == upper.len());
+    whole_at_end && !lower.trim_start().starts_with(['.', '_', '-', '+'])
 }
 
 /// Whether `lower` starts at the left edge `upper` starts at, as the lines
