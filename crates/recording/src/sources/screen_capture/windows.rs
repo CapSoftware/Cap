@@ -1250,21 +1250,19 @@ impl RecoveryProgress {
             self.capturing.load(atomic::Ordering::Acquire),
             self.signals_received.load(atomic::Ordering::Acquire),
             self.signals_answered.load(atomic::Ordering::Acquire),
-            self.in_device_call().is_some(),
         )
     }
 }
 
 /// Whether a Stop finds the screen being captured once a worker owns capture:
-/// the worker holds a capturer built for the target, has answered every loss
-/// signal so far, and is not inside a call into the device, where it may stay.
-fn worker_capture_delivers(
-    capturing: bool,
-    signals_received: u64,
-    signals_answered: u64,
-    in_device_call: bool,
-) -> bool {
-    capturing && signals_answered == signals_received && !in_device_call
+/// the worker holds a capturer built for the target and has answered every
+/// loss signal so far. A signal is answered when a pass that began after it
+/// has asked the device and found it healthy, or has rebuilt capture; a worker
+/// that never returns from that question leaves it unanswered. A worker inside
+/// any later call, with no signal pending, still has a capturer that delivers
+/// by itself.
+fn worker_capture_delivers(capturing: bool, signals_received: u64, signals_answered: u64) -> bool {
+    capturing && signals_answered == signals_received
 }
 
 struct StopWake {
@@ -3788,40 +3786,45 @@ mod device_loss_tests {
 
     #[test]
     fn device_loss_worker_capture_delivers_only_with_every_signal_answered() {
-        for (capturing, received, answered, in_device_call, delivering) in [
-            (true, 1, 1, false, true),
-            (true, 4, 4, false, true),
-            (false, 1, 1, false, false),
-            (true, 1, 0, false, false),
-            (true, 3, 2, false, false),
-            (true, 1, 1, true, false),
-            (false, 2, 1, true, false),
+        for (case, capturing, received, answered, delivering) in [
+            ("parked in the first question", true, 1, 0, false),
+            ("healthy device behind a stale signal", true, 1, 1, true),
+            ("device lost, waiting to rebuild", false, 1, 1, false),
+            ("rebuilt and settling", true, 1, 1, true),
+            ("mid-question on a healthy pass", true, 1, 1, true),
+            (
+                "parked in a settle question, nothing pending",
+                true,
+                2,
+                2,
+                true,
+            ),
+            (
+                "parked in a settle question, a signal pending",
+                true,
+                3,
+                2,
+                false,
+            ),
+            ("lost again while settling", false, 3, 3, false),
         ] {
             assert_eq!(
-                worker_capture_delivers(capturing, received, answered, in_device_call),
-                delivering
+                worker_capture_delivers(capturing, received, answered),
+                delivering,
+                "{case}"
             );
         }
     }
 
-    #[test]
-    fn device_loss_stop_reads_a_worker_that_is_inside_a_device_call() {
-        let progress = Arc::new(RecoveryProgress::default());
-        progress
-            .signals_received
-            .store(1, atomic::Ordering::Release);
-        progress
-            .signals_answered
-            .store(1, atomic::Ordering::Release);
-        progress.capturing.store(true, atomic::Ordering::Release);
-        assert!(progress.delivering());
-
+    /// Runs `inside` while a worker thread is in a device call it has not
+    /// returned from.
+    fn while_in_a_device_call(progress: &Arc<RecoveryProgress>, inside: impl FnOnce()) {
         let (entered_tx, entered) = sync_channel(1);
         let (leave, left) = sync_channel::<()>(1);
         let worker = std::thread::spawn({
             let progress = progress.clone();
             move || {
-                progress.device_call("device creation", || {
+                progress.device_call("device state", || {
                     entered_tx.send(()).unwrap();
                     let _ = left.recv();
                 })
@@ -3830,14 +3833,40 @@ mod device_loss_tests {
         entered.recv().unwrap();
         assert_eq!(
             progress.in_device_call().map(|(call, _)| call),
-            Some("device creation")
+            Some("device state")
         );
-        assert!(!progress.delivering());
-
+        inside();
         leave.send(()).unwrap();
         worker.join().unwrap();
         assert!(progress.in_device_call().is_none());
-        assert!(progress.delivering());
+    }
+
+    #[test]
+    fn device_loss_stop_reads_a_worker_that_is_inside_a_device_call() {
+        let first_question = Arc::new(RecoveryProgress::default());
+        first_question
+            .signals_received
+            .store(1, atomic::Ordering::Release);
+        first_question
+            .capturing
+            .store(true, atomic::Ordering::Release);
+        while_in_a_device_call(&first_question, || assert!(!first_question.delivering()));
+
+        let settling = Arc::new(RecoveryProgress::default());
+        settling
+            .signals_received
+            .store(1, atomic::Ordering::Release);
+        settling
+            .signals_answered
+            .store(1, atomic::Ordering::Release);
+        settling.capturing.store(true, atomic::Ordering::Release);
+        while_in_a_device_call(&settling, || {
+            assert!(settling.delivering());
+            settling
+                .signals_received
+                .fetch_add(1, atomic::Ordering::AcqRel);
+            assert!(!settling.delivering());
+        });
     }
 
     #[test]
