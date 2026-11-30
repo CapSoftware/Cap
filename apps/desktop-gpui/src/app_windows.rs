@@ -6199,15 +6199,20 @@ fn load_editor_project_candidate(
             return;
         }
 
+        #[cfg(not(target_os = "macos"))]
+        let preview_as_image = handle
+            .update(cx, |_, window, _| {
+                editor_window::preview_as_image(window.gpu_specs())
+            })
+            .unwrap_or(false);
         cx.spawn({
-            #[cfg(target_os = "macos")]
             let stats = stats.clone();
             let pump_instance = Arc::downgrade(&instance);
             async move |cx| {
                 while let Ok((output, layout)) = frame_rx.recv_async().await {
                     let (frame, number) = match output {
                         #[cfg(not(target_os = "macos"))]
-                        cap_editor::EditorFrameOutput::Rgba(rgba) => {
+                        cap_editor::EditorFrameOutput::Rgba(rgba) if !preview_as_image => {
                             if !editor_window::frame_can_stream(&rgba) {
                                 tracing::warn!(
                                     "a rendered frame could not be converted for display"
@@ -6217,7 +6222,6 @@ fn load_editor_project_candidate(
                             let number = rgba.frame_number;
                             (editor_window::ArrivingFrame::Rgba(rgba), number)
                         }
-                        #[cfg(target_os = "macos")]
                         cap_editor::EditorFrameOutput::Rgba(rgba) => {
                             let stats = stats.clone();
                             let number = rgba.frame_number;
