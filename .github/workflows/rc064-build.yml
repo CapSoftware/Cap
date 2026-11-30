@@ -36,6 +36,8 @@ jobs:
             ref: cap-v0.6.2
           - name: s2b
             ref: 5a1b9c73a5b63fe6ab349a1c849c579c961f645a
+          - name: ship
+            ref: 5a1b9c73a5b63fe6ab349a1c849c579c961f645a
           - name: s2adbg
             ref: 98fb6a55bc6960e9eadf280a6434081edb07b131
           - name: pre4506dbg
@@ -103,6 +105,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          case "${{ matrix.side.name }}" in ship*)
+            # What ships: Cargo.toml [profile.release] (thin LTO, codegen-units 1, no debug assertions) with the
+            # release workflow's own env (DEBUG 0, STRIP symbols, macOS deployment target), no gate overrides.
+            unset CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS
+            export CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=symbols
+            if [ "$RUNNER_OS" = macOS ]; then export MACOSX_DEPLOYMENT_TARGET="$(node scripts/build-macos-packages.mjs --deployment-target)"; fi
+            ;;
+          esac
+          env | grep -E "^CARGO_PROFILE|^MACOSX_DEPLOYMENT" | sort || true
+          grep -A4 "profile.release" apps/desktop-gpui/Cargo.toml || true
           start=$(date +%s)
           cargo +1.95.0 build --release --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
           echo "build seconds $(( $(date +%s) - start ))"
