@@ -458,10 +458,24 @@ impl KeyboardTrackSegment {
             .collect();
         let removes_keys = retained.iter().any(|keep| !keep);
         let chars: Vec<char> = self.display_text.chars().collect();
-        if removes_keys && chars.len() != self.keys.len() {
+        // A shortcut added by hand is one combination, not typed text: a cut
+        // through some of its presses keeps its label, and it goes only when
+        // no key besides its modifiers is left.
+        let manual_shortcut =
+            is_manual_keyboard_segment(self) && self.display_text.contains(['⌘', '⌥', '⌃']);
+        if removes_keys && manual_shortcut {
+            let key_left = self
+                .keys
+                .iter()
+                .zip(&retained)
+                .any(|(key, keep)| *keep && !is_modifier_key(&key.key));
+            if !key_left {
+                return false;
+            }
+        } else if removes_keys && chars.len() != self.keys.len() {
             return false;
         }
-        if removes_keys {
+        if removes_keys && !manual_shortcut {
             self.display_text = chars
                 .into_iter()
                 .zip(&retained)
@@ -2869,6 +2883,36 @@ mod timing_tests {
         segment.display_text = "⌘W".into();
         assert!(segment.split_at(11.0).is_none());
         assert!(!segment.ripple_delete(10.5, 11.5, 1.0));
+    }
+
+    #[test]
+    fn a_cut_through_a_hand_made_shortcut_keeps_its_label_while_its_key_is_left() {
+        let shortcut = || {
+            let mut segment: KeyboardTrackSegment = serde_json::from_value(serde_json::json!({
+                "id": format!("{MANUAL_KEYBOARD_PREFIX}1"),
+                "start": 2.0,
+                "end": 3.0,
+                "displayText": manual_key_text("ctrl F5"),
+                "keys": []
+            }))
+            .unwrap();
+            segment.keys = manual_key_presses(&segment.display_text);
+            segment
+        };
+        // Cutting only the Control press keeps the shortcut and its F5.
+        let mut segment = shortcut();
+        assert!(segment.ripple_delete(2.0, 2.05, 0.05));
+        assert_eq!(segment.display_text, "⌃F5");
+        let keys: Vec<(&str, f64)> = segment
+            .keys
+            .iter()
+            .map(|key| (key.key.as_str(), key.time_offset))
+            .collect();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].0, "F5");
+        assert!((keys[0].1 - 20.0).abs() < 1e-6, "{keys:?}");
+        // Cutting the F5 press leaves only a modifier: the shortcut goes.
+        assert!(!shortcut().ripple_delete(2.06, 2.1, 0.04));
     }
 
     #[test]
