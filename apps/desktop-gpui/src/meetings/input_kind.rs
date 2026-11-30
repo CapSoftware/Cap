@@ -22,11 +22,12 @@ impl InputKind {
     }
 }
 
-/// The input named `name`, as the microphone feed names it. Asks the audio
-/// system, so off the main thread.
-pub fn of(name: &str) -> InputKind {
+/// The input named `name`, as the microphone feed names it, or `None` when
+/// the audio system can't say now (it is listing devices again, the input
+/// just went away). Asks the audio system, so off the main thread.
+pub fn of(name: &str) -> Option<InputKind> {
     if let Some(kind) = forced(name) {
-        return kind;
+        return Some(kind);
     }
     #[cfg(target_os = "macos")]
     {
@@ -35,7 +36,7 @@ pub fn of(name: &str) -> InputKind {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = name;
-        InputKind::Other
+        Some(InputKind::Other)
     }
 }
 
@@ -65,11 +66,9 @@ mod macos {
 
     use super::InputKind;
 
-    pub fn of(name: &str) -> InputKind {
-        let Ok(devices) = System::devices() else {
-            return InputKind::Other;
-        };
-        devices
+    pub fn of(name: &str) -> Option<InputKind> {
+        System::devices()
+            .ok()?
             .into_iter()
             .find(|device| {
                 device.name().is_ok_and(|n| n.to_string() == name)
@@ -80,7 +79,7 @@ mod macos {
                     })
             })
             .and_then(|device| device.transport_type().ok())
-            .map_or(InputKind::Other, kind_for)
+            .map(kind_for)
     }
 
     pub fn kind_for(transport: DeviceTransportType) -> InputKind {

@@ -2306,12 +2306,19 @@ impl Meetings {
                 return;
             };
             this.update(cx, |this, _| {
-                let Some(recording) = this.recording.as_ref().filter(|r| r.doc_id == doc_id) else {
+                let Some(recording) = this.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
                     return;
                 };
-                if recording.mic_zeros_for.as_deref() == Some(name.as_str()) {
-                    tracing::info!(?kind, "the meeting microphone's kind");
-                    recording.mic_zeros.set(kind.zeros_mean_cut());
+                if recording.mic_zeros_for.as_deref() != Some(name.as_str()) {
+                    return;
+                }
+                match kind {
+                    Some(kind) => {
+                        tracing::info!(?kind, "the meeting microphone's kind");
+                        recording.mic_zeros.set(kind.zeros_mean_cut());
+                    }
+                    // Asked again at the next tick.
+                    None => recording.mic_zeros_for = None,
                 }
             })
             .ok();
