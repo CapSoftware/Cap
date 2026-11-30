@@ -1581,6 +1581,8 @@ title = "Choose Recording Mode"
 
 [dialog.saving]
 in_background = "Your recording is still saving and will appear in your library when it is done. You can start a new recording now."
+stalled = "Your recording stopped making progress while it was saving. Nothing was deleted. If it does not appear in your library, Cap will offer to recover it the next time it starts. You can start a new recording now."
+stalled_title = "Not saved yet"
 title = "Still saving"
 
 [dialog.storage]

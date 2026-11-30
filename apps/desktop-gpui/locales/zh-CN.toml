@@ -1579,6 +1579,8 @@ title = "选择录制模式"
 
 [dialog.saving]
 in_background = "你的录制仍在保存，完成后会显示在你的资料库中。你现在可以开始新的录制。"
+stalled = "你的录制在保存时停止了进展。没有删除任何内容。如果它没有出现在你的资料库中，下次启动 Cap 时会提示你恢复它。你现在可以开始新的录制。"
+stalled_title = "尚未保存"
 title = "仍在保存"
 
 [dialog.storage]
