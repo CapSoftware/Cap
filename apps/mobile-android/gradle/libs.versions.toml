@@ -1,0 +1,7 @@
+[versions]
+agp = "9.5.3"
+kotlin = "2.4.21"
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
