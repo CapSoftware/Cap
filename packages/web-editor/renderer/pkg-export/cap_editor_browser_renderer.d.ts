@@ -156,10 +156,10 @@ export interface InitOutput {
   readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
   readonly __wbindgen_export_6: WebAssembly.Table;
   readonly __externref_table_dealloc: (a: number) => void;
-  readonly closure1255_externref_shim: (a: number, b: number, c: any) => void;
-  readonly closure1641_externref_shim: (a: number, b: number, c: any) => void;
   readonly wasm_bindgen__convert__closures_____invoke__h6cb64143bb40150a: (a: number, b: number) => void;
-  readonly closure2708_externref_shim: (a: number, b: number, c: any, d: any) => void;
+  readonly closure1260_externref_shim: (a: number, b: number, c: any) => void;
+  readonly closure1646_externref_shim: (a: number, b: number, c: any) => void;
+  readonly closure2712_externref_shim: (a: number, b: number, c: any, d: any) => void;
   readonly __wbindgen_start: () => void;
 }
 

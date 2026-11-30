@@ -503,20 +503,20 @@ export function webgl2_available(canvas) {
     return ret !== 0;
 }
 
-function __wbg_adapter_8(arg0, arg1, arg2) {
-    wasm.closure1255_externref_shim(arg0, arg1, arg2);
-}
-
-function __wbg_adapter_11(arg0, arg1, arg2) {
-    wasm.closure1641_externref_shim(arg0, arg1, arg2);
-}
-
-function __wbg_adapter_16(arg0, arg1) {
+function __wbg_adapter_8(arg0, arg1) {
     wasm.wasm_bindgen__convert__closures_____invoke__h6cb64143bb40150a(arg0, arg1);
 }
 
+function __wbg_adapter_15(arg0, arg1, arg2) {
+    wasm.closure1260_externref_shim(arg0, arg1, arg2);
+}
+
+function __wbg_adapter_28(arg0, arg1, arg2) {
+    wasm.closure1646_externref_shim(arg0, arg1, arg2);
+}
+
 function __wbg_adapter_1260(arg0, arg1, arg2, arg3) {
-    wasm.closure2708_externref_shim(arg0, arg1, arg2, arg3);
+    wasm.closure2712_externref_shim(arg0, arg1, arg2, arg3);
 }
 
 const __wbindgen_enum_GpuAddressMode = ["clamp-to-edge", "repeat", "mirror-repeat"];
@@ -3373,16 +3373,6 @@ function __wbg_get_imports() {
         const ret = getStringFromWasm0(arg0, arg1);
         return ret;
     };
-    imports.wbg.__wbindgen_cast_2f732a539024ad6e = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 1254, function: Function { arguments: [NamedExternref("GPUUncapturedErrorEvent")], shim_idx: 1255, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 1254, __wbg_adapter_8);
-        return ret;
-    };
-    imports.wbg.__wbindgen_cast_37874c67234ab026 = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 1640, function: Function { arguments: [Externref], shim_idx: 1641, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 1640, __wbg_adapter_11);
-        return ret;
-    };
     imports.wbg.__wbindgen_cast_77bc3e92745e9a35 = function(arg0, arg1) {
         var v0 = getArrayU8FromWasm0(arg0, arg1).slice();
         wasm.__wbindgen_free(arg0, arg1 * 1, 1);
@@ -3402,7 +3392,12 @@ function __wbg_get_imports() {
     };
     imports.wbg.__wbindgen_cast_aaa93aae03c115ab = function(arg0, arg1) {
         // Cast intrinsic for `Closure(Closure { dtor_idx: 1, function: Function { arguments: [], shim_idx: 2, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 1, __wbg_adapter_16);
+        const ret = makeMutClosure(arg0, arg1, 1, __wbg_adapter_8);
+        return ret;
+    };
+    imports.wbg.__wbindgen_cast_aabad86f79f8bf46 = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 1259, function: Function { arguments: [NamedExternref("GPUUncapturedErrorEvent")], shim_idx: 1260, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, 1259, __wbg_adapter_15);
         return ret;
     };
     imports.wbg.__wbindgen_cast_bbb4883c6389f1de = function(arg0, arg1) {
@@ -3418,6 +3413,11 @@ function __wbg_get_imports() {
     imports.wbg.__wbindgen_cast_cd07b1914aa3d62c = function(arg0, arg1) {
         // Cast intrinsic for `Ref(Slice(F32)) -> NamedExternref("Float32Array")`.
         const ret = getArrayF32FromWasm0(arg0, arg1);
+        return ret;
+    };
+    imports.wbg.__wbindgen_cast_d36972d1be65417b = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 1645, function: Function { arguments: [Externref], shim_idx: 1646, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, 1645, __wbg_adapter_28);
         return ret;
     };
     imports.wbg.__wbindgen_cast_d6cd19b81560fd6e = function(arg0) {
