@@ -105,6 +105,19 @@ fn render_with(
     draw: &Draw,
     render_pipeline: &wgpu::RenderPipeline,
 ) -> Vec<u8> {
+    let uniforms_buffer = uniforms_for(source, draw).to_buffer(&gpu.device);
+    render_from_buffer(gpu, source, draw, render_pipeline, &uniforms_buffer)
+}
+
+/// Draws `source` with the uniforms already in `uniforms_buffer`; `draw` only
+/// gives the output size.
+fn render_from_buffer(
+    gpu: &Gpu,
+    source: &Source,
+    draw: &Draw,
+    render_pipeline: &wgpu::RenderPipeline,
+    uniforms_buffer: &wgpu::Buffer,
+) -> Vec<u8> {
     let Gpu {
         device,
         queue,
@@ -141,10 +154,8 @@ fn render_with(
         frame.size(),
     );
     let [width, height] = draw.output;
-    let uniforms = uniforms_for(source, draw);
     let frame_view = frame.create_view(&Default::default());
-    let uniforms_buffer = uniforms.to_buffer(device);
-    let bind_group = pipeline.bind_group(device, &uniforms_buffer, &frame_view);
+    let bind_group = pipeline.bind_group(device, uniforms_buffer, &frame_view);
     let output = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -685,8 +696,11 @@ fn editor_pipeline_draws_the_same_pixels_through_live_changes() {
         if !std::ptr::eq(chosen, editor.render_pipeline()) {
             plain_draws += 1;
         }
+        // Drawn from the buffer the write filled, so the pixels also check
+        // that the write uploaded these uniforms.
         assert!(
-            render_with(&gpu, &source, &draw, chosen) == render(&gpu, &source, &draw),
+            render_from_buffer(&gpu, &source, &draw, chosen, uniforms_buffer.buffer())
+                == render(&gpu, &source, &draw),
             "{step}"
         );
     }
