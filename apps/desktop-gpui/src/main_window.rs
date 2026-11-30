@@ -94,6 +94,25 @@ fn remembered_microphone(name: &str, microphones: &[MicrophoneOption]) -> Microp
         })
 }
 
+const LINK_START_DEVICE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkStartDevices {
+    Ready,
+    Wait,
+    NotReady,
+}
+
+fn link_start_devices(enumerating: bool, format_pending: bool) -> LinkStartDevices {
+    if format_pending {
+        LinkStartDevices::NotReady
+    } else if enumerating {
+        LinkStartDevices::Wait
+    } else {
+        LinkStartDevices::Ready
+    }
+}
+
 fn take_pending_recording_inputs(
     pending: &mut crate::store::RecordingInputSettings,
     enumerating: bool,
@@ -1074,6 +1093,12 @@ struct MicrophoneWarning {
     error: Option<String>,
 }
 
+struct QueuedLinkStart {
+    config: recording::StartConfig,
+    permit: RecordingStartPermit,
+    _timeout: Task<()>,
+}
+
 pub struct MainWindow {
     pub(crate) theme: Theme,
     mode: Mode,
@@ -1126,6 +1151,7 @@ pub struct MainWindow {
     pub(crate) session: Entity<RecordingSession>,
     checking_storage: bool,
     deep_link_start: Option<RecordingStartPermit>,
+    queued_link_start: Option<QueuedLinkStart>,
     microphone_warning: Option<MicrophoneWarning>,
     sign_in_prompt: Option<SignInPrompt>,
     copied_error: Option<String>,
@@ -1468,6 +1494,7 @@ impl MainWindow {
             session,
             checking_storage: false,
             deep_link_start: None,
+            queued_link_start: None,
             microphone_warning: None,
             sign_in_prompt: None,
             copied_error: None,
@@ -1530,6 +1557,7 @@ impl MainWindow {
                 this.enumerating = false;
 
                 this.restore_recording_inputs(cx);
+                this.resume_queued_link_start(cx);
 
                 // `CAP_GPUI_AUTO_CAMERA=1`: select the first camera the way a
                 // click would -- the automated check drives the preview window
@@ -2863,6 +2891,7 @@ impl MainWindow {
 
     pub(crate) fn cancel_deep_link_start(&mut self) {
         self.microphone_warning = None;
+        self.queued_link_start = None;
         if RecordingStartPermit::cancel_current(&mut self.deep_link_start) {
             self.checking_storage = false;
         }
@@ -2901,17 +2930,62 @@ impl MainWindow {
             self.finish_recording_start(&permit);
             return;
         }
-        if self.enumerating || self.device_format_pending.is_some() {
-            self.finish_recording_start(&permit);
-            self.session.update(cx, |session, cx| {
-                session.error = Some(tr::main::error::devices_not_ready().into());
-                cx.notify();
-            });
-            cx.defer(app_windows::show_main_window);
-            cx.notify();
-            return;
+        match link_start_devices(self.enumerating, self.device_format_pending.is_some()) {
+            LinkStartDevices::Ready => self.start_after_microphone_check(config, permit, cx),
+            LinkStartDevices::Wait => self.queue_link_start(config, permit, cx),
+            LinkStartDevices::NotReady => self.refuse_link_start(&permit, cx),
         }
-        self.start_after_microphone_check(config, permit, cx);
+    }
+
+    fn queue_link_start(
+        &mut self,
+        config: recording::StartConfig,
+        permit: RecordingStartPermit,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(previous) = self.queued_link_start.take() {
+            self.finish_recording_start(&previous.permit);
+        }
+        let waiting = permit.clone();
+        let timeout = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LINK_START_DEVICE_WAIT).await;
+            this.update(cx, |this, cx| {
+                if this
+                    .queued_link_start
+                    .as_ref()
+                    .is_some_and(|queued| queued.permit.same(&waiting))
+                {
+                    this.queued_link_start = None;
+                    if this.recording_start_is_current(&waiting, cx) {
+                        this.refuse_link_start(&waiting, cx);
+                    } else {
+                        this.finish_recording_start(&waiting);
+                    }
+                }
+            })
+            .ok();
+        });
+        self.queued_link_start = Some(QueuedLinkStart {
+            config,
+            permit,
+            _timeout: timeout,
+        });
+    }
+
+    fn resume_queued_link_start(&mut self, cx: &mut Context<Self>) {
+        if let Some(queued) = self.queued_link_start.take() {
+            self.start_recording_config_with_permit(queued.config, queued.permit, cx);
+        }
+    }
+
+    fn refuse_link_start(&mut self, permit: &RecordingStartPermit, cx: &mut Context<Self>) {
+        self.finish_recording_start(permit);
+        self.session.update(cx, |session, cx| {
+            session.error = Some(tr::main::error::devices_not_ready().into());
+            cx.notify();
+        });
+        cx.defer(app_windows::show_main_window);
+        cx.notify();
     }
 
     fn recording_start_is_current(&self, permit: &RecordingStartPermit, cx: &gpui::App) -> bool {
@@ -8259,6 +8333,14 @@ mod remembered_device_tests {
             best_format: None,
             formats: Vec::new(),
         }
+    }
+
+    #[test]
+    fn link_start_waits_only_for_first_enumeration() {
+        assert_eq!(link_start_devices(false, false), LinkStartDevices::Ready);
+        assert_eq!(link_start_devices(true, false), LinkStartDevices::Wait);
+        assert_eq!(link_start_devices(true, true), LinkStartDevices::NotReady);
+        assert_eq!(link_start_devices(false, true), LinkStartDevices::NotReady);
     }
 
     #[test]
