@@ -150,7 +150,7 @@ fn save_pipeline_cache(path: Option<&std::path::Path>, cache: &wgpu::PipelineCac
 
 #[cfg(test)]
 mod plain_pipeline_gate_tests {
-    use super::{CompositeVideoFrameUniforms, plain_pipeline_measured};
+    use super::{CompositeVideoFrameUniforms, plain_pipeline_enabled};
 
     /// Fails to compile when a uniform is added, until someone decides whether
     /// it can give a layer filter work: then uses_layer_filters(), the
@@ -213,7 +213,7 @@ mod plain_pipeline_gate_tests {
     }
 
     #[test]
-    fn only_measured_adapters_get_the_plain_pipeline() {
+    fn direct3d_metal_and_lavapipe_get_the_plain_pipeline() {
         use wgpu::{Backend::*, DeviceType::*};
         let cases = [
             (Dx12, Cpu, 0x1414, "Microsoft Basic Render Driver", true),
@@ -225,12 +225,13 @@ mod plain_pipeline_gate_tests {
                 true,
             ),
             (Dx12, DiscreteGpu, 0x10de, "NVIDIA Tesla T4", true),
+            (Metal, IntegratedGpu, 0, "Apple M4", true),
             (
                 Metal,
                 IntegratedGpu,
-                0,
-                "Apple M4",
-                cfg!(target_arch = "aarch64"),
+                0x8086,
+                "Intel(R) Iris(TM) Plus Graphics",
+                true,
             ),
             (Vulkan, Cpu, 0x1ae0, "SwiftShader Device", false),
             (
@@ -238,10 +239,10 @@ mod plain_pipeline_gate_tests {
                 IntegratedGpu,
                 0x8086,
                 "Intel(R) UHD Graphics 770",
-                false,
+                true,
             ),
             (Dx12, DiscreteGpu, 0x1002, "AMD Radeon PRO V710 MxGPU", true),
-            (Dx12, VirtualGpu, 0x1414, "Microsoft Hyper-V Video", false),
+            (Dx12, VirtualGpu, 0x1414, "Microsoft Hyper-V Video", true),
             (
                 Vulkan,
                 DiscreteGpu,
@@ -252,11 +253,11 @@ mod plain_pipeline_gate_tests {
             (Vulkan, DiscreteGpu, 0x1002, "AMD Radeon RX 7900 XTX", false),
             (Vulkan, IntegratedGpu, 0x8086, "Intel(R) Arc", false),
             (Gl, DiscreteGpu, 0x10de, "NVIDIA GeForce RTX 4090", false),
-            (Dx12, Other, 0x5143, "Qualcomm Adreno X1-85", false),
+            (Dx12, Other, 0x5143, "Qualcomm Adreno X1-85", true),
         ];
         for (backend, device_type, vendor, name, expected) in cases {
             assert_eq!(
-                plain_pipeline_measured(&adapter(backend, device_type, vendor, name)),
+                plain_pipeline_enabled(&adapter(backend, device_type, vendor, name)),
                 expected,
                 "{name} on {backend:?}"
             );
@@ -799,17 +800,13 @@ impl CompositeVideoFrameUniforms {
     }
 }
 
-/// Adapters whose exports were measured byte-identical with the plain pipeline,
-/// and faster: WARP, lavapipe, NVIDIA and AMD on Direct3D 12 and Apple GPUs. Others keep
-/// the single full pipeline until they are measured.
-pub fn plain_pipeline_measured(adapter: &wgpu::AdapterInfo) -> bool {
-    const NVIDIA: u32 = 0x10de;
-    const AMD: u32 = 0x1002;
+/// Adapters that export with the plain pipeline: every adapter on Direct3D 12
+/// and Metal, and lavapipe. Hardware adapters on Vulkan, which include the
+/// render farm's, and GL keep the single full pipeline.
+pub fn plain_pipeline_enabled(adapter: &wgpu::AdapterInfo) -> bool {
     match (adapter.backend, adapter.device_type) {
-        (wgpu::Backend::Dx12, wgpu::DeviceType::Cpu) => true,
+        (wgpu::Backend::Dx12 | wgpu::Backend::Metal, _) => true,
         (wgpu::Backend::Vulkan, wgpu::DeviceType::Cpu) => adapter.name.contains("llvmpipe"),
-        (wgpu::Backend::Dx12, _) => adapter.vendor == NVIDIA || adapter.vendor == AMD,
-        (wgpu::Backend::Metal, _) => cfg!(target_arch = "aarch64"),
         _ => false,
     }
 }
@@ -940,7 +937,7 @@ impl CompositeVideoFramePipeline {
 
     /// For exports: adds a pipeline compiled without the layer filters, which
     /// draws the same pixels for less work when none applies, as in most
-    /// frames of most exports, on the adapters [`plain_pipeline_measured`]
+    /// frames of most exports, on the adapters [`plain_pipeline_enabled`]
     /// accepts. Any other adapter gets exactly [`Self::new`]. The editor keeps
     /// [`Self::new`]: there the second pipeline cost memory, and its worst
     /// playback frame got longer on Apple GPUs.
@@ -953,7 +950,7 @@ impl CompositeVideoFramePipeline {
         adapter: &wgpu::AdapterInfo,
         may_need_layer_filters: bool,
     ) -> Self {
-        let plain = plain_pipeline_measured(adapter);
+        let plain = plain_pipeline_enabled(adapter);
         tracing::info!(
             adapter = %adapter.name,
             vendor = adapter.vendor,
@@ -963,7 +960,7 @@ impl CompositeVideoFramePipeline {
             may_need_layer_filters,
             "export composite pipelines: {}",
             match (plain, may_need_layer_filters) {
-                (false, _) => "full only (adapter not measured with the plain pipeline)",
+                (false, _) => "full only (plain pipeline not enabled on this adapter)",
                 (true, true) => "plain, full compiling in the background",
                 (true, false) => "plain, full compiled on first use (project uses no layer filter)",
             }

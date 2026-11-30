@@ -1,12 +1,12 @@
 use cap_rendering::composite_frame::{
-    CompositeVideoFramePipeline, CompositeVideoFrameUniforms, plain_pipeline_measured,
+    CompositeVideoFramePipeline, CompositeVideoFrameUniforms, plain_pipeline_enabled,
 };
 
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: CompositeVideoFramePipeline,
-    plain_measured: bool,
+    plain_enabled: bool,
     adapter: wgpu::AdapterInfo,
 }
 
@@ -28,7 +28,7 @@ fn gpu() -> Option<Gpu> {
         device,
         queue,
         pipeline,
-        plain_measured: plain_pipeline_measured(&info),
+        plain_enabled: plain_pipeline_enabled(&info),
         adapter: info,
     })
 }
@@ -596,7 +596,7 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
                         );
                     let zoom_blur = uniforms.motion_blur_params[0] > 1.5;
                     let filtered =
-                        !gpu.plain_measured || zoom_blur || (shrink > 2.19 && !preserve_alpha);
+                        !gpu.plain_enabled || zoom_blur || (shrink > 2.19 && !preserve_alpha);
                     assert_eq!(
                         std::ptr::eq(chosen, gpu.pipeline.render_pipeline()),
                         filtered,
@@ -615,7 +615,7 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
         }
     }
     assert!(
-        !gpu.plain_measured || checked > 100,
+        !gpu.plain_enabled || checked > 100,
         "{checked} draws compared"
     );
 }
