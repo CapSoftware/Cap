@@ -25,3 +25,5 @@ rootProject.name = "cap-android"
 include(":app")
 
 include(":capkit")
+
+include(":media")
