@@ -103,6 +103,36 @@ export async function isVideoOverFreePlanDuration(video: {
 	if (!buildEnv.NEXT_PUBLIC_IS_CAP) return false;
 	const measure = readFreePlanMeasure(video.metadata);
 	if (!measureHoldsVideo(measure)) return false;
+	return freePlanHoldsOverLimitVideo(video);
+}
+
+// Only videos the free plan applies to are measured, so one kept on Pro by its
+// organization has no saved length. Moved to an organization without Pro, its
+// first view would measure and hold it, so its processed duration stands in.
+export async function wouldVideoBeOverFreePlanDuration(video: {
+	id: Video.VideoId;
+	ownerId: Video.Video["ownerId"];
+	orgId: Video.Video["orgId"];
+	createdAt: Date;
+	metadata: MetadataInput;
+	duration: number | null;
+}): Promise<boolean> {
+	if (!buildEnv.NEXT_PUBLIC_IS_CAP) return false;
+	const measure = readFreePlanMeasure(video.metadata);
+	const seconds = measure
+		? measure.seconds
+		: measuredByAge(video)
+			? video.duration
+			: null;
+	if (!exceedsFreePlanMeasuredDuration(seconds)) return false;
+	return freePlanHoldsOverLimitVideo(video);
+}
+
+async function freePlanHoldsOverLimitVideo(video: {
+	id: Video.VideoId;
+	ownerId: Video.Video["ownerId"];
+	orgId: Video.Video["orgId"];
+}): Promise<boolean> {
 	if (!(await desktopLimitApplies(video.id))) return false;
 	const [imported] = await db()
 		.select({ id: importedVideos.id })

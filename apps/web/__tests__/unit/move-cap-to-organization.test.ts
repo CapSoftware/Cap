@@ -12,7 +12,9 @@ type CapRow = {
 	id: string;
 	ownerId: string;
 	orgId: string;
+	createdAt: string;
 	metadata: string | null;
+	duration: number | null;
 	isScreenshot: boolean;
 	bucketId: string | null;
 	bucketOwnerId: string | null;
@@ -50,7 +52,7 @@ vi.mock("@cap/database/auth/session", () => ({
 }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("@/lib/free-plan-measure", () => ({
-	isVideoOverFreePlanDuration: mocks.heldInTarget,
+	wouldVideoBeOverFreePlanDuration: mocks.heldInTarget,
 }));
 
 const { getCapOrganizationMoveOptions, moveCapToOrganization } = await import(
@@ -67,7 +69,9 @@ function capRow(overrides: Partial<CapRow> = {}): CapRow {
 		id: videoId,
 		ownerId: owner,
 		orgId: source,
+		createdAt: "2026-11-30 10:00:00.000",
 		metadata: null,
+		duration: 400,
 		isScreenshot: false,
 		bucketId: null,
 		bucketOwnerId: null,
@@ -96,7 +100,9 @@ function reply(sql: string, _params: unknown[], method: string) {
 							cap.id,
 							cap.ownerId,
 							cap.orgId,
+							cap.createdAt,
 							cap.metadata,
+							cap.duration,
 							cap.isScreenshot,
 							cap.bucketId,
 							cap.bucketOwnerId,
@@ -195,7 +201,12 @@ describe("moveCapToOrganization", () => {
 
 		expect(mocks.revalidatePath).toHaveBeenCalledWith(`/s/${videoId}`);
 		expect(mocks.heldInTarget).toHaveBeenCalledWith(
-			expect.objectContaining({ id: videoId, orgId: target }),
+			expect.objectContaining({
+				id: videoId,
+				orgId: target,
+				createdAt: new Date("2026-11-30T10:00:00.000Z"),
+				duration: 400,
+			}),
 		);
 	});
 

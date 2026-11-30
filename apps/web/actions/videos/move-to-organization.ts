@@ -21,7 +21,7 @@ import {
 	CAP_ORGANIZATION_MOVE_UPLOADING_REASON,
 	getCapOrganizationMoveBlockReason,
 } from "@/lib/cap-organization-move";
-import { isVideoOverFreePlanDuration } from "@/lib/free-plan-measure";
+import { wouldVideoBeOverFreePlanDuration } from "@/lib/free-plan-measure";
 import { getEffectiveOrganizationRole } from "@/lib/permissions/roles";
 
 export type CapOrganizationMoveDestination = {
@@ -57,7 +57,9 @@ async function getOwnedCap(userId: User.UserId, videoId: Video.VideoId) {
 			id: videos.id,
 			ownerId: videos.ownerId,
 			orgId: videos.orgId,
+			createdAt: videos.createdAt,
 			metadata: videos.metadata,
+			duration: videos.duration,
 			isScreenshot: videos.isScreenshot,
 			bucketId: videos.bucket,
 			bucketOwnerId: s3Buckets.ownerId,
@@ -136,11 +138,13 @@ async function getMoveBlockReason(
 	});
 	if (reason) return reason;
 
-	const heldInTarget = await isVideoOverFreePlanDuration({
+	const heldInTarget = await wouldVideoBeOverFreePlanDuration({
 		id: cap.id,
 		ownerId: cap.ownerId,
 		orgId: target.id,
+		createdAt: cap.createdAt,
 		metadata: cap.metadata,
+		duration: cap.duration,
 	});
 	return heldInTarget
 		? `This Cap is longer than the free plan allows, and ${target.name} isn't on Cap Pro`

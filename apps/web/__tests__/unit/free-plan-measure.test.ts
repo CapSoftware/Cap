@@ -41,6 +41,7 @@ import {
 	readFreePlanMeasure,
 	recordFreePlanMeasure,
 	recordFreePlanOverLength,
+	wouldVideoBeOverFreePlanDuration,
 } from "@/lib/free-plan-measure";
 
 const free = {
@@ -215,6 +216,61 @@ describe("free plan measured lock", () => {
 				video(measured(400), { isScreenshot: true }),
 			),
 		).toBe(true);
+	});
+
+	it("judges a move by the processed duration of a video that was never measured", async () => {
+		const unmeasured = {
+			...video(null),
+			createdAt: afterCutoff,
+			duration: 400,
+		};
+		expect(await isVideoOverFreePlanDuration(unmeasured)).toBe(false);
+
+		mocks.rows = [
+			[{ source: { type: "webMP4" }, createdAt: afterCutoff }],
+			[],
+			[free],
+			[free],
+		];
+		expect(await wouldVideoBeOverFreePlanDuration(unmeasured)).toBe(true);
+
+		mocks.rows = [
+			[{ source: { type: "webMP4" }, createdAt: afterCutoff }],
+			[],
+			[free],
+			[pro],
+		];
+		expect(await wouldVideoBeOverFreePlanDuration(unmeasured)).toBe(false);
+	});
+
+	it("lets a move through when the length is short, unknown, already measured, or never measured", async () => {
+		const moving = (overrides: {
+			createdAt?: Date;
+			metadata?: object | null;
+			duration?: number | null;
+		}) => ({
+			...video(overrides.metadata ?? null),
+			createdAt: overrides.createdAt ?? afterCutoff,
+			duration: overrides.duration === undefined ? 400 : overrides.duration,
+		});
+
+		expect(
+			await wouldVideoBeOverFreePlanDuration(moving({ duration: 330 })),
+		).toBe(false);
+		expect(
+			await wouldVideoBeOverFreePlanDuration(moving({ duration: null })),
+		).toBe(false);
+		expect(
+			await wouldVideoBeOverFreePlanDuration(
+				moving({ metadata: measured(100) }),
+			),
+		).toBe(false);
+		expect(
+			await wouldVideoBeOverFreePlanDuration(
+				moving({ createdAt: beforeCutoff }),
+			),
+		).toBe(false);
+		expect(mocks.queries).toBe(0);
 	});
 
 	it("measures new videos once per playable object", () => {
