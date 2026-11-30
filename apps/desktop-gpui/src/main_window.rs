@@ -94,6 +94,25 @@ fn remembered_microphone(name: &str, microphones: &[MicrophoneOption]) -> Microp
         })
 }
 
+const LINK_START_DEVICE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkStartDevices {
+    Ready,
+    Wait,
+    NotReady,
+}
+
+fn link_start_devices(enumerating: bool, format_pending: bool) -> LinkStartDevices {
+    if format_pending {
+        LinkStartDevices::NotReady
+    } else if enumerating {
+        LinkStartDevices::Wait
+    } else {
+        LinkStartDevices::Ready
+    }
+}
+
 fn take_pending_recording_inputs(
     pending: &mut crate::store::RecordingInputSettings,
     enumerating: bool,
@@ -1074,6 +1093,50 @@ struct MicrophoneWarning {
     error: Option<String>,
 }
 
+struct QueuedLinkStart<T> {
+    config: T,
+    permit: RecordingStartPermit,
+    _timeout: Task<()>,
+}
+
+struct LinkStartSlot<T>(Option<QueuedLinkStart<T>>);
+
+impl<T> Default for LinkStartSlot<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> LinkStartSlot<T> {
+    fn queue(&mut self, config: T, permit: RecordingStartPermit, timeout: Task<()>) {
+        self.0 = Some(QueuedLinkStart {
+            config,
+            permit,
+            _timeout: timeout,
+        });
+    }
+
+    fn take(&mut self) -> Option<(T, RecordingStartPermit)> {
+        self.0.take().map(|queued| (queued.config, queued.permit))
+    }
+
+    fn expire(&mut self, permit: &RecordingStartPermit) -> bool {
+        if !self
+            .0
+            .as_ref()
+            .is_some_and(|queued| queued.permit.same(permit))
+        {
+            return false;
+        }
+        self.0 = None;
+        true
+    }
+
+    fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
 pub struct MainWindow {
     pub(crate) theme: Theme,
     mode: Mode,
@@ -1126,6 +1189,7 @@ pub struct MainWindow {
     pub(crate) session: Entity<RecordingSession>,
     checking_storage: bool,
     deep_link_start: Option<RecordingStartPermit>,
+    queued_link_start: LinkStartSlot<recording::StartConfig>,
     microphone_warning: Option<MicrophoneWarning>,
     sign_in_prompt: Option<SignInPrompt>,
     copied_error: Option<String>,
@@ -1237,6 +1301,39 @@ impl MainWindow {
                             })
                         })
                 };
+                let still_saving = notice.is_none() && session.read(cx).recording_still_saving;
+                #[cfg(not(windows))]
+                debug_assert!(!still_saving);
+                #[cfg(windows)]
+                if still_saving {
+                    let (title, message) = if session.read(cx).recording_save_stalled {
+                        (
+                            tr::dialog::saving::stalled_title(),
+                            tr::dialog::saving::stalled(),
+                        )
+                    } else {
+                        (
+                            tr::dialog::saving::title(),
+                            tr::dialog::saving::in_background(),
+                        )
+                    };
+                    // Shown in the window: a native dialog can stall the
+                    // window while the earlier recording is still being written.
+                    let main = cx.global::<app_windows::AppWindows>().main;
+                    cx.spawn(async move |_, cx| {
+                        let response = cx.update(|cx| {
+                            app_windows::show_main_window(cx);
+                            cx.activate(true);
+                            main.update(cx, |_, window, cx| {
+                                crate::editor_modal::informational_alert(title, message, window, cx)
+                            })
+                        });
+                        if let Ok(response) = response {
+                            let _ = response.await;
+                        }
+                    })
+                    .detach();
+                }
                 if let Some((title, notice)) = notice {
                     let main = cx.global::<app_windows::AppWindows>().main;
                     cx.spawn(async move |_, cx| {
@@ -1441,6 +1538,7 @@ impl MainWindow {
             session,
             checking_storage: false,
             deep_link_start: None,
+            queued_link_start: LinkStartSlot::default(),
             microphone_warning: None,
             sign_in_prompt: None,
             copied_error: None,
@@ -1503,6 +1601,7 @@ impl MainWindow {
                 this.enumerating = false;
 
                 this.restore_recording_inputs(cx);
+                this.resume_queued_link_start(cx);
 
                 // `CAP_GPUI_AUTO_CAMERA=1`: select the first camera the way a
                 // click would -- the automated check drives the preview window
@@ -2786,6 +2885,15 @@ impl MainWindow {
         let Ok(permit) = self.prepare_deep_link_start(cx) else {
             return;
         };
+        self.start_after_microphone_check(config, permit, cx);
+    }
+
+    fn start_after_microphone_check(
+        &mut self,
+        config: recording::StartConfig,
+        permit: RecordingStartPermit,
+        cx: &mut Context<Self>,
+    ) {
         let microphone_available = config.microphone.as_ref().is_some_and(|name| {
             self.devices
                 .microphones
@@ -2827,6 +2935,7 @@ impl MainWindow {
 
     pub(crate) fn cancel_deep_link_start(&mut self) {
         self.microphone_warning = None;
+        self.queued_link_start.clear();
         if RecordingStartPermit::cancel_current(&mut self.deep_link_start) {
             self.checking_storage = false;
         }
@@ -2861,7 +2970,57 @@ impl MainWindow {
         permit: RecordingStartPermit,
         cx: &mut Context<Self>,
     ) {
-        self.check_storage_before_start(config, false, permit, cx);
+        if !self.recording_start_is_current(&permit, cx) {
+            self.finish_recording_start(&permit);
+            return;
+        }
+        match link_start_devices(self.enumerating, self.device_format_pending.is_some()) {
+            LinkStartDevices::Ready => self.start_after_microphone_check(config, permit, cx),
+            LinkStartDevices::Wait => self.queue_link_start(config, permit, cx),
+            LinkStartDevices::NotReady => self.refuse_link_start(&permit, cx),
+        }
+    }
+
+    fn queue_link_start(
+        &mut self,
+        config: recording::StartConfig,
+        permit: RecordingStartPermit,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, previous)) = self.queued_link_start.take() {
+            self.finish_recording_start(&previous);
+        }
+        let waiting = permit.clone();
+        let timeout = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LINK_START_DEVICE_WAIT).await;
+            this.update(cx, |this, cx| {
+                if this.queued_link_start.expire(&waiting) {
+                    if this.recording_start_is_current(&waiting, cx) {
+                        this.refuse_link_start(&waiting, cx);
+                    } else {
+                        this.finish_recording_start(&waiting);
+                    }
+                }
+            })
+            .ok();
+        });
+        self.queued_link_start.queue(config, permit, timeout);
+    }
+
+    fn resume_queued_link_start(&mut self, cx: &mut Context<Self>) {
+        if let Some((config, permit)) = self.queued_link_start.take() {
+            self.start_recording_config_with_permit(config, permit, cx);
+        }
+    }
+
+    fn refuse_link_start(&mut self, permit: &RecordingStartPermit, cx: &mut Context<Self>) {
+        self.finish_recording_start(permit);
+        self.session.update(cx, |session, cx| {
+            session.error = Some(tr::main::error::devices_not_ready().into());
+            cx.notify();
+        });
+        cx.defer(app_windows::show_main_window);
+        cx.notify();
     }
 
     fn recording_start_is_current(&self, permit: &RecordingStartPermit, cx: &gpui::App) -> bool {
@@ -3602,6 +3761,8 @@ impl MainWindow {
             .child(
                 div()
                     .id("modal-card")
+                    .role(gpui::Role::Dialog)
+                    .aria_label(title)
                     .relative()
                     .w_full()
                     .rounded(px(14.))
@@ -3644,6 +3805,8 @@ impl MainWindow {
                     .child(
                         div()
                             .id("modal-close")
+                            .role(gpui::Role::Button)
+                            .aria_label(tr::common::close())
                             .absolute()
                             .top(px(10.))
                             .right(px(10.))
@@ -3694,6 +3857,7 @@ impl MainWindow {
             )
             .label(tr::main::sign_in::open_browser_again())
             .full_width()
+            .exposed()
             .on_click(cx.listener(|_, _, _, cx| {
                 SignIn::global(cx).update(cx, |sign_in, cx| sign_in.reopen(cx));
             }))
@@ -3707,6 +3871,7 @@ impl MainWindow {
             .icon("icons/user-round.svg")
             .label(tr::main::sign_in::sign_in())
             .full_width()
+            .exposed()
             .on_click(cx.listener(|this, _, _, cx| {
                 let Some(prompt) = this.sign_in_prompt.as_mut() else {
                     return;
@@ -3727,6 +3892,7 @@ impl MainWindow {
                 )
                 .label(tr::common::cancel())
                 .full_width()
+                .exposed()
                 .on_click(cx.listener(|_, _, _, cx| {
                     SignIn::global(cx).update(cx, |sign_in, cx| sign_in.cancel(cx));
                 })),
@@ -3745,6 +3911,7 @@ impl MainWindow {
                         )
                         .label(tr::main::sign_in::use_studio())
                         .full_width()
+                        .exposed()
                         .on_click(cx.listener(|this, _, _, cx| {
                             let Some(prompt) = this.sign_in_prompt.take() else {
                                 return;
@@ -3764,6 +3931,7 @@ impl MainWindow {
                         )
                         .label(tr::main::sign_in::not_now())
                         .full_width()
+                        .exposed()
                         .on_click(cx.listener(|this, _, _, cx| this.dismiss_sign_in_prompt(cx))),
                     ),
                 )
@@ -3778,7 +3946,7 @@ impl MainWindow {
                     .text_size(px(12.5))
                     .line_height(px(19.))
                     .text_color(theme.gray_11)
-                    .child(message),
+                    .child(gpui::Text::new("sign-in-prompt-message".into(), message.into())),
             )
             .when_some(error, |this, error| {
                 this.child(
@@ -3790,7 +3958,7 @@ impl MainWindow {
                         .text_size(px(12.))
                         .line_height(px(16.))
                         .text_color(theme.red_11)
-                        .child(error),
+                        .child(gpui::Text::new("sign-in-prompt-error".into(), error.into())),
                 )
             })
             .child(
@@ -4537,6 +4705,7 @@ impl MainWindow {
                                 tr::main::error::copy()
                             })
                             .full_width()
+                            .exposed()
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(
@@ -4558,6 +4727,7 @@ impl MainWindow {
                             )
                             .label(tr::common::dismiss())
                             .full_width()
+                            .exposed()
                             .on_click(cx.listener(|this, _, _, cx| this.dismiss_idle_error(cx))),
                         ),
                     ),
@@ -8167,7 +8337,10 @@ fn recording_error_text(error: String) -> impl IntoElement + Styled {
         .line_height(px(16.))
         .whitespace_normal()
         .overflow_scroll()
-        .child(error)
+        .child(gpui::Text::new(
+            "recording-error-message".into(),
+            error.into(),
+        ))
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -8360,6 +8533,49 @@ mod device_format_tests {
 #[cfg(test)]
 mod recording_start_permit_tests {
     use super::*;
+
+    fn link_permit() -> RecordingStartPermit {
+        RecordingStartPermit::prepare(Phase::Idle, false, false).unwrap()
+    }
+
+    #[test]
+    fn link_start_waits_only_for_first_enumeration() {
+        assert_eq!(link_start_devices(false, false), LinkStartDevices::Ready);
+        assert_eq!(link_start_devices(true, false), LinkStartDevices::Wait);
+        assert_eq!(link_start_devices(true, true), LinkStartDevices::NotReady);
+        assert_eq!(link_start_devices(false, true), LinkStartDevices::NotReady);
+    }
+
+    #[test]
+    fn queued_link_start_resumes_once_with_its_permit() {
+        let permit = link_permit();
+        let mut slot = LinkStartSlot::default();
+        slot.queue(7, permit.clone(), Task::ready(()));
+        let (config, resumed) = slot.take().unwrap();
+        assert_eq!(config, 7);
+        assert!(resumed.same(&permit));
+        assert!(slot.take().is_none());
+    }
+
+    #[test]
+    fn cancelled_link_start_is_not_resumed_when_devices_arrive() {
+        let mut slot = LinkStartSlot::default();
+        slot.queue(7, link_permit(), Task::ready(()));
+        slot.clear();
+        assert!(slot.take().is_none());
+    }
+
+    #[test]
+    fn expired_link_start_is_not_resumed_and_others_are_kept() {
+        let permit = link_permit();
+        let other = link_permit();
+        let mut slot = LinkStartSlot::default();
+        slot.queue(7, permit.clone(), Task::ready(()));
+        assert!(!slot.expire(&other));
+        assert!(slot.expire(&permit));
+        assert!(!slot.expire(&permit));
+        assert!(slot.take().is_none());
+    }
 
     #[test]
     fn start_dispatch_rejects_owned_inputs_before_any_side_effect() {

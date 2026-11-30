@@ -48,6 +48,10 @@ pub struct Palette {
     pub popover: Hsla,
     pub popover_border: Hsla,
     pub highlight: Hsla,
+    /// The window is in keyboard mode (Tab was pressed): controls built
+    /// from this palette are tab stops with a focus ring. Off for the
+    /// mouse, so clicks never move focus.
+    pub keyboard: bool,
 }
 
 /// Speaker colours as (hue, saturation, lightness on light, on dark). Every
@@ -153,6 +157,7 @@ impl Palette {
             },
             popover_border: if dark { track } else { alpha(ink, 0.10) },
             highlight: alpha(amber, if dark { 0.30 } else { 0.22 }),
+            keyboard: false,
         }
     }
 
@@ -282,6 +287,22 @@ pub fn dock_fade(palette: &Palette, height: f32) -> Div {
         ))
 }
 
+/// The sidebar list fading out above its foot when it runs past it, the way
+/// the page fades under its dock, so a clipped row never ends mid-glyph.
+pub fn list_fade(palette: &Palette, height: f32) -> Div {
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(height))
+        .bg(gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(alpha(palette.sidebar, 0.), 0.),
+            gpui::linear_color_stop(palette.sidebar, 0.9),
+        ))
+}
+
 /// Behind a dock that stacks lines over the bar: solid up to the top of the
 /// dock, so no text shows through between its rows, then a short fade.
 pub fn dock_backdrop(palette: &Palette, solid: f32, fade: f32) -> Div {
@@ -323,10 +344,12 @@ pub fn heading(palette: &Palette, title: impl Into<SharedString>, shown_at: Inst
 pub const SPEAKER_COLOURS: usize = SPEAKERS.len();
 
 pub fn ink_pill(palette: &Palette, id: impl Into<gpui::ElementId>) -> gpui::Stateful<Div> {
-    use gpui::InteractiveElement;
+    use gpui::{InteractiveElement, StatefulInteractiveElement, prelude::FluentBuilder};
     let palette = *palette;
     div()
         .id(id)
+        .role(gpui::Role::Button)
+        .when(palette.keyboard, crate::ui::keyboard_nav::stop)
         .h(px(34.))
         .px(px(16.))
         .flex()
@@ -342,10 +365,12 @@ pub fn ink_pill(palette: &Palette, id: impl Into<gpui::ElementId>) -> gpui::Stat
 }
 
 pub fn quiet_pill(palette: &Palette, id: impl Into<gpui::ElementId>) -> gpui::Stateful<Div> {
-    use gpui::InteractiveElement;
+    use gpui::{InteractiveElement, StatefulInteractiveElement, prelude::FluentBuilder};
     let palette = *palette;
     div()
         .id(id)
+        .role(gpui::Role::Button)
+        .when(palette.keyboard, crate::ui::keyboard_nav::stop)
         .h(px(30.))
         .px(px(13.))
         .flex()
@@ -366,11 +391,15 @@ pub fn icon_button(
     id: impl Into<gpui::ElementId>,
     icon: &'static str,
     size: f32,
+    label: impl Into<SharedString>,
 ) -> gpui::Stateful<Div> {
-    use gpui::InteractiveElement;
+    use gpui::{InteractiveElement, StatefulInteractiveElement, prelude::FluentBuilder};
     let palette = *palette;
     div()
         .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .when(palette.keyboard, crate::ui::keyboard_nav::stop)
         .size(px(size))
         .flex()
         .flex_shrink_0()

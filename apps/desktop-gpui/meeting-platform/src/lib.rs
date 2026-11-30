@@ -1,3 +1,5 @@
+#[cfg(any(windows, test))]
+pub(crate) mod call_output;
 pub mod resample;
 
 #[cfg(target_os = "linux")]
@@ -15,11 +17,29 @@ use macos as platform;
 use windows as platform;
 
 #[cfg(target_os = "macos")]
-pub use macos::system_tap::{SystemAudioTap, TapChunk, TapError, TapStats, system_tap_supported};
+pub use macos::system_tap::{
+    SystemAudioTap, TapChunk, TapError, TapStats, others_playing, system_tap_supported,
+    warm_screen_reader_lookup,
+};
 #[cfg(target_os = "macos")]
 pub use macos::tcc::{
     AudioCapturePermission, audio_capture_permission, request_audio_capture_permission,
 };
+
+/// A screen-reader-free capture whose activation did not complete in time, or
+/// whose earlier activations are still held: the audio system is stuck there.
+pub const READER_FREE_HELD: &str = "the reader-free loopback did not open in time";
+
+/// The longest a failed screen-reader-free open may have taken and still be
+/// tried again at once.
+pub const READER_FREE_RETRY_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether a failed screen-reader-free open is worth an immediate retry: only
+/// one that failed fast. A held or slow one is not: each retry could wait as
+/// long again, while the default output, the fallback, waits behind it.
+pub fn retries_reader_free(error: &str, took: std::time::Duration) -> bool {
+    error != READER_FREE_HELD && took <= READER_FREE_RETRY_WITHIN
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BrowserProbe {
@@ -29,8 +49,14 @@ pub struct BrowserProbe {
     pub trusted: bool,
 }
 
+#[cfg(windows)]
+pub use call_output::{Followed, Meant};
 #[cfg(target_os = "macos")]
 pub use macos::browser_probe::{accessibility_trusted, probe_browser};
+#[cfg(windows)]
+pub use windows::follow::{CallOutputWatch, EndpointLoopback, FOLLOW_HELD, join_mta};
+#[cfg(windows)]
+pub use windows::reader::{ReaderFreeLoopback, running_reader};
 #[cfg(windows)]
 pub use windows::uia::probe_browser;
 
@@ -61,6 +87,12 @@ pub struct SpeakerLabels {
 /// Whether this platform can read a meeting app's interface for speaker
 /// names (macOS accessibility, Windows UI Automation).
 pub const READS_MEETING_APPS: bool = cfg!(any(target_os = "macos", windows));
+
+/// Whether Cap offers to name speakers from the meeting app on this platform.
+/// Off until a real call app is shown to say who is talking in a way the
+/// reader understands: Zoom (desktop and in the browser) on macOS and Windows
+/// does not, so Cap neither shows the option nor asks for access it would use.
+pub const NAMES_FROM_MEETING_APPS: bool = false;
 
 /// The most labels one look sends up.
 #[cfg(any(target_os = "macos", windows))]
@@ -191,6 +223,9 @@ pub struct MicClient {
     pub raw_id: String,
     pub pid: u32,
     pub device_uid: Option<String>,
+    /// Every input device the process records from. On an aggregate device macOS reports each
+    /// sub-device in the aggregate's order, never the aggregate; `device_uid` is the first.
+    pub device_uids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -222,4 +257,27 @@ impl MicWatcher {
 
 pub fn snapshot_now() -> MicSnapshot {
     platform::mic_clients::snapshot_now()
+}
+
+#[cfg(test)]
+mod reader_free_retry_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_reader_free_open_that_failed_fast_is_tried_again_at_once() {
+        use std::time::Duration;
+        let fast = Duration::from_millis(40);
+        let slow = Duration::from_millis(3_800);
+        assert!(!retries_reader_free(READER_FREE_HELD, fast), "held");
+        assert!(!retries_reader_free(READER_FREE_HELD, slow), "held and slow");
+        assert!(
+            !retries_reader_free("AUDCLNT_E_DEVICE_INVALIDATED", slow),
+            "a real error that took seconds"
+        );
+        assert!(
+            retries_reader_free("AUDCLNT_E_DEVICE_INVALIDATED", fast),
+            "a fast transient error"
+        );
+        assert!(retries_reader_free("x", READER_FREE_RETRY_WITHIN), "at the bound");
+    }
 }

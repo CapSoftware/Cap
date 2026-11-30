@@ -377,6 +377,8 @@ pub struct ProjectSummary {
     /// The cursor tab is disabled on `!meta().hasRecordedCursorData`
     /// (`ConfigSidebar.tsx:610`).
     pub has_cursor_data: bool,
+    /// Whether any segment contains recorded raw keyboard events (`keyboard.bin`).
+    pub has_keyboard_data: bool,
     /// The asset family the recorded cursor shapes belong to, which the style
     /// picker highlights as "Recorded" and falls back to while the project's
     /// own type is `Auto`.
@@ -538,6 +540,7 @@ pub fn preflight(path: &std::path::Path) -> Result<ProjectSummary, String> {
         duration: duration.max(0.0),
         has_camera,
         has_cursor_data: has_recorded_cursor_data(&meta, studio.as_ref()),
+        has_keyboard_data: cap_project::has_recorded_keyboard_events(&meta),
         recorded_cursor_family: recorded_cursor_family(studio.as_ref()),
         clip_display_durations: recordings
             .segments
@@ -682,6 +685,16 @@ pub(crate) enum ArrivingFrame {
     /// away is never painted.
     #[cfg(not(target_os = "macos"))]
     Rgba(RenderedFrame),
+}
+
+/// Whether the preview goes up as one image per frame rather than through
+/// the streamed texture: on Windows drawing on the CPU (WARP), where the
+/// streamed preview played slower than the image path. Linux on llvmpipe
+/// measured no difference and keeps the stream.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn preview_as_image(specs: Option<gpui::GpuSpecs>) -> bool {
+    cfg!(target_os = "windows")
+        && specs.is_some_and(|specs| crate::onboarding_window::draws_on_cpu(&specs))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -9025,7 +9038,7 @@ impl EditorWindow {
         timeline::scene_available(&self.project, self.has_camera)
     }
 
-    fn toggle_track(
+    pub(crate) fn toggle_track(
         &mut self,
         kind: TrackKind,
         next: bool,
@@ -13023,6 +13036,15 @@ impl EditorWindow {
     ) -> impl IntoElement {
         let theme = self.theme;
         let camera3d_preview = self.camera3d_auto_preview();
+        // The ghost trim and its release animation draw from a patched copy
+        // of the model; everything else draws the real one.
+        let display = self.display_timeline_model();
+        let model = display.as_ref().unwrap_or(&self.timeline);
+        let keyboard_prompt = model.segments(TrackKind::Keyboard).is_empty()
+            && self
+                .summary()
+                .is_some_and(|summary| summary.has_keyboard_data)
+            && self.transport.is_some();
         let ui = timeline::SegmentUi {
             selection: self.selection.as_ref(),
             split_mode: self.split_mode,
@@ -13034,14 +13056,11 @@ impl EditorWindow {
             },
             // No create ghost while a generated set is on its way either.
             hovering_generate_zoom: self.hovering_generate_zoom || self.generating_auto_zoom,
+            keyboard_generate_prompt: keyboard_prompt,
             scene_preview_time: self.scene_preview_time,
             camera3d_preview: &camera3d_preview,
             camera3d_editing_end: self.sidebar.editing_end_pose,
         };
-        // The ghost trim and its release animation draw from a patched copy
-        // of the model; everything else draws the real one.
-        let display = self.display_timeline_model();
-        let model = display.as_ref().unwrap_or(&self.timeline);
         let mut rows = div()
             .flex()
             .flex_col()
@@ -13369,6 +13388,69 @@ impl EditorWindow {
                                                 this.hovering_generate_zoom = false;
                                                 cx.notify();
                                             })),
+                                    ),
+                            )
+                    }))
+                    .children((kind == TrackKind::Keyboard && keyboard_prompt).then(|| {
+                        let generating = self.generating_keyboard;
+                        let message = self
+                            .keyboard_generation_message
+                            .as_deref()
+                            .unwrap_or(tr::editor::tabs::keyboard::empty_title())
+                            .to_owned();
+                        div()
+                            .id("keyboard-generate-prompt")
+                            .debug_selector(|| "keyboard-generate-prompt".into())
+                            .absolute()
+                            .left(px(timeline::TRACK_GUTTER))
+                            .right_0()
+                            .top_0()
+                            .bottom_0()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_center()
+                            .px(px(10.))
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(Hsla::from(if row_hovered {
+                                theme.editor.text_2
+                            } else {
+                                theme.editor.text_3
+                            }))
+                            .child(
+                                div()
+                                    .id("keyboard-generate-hit")
+                                    .debug_selector(|| "keyboard-generate-hit".into())
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                                    )
+                                    .child(div().min_w_0().truncate().child(message))
+                                    .child(
+                                        ui::Button::plain(
+                                            &theme,
+                                            "keyboard-generate-button",
+                                            ui::ButtonVariant::Primary,
+                                            ui::ButtonSize::Sm,
+                                        )
+                                        .label(if generating {
+                                            tr::editor::tabs::keyboard::generating()
+                                        } else {
+                                            tr::editor::tabs::keyboard::generate()
+                                        })
+                                        .radius(px(7.))
+                                        .disabled(generating)
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.generate_keyboard_segments_clicked(window, cx);
+                                            }),
+                                        ),
                                     ),
                             )
                     }))
@@ -14528,7 +14610,6 @@ pub(crate) fn surface_preview_frame(frame: cap_rendering::SurfaceFrame) -> Edito
 
 /// [`frame_image`], timed. The pump calls this so the CPU conversion's cost is
 /// a number rather than a hunch.
-#[cfg(target_os = "macos")]
 pub fn frame_image_timed(frame: &RenderedFrame, stats: &PumpStats) -> Option<Arc<RenderImage>> {
     let started = Instant::now();
     let image = frame_image(frame);
@@ -16697,6 +16778,7 @@ mod tests {
                             duration: 30.,
                             has_camera: false,
                             has_cursor_data: true,
+                            has_keyboard_data: false,
                             recorded_cursor_family: None,
                             clip_display_durations: vec![30.],
                             recording_duration: 30.,
@@ -16845,6 +16927,7 @@ mod tests {
                             duration: 10.,
                             has_camera: false,
                             has_cursor_data: false,
+                            has_keyboard_data: false,
                             recorded_cursor_family: None,
                             clip_display_durations: vec![10.],
                             recording_duration: 10.,
@@ -18324,6 +18407,35 @@ mod tests {
             assert_eq!(current.generation(), shown.generation());
             assert_eq!(current.bytes(), shown.bytes());
         }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn only_windows_on_the_cpu_takes_the_preview_as_images() {
+        let specs = |software: bool, name: &str| {
+            Some(gpui::GpuSpecs {
+                is_software_emulated: software,
+                device_name: name.into(),
+                driver_name: String::new(),
+                driver_info: String::new(),
+            })
+        };
+        let windows = cfg!(target_os = "windows");
+        assert_eq!(
+            preview_as_image(specs(false, "Microsoft Basic Render Driver")),
+            windows
+        );
+        assert_eq!(
+            preview_as_image(specs(true, "Microsoft Basic Render Driver")),
+            windows
+        );
+        assert_eq!(
+            preview_as_image(specs(true, "llvmpipe (LLVM 20.1.2, 256 bits)")),
+            windows
+        );
+        assert!(!preview_as_image(specs(false, "NVIDIA GeForce RTX 4090")));
+        assert!(!preview_as_image(specs(false, "AMD Radeon(TM) Graphics")));
+        assert!(!preview_as_image(None));
     }
 }
 

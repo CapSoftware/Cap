@@ -1,7 +1,9 @@
 import { db } from "@cap/database";
+import { isCrossSiteRequest } from "@cap/database/auth/request-site";
 import { sendEmail } from "@cap/database/emails/config";
 import { FirstShareableLink } from "@cap/database/emails/first-shareable-link";
 import { nanoId } from "@cap/database/helpers";
+import { ensurePersonalOrganization } from "@cap/database/organization-pointer";
 import {
 	organizationMembers,
 	organizations,
@@ -22,6 +24,7 @@ import { after } from "next/server";
 import { z } from "zod";
 import { readInstantCleanupReport } from "@/lib/desktop-instant-cleanup";
 import { getDesktopShareUrl } from "@/lib/desktop-share-url";
+import { getFreePlanRecordingLimit } from "@/lib/free-plan-duration";
 import { invalidateGoogleDriveStorageQuotaCache } from "@/lib/google-drive-storage-quota";
 import { maybeStartLiveTranscription } from "@/lib/live-transcribe";
 import { runPromise } from "@/lib/server";
@@ -78,6 +81,12 @@ app.get(
 			isScreenshot: z.coerce.boolean().default(false),
 			videoId: z.string().optional(),
 			createWithId: z.coerce.boolean().default(false),
+			// Set by a desktop retrying the upload of a cap it created earlier:
+			// a missing row means the owner deleted it, so it is not made again.
+			requireExisting: z
+				.literal("true")
+				.optional()
+				.transform((value) => value === "true"),
 			name: z.string().optional(),
 			durationInSecs: stringOrNumberOptional,
 			width: stringOrNumberOptional,
@@ -92,12 +101,15 @@ app.get(
 		}),
 	),
 	async (c) => {
+		if (isCrossSiteRequest(c.req.raw))
+			return c.json({ error: "forbidden" }, { status: 403 });
 		try {
 			const {
 				recordingMode,
 				isScreenshot,
 				videoId,
 				createWithId,
+				requireExisting,
 				name,
 				durationInSecs,
 				width,
@@ -187,6 +199,9 @@ app.get(
 						aws_bucket: "n/a",
 					});
 				}
+
+				if (requireExisting)
+					return c.json({ error: "Video not found" }, { status: 404 });
 			}
 
 			const [ownedOrganizations, memberOrganizations] = await Promise.all([
@@ -220,28 +235,8 @@ app.get(
 			// being removed from their last org); provision a personal org like
 			// signup does instead of failing every upload.
 			if (userOrganizations.length === 0) {
-				const organizationId = Organisation.OrganisationId.make(nanoId());
-				await db().transaction(async (tx) => {
-					await tx.insert(organizations).values({
-						id: organizationId,
-						ownerId: user.id,
-						name: "My Organization",
-					});
-					await tx.insert(organizationMembers).values({
-						id: nanoId(),
-						organizationId,
-						userId: user.id,
-						role: "owner",
-					});
-					await tx
-						.update(users)
-						.set({
-							activeOrganizationId: organizationId,
-							defaultOrgId: organizationId,
-						})
-						.where(eq(users.id, user.id));
-				});
-				userOrganizations.push({ id: organizationId, name: "My Organization" });
+				const created = await ensurePersonalOrganization(db(), user.id);
+				if (created) userOrganizations.push(created);
 			}
 
 			const userOrgIds = userOrganizations.map((org) => org.id);
@@ -274,6 +269,23 @@ app.get(
 					return c.json({ error: "no_valid_org" }, { status: 403 });
 				videoOrgId = userOrganizations[0].id;
 			}
+
+			const recordingLimitSecs = isScreenshot
+				? null
+				: await getFreePlanRecordingLimit(user.id, videoOrgId).catch(
+						(error) => {
+							console.error("Error reading the recording limit:", error);
+							return null;
+						},
+					);
+
+			// Legacy HLS recordings declare their own length and are only made
+			// by very old clients, so the free plan cannot create them.
+			if (
+				recordingLimitSecs !== null &&
+				(recordingMode === undefined || recordingMode === "hls")
+			)
+				return c.json({ error: "upgrade_required" }, { status: 403 });
 
 			const idToUse = Video.VideoId.make(
 				createWithId && videoId ? videoId : nanoId(),
@@ -326,12 +338,12 @@ app.get(
 					ownerId: user.id,
 					orgId: videoOrgId,
 					source:
-						recordingMode === "hls"
-							? { type: "local" as const }
-							: recordingMode === "desktopMP4"
+						recordingMode === "desktopSegments"
+							? { type: "desktopSegments" as const }
+							: recordingMode === "desktopMP4" || isScreenshot
 								? { type: "desktopMP4" as const }
-								: recordingMode === "desktopSegments"
-									? { type: "desktopSegments" as const }
+								: recordingMode === "hls"
+									? { type: "local" as const }
 									: undefined,
 					isScreenshot,
 					bucket: Option.getOrNull(writable.bucketId),
@@ -402,6 +414,9 @@ app.get(
 			return c.json({
 				id: idToUse,
 				share_url: await getDesktopShareUrl(videoOrgId, idToUse),
+				...(recordingLimitSecs === null
+					? {}
+					: { recording_limit_secs: recordingLimitSecs }),
 				// All deprecated
 				user_id: user.id,
 				aws_region: "n/a",

@@ -47,6 +47,7 @@ type UploadTargetInput = {
 	contentLength?: number;
 	fields?: Record<string, string>;
 	method?: "post" | "put";
+	unsignedContentType?: boolean;
 	videoTitle?: string;
 };
 
@@ -74,6 +75,12 @@ type MultipartAccess = {
 		key: string,
 		args?: Omit<S3.CreateMultipartUploadCommandInput, "Bucket" | "Key">,
 	) => Effect.Effect<{ UploadId?: string }, StorageDomain.StorageError>;
+	getPresignedReadPartUrl?: (
+		key: string,
+		uploadId: string,
+		partNumber: number,
+		signingArgs: { expiresIn: number },
+	) => Effect.Effect<string, StorageDomain.StorageError>;
 	getPresignedUploadPartUrl: (
 		key: string,
 		uploadId: string,
@@ -176,7 +183,11 @@ const requireDriveObject = (
 		),
 	);
 
-const createDriveObjectUrl = (key: string, ttlSeconds = 3600) =>
+const createDriveObjectUrl = (
+	key: string,
+	ttlSeconds = 3600,
+	internal = false,
+) =>
 	parseVideoIdFromObjectKey(key).pipe(
 		Option.match({
 			onNone: () =>
@@ -187,7 +198,10 @@ const createDriveObjectUrl = (key: string, ttlSeconds = 3600) =>
 				),
 			onSome: (videoId) =>
 				Effect.sync(() => {
-					const token = createStorageObjectToken({ videoId, key }, ttlSeconds);
+					const token = createStorageObjectToken(
+						internal ? { videoId, key, internal } : { videoId, key },
+						ttlSeconds,
+					);
 					const params = new URLSearchParams({ videoId, key, token });
 					return `${serverEnv().WEB_URL}/api/storage/object?${params.toString()}`;
 				}),
@@ -206,6 +220,15 @@ const makeS3MultipartAccess = (s3: S3BucketAccess): MultipartAccess => ({
 		key: string,
 		args?: Omit<S3.CreateMultipartUploadCommandInput, "Bucket" | "Key">,
 	) => mapStorageError(s3.multipart.create(key, args)),
+	getPresignedReadPartUrl: (key, uploadId, partNumber, signingArgs) =>
+		mapStorageError(
+			s3.multipart.getPresignedReadPartUrl(
+				key,
+				uploadId,
+				partNumber,
+				signingArgs,
+			),
+		),
 	getPresignedUploadPartUrl: (
 		key: string,
 		uploadId: string,
@@ -523,7 +546,12 @@ const makeS3Access = (s3: S3BucketAccess) => ({
 					.getPresignedPutUrl(
 						key,
 						{ ContentType: input.contentType },
-						{ expiresIn: 1800 },
+						{
+							expiresIn: 1800,
+							...(input.unsignedContentType
+								? {}
+								: { signableHeaders: new Set(["content-type"]) }),
+						},
 					)
 					.pipe(mapStorageError);
 				return toPutUploadTarget(url, input.contentType);
@@ -916,7 +944,7 @@ const makeGoogleDriveAccess = ({
 		getInternalSignedObjectUrl: (
 			key: string,
 			signingArgs?: Parameters<S3BucketAccess["getInternalSignedObjectUrl"]>[1],
-		) => createDriveObjectUrl(key, signingArgs?.expiresIn ?? 7200),
+		) => createDriveObjectUrl(key, signingArgs?.expiresIn ?? 7200, true),
 		getObject: (key: string) =>
 			Effect.gen(function* () {
 				const object = yield* mapStorageError(

@@ -1,12 +1,14 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px, svg,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder, px, svg,
 };
 
 use super::{
+    cap_ai::{ProRow, RowPlace, next_pro_row, render_pro_row},
     format, glass,
     menu::{self, Entry, OpenMenu},
     start::{StartButton, StartChoice, StartEvent, StartSize},
@@ -15,6 +17,7 @@ use super::{
 };
 use crate::{
     i18n::tr,
+    meetings::Meetings,
     theme::Theme,
     ui::{TextInput, TextInputEvent, TextInputState},
 };
@@ -24,6 +27,9 @@ pub enum SidebarEvent {
     Show(Scope),
     Open(String),
     Start(StartChoice),
+    /// The Cap Pro row changed (the window shows it while the sidebar is
+    /// hidden).
+    ProChanged,
 }
 
 /// How many notes the sidebar keeps at hand.
@@ -87,6 +93,13 @@ pub struct Sidebar {
     recent: Vec<RecentRow>,
     menu: Option<OpenMenu<Action>>,
     editing: Option<(Editing, Entity<TextInputState>)>,
+    /// The Cap Pro row (see [`super::cap_ai::pro_row`]).
+    pro: Option<ProRow>,
+    pro_for: String,
+    /// The list's scroll, to know when it runs past the row and fades out
+    /// above it (set at paint, read at the next render).
+    nav_scroll: ScrollHandle,
+    nav_overflows: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -108,6 +121,11 @@ impl Sidebar {
                 cx.emit(SidebarEvent::Start(choice));
             }),
         ];
+        let mut subscriptions = subscriptions;
+        let meetings = Meetings::try_global(cx);
+        if let Some(meetings) = &meetings {
+            subscriptions.push(cx.observe(meetings, |this, _, cx| this.refresh_pro(cx)));
+        }
         let mut this = Self {
             store,
             palette: Palette::new(theme),
@@ -116,10 +134,42 @@ impl Sidebar {
             recent: Vec::new(),
             menu: None,
             editing: None,
+            pro: None,
+            pro_for: String::new(),
+            nav_scroll: ScrollHandle::new(),
+            nav_overflows: Rc::new(Cell::new(false)),
             _subscriptions: subscriptions,
         };
         this.refresh_recent(cx);
+        if let Some(meetings) = &meetings {
+            let offer = meetings.read(cx).pro_offer();
+            this.pro = next_pro_row(None, "", &offer);
+            this.pro_for = offer.account;
+        }
+        // Home may be the first Notes screen: ask the server for the free
+        // count now rather than when a note opens.
+        if let Some(meetings) = Meetings::try_global(cx) {
+            meetings.update(cx, |m, cx| m.ensure_access(cx));
+        }
         this
+    }
+
+    pub fn pro(&self) -> Option<ProRow> {
+        self.pro
+    }
+
+    pub(super) fn refresh_pro(&mut self, cx: &mut Context<Self>) {
+        let Some(meetings) = Meetings::try_global(cx) else {
+            return;
+        };
+        let offer = meetings.read(cx).pro_offer();
+        let pro = next_pro_row(self.pro, &self.pro_for, &offer);
+        self.pro_for = offer.account;
+        if pro != self.pro {
+            self.pro = pro;
+            cx.emit(SidebarEvent::ProChanged);
+            cx.notify();
+        }
     }
 
     fn refresh_recent(&mut self, cx: &mut Context<Self>) {
@@ -283,6 +333,9 @@ impl Sidebar {
         // Quiet glyphs: the selection alone says where you are.
         div()
             .id(id)
+            .role(gpui::Role::Button)
+            .when(palette.keyboard, crate::ui::keyboard_nav::stop)
+            .aria_label(label.clone())
             .mx(px(10.))
             .h(px(glass::ROW_HEIGHT))
             .px(px(9.))
@@ -339,8 +392,13 @@ impl Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.palette.keyboard = crate::ui::keyboard_nav::active(window, cx);
         let palette = self.palette;
+        let pro = self
+            .pro
+            .map(|row| render_pro_row(&palette, row, RowPlace::Sidebar));
+        let weak = cx.weak_entity();
         let entity = cx.entity();
         let store = self.store.read(cx);
         let trashed = store.snapshot.trashed.len();
@@ -367,6 +425,8 @@ impl Render for Sidebar {
                 tr::documents::home::title().into(),
                 is(&Scope::All),
             )
+            .role(gpui::Role::ListItem)
+            .aria_selected(is(&Scope::All))
             .on_click(show(Scope::All)),
         );
         if pinned || is(&Scope::Pinned) {
@@ -377,6 +437,8 @@ impl Render for Sidebar {
                     tr::documents::sidebar::pinned().into(),
                     is(&Scope::Pinned),
                 )
+                .role(gpui::Role::ListItem)
+                .aria_selected(is(&Scope::Pinned))
                 .on_click(show(Scope::Pinned)),
             );
         }
@@ -407,6 +469,10 @@ impl Render for Sidebar {
                     let id = row.id.clone();
                     div()
                         .id(SharedString::from(format!("recent-{}", row.id)))
+                        .role(gpui::Role::ListItem)
+                        .aria_selected(active)
+                        .when(palette.keyboard, crate::ui::keyboard_nav::stop)
+                        .aria_label(row.title.clone())
                         .mx(px(10.))
                         .h(px(glass::ROW_HEIGHT))
                         .px(px(9.))
@@ -439,6 +505,9 @@ impl Render for Sidebar {
                 header(tr::documents::sidebar::folders()).child(
                     div()
                         .id("documents-add-folder")
+                        .role(gpui::Role::Button)
+                        .when(palette.keyboard, crate::ui::keyboard_nav::stop)
+                        .aria_label(tr::documents::sidebar::new_folder())
                         .size(px(22.))
                         .flex()
                         .items_center()
@@ -474,6 +543,8 @@ impl Render for Sidebar {
                     folder.name.clone().into(),
                     is(&target),
                 )
+                .role(gpui::Role::ListItem)
+                .aria_selected(is(&target))
                 .on_click(show(target.clone()))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -548,36 +619,80 @@ impl Render for Sidebar {
                     .flex_shrink_0()
                     .child(self.start.clone()),
             )
-            .child(
-                div()
+            .child({
+                let nav = div()
                     .id("documents-nav")
+                    .role(gpui::Role::List)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.nav_scroll)
                     .pt(px(4.))
                     .pb(px(8.))
                     .child(top)
                     .children(recent)
-                    .child(folder_list),
-            )
-            .child(
-                div().pt(px(6.)).pb(px(12.)).child(
-                    self.item(
-                        "nav-trash".into(),
-                        "icons/trash.svg",
-                        tr::documents::sidebar::trash().into(),
-                        is(&Scope::Trash),
+                    .child(folder_list);
+                if pro.is_some() {
+                    // With the row below it, a list that runs past the foot
+                    // fades out above the row's line.
+                    let handle = self.nav_scroll.clone();
+                    let flag = self.nav_overflows.clone();
+                    let probe = gpui::canvas(
+                        move |_, _, cx| {
+                            let over = f32::from(handle.max_offset().y) > 0.5;
+                            if flag.replace(over) != over {
+                                let weak = weak.clone();
+                                cx.defer(move |cx| {
+                                    weak.update(cx, |_, cx| cx.notify()).ok();
+                                });
+                            }
+                        },
+                        |_, _, _, _| {},
                     )
-                    .when(trashed > 0, |el| {
-                        el.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(palette.faint)
-                                .child(trashed.to_string()),
+                    .absolute()
+                    .size_full();
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(nav)
+                        .child(probe)
+                        .when(self.nav_overflows.get(), |el| {
+                            el.child(super::style::list_fade(&palette, 24.))
+                        })
+                        .into_any_element()
+                } else {
+                    nav.into_any_element()
+                }
+            })
+            .children(pro)
+            .child(
+                div()
+                    .id("documents-nav-end")
+                    .role(gpui::Role::List)
+                    .pt(px(6.))
+                    .pb(px(12.))
+                    .child(
+                        self.item(
+                            "nav-trash".into(),
+                            "icons/trash.svg",
+                            tr::documents::sidebar::trash().into(),
+                            is(&Scope::Trash),
                         )
-                    })
-                    .on_click(show(Scope::Trash)),
-                ),
+                        .role(gpui::Role::ListItem)
+                        .aria_selected(is(&Scope::Trash))
+                        .when(trashed > 0, |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(palette.faint)
+                                    .child(trashed.to_string()),
+                            )
+                        })
+                        .on_click(show(Scope::Trash)),
+                    ),
             )
             .children(menu)
     }

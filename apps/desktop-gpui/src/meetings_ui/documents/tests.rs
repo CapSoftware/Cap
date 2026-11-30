@@ -755,6 +755,8 @@ fn active(state: crate::meetings::ActiveState) -> crate::meetings::ActiveMeeting
         engine: crate::meetings::EngineStatus::default(),
         warning: None,
         resume_offer_until: None,
+        slept: false,
+        resumed_after_sleep: false,
         app_name: None,
         event_id: None,
         health: Vec::new(),
@@ -792,11 +794,40 @@ fn the_banner_raises_one_problem_at_a_time_most_urgent_first() {
         banner_for(Some(&live), &none, None, now),
         Some(Banner::Inactive(29 | 30))
     ));
-    let offered = active(ActiveState::ResumeOffered);
+    let mut offered = active(ActiveState::ResumeOffered);
     assert_eq!(
         banner_for(Some(&offered), &none, None, now),
-        Some(Banner::ResumeOffer)
+        Some(Banner::ResumeOffer { slept: false })
     );
+    offered.slept = true;
+    assert_eq!(
+        banner_for(Some(&offered), &none, None, now),
+        Some(Banner::ResumeOffer { slept: true })
+    );
+}
+
+#[test]
+fn a_meeting_that_resumed_after_a_sleep_says_so_until_a_warning_matters_more() {
+    use crate::meetings::{ActiveState, MeetingWarning, StopReason};
+    let now = std::time::Instant::now();
+    let none = HashSet::new();
+    let mut live = active(ActiveState::Recording);
+    live.resumed_after_sleep = true;
+    assert_eq!(
+        banner_for(Some(&live), &none, Some("permission"), now),
+        Some(Banner::ResumedAfterSleep)
+    );
+    live.warning = Some(MeetingWarning::Ending {
+        stop_at: now + std::time::Duration::from_secs(10),
+        reason: StopReason::CallEnded,
+    });
+    assert!(matches!(
+        banner_for(Some(&live), &none, None, now),
+        Some(Banner::Ending(_))
+    ));
+    live.warning = None;
+    live.resumed_after_sleep = false;
+    assert_eq!(banner_for(Some(&live), &none, None, now), None);
 }
 
 #[test]
@@ -1551,6 +1582,35 @@ fn a_question_mid_call_on_a_paid_plan_is_not_held(cx: &mut TestAppContext) {
             Some(crate::i18n::tr::cap_ai::ask::send_now())
         )],
         "nothing holds a paid question"
+    );
+}
+
+#[gpui::test]
+fn a_free_meeting_out_of_questions_offers_pro_not_ask_now(cx: &mut TestAppContext) {
+    use crate::{i18n::tr, meetings::AiAccess};
+    let (ask, cx) = ask_panel(cx);
+    let upgrade = (
+        tr::cap_ai::ask::locked_upgrade(),
+        Some(tr::cap_ai::card::get_pro()),
+    );
+    for access in [AiAccess::Trial { remaining: 2 }, AiAccess::NeedsUpgrade] {
+        ask.update(cx, |a, cx| {
+            a.set_doc(Some(format!("doc-{access:?}")), cx);
+            a.set_access(access, true, false, cx);
+            a.refused_by_server("Who takes the Friday call?");
+        });
+        assert_eq!(
+            ask.read_with(cx, |a, _| a.held_copy()),
+            vec![upgrade],
+            "{access:?}: notes written and still refused, so the free questions are used"
+        );
+    }
+
+    ask.update(cx, |a, cx| a.set_access(AiAccess::Ready, true, false, cx));
+    assert_eq!(
+        ask.read_with(cx, |a, _| a.held_copy()),
+        vec![(tr::cap_ai::ask::ready(), Some(tr::cap_ai::ask::send_now()))],
+        "after Cap Pro the question can be sent"
     );
 }
 
@@ -2616,4 +2676,313 @@ fn transcript_rows_carry_the_voice_choices() {
     transcript.set_names(names);
     let rows = turns(&transcript);
     assert!(!rows[0].you && rows[0].disowned);
+}
+
+/// macOS answers a notification permission request only once the person has
+/// answered its prompt. A failed start does not wait on it for long.
+#[gpui::test]
+async fn an_unanswered_notification_request_does_not_hold_a_failed_start(cx: &mut TestAppContext) {
+    let (tx, rx) = flume::bounded::<bool>(1);
+    let waiting = cx.spawn(|cx| async move { super::permission_answer(rx, &cx).await });
+    cx.executor().advance_clock(super::PERMISSION_WAIT / 2);
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(super::PERMISSION_WAIT / 2 + std::time::Duration::from_millis(1));
+    assert_eq!(waiting.await, None);
+    drop(tx);
+
+    let (tx, rx) = flume::bounded::<bool>(1);
+    tx.send(true).unwrap();
+    let answered = cx.spawn(|cx| async move { super::permission_answer(rx, &cx).await });
+    assert_eq!(answered.await, Some(true));
+
+    let (tx, rx) = flume::bounded::<bool>(1);
+    drop(tx);
+    let gone = cx.spawn(|cx| async move { super::permission_answer(rx, &cx).await });
+    assert_eq!(gone.await, Some(false));
+}
+
+const LONG_ITEM: &str = "Sam will send the final welcome email copy by Thursday and share the screenshots with the whole team before launch.";
+
+struct AnswerColumn {
+    palette: Palette,
+    answers: Vec<(&'static str, String, bool)>,
+}
+
+impl gpui::Render for AnswerColumn {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement as _, ParentElement as _, Styled as _, div, px};
+        div()
+            .flex()
+            .flex_col()
+            .children(
+                self.answers
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (selector, text, linked))| {
+                        let selector = *selector;
+                        let answer = if *linked {
+                            let links: super::ask::AnswerLinks = std::rc::Rc::new(
+                                super::ask::answer_sentences(text)
+                                    .into_iter()
+                                    .map(|_| Some(("00:42".into(), vec!["line".to_string()])))
+                                    .collect(),
+                            );
+                            super::ask::render_linked(
+                                i,
+                                text,
+                                &self.palette,
+                                &links,
+                                std::rc::Rc::new(|_, _| {}),
+                            )
+                        } else {
+                            super::ask::render_answer(text, &self.palette)
+                        };
+                        div()
+                            .w(px(240.))
+                            .child(div().debug_selector(move || selector.into()).child(answer))
+                    }),
+            )
+    }
+}
+
+#[gpui::test]
+fn a_long_list_item_in_an_answer_wraps_like_the_lines_around_it(cx: &mut TestAppContext) {
+    let palette = Palette::new(&Theme::light());
+    let url = format!("- https://example.com/{}", "a".repeat(120));
+    let rows = |linked: bool| {
+        let pick = |plain: &'static str, with_times: &'static str| {
+            if linked { with_times } else { plain }
+        };
+        [
+            (pick("one", "one-l"), "- Short.".to_string(), linked),
+            (pick("para", "para-l"), LONG_ITEM.to_string(), linked),
+            (pick("bullet", "bullet-l"), format!("- {LONG_ITEM}"), linked),
+            (
+                pick("nested", "nested-l"),
+                format!("- Top.\n  - {LONG_ITEM}"),
+                linked,
+            ),
+            (pick("url", "url-l"), url.clone(), linked),
+        ]
+    };
+    let answers = rows(false).into_iter().chain(rows(true)).collect();
+    let (_, cx) = cx.add_window_view(|_, _| AnswerColumn { palette, answers });
+    cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(2000.)));
+    cx.run_until_parked();
+    let height = |selector: &'static str, cx: &mut VisualTestContext| {
+        cx.debug_bounds(selector)
+            .expect("the answer is drawn")
+            .size
+            .height
+    };
+    for [one, para, bullet, nested, url] in [
+        ["one", "para", "bullet", "nested", "url"],
+        ["one-l", "para-l", "bullet-l", "nested-l", "url-l"],
+    ] {
+        let line = height(one, cx);
+        let para = height(para, cx);
+        assert!(para > line * 2., "{one}: the paragraph wraps");
+        for item in [bullet, nested] {
+            let item_height = height(item, cx);
+            assert!(
+                item_height >= para,
+                "{item} wraps at least as much as the paragraph: {item_height:?} vs {para:?}"
+            );
+        }
+        assert!(height(url, cx) > line * 2., "{url}: an unbroken link wraps");
+    }
+}
+
+/// A finished meeting whose summary was written before a repair added
+/// words, so the note offers "Transcript updated · Update notes", drawn in
+/// its own window with Cap Notes running.
+fn stale_summary(
+    edited: bool,
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    String,
+    Entity<Pane>,
+    &mut VisualTestContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let now = Utc::now();
+    let mut meta = library
+        .create(DocKind::Meeting, now - ChronoDuration::hours(1), 7)
+        .unwrap();
+    meta.title = "Weekly".into();
+    meta.title_is_auto = false;
+    meta.meeting = Some(MeetingDetails {
+        started_at: Some(now - ChronoDuration::hours(1)),
+        ended_at: Some(now - ChronoDuration::minutes(30)),
+        duration_ms: 30 * 60_000,
+        has_enhanced: true,
+        ..MeetingDetails::default()
+    });
+    crate::meetings::persist::set_flag(&mut meta, crate::meetings::persist::NOTES_STALE_KEY, true);
+    library.save(&meta).unwrap();
+    let markdown = if edited {
+        "### Summary\n\nShip the deck on Friday\n\nAsk Sam about pricing\n"
+    } else {
+        "### Summary\n\nShip the deck on Friday\n"
+    };
+    let mut summary = Document::from_markdown(markdown);
+    let typed = if edited {
+        summary.blocks.len() - 1
+    } else {
+        usize::MAX
+    };
+    for (index, block) in summary.blocks.iter_mut().enumerate() {
+        if index != typed {
+            block.origin = cap_notes::Origin::Generated;
+        }
+    }
+    library
+        .write_enhanced(&meta.id, &summary.to_json())
+        .unwrap();
+    let id = meta.id.clone();
+    let calendar_dir = dir.path().join("calendar");
+    cx.update(|cx| {
+        crate::meetings::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            calendar_dir,
+            cx,
+        );
+    });
+    let store = cx.new(|cx| DocStore::with_library(Some(library.clone()), cx));
+    let theme = Theme::light();
+    let pane_store = store.clone();
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        Pane::new(
+            pane_store,
+            gpui::WeakEntity::new_invalid(),
+            &theme,
+            window,
+            cx,
+        )
+    });
+    cx.update(|window, cx| {
+        crate::meetings_ui::MeetingWindows::get(cx).documents = Some(window.window_handle());
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+    cx.run_until_parked();
+    store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    cx.run_until_parked();
+    assert!(super::writer::flush_blocking(
+        std::time::Duration::from_secs(5)
+    ));
+    cx.run_until_parked();
+    assert_eq!(
+        pane.read_with(cx, |p, _| p.enhanced_edited),
+        edited,
+        "the loaded summary reads as edited only when the person typed in it"
+    );
+    (dir, id, pane, cx)
+}
+
+/// Waits for the save writer, since Write notes starts only once every
+/// queued save has landed.
+fn after_queued_saves(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    assert!(super::writer::flush_blocking(
+        std::time::Duration::from_secs(5)
+    ));
+    cx.run_until_parked();
+}
+
+fn notes_started(id: &str, cx: &mut VisualTestContext) -> bool {
+    cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .notes_state(id)
+            .is_some()
+    })
+}
+
+fn click_update_notes(cx: &mut VisualTestContext) {
+    let action = cx
+        .debug_bounds("cap-ai-dock-action")
+        .expect("the transcript updated line offers Update notes");
+    cx.simulate_click(action.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn update_notes_on_the_transcript_line_asks_before_replacing_an_edited_summary(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, id, _pane, cx) = stale_summary(true, cx);
+    click_update_notes(cx);
+    assert!(cx.has_pending_prompt(), "Replace notes? is asked first");
+    cx.simulate_prompt_answer(crate::i18n::tr::common::cancel());
+    after_queued_saves(cx);
+    assert!(
+        !notes_started(&id, cx),
+        "cancelling keeps the edited summary"
+    );
+    assert!(
+        cx.debug_bounds("cap-ai-dock-action").is_some(),
+        "cancelling keeps the reminder to update the notes"
+    );
+}
+
+#[gpui::test]
+fn update_notes_on_the_transcript_line_replaces_an_edited_summary_once_confirmed(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, id, _pane, cx) = stale_summary(true, cx);
+    click_update_notes(cx);
+    assert!(cx.has_pending_prompt(), "Replace notes? is asked first");
+    cx.simulate_prompt_answer(crate::i18n::tr::documents::confirm::replace());
+    after_queued_saves(cx);
+    assert!(notes_started(&id, cx), "confirming writes new notes");
+}
+
+#[gpui::test]
+fn update_notes_on_the_transcript_line_still_writes_an_unedited_summary(cx: &mut TestAppContext) {
+    let (_dir, id, _pane, cx) = stale_summary(false, cx);
+    click_update_notes(cx);
+    assert!(!cx.has_pending_prompt(), "nothing to ask about");
+    after_queued_saves(cx);
+    assert!(notes_started(&id, cx), "Update notes writes new notes");
+}
+
+/// The notes list's people segment: names first, then the call app, then the
+/// voices the transcript heard; "Just you" (None here) only for one voice.
+#[test]
+fn a_meeting_row_says_just_you_only_when_one_voice_was_heard() {
+    let at = Utc.with_ymd_and_hms(2026, 11, 27, 10, 7, 0).unwrap();
+    let row = |app: Option<&str>, speakers: Option<usize>, people: &[&str]| {
+        let mut meta = meta("Launch sync", DocKind::Meeting, at);
+        let mut meeting = MeetingDetails {
+            duration_ms: 180_000,
+            app_id: app.map(|a| a.to_lowercase()),
+            app_name: app.map(str::to_string),
+            participants: people.iter().map(|p| p.to_string()).collect(),
+            ..MeetingDetails::default()
+        };
+        if let Some(count) = speakers {
+            meeting.set_speaker_count(count);
+        }
+        meta.meeting = Some(meeting);
+        super::home::people_line(&meta)
+    };
+    assert_eq!(row(None, Some(1), &[]), None);
+    assert_eq!(row(None, Some(0), &[]), None);
+    assert_eq!(row(None, Some(2), &[]), Some("2 people".to_string()));
+    assert_eq!(row(None, Some(4), &[]), Some("4 people".to_string()));
+    assert_eq!(row(Some("Zoom"), Some(3), &[]), Some("Zoom".to_string()));
+    assert_eq!(row(Some("Zoom"), Some(1), &[]), Some("Zoom".to_string()));
+    assert_eq!(
+        row(Some("Zoom"), Some(2), &["Alex"]),
+        Some("Alex".to_string())
+    );
+    // saved before the count was kept: unchanged ("Just you" with no app)
+    assert_eq!(row(None, None, &[]), None);
 }

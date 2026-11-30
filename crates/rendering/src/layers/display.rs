@@ -5,8 +5,8 @@ use std::sync::Arc;
 use crate::{
     DecodedSegmentFrames, PixelFormat,
     composite_frame::{
-        CompositeDraw, CompositeVideoFramePipeline, CompositeVideoFrameUniforms,
-        texture_holds_frame,
+        CompositeDraw, CompositeUniformsBuffer, CompositeVideoFramePipeline,
+        CompositeVideoFrameUniforms, texture_holds_frame,
     },
     decoder::DecodedFrameStorageIdentity,
     screen_enhance::{self, ScreenEnhanceFrame, ScreenEnhancer},
@@ -26,7 +26,7 @@ pub struct DisplayLayer {
     frame_textures: [wgpu::Texture; 2],
     frame_texture_views: [wgpu::TextureView; 2],
     current_texture: usize,
-    uniforms_buffer: wgpu::Buffer,
+    uniforms_buffer: CompositeUniformsBuffer,
     pipeline: std::sync::Arc<CompositeVideoFramePipeline>,
     bind_groups: [Option<wgpu::BindGroup>; 2],
     last_recording_time: Option<f32>,
@@ -85,11 +85,17 @@ impl DisplayLayer {
         let frame_texture_view_0 = frame_texture_0.create_view(&Default::default());
         let frame_texture_view_1 = frame_texture_1.create_view(&Default::default());
 
-        let uniforms_buffer = CompositeVideoFrameUniforms::default().to_buffer(device);
-        let bind_group_0 =
-            Some(composite_pipeline.bind_group(device, &uniforms_buffer, &frame_texture_view_0));
-        let bind_group_1 =
-            Some(composite_pipeline.bind_group(device, &uniforms_buffer, &frame_texture_view_1));
+        let uniforms_buffer = CompositeUniformsBuffer::new(device);
+        let bind_group_0 = Some(composite_pipeline.bind_group(
+            device,
+            uniforms_buffer.buffer(),
+            &frame_texture_view_0,
+        ));
+        let bind_group_1 = Some(composite_pipeline.bind_group(
+            device,
+            uniforms_buffer.buffer(),
+            &frame_texture_view_1,
+        ));
 
         let yuv_converter = YuvToRgbaConverter::new_with_shared_pipelines(device, yuv_pipelines);
 
@@ -205,7 +211,7 @@ impl DisplayLayer {
             let mut uniforms = pending.uniforms;
             uniforms.enhance_region = [0.0; 4];
             uniforms.enhance_params = pending.frame.shader_params(0.0);
-            uniforms.write_to_buffer(queue, &self.uniforms_buffer);
+            self.uniforms_buffer.write(queue, &uniforms);
         }
         if !produced {
             return;
@@ -213,7 +219,7 @@ impl DisplayLayer {
         self.enhanced_bind_group = Some(
             self.pipeline.bind_group_with_enhancement(
                 device,
-                &self.uniforms_buffer,
+                self.uniforms_buffer.buffer(),
                 views
                     .source
                     .unwrap_or(&self.frame_texture_views[self.current_texture]),
@@ -286,7 +292,7 @@ impl DisplayLayer {
                 "DisplayLayer::prepare - screen_frame is None, skipping display rendering"
             );
             self.pending_enhancement = None;
-            uniforms.write_to_buffer(queue, &self.uniforms_buffer);
+            self.uniforms_buffer.write(queue, &uniforms);
             self.draw = CompositeDraw::new(&uniforms);
             return (false, frame_size.x, frame_size.y);
         };
@@ -336,7 +342,7 @@ impl DisplayLayer {
 
                 self.bind_groups[next_texture] = Some(self.pipeline.bind_group(
                     device,
-                    &self.uniforms_buffer,
+                    self.uniforms_buffer.buffer(),
                     &self.frame_texture_views[next_texture],
                 ));
             }
@@ -697,7 +703,7 @@ impl DisplayLayer {
         }
 
         let uniforms = self.resolve_enhancement(device, uniforms);
-        uniforms.write_to_buffer(queue, &self.uniforms_buffer);
+        self.uniforms_buffer.write(queue, &uniforms);
         self.draw = CompositeDraw::new(&uniforms);
         (
             (skipped && self.has_valid_frame) || frame_uploaded,
@@ -721,7 +727,7 @@ impl DisplayLayer {
                 "DisplayLayer::prepare_with_encoder - screen_frame is None, skipping display rendering"
             );
             self.pending_enhancement = None;
-            uniforms.write_to_buffer(queue, &self.uniforms_buffer);
+            self.uniforms_buffer.write(queue, &uniforms);
             self.draw = CompositeDraw::new(&uniforms);
             return false;
         };
@@ -771,7 +777,7 @@ impl DisplayLayer {
 
                 self.bind_groups[next_texture] = Some(self.pipeline.bind_group(
                     device,
-                    &self.uniforms_buffer,
+                    self.uniforms_buffer.buffer(),
                     &self.frame_texture_views[next_texture],
                 ));
             }
@@ -1125,7 +1131,7 @@ impl DisplayLayer {
         }
 
         let uniforms = self.resolve_enhancement(device, uniforms);
-        uniforms.write_to_buffer(queue, &self.uniforms_buffer);
+        self.uniforms_buffer.write(queue, &uniforms);
         self.draw = CompositeDraw::new(&uniforms);
         (skipped && self.has_valid_frame) || frame_uploaded
     }
@@ -1171,7 +1177,8 @@ impl DisplayLayer {
             .as_ref()
             .or(self.bind_groups[self.current_texture].as_ref())
         {
-            self.draw.draw(&self.pipeline, bind_group, pass);
+            self.draw
+                .draw(&self.pipeline, &self.uniforms_buffer, bind_group, pass);
         } else {
             tracing::warn!(
                 current_texture_index = self.current_texture,

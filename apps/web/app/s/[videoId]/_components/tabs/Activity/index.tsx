@@ -3,11 +3,10 @@
 import type { Video } from "@cap/web-domain";
 import type React from "react";
 import { forwardRef, type JSX, Suspense, useState } from "react";
-import { CapCardAnalytics } from "@/app/(org)/dashboard/caps/components/CapCard/CapCardAnalytics";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import type { CommentType } from "../../../Share";
 import { AuthOverlay } from "../../AuthOverlayLazy";
-import Analytics from "./Analytics";
+import Analytics, { AnalyticsSkeleton } from "./Analytics";
 import { Comments } from "./Comments";
 
 interface ActivityProps {
@@ -20,7 +19,6 @@ interface ActivityProps {
 	optimisticComments: CommentType[];
 	setOptimisticComments: (newComment: CommentType) => void;
 	isOwnerOrMember: boolean;
-	isOwner: boolean;
 	commentsDisabled: boolean;
 	/** Whose video this is, for the composer's placeholder. */
 	ownerName?: string | null;
@@ -34,7 +32,6 @@ export const Activity = Object.assign(
 			{
 				videoId,
 				isOwnerOrMember,
-				isOwner,
 				comments,
 				handleCommentSuccess,
 				optimisticComments,
@@ -50,13 +47,11 @@ export const Activity = Object.assign(
 			return (
 				<Activity.Shell
 					analytics={
-						<Suspense fallback={<CapCardAnalytics.Skeleton />}>
+						<Suspense fallback={<AnalyticsSkeleton />}>
 							<Analytics
 								videoId={videoId}
 								views={props.views}
 								comments={comments}
-								isLoadingAnalytics={false}
-								isOwner={isOwner}
 							/>
 						</Suspense>
 					}
@@ -94,11 +89,7 @@ export const Activity = Object.assign(
 
 			return (
 				<div className="flex flex-col h-full">
-					{user && props.isOwnerOrMember && (
-						<div className="flex flex-row items-center p-4 h-12 border-b border-gray-200">
-							{props.analytics}
-						</div>
-					)}
+					{user && props.isOwnerOrMember && props.analytics}
 
 					{props.children?.({ setShowAuthOverlay })}
 
@@ -110,7 +101,7 @@ export const Activity = Object.assign(
 			);
 		},
 		Skeleton: (props: { isOwnerOrMember: boolean }) => (
-			<Activity.Shell {...props} analytics={<CapCardAnalytics.Skeleton />}>
+			<Activity.Shell {...props} analytics={<AnalyticsSkeleton />}>
 				{({ setShowAuthOverlay }) => (
 					<Comments.Skeleton setShowAuthOverlay={setShowAuthOverlay} />
 				)}

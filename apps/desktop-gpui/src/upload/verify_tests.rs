@@ -223,9 +223,11 @@ struct MockState {
     deletes: u32,
     created: Vec<String>,
     created_orgs: Vec<Option<String>>,
+    recreated: Vec<String>,
     deleted: Vec<String>,
     deleted_on_web: Vec<String>,
     delete_on_completion: Vec<String>,
+    deleting_on_web: Vec<String>,
     replaced: Vec<String>,
     identities: BTreeMap<String, String>,
     problems: Vec<String>,
@@ -462,6 +464,11 @@ impl MockCap {
         self.lock().created.clone()
     }
 
+    /// Caps deleted on the web that a create call with their id brought back.
+    pub(super) fn recreated(&self) -> Vec<String> {
+        self.lock().recreated.clone()
+    }
+
     /// Videos whose published output a replacement upload superseded.
     pub(super) fn replaced(&self) -> Vec<String> {
         self.lock().replaced.clone()
@@ -481,6 +488,19 @@ impl MockCap {
     /// found".
     pub(super) fn delete_on_web(&self, video_id: &str) {
         self.lock().deleted_on_web.push(video_id.to_string());
+    }
+
+    /// Starts deleting the cap on the web: its processing job is retired, so
+    /// the server answers completion calls with 409 code "video-deleting".
+    pub(super) fn start_deleting_on_web(&self, video_id: &str) {
+        self.lock().deleting_on_web.push(video_id.to_string());
+    }
+
+    /// Replaces the cap's video on the web, as a web edit does: the server
+    /// retires its processing job and answers completion calls with 409 code
+    /// "output-replaced".
+    pub(super) fn replace_on_web(&self, video_id: &str) {
+        self.lock().replaced.push(video_id.to_string());
     }
 
     /// Deletes the cap on the web just before its first completion call, after
@@ -852,6 +872,17 @@ impl Server {
                 )
             }
             ("GET", "/api/desktop/video/create") => {
+                if let Some(id) = query.get("videoId").cloned()
+                    && state.deleted_on_web.contains(&id)
+                {
+                    if query.get("requireExisting").map(String::as_str) == Some("true") {
+                        return reply(404, json!({ "error": "Video not found" }));
+                    }
+                    // As on the real server: a delete leaves no record, so a
+                    // create with the old id inserts the video again.
+                    state.deleted_on_web.retain(|deleted| deleted != &id);
+                    state.recreated.push(id);
+                }
                 let id = query.get("videoId").cloned().unwrap_or_else(|| {
                     state.next_id += 1;
                     format!("verifyvideo{:04}", state.next_id)
@@ -1002,6 +1033,12 @@ impl Server {
                 }
                 if state.deleted_on_web.contains(&video_id) {
                     return reply(404, json!({ "error": "Video not found" }));
+                }
+                if state.deleting_on_web.contains(&video_id) {
+                    return reply(
+                        409,
+                        json!({ "success": false, "status": "reupload-required", "code": "video-deleting" }),
+                    );
                 }
                 state.confirmations.push(request.clone());
                 let Some(verification) = request.get("verification") else {

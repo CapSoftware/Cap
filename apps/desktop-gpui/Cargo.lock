@@ -1387,7 +1387,7 @@ dependencies = [
  "cap-enc-ffmpeg",
  "cap-rnnoise",
  "cidre",
- "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3)",
+ "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "ffmpeg-next",
  "serde",
  "serde_json",
@@ -1606,7 +1606,7 @@ dependencies = [
  "core-foundation 0.10.1",
  "core-video",
  "cosmic-text 0.14.2",
- "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3)",
+ "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "dirs 6.0.0",
  "dunce",
  "ffmpeg-next",
@@ -1635,6 +1635,7 @@ dependencies = [
  "objc2-user-notifications",
  "ort",
  "parakeet-rs",
+ "pipewire",
  "raw-window-handle",
  "reqwest 0.12.28",
  "resvg 0.45.1",
@@ -1691,7 +1692,7 @@ dependencies = [
  "cap-project",
  "cap-rendering",
  "cap-utils",
- "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3)",
+ "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "ffmpeg-next",
  "flume 0.11.1",
  "futures",
@@ -1879,7 +1880,7 @@ dependencies = [
 name = "cap-media-info"
 version = "0.1.0"
 dependencies = [
- "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3)",
+ "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "ffmpeg-next",
  "thiserror 1.0.69",
  "workspace-hack",
@@ -1923,6 +1924,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tracing",
  "windows 0.61.3",
+ "windows-core 0.61.2",
  "windows-sys 0.59.0",
 ]
 
@@ -2020,7 +2022,7 @@ dependencies = [
  "core-foundation 0.10.1",
  "core-graphics 0.24.0",
  "coreaudio-rs",
- "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3)",
+ "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "device_query",
  "either",
  "ffmpeg-next",
@@ -2132,7 +2134,7 @@ name = "cap-timestamp"
 version = "0.1.0"
 dependencies = [
  "cidre",
- "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3)",
+ "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "windows 0.60.0",
  "workspace-hack",
 ]
@@ -3027,7 +3029,7 @@ dependencies = [
 [[package]]
 name = "cpal"
 version = "0.15.3"
-source = "git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3#6013cb5f8bd34ddfbf7b215b9540fd211ce829fc"
+source = "git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b#a8c4b41d719bf82c2a93d72f38de7f03cbb12f06"
 dependencies = [
  "alsa",
  "core-foundation-sys",
@@ -9838,7 +9840,7 @@ dependencies = [
 name = "scap-cpal"
 version = "0.1.0"
 dependencies = [
- "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3)",
+ "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "thiserror 1.0.69",
  "tracing",
  "workspace-hack",
@@ -9860,7 +9862,7 @@ name = "scap-ffmpeg"
 version = "0.1.0"
 dependencies = [
  "cidre",
- "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3)",
+ "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "ffmpeg-next",
  "scap-direct3d",
  "scap-screencapturekit",

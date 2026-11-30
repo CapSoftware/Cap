@@ -30,6 +30,11 @@ import { HowItWorksPanel } from "./HowItWorksPanel";
 import { InProgressRecordingBar } from "./InProgressRecordingBar";
 import { MicrophoneSelector } from "./MicrophoneSelector";
 import { MicrophoneUnavailablePrompt } from "./MicrophoneUnavailablePrompt";
+import { NoMicrophonePrompt } from "./NoMicrophonePrompt";
+import {
+	rememberNoMicrophoneAnswered,
+	shouldConfirmNoMicrophone,
+} from "./no-microphone-confirm";
 import { RecordingButton } from "./RecordingButton";
 import {
 	type RecordingMode,
@@ -42,6 +47,7 @@ import { SystemAudioToggle } from "./SystemAudioToggle";
 import { useCameraDevices } from "./useCameraDevices";
 import { useDevicePreferences } from "./useDevicePreferences";
 import { useDialogInteractions } from "./useDialogInteractions";
+import { useMediaPermission } from "./useMediaPermission";
 import { useMicrophoneDevices } from "./useMicrophoneDevices";
 import { useWebRecorder } from "./useWebRecorder";
 import {
@@ -101,6 +107,8 @@ const InstantRecorderDialog = ({ trigger }: { trigger?: ReactElement }) => {
 		useState<RecordingMode>("fullscreen");
 	const [cameraSelectOpen, setCameraSelectOpen] = useState(false);
 	const [micSelectOpen, setMicSelectOpen] = useState(false);
+	const [noMicPromptOpen, setNoMicPromptOpen] = useState(false);
+	const [requestingMic, setRequestingMic] = useState(false);
 	const dialogContentRef = useRef<HTMLDivElement>(null);
 	const startSoundRef = useRef<HTMLAudioElement | null>(null);
 	const stopSoundRef = useRef<HTMLAudioElement | null>(null);
@@ -158,6 +166,7 @@ const InstantRecorderDialog = ({ trigger }: { trigger?: ReactElement }) => {
 		selectedMicId,
 		systemAudioEnabled,
 		setSelectedCameraId,
+		isMicExplicitlyOff,
 		handleCameraChange,
 		handleMicChange,
 		handleSystemAudioChange,
@@ -169,6 +178,14 @@ const InstantRecorderDialog = ({ trigger }: { trigger?: ReactElement }) => {
 	});
 
 	const micEnabled = selectedMicId !== null;
+	const { requestPermission: requestMicPermission } = useMediaPermission(
+		"microphone",
+		open,
+	);
+
+	useEffect(() => {
+		if (micEnabled) setNoMicPromptOpen(false);
+	}, [micEnabled]);
 
 	useEffect(() => {
 		if (
@@ -267,6 +284,7 @@ const InstantRecorderDialog = ({ trigger }: { trigger?: ReactElement }) => {
 			setRecordingMode("fullscreen");
 			setSettingsOpen(false);
 			setHowItWorksOpen(false);
+			setNoMicPromptOpen(false);
 		}
 		setOpen(next);
 	};
@@ -277,7 +295,7 @@ const InstantRecorderDialog = ({ trigger }: { trigger?: ReactElement }) => {
 		});
 	};
 
-	const handleStartClick = useCallback(async () => {
+	const beginRecording = useCallback(async () => {
 		if (recordingMode === "camera") {
 			cameraPreviewRef.current?.stopStream();
 			await waitForNextFrame();
@@ -285,6 +303,44 @@ const InstantRecorderDialog = ({ trigger }: { trigger?: ReactElement }) => {
 
 		await startRecording();
 	}, [recordingMode, startRecording]);
+
+	const handleStartClick = useCallback(async () => {
+		if (
+			shouldConfirmNoMicrophone({
+				micEnabled,
+				micExplicitlyOff: isMicExplicitlyOff(),
+			})
+		) {
+			setNoMicPromptOpen(true);
+			return;
+		}
+
+		await beginRecording();
+	}, [micEnabled, isMicExplicitlyOff, beginRecording]);
+
+	const handleRecordWithoutMicrophone = () => {
+		rememberNoMicrophoneAnswered();
+		setNoMicPromptOpen(false);
+		void beginRecording();
+	};
+
+	const handleTurnOnMicrophone = async () => {
+		setRequestingMic(true);
+		try {
+			if (await requestMicPermission()) {
+				rememberNoMicrophoneAnswered();
+				await refreshMics();
+				setNoMicPromptOpen(false);
+			}
+		} catch (error) {
+			console.error("Microphone permission request failed", error);
+			toast.error(
+				"Unable to access your microphone. Check browser permissions.",
+			);
+		} finally {
+			setRequestingMic(false);
+		}
+	};
 
 	const handleClose = () => {
 		if (!isBusy) {
@@ -402,6 +458,12 @@ const InstantRecorderDialog = ({ trigger }: { trigger?: ReactElement }) => {
 								{isMicrophoneUnavailable ? (
 									<MicrophoneUnavailablePrompt
 										onRespond={respondToMicrophoneFailure}
+									/>
+								) : noMicPromptOpen ? (
+									<NoMicrophonePrompt
+										isRequesting={requestingMic}
+										onTurnOnMicrophone={handleTurnOnMicrophone}
+										onRecordWithout={handleRecordWithoutMicrophone}
 									/>
 								) : (
 									<RecordingButton

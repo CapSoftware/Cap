@@ -565,6 +565,21 @@ impl Transcript {
         }
     }
 
+    /// The label the user's own lines carry, as a prompt writes them: their
+    /// voice's rename, else the microphone track's name, else `self_name`.
+    /// None when those lines just say "You".
+    pub fn user_label(&self, self_name: Option<&str>) -> Option<String> {
+        let voice = self.names.as_ref().and_then(|n| n.user()).map(|id| id.0);
+        match self.speaker(Source::Mic, None, voice) {
+            SpeakerLabel::Named(name) => Some(name),
+            SpeakerLabel::User => self_name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            SpeakerLabel::Person(_) | SpeakerLabel::Others => None,
+        }
+    }
+
     pub fn turn_speaker(&self, turn: &Turn) -> SpeakerLabel {
         self.speaker(turn.source, turn.speaker.as_deref(), turn.speaker_id)
     }
@@ -579,21 +594,34 @@ impl Transcript {
         self.speaker(source, speaker, speaker_id).english(self_name)
     }
 
+    /// How many people the transcript heard: each voice with a line left
+    /// in, the user included. Everyone on the computer's audio whose voices
+    /// were not told apart counts once.
+    pub fn speaker_count(&self) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        for turn in self.turns() {
+            if !self.turn_left_out(&turn) {
+                seen.insert(self.turn_speaker(&turn));
+            }
+        }
+        seen.len()
+    }
+
     /// Everyone heard in the meeting by name, the user first, for the
     /// participant list of a prompt. Numbered voices are left out.
     pub fn named_speakers(&self, self_name: Option<&str>) -> Vec<(String, bool)> {
         let mut out: Vec<(String, bool)> = Vec::new();
+        let mine = self.user_label(self_name);
         for turn in self.turns() {
             if self.turn_left_out(&turn) {
                 continue;
             }
             let label = self.turn_speaker(&turn);
             let entry = match &label {
-                SpeakerLabel::User => self_name
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|name| (name.to_string(), true)),
-                SpeakerLabel::Named(name) => Some((name.clone(), false)),
+                SpeakerLabel::User => mine.clone().map(|name| (name, true)),
+                SpeakerLabel::Named(name) => {
+                    Some((name.clone(), mine.as_deref() == Some(name.as_str())))
+                }
                 SpeakerLabel::Person(_) | SpeakerLabel::Others => None,
             };
             if let Some(entry) = entry
@@ -751,14 +779,35 @@ impl Transcript {
         max_chars: usize,
         self_name: Option<&str>,
     ) -> PromptTranscript {
+        // Every line of the user's carries one label, so a line the voices
+        // never placed reads the same as their renamed voice.
+        let mine = self.user_label(self_name);
         let lines: Vec<String> = self
             .turns()
             .iter()
             .filter(|t| !self.turn_left_out(t))
             .map(|t| {
-                format!("{}: {}", self.turn_speaker(t).english(self_name), t.text)
+                let label = match self.turn_speaker(t) {
+                    SpeakerLabel::User => mine.clone().unwrap_or_else(|| "You".to_string()),
+                    other => other.english(self_name),
+                };
+                format!("{label}: {}", t.text)
             })
             .collect();
+        let total =
+            lines.iter().map(|l| char_count(l)).sum::<usize>() + lines.len().saturating_sub(1);
+        if total <= max_chars {
+            return PromptTranscript {
+                text: lines.join("\n"),
+                truncated: false,
+            };
+        }
+        if let Some(text) = start_and_end(&lines, max_chars) {
+            return PromptTranscript {
+                text,
+                truncated: true,
+            };
+        }
         let mut kept: Vec<String> = Vec::new();
         let mut used = 0usize;
         let mut truncated = false;
@@ -1019,6 +1068,44 @@ pub fn format_timestamp(ms: u64) -> String {
     } else {
         format!("{m:02}:{s:02}")
     }
+}
+
+/// The line that stands for the middle of a meeting too long to send whole.
+/// The notes prompt looks for it.
+pub const MIDDLE_LEFT_OUT: &str = "[The middle of the meeting is left out here.]";
+
+/// The first and last whole lines that fit in half of `max_chars` each, with
+/// [`MIDDLE_LEFT_OUT`] between them, so a long meeting keeps its agenda and
+/// its decisions. `None` when either half has no room for a whole line.
+fn start_and_end(lines: &[String], max_chars: usize) -> Option<String> {
+    let room = max_chars.checked_sub(char_count(MIDDLE_LEFT_OUT) + 2)?;
+    let start = whole_lines(lines.iter(), room / 2);
+    let mut end = whole_lines(lines.iter().rev(), room - room / 2);
+    if start.is_empty() || end.is_empty() || start.len() + end.len() >= lines.len() {
+        return None;
+    }
+    end.reverse();
+    Some(format!(
+        "{}\n{MIDDLE_LEFT_OUT}\n{}",
+        start.join("\n"),
+        end.join("\n")
+    ))
+}
+
+/// The leading lines of `lines` that fit in `budget` characters, newlines
+/// between them counted.
+fn whole_lines<'a>(lines: impl Iterator<Item = &'a String>, budget: usize) -> Vec<&'a str> {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut used = 0usize;
+    for line in lines {
+        let cost = char_count(line) + usize::from(!kept.is_empty());
+        if used + cost > budget {
+            break;
+        }
+        used += cost;
+        kept.push(line);
+    }
+    kept
 }
 
 fn tail_chars(line: &str, keep: usize) -> String {

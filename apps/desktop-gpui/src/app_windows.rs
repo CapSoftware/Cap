@@ -87,7 +87,7 @@ pub(crate) fn display_work_area(
 }
 
 #[cfg(target_os = "linux")]
-fn uses_wayland() -> bool {
+pub(crate) fn uses_wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some()
         && (std::env::var_os("DISPLAY").is_none()
             || std::env::var("XDG_SESSION_TYPE")
@@ -1194,7 +1194,20 @@ fn park_idle_camera_preview(cx: &mut App) {
             .ok();
     }
     close_camera_window(cx);
-    crate::feeds::Feeds::global(cx).update(cx, |feeds, cx| feeds.release_inputs(cx));
+    release_inputs(cx);
+}
+
+/// `Feeds::release_inputs`, except that a Cap Notes note recording or
+/// starting keeps the microphone it records from.
+fn release_inputs(cx: &mut App) {
+    let note_holds_mic = crate::meetings::Meetings::holds_microphone(cx);
+    crate::feeds::Feeds::global(cx).update(cx, |feeds, cx| {
+        if note_holds_mic {
+            feeds.release_inputs_except_note_mic(cx);
+        } else {
+            feeds.release_inputs(cx);
+        }
+    });
 }
 
 fn camera_preview_can_be_parked(phase: Phase) -> bool {
@@ -1238,7 +1251,7 @@ pub fn request_close_main(cx: &mut App) {
     // Closing the main window explicitly is not a picker dismissal; a stale
     // flag here would reveal the window the user just closed.
     cx.global_mut::<AppWindows>().main_hidden_for_picker = false;
-    crate::feeds::Feeds::global(cx).update(cx, |feeds, cx| feeds.release_inputs(cx));
+    release_inputs(cx);
 }
 
 /// `RunEvent::Reopen` (`lib.rs:6089-6133`) -- the dock icon clicked while the
@@ -6199,15 +6212,20 @@ fn load_editor_project_candidate(
             return;
         }
 
+        #[cfg(not(target_os = "macos"))]
+        let preview_as_image = handle
+            .update(cx, |_, window, _| {
+                editor_window::preview_as_image(window.gpu_specs())
+            })
+            .unwrap_or(false);
         cx.spawn({
-            #[cfg(target_os = "macos")]
             let stats = stats.clone();
             let pump_instance = Arc::downgrade(&instance);
             async move |cx| {
                 while let Ok((output, layout)) = frame_rx.recv_async().await {
                     let (frame, number) = match output {
                         #[cfg(not(target_os = "macos"))]
-                        cap_editor::EditorFrameOutput::Rgba(rgba) => {
+                        cap_editor::EditorFrameOutput::Rgba(rgba) if !preview_as_image => {
                             if !editor_window::frame_can_stream(&rgba) {
                                 tracing::warn!(
                                     "a rendered frame could not be converted for display"
@@ -6217,7 +6235,6 @@ fn load_editor_project_candidate(
                             let number = rgba.frame_number;
                             (editor_window::ArrivingFrame::Rgba(rgba), number)
                         }
-                        #[cfg(target_os = "macos")]
                         cap_editor::EditorFrameOutput::Rgba(rgba) => {
                             let stats = stats.clone();
                             let number = rgba.frame_number;

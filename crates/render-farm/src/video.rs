@@ -85,13 +85,18 @@ fn prebuild_spare_layers_in_background() {
     if !reuse_device() {
         return;
     }
-    let Some((_, _, device, queue, is_software_adapter)) =
+    let Some((_, adapter, device, queue, is_software_adapter)) =
         DEVICE.lock().ok().and_then(|device| device.clone())
     else {
         return;
     };
     std::thread::spawn(move || {
-        cap_rendering::prebuild_spare_layers(&device, &queue, is_software_adapter);
+        cap_rendering::prebuild_spare_layers(
+            &device,
+            &queue,
+            &adapter.get_info(),
+            is_software_adapter,
+        );
     });
 }
 
@@ -105,7 +110,12 @@ pub async fn warm() -> Result<serde_json::Value> {
     }
     let shared = shared_device().await?;
     let device_ms = started.elapsed().as_millis() as u64;
-    cap_rendering::prebuild_spare_layers(&shared.device, &shared.queue, shared.is_software_adapter);
+    cap_rendering::prebuild_spare_layers(
+        &shared.device,
+        &shared.queue,
+        &shared.adapter.get_info(),
+        shared.is_software_adapter,
+    );
     Ok(serde_json::json!({
         "device_ms": device_ms,
         "total_ms": started.elapsed().as_millis() as u64,

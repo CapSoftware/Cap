@@ -60,6 +60,44 @@ pub struct AccessInput<'a> {
     pub pro: bool,
     pub caps: Option<&'a Capabilities>,
     pub error: Option<&'a CloudError>,
+    /// Signed in to a server other than Cap's own.
+    pub custom_server: bool,
+}
+
+/// A server other than Cap's own, as the app talks to it (an empty setting is
+/// Cap's own).
+pub fn custom_server(server_url: &str) -> bool {
+    // Debug builds: a local stand-in server plays Cap's own in UI harnesses.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("CAP_GPUI_TEST_SERVER_IS_CAP").is_some() {
+        return false;
+    }
+    !server_url.trim().is_empty()
+        && !crate::auth::has_same_origin(server_url, crate::store::DEFAULT_SERVER_URL)
+}
+
+/// Cap AI can be bought here. Cap's own server always sells it; another
+/// server only shows it is set up by counting free notes, which it does only
+/// when Cap AI is configured there.
+fn sells_cap_ai(input: &AccessInput<'_>) -> bool {
+    !input.custom_server
+        || input
+            .caps
+            .is_some_and(|c| c.notes_trial_remaining.is_some())
+}
+
+/// The account as the Cap Pro row in Notes sees it: access, the free count,
+/// whether Cap AI is sold on this server, and whether the server has answered
+/// for this account (`known`); until it has, the row keeps what it showed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProOffer {
+    pub access: AiAccess,
+    pub trial: Option<u32>,
+    pub sells: bool,
+    pub known: bool,
+    /// The account the answer is for: a count held on screen never carries
+    /// over to another account.
+    pub account: String,
 }
 
 pub fn resolve(input: AccessInput<'_>) -> AiAccess {
@@ -78,6 +116,7 @@ pub fn resolve(input: AccessInput<'_>) -> AiAccess {
         Some(remaining) if remaining > 0 => AiAccess::Trial { remaining },
         _ => match input.error {
             Some(CloudError::NotConfigured) => AiAccess::Unavailable,
+            _ if input.caps.is_some() && !sells_cap_ai(&input) => AiAccess::Unavailable,
             _ => AiAccess::NeedsUpgrade,
         },
     }
@@ -141,6 +180,11 @@ impl AiState {
         AutoDecision::Skip
     }
 
+    /// Automatic notes were started for this meeting in this run.
+    pub fn started(&self, doc_id: &str) -> bool {
+        self.started.contains(doc_id)
+    }
+
     pub fn waiting_ids(&self) -> &[String] {
         &self.waiting
     }
@@ -198,6 +242,7 @@ impl Meetings {
             pro: auth.is_upgraded(),
             caps: self.capabilities(),
             error: self.capabilities_error(),
+            custom_server: custom_server(&auth.server_url),
         })
     }
 
@@ -208,7 +253,36 @@ impl Meetings {
             pro: auth.is_upgraded(),
             caps: self.capabilities(),
             error: self.capabilities_error(),
+            custom_server: custom_server(&auth.server_url),
         })
+    }
+
+    pub fn pro_offer(&self) -> ProOffer {
+        #[cfg(debug_assertions)]
+        if debug_access().is_some() {
+            return ProOffer {
+                access: self.ai_access(),
+                trial: self.trial_remaining(),
+                sells: true,
+                known: true,
+                account: String::new(),
+            };
+        }
+        let auth = crate::store::auth_snapshot();
+        let input = AccessInput {
+            signed_in: auth.signed_in(),
+            pro: auth.is_upgraded(),
+            caps: self.capabilities(),
+            error: self.capabilities_error(),
+            custom_server: custom_server(&auth.server_url),
+        };
+        ProOffer {
+            access: resolve(input),
+            trial: self.trial_remaining(),
+            sells: sells_cap_ai(&input),
+            known: settled(input),
+            account: super::account_key(&auth),
+        }
     }
 
     pub fn trial_remaining(&self) -> Option<u32> {
@@ -221,10 +295,6 @@ impl Meetings {
             };
         }
         self.capabilities().and_then(|c| c.notes_trial_remaining)
-    }
-
-    pub fn written_on_trial(&self, doc_id: &str) -> bool {
-        self.ai.on_trial(doc_id)
     }
 
     pub fn ensure_access(&mut self, cx: &mut Context<Self>) {
@@ -306,14 +376,16 @@ impl Meetings {
             return;
         }
         let mut all = read_unwritten(&path);
+        let account = current_account();
         for id in doc_ids {
-            if !all.contains(&id) {
-                all.push(id);
+            if !all.iter().any(|entry| entry.id() == id) {
+                all.push(Unwritten::Owned {
+                    id,
+                    account: account.clone(),
+                });
             }
         }
-        if let Ok(bytes) = serde_json::to_vec(&all)
-            && let Err(error) = persist::atomic_write(&path, &bytes)
-        {
+        if let Err(error) = write_unwritten(&path, &all) {
             tracing::warn!(%error, "could not remember meetings waiting for notes");
         }
     }
@@ -326,18 +398,11 @@ impl Meetings {
         }
         let mut all = read_unwritten(&path);
         let before = all.len();
-        all.retain(|id| id != doc_id);
+        all.retain(|entry| entry.id() != doc_id);
         if all.len() == before {
             return;
         }
-        let written = if all.is_empty() {
-            std::fs::remove_file(&path)
-        } else {
-            serde_json::to_vec(&all)
-                .map_err(std::io::Error::other)
-                .and_then(|bytes| persist::atomic_write(&path, &bytes))
-        };
-        if let Err(error) = written {
+        if let Err(error) = write_unwritten(&path, &all) {
             tracing::warn!(%error, "could not update the meetings waiting for notes");
         }
     }
@@ -347,8 +412,13 @@ impl Meetings {
         if !path.exists() {
             return;
         }
-        let ids = read_unwritten(&path);
-        let _ = std::fs::remove_file(&path);
+        let (ids, kept) =
+            split_unwritten(read_unwritten(&path), current_account().as_deref(), |id| {
+                self.ai.started(id)
+            });
+        if let Err(error) = write_unwritten(&path, &kept) {
+            tracing::warn!(%error, "could not update the meetings waiting for notes");
+        }
         if ids.is_empty() || !self.settings.notes.auto_generate {
             return;
         }
@@ -378,18 +448,129 @@ impl Meetings {
 /// Meetings whose notes were left to write after Cap last quit.
 pub(super) fn unwritten_ids() -> Vec<String> {
     read_unwritten(&persist::meetings_dir().join(UNWRITTEN_FILE))
+        .into_iter()
+        .map(|entry| entry.id().to_string())
+        .collect()
 }
 
-fn read_unwritten(path: &std::path::Path) -> Vec<String> {
+/// A meeting whose notes are still to write, with the Cap account signed in
+/// when they were left (none when signed out). Files from before accounts
+/// were kept hold bare ids.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Unwritten {
+    Owned { id: String, account: Option<String> },
+    Bare(String),
+}
+
+impl Unwritten {
+    fn id(&self) -> &str {
+        match self {
+            Unwritten::Owned { id, .. } | Unwritten::Bare(id) => id,
+        }
+    }
+}
+
+fn current_account() -> Option<String> {
+    if !crate::store::auth_snapshot().signed_in() {
+        return None;
+    }
+    crate::store::store_section("auth")
+        .get("user_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+}
+
+/// The ids to write now (left by `account`, or by nobody in particular),
+/// and the entries to keep: another account's, for its next sign-in, and
+/// those whose notes this run already `started`, for the next launch.
+fn split_unwritten(
+    all: Vec<Unwritten>,
+    account: Option<&str>,
+    started: impl Fn(&str) -> bool,
+) -> (Vec<String>, Vec<Unwritten>) {
+    let (mine, kept): (Vec<_>, Vec<_>) = all.into_iter().partition(|entry| {
+        let owned = match entry {
+            Unwritten::Owned {
+                account: Some(owner),
+                ..
+            } => Some(owner.as_str()) == account,
+            _ => true,
+        };
+        owned && !started(entry.id())
+    });
+    (
+        mine.iter().map(|entry| entry.id().to_string()).collect(),
+        kept,
+    )
+}
+
+fn read_unwritten(path: &std::path::Path) -> Vec<Unwritten> {
     std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
 
+fn write_unwritten(path: &std::path::Path, all: &[Unwritten]) -> std::io::Result<()> {
+    if all.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
+    }
+    persist::atomic_write(
+        path,
+        &serde_json::to_vec(all).map_err(std::io::Error::other)?,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_left_by_one_account_wait_for_that_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(UNWRITTEN_FILE);
+        // A file from before accounts were kept, then newer entries.
+        std::fs::write(&path, br#"["old"]"#).unwrap();
+        let mut all = read_unwritten(&path);
+        for (id, account) in [
+            ("a1", Some("user-a")),
+            ("b1", Some("user-b")),
+            ("anon", None),
+        ] {
+            all.push(Unwritten::Owned {
+                id: id.into(),
+                account: account.map(str::to_string),
+            });
+        }
+        write_unwritten(&path, &all).unwrap();
+        let all = read_unwritten(&path);
+        assert_eq!(all.len(), 4);
+
+        let (now, kept) = split_unwritten(all.clone(), Some("user-b"), |_| false);
+        assert_eq!(now, ["old", "b1", "anon"]);
+        assert_eq!(kept.iter().map(Unwritten::id).collect::<Vec<_>>(), ["a1"]);
+
+        let (now, kept) = split_unwritten(all.clone(), None, |_| false);
+        assert_eq!(now, ["old", "anon"]);
+        assert_eq!(kept.len(), 2);
+
+        // A sign-in later in the same run: notes this run already started
+        // (written, or failed after their retries) stay for the next launch.
+        let (now, kept) = split_unwritten(all, Some("user-b"), |id| id == "b1");
+        assert_eq!(now, ["old", "anon"]);
+        assert_eq!(
+            kept.iter().map(Unwritten::id).collect::<Vec<_>>(),
+            ["a1", "b1"]
+        );
+
+        write_unwritten(&path, &[]).unwrap();
+        assert!(!path.exists());
+        write_unwritten(&path, &[]).unwrap();
+    }
 
     #[test]
     fn a_free_meeting_can_be_rewritten_after_the_last_one_is_used() {
@@ -447,6 +628,7 @@ mod tests {
             pro,
             caps,
             error,
+            custom_server: false,
         }
     }
 
@@ -505,6 +687,89 @@ mod tests {
             resolve(input(true, false, None, Some(&unconfigured))),
             AiAccess::Unavailable
         );
+    }
+
+    fn on_custom<'a>(
+        pro: bool,
+        caps: Option<&'a Capabilities>,
+        error: Option<&'a CloudError>,
+    ) -> AccessInput<'a> {
+        AccessInput {
+            custom_server: true,
+            ..input(true, pro, caps, error)
+        }
+    }
+
+    #[test]
+    fn a_server_without_cap_ai_sells_nothing() {
+        // What a self-hosted Cap answers when Cap AI isn't set up there: notes
+        // off and no free count.
+        let off = caps(false, None);
+        assert_eq!(
+            resolve(on_custom(false, Some(&off), None)),
+            AiAccess::Unavailable
+        );
+        assert_eq!(
+            resolve(on_custom(true, Some(&off), None)),
+            AiAccess::Unavailable
+        );
+        assert!(!sells_cap_ai(&on_custom(false, Some(&off), None)));
+        // Cap's own server: the same answer is a free count it could not look
+        // up, so Cap Pro is still offered.
+        assert_eq!(
+            resolve(input(true, false, Some(&off), None)),
+            AiAccess::NeedsUpgrade
+        );
+        assert!(sells_cap_ai(&input(true, false, Some(&off), None)));
+        let mut state = AiState::default();
+        assert_eq!(
+            state.decide("a", resolve(on_custom(false, Some(&off), None)), true),
+            AutoDecision::Skip
+        );
+    }
+
+    #[test]
+    fn a_server_that_counts_free_notes_sells_cap_ai() {
+        let two = caps(false, Some(2));
+        let spent = caps(false, Some(0));
+        assert_eq!(
+            resolve(on_custom(false, Some(&two), None)),
+            AiAccess::Trial { remaining: 2 }
+        );
+        assert_eq!(
+            resolve(on_custom(false, Some(&spent), None)),
+            AiAccess::NeedsUpgrade
+        );
+        assert!(sells_cap_ai(&on_custom(false, Some(&spent), None)));
+        assert_eq!(
+            resolve(on_custom(true, Some(&caps(true, None)), None)),
+            AiAccess::Ready
+        );
+    }
+
+    #[test]
+    fn a_custom_server_not_yet_answered_still_waits_for_its_answer() {
+        // Offline or still asking: nothing is known, so auto notes keep waiting
+        // and nothing is sold until the server says it counts free notes.
+        let offline = CloudError::Offline("no route".into());
+        let waiting = on_custom(false, None, Some(&offline));
+        assert_eq!(resolve(waiting), AiAccess::NeedsUpgrade);
+        assert!(!settled(waiting));
+        assert!(!sells_cap_ai(&waiting));
+        let mut state = AiState::default();
+        assert_eq!(
+            state.decide("a", resolve(waiting), false),
+            AutoDecision::Wait
+        );
+    }
+
+    #[test]
+    fn only_cap_s_own_server_counts_as_cap_s() {
+        assert!(!custom_server("https://cap.so"));
+        assert!(!custom_server("https://cap.so/"));
+        assert!(!custom_server(""));
+        assert!(custom_server("https://cap.example.com"));
+        assert!(custom_server("http://127.0.0.1:3000"));
     }
 
     #[test]

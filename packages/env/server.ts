@@ -9,6 +9,9 @@ const boolString = (_default = false) =>
 		.transform((v) => v === "true")
 		.pipe(z.boolean());
 
+const mergeCommaLists = (...lists: Array<string | undefined>) =>
+	lists.filter((list) => list?.trim()).join(",") || undefined;
+
 function createServerEnv() {
 	return createEnv({
 		server: {
@@ -71,6 +74,7 @@ function createServerEnv() {
 				.optional()
 				.describe("Public URL of the S3 bucket"),
 			CAP_CLOUDFRONT_DISTRIBUTION_ID: z.string().optional(),
+			CAP_FREE_PLAN_DESKTOP_LIMIT_FROM: z.string().datetime().optional(),
 			CLOUDFRONT_KEYPAIR_ID: z.string().optional(),
 			CLOUDFRONT_KEYPAIR_PRIVATE_KEY: z.string().optional(),
 
@@ -135,6 +139,24 @@ function createServerEnv() {
 				.optional()
 				.describe(
 					"Comma-separated domains or full email addresses refused at sign-in",
+				),
+			CAP_BLOCKED_SIGNUP_DOMAINS_EXTRA: z
+				.string()
+				.optional()
+				.describe(
+					"More entries for CAP_BLOCKED_SIGNUP_DOMAINS, merged with it",
+				),
+			CAP_TOR_EXIT_GATE: z
+				.string()
+				.optional()
+				.describe(
+					"off, log or deny: how sign-in and key creation treat Tor exit addresses. Defaults to log on cap.so and off elsewhere",
+				),
+			CAP_IP_REPUTATION_LOG: z
+				.string()
+				.optional()
+				.describe(
+					"off or log: whether new accounts from listed datacenter or VPN ranges are logged. Defaults to log on cap.so and off elsewhere",
 				),
 
 			/// AI providers
@@ -266,6 +288,12 @@ function createServerEnv() {
 				.string()
 				.optional()
 				.describe("Secret for authenticating media server webhook callbacks"),
+			CAP_PROGRESSIVE_PROCESSING_PERCENT: z
+				.string()
+				.optional()
+				.describe(
+					"Percent of browser recordings the media server encodes while they upload",
+				),
 			MEDIA_SERVER_WEBHOOK_URL: z
 				.string()
 				.optional()
@@ -321,6 +349,10 @@ function createServerEnv() {
 			S3_PUBLIC_ENDPOINT: process.env.CAP_AWS_ENDPOINT,
 			S3_INTERNAL_ENDPOINT: process.env.CAP_AWS_ENDPOINT,
 			...process.env,
+			CAP_BLOCKED_SIGNUP_DOMAINS: mergeCommaLists(
+				process.env.CAP_BLOCKED_SIGNUP_DOMAINS,
+				process.env.CAP_BLOCKED_SIGNUP_DOMAINS_EXTRA,
+			),
 			NODE_ENV: process.env.NODE_ENV ?? "production",
 			VERCEL_URL_HOST: process.env.VERCEL_URL,
 			VERCEL_BRANCH_URL_HOST: process.env.VERCEL_BRANCH_URL,

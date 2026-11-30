@@ -200,6 +200,67 @@ fn prompt_budget_keeps_most_recent_text() {
 }
 
 #[test]
+fn a_meeting_too_long_for_the_prompt_keeps_its_start_and_end() {
+    let mut t = Transcript::new();
+    for i in 0..1_000u64 {
+        t.upsert(utt(
+            &format!("u{i}"),
+            if i % 2 == 0 {
+                Source::Mic
+            } else {
+                Source::System
+            },
+            i * 10_000,
+            i * 10_000 + 1_000,
+            &format!("line number {i} with some words"),
+            true,
+        ));
+    }
+    let full = t.labelled_for_prompt(usize::MAX, None);
+    let budget = full.text.chars().count() / 3;
+    let cut = t.labelled_for_prompt(budget, None);
+    assert!(cut.truncated);
+    assert!(cut.text.chars().count() <= budget);
+    let lines: Vec<&str> = cut.text.lines().collect();
+    assert_eq!(lines[0], "You: line number 0 with some words");
+    assert_eq!(
+        *lines.last().unwrap(),
+        "Others: line number 999 with some words"
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| **l == super::MIDDLE_LEFT_OUT)
+            .count(),
+        1
+    );
+    let marker = lines
+        .iter()
+        .position(|l| *l == super::MIDDLE_LEFT_OUT)
+        .unwrap();
+    // Whole lines on both sides, about half the room each.
+    assert!(lines.iter().all(|l| *l == super::MIDDLE_LEFT_OUT
+        || l.starts_with("You: line number ")
+        || l.starts_with("Others: line number ")));
+    let start: usize = lines[..marker].iter().map(|l| l.len() + 1).sum();
+    let end: usize = lines[marker + 1..].iter().map(|l| l.len() + 1).sum();
+    assert!(start.abs_diff(end) < 100, "start {start} end {end}");
+    assert!(!cut.text.contains("line number 500 "));
+
+    // Just over the budget: still whole lines, nothing invented.
+    let near = t.labelled_for_prompt(full.text.chars().count() - 1, None);
+    assert!(near.truncated);
+    assert!(near.text.contains(super::MIDDLE_LEFT_OUT));
+    assert!(near.text.starts_with("You: line number 0 "));
+    assert!(near.text.ends_with("line number 999 with some words"));
+
+    // Within the budget nothing changes.
+    let exact = t.labelled_for_prompt(full.text.chars().count(), None);
+    assert!(!exact.truncated);
+    assert_eq!(exact.text, full.text);
+}
+
+#[test]
 fn search_is_case_insensitive_with_snippets() {
     let mut t = Transcript::new();
     t.upsert(utt(
@@ -1216,4 +1277,42 @@ fn merging_names_keeps_a_left_out_choice() {
     ));
     t.rename_speaker("Alice", "Carol");
     assert_eq!(t.voice_choice(&Voice::Named("Carol".into())), Some(false));
+}
+
+#[test]
+fn speaker_count_is_the_voices_heard() {
+    use cap_diarize::Track;
+    let mut t = Transcript::new();
+    assert_eq!(t.speaker_count(), 0);
+    t.upsert(utt("m1", Source::Mic, 0, 900, "Just me here.", true));
+    t.upsert(utt("m2", Source::Mic, 1_000, 1_900, "Still me.", true));
+    assert_eq!(t.speaker_count(), 1);
+    // the computer's audio, voices not told apart: everyone there counts once
+    t.upsert(utt("s1", Source::System, 2_000, 2_900, "Hi.", true));
+    assert_eq!(t.speaker_count(), 2);
+
+    let mut t = Transcript::new();
+    t.upsert(voiced("m1", Source::Mic, 0, "Morning.", 1));
+    t.upsert(voiced("s1", Source::System, 1_200, "Hi, Dana here.", 2));
+    t.upsert(voiced("s2", Source::System, 2_400, "And Sam.", 3));
+    t.upsert(voiced("s3", Source::System, 3_600, "Back to Dana.", 2));
+    t.set_names(names_for(&[
+        info(1, Track::Mic, 0, true),
+        info(2, Track::System, 1_200, false),
+        info(3, Track::System, 2_400, false),
+    ]));
+    assert_eq!(t.speaker_count(), 3);
+
+    // two voices in the room on one microphone, one of them named
+    let mut t = Transcript::new();
+    t.upsert(voiced("m1", Source::Mic, 0, "Let's start.", 1));
+    t.upsert(voiced("m2", Source::Mic, 1_200, "Sure, go ahead.", 2));
+    t.set_names(names_for(&[
+        info(1, Track::Mic, 0, false),
+        info(2, Track::Mic, 1_200, false),
+    ]));
+    let mut names = t.names().cloned().unwrap();
+    names.rename(SpeakerId(2), "Alex");
+    t.apply(LogLine::SpeakerNames { names });
+    assert_eq!(t.speaker_count(), 2);
 }
