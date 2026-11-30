@@ -990,11 +990,10 @@ pub fn spawn_cursor_recorder(
                 {
                     let display_position = position.relative_to_display(display);
                     #[cfg(windows)]
-                    if display_position.is_none()
-                        && let Some(found) = lost_display.as_mut().and_then(LostDisplaySearch::find)
-                    {
-                        display = found;
-                    }
+                    let display_position = display_position.or_else(|| {
+                        display = lost_display.as_mut().and_then(LostDisplaySearch::find)?;
+                        position.relative_to_display(display)
+                    });
                     let cropped_norm_pos = display_position
                         .and_then(|p| p.normalize())
                         .map(|p| p.with_crop(crop_bounds))

@@ -3789,6 +3789,59 @@ struct SegmentPipelineFactory {
     screen_frames: sources::screen_capture::frame_accounting::ScreenFrameLedger,
 }
 
+/// A display's id changes when the graphics driver restarts, and Windows
+/// may hand the old one to another monitor. A segment resumed after that
+/// records the display the recording started on, under the id it has now.
+/// The target is left as it is when that display cannot be told for certain.
+#[cfg(windows)]
+fn follow_recorded_display(
+    target: &mut screen_capture::ScreenCaptureTarget,
+    identity: &scap_targets::DisplayIdentity,
+) {
+    let Some(display) = scap_targets::Display::matching(identity) else {
+        return;
+    };
+    match target {
+        screen_capture::ScreenCaptureTarget::Display { id } => *id = display.id(),
+        screen_capture::ScreenCaptureTarget::Area { screen, .. } => *screen = display.id(),
+        _ => {}
+    }
+}
+
+#[cfg(all(test, windows))]
+mod recorded_display_tests {
+    use super::*;
+
+    #[test]
+    fn device_loss_resumed_segment_records_the_display_under_its_current_id() {
+        let primary = scap_targets::Display::primary();
+        let Some(identity) = primary.identity() else {
+            return;
+        };
+        let stale = || "1".parse::<scap_targets::DisplayId>().unwrap();
+
+        let mut target = screen_capture::ScreenCaptureTarget::Display { id: stale() };
+        follow_recorded_display(&mut target, &identity);
+        assert!(matches!(
+            &target,
+            screen_capture::ScreenCaptureTarget::Display { id } if *id == primary.id()
+        ));
+
+        follow_recorded_display(&mut target, &identity);
+        assert!(matches!(
+            &target,
+            screen_capture::ScreenCaptureTarget::Display { id } if *id == primary.id()
+        ));
+
+        let mut window = screen_capture::ScreenCaptureTarget::CameraOnly;
+        follow_recorded_display(&mut window, &identity);
+        assert!(matches!(
+            window,
+            screen_capture::ScreenCaptureTarget::CameraOnly
+        ));
+    }
+}
+
 #[cfg(target_os = "linux")]
 type StudioCameraInput = sources::CameraTrackInput<crate::ffmpeg::FFmpegVideoFrame>;
 #[cfg(not(target_os = "linux"))]
@@ -3903,27 +3956,6 @@ impl SegmentPipelineFactory {
         pipeline.spawn_start_time_persister();
     }
 
-    /// A display's id changes when the graphics driver restarts. When that
-    /// happened while paused, the next segment records the same display under
-    /// the id it has now.
-    #[cfg(windows)]
-    fn follow_recorded_display(&mut self) {
-        let Some(identity) = &self.display_identity else {
-            return;
-        };
-        if self.index == 0 || self.base_inputs.capture_target.display().is_some() {
-            return;
-        }
-        let Some(display) = scap_targets::Display::matching(identity) else {
-            return;
-        };
-        match &mut self.base_inputs.capture_target {
-            screen_capture::ScreenCaptureTarget::Display { id } => *id = display.id(),
-            screen_capture::ScreenCaptureTarget::Area { screen, .. } => *screen = display.id(),
-            _ => {}
-        }
-    }
-
     #[cfg(not(target_os = "linux"))]
     pub async fn create_next(
         &mut self,
@@ -3931,7 +3963,13 @@ impl SegmentPipelineFactory {
         next_cursors_id: u32,
     ) -> anyhow::Result<Pipeline> {
         #[cfg(windows)]
-        self.follow_recorded_display();
+        {
+            if self.index > 0
+                && let Some(identity) = &self.display_identity
+            {
+                follow_recorded_display(&mut self.base_inputs.capture_target, identity);
+            }
+        }
         let camera_input = self.next_camera_input();
         let startup = async {
             #[cfg(test)]
