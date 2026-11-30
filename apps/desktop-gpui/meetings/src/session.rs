@@ -6,6 +6,8 @@ use crate::transcript::Source;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod bughunt_tests;
 
 const START_TIMEOUT_MS: u64 = 30_000;
 /// How long after a wake the meeting's call app holding the microphone
