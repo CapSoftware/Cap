@@ -947,3 +947,27 @@ fn a_card_cut_by_the_frame_edge_spreads() {
     };
     assert!(spreads_card(&line, &classify_line(line.text), &card));
 }
+
+#[test]
+fn a_phone_wrapped_after_its_country_code_joins() {
+    let lines = [
+        row("Call +44 20", 0.1, 0.1, 0.12),
+        row("7946 0958", 0.1, 0.125, 0.1),
+    ];
+    let found = classify_frame(&lines);
+    assert!(found[0].iter().any(|f| f.category == Phone), "{found:?}");
+    assert!(found[1].iter().any(|f| f.category == Phone), "{found:?}");
+}
+
+#[test]
+fn two_rows_of_digits_do_not_join_into_a_phone() {
+    let lines = [
+        row("020 7946", 0.1, 0.1, 0.1),
+        row("0958 123", 0.1, 0.125, 0.1),
+    ];
+    let found = classify_frame(&lines);
+    assert!(
+        found.iter().flatten().all(|f| f.category != Phone),
+        "{found:?}"
+    );
+}

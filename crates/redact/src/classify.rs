@@ -794,6 +794,17 @@ fn join_wrapped_lines(lines: &[LineContext<'_>], results: &mut [Vec<Finding>]) {
                 {
                     continue;
                 }
+                // A phone number wrapped across two lines keeps its country
+                // code or bracketed area code on one of the pieces; without
+                // one, the two lines are more likely separate numbers.
+                if finding.category == RedactCategory::Phone {
+                    let chars = joined.chars().collect::<Vec<_>>();
+                    let upper_piece = &chars[finding.start..upper_len];
+                    let lower_piece = &chars[upper_len + gap..finding.end];
+                    if !starts_phone_prefix(upper_piece) && !starts_phone_prefix(lower_piece) {
+                        continue;
+                    }
+                }
                 let already = |found: &[Finding], start: usize, end: usize| {
                     found
                         .iter()
@@ -821,6 +832,14 @@ fn join_wrapped_lines(lines: &[LineContext<'_>], results: &mut [Vec<Finding>]) {
     for found in results.iter_mut() {
         *found = resolve_overlaps(std::mem::take(found));
     }
+}
+
+/// Whether `piece` starts, after spaces, with '+' or '('.
+fn starts_phone_prefix(piece: &[char]) -> bool {
+    piece
+        .iter()
+        .find(|c| !c.is_whitespace())
+        .is_some_and(|c| matches!(c, '+' | '('))
 }
 
 /// Whether `text` is digits, with spaces or dashes between them, and nothing else.
