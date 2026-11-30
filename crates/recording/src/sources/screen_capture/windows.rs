@@ -1690,6 +1690,7 @@ impl output_pipeline::VideoSource for VideoSource {
                                         match crate::capture_pipeline::create_d3d_device() {
                                             Ok(new_device) => {
                                                 no_hardware_adapter = !hardware_adapter;
+                                                phase_started = Instant::now();
                                                 d3d_device = new_device;
                                                 frame_scaler
                                                     .lock()
