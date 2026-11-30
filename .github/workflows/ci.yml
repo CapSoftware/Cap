@@ -87,6 +87,7 @@ jobs:
             ios:
               - 'apps/mobile-ios/**'
             android:
+              - '.github/workflows/ci.yml'
               - 'apps/mobile-android/**'
 
   typecheck:
