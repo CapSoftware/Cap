@@ -8,8 +8,10 @@ pub enum InputKind {
     BuiltIn,
     /// Hardware on a cable: USB, Thunderbolt, PCI, FireWire.
     Wired,
+    /// A Bluetooth headset or microphone.
+    Bluetooth,
     /// Anything else: virtual (a noise-gated or loopback microphone),
-    /// aggregate, Bluetooth, Continuity, AirPlay, unknown.
+    /// aggregate, Continuity, AirPlay, unknown.
     Other,
 }
 
@@ -39,7 +41,71 @@ pub fn of(name: &str) -> InputKind {
     }
 }
 
-/// Debug builds: `CAP_GPUI_MEETING_INPUT_KIND=<name>=builtin|wired|other;...`
+/// What Auto records when the Mac's lid is closed, which cuts the built-in
+/// microphone in hardware (it opens and sends exact zeros).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LidClosedChoice {
+    pub name: Option<String>,
+    /// Still the built-in microphone: nothing else can hear the room.
+    pub built_in: bool,
+}
+
+/// `current` (the feed's input, else the system default) unless it is the
+/// built-in microphone: then the first wired input, else the first
+/// Bluetooth one, else the built-in microphone, said so. Virtual inputs
+/// (loopback, noise-gated) and Continuity (an iPhone that may be in a pocket)
+/// are never chosen for the person.
+pub fn choose_lid_closed(
+    current: Option<(String, InputKind)>,
+    inputs: &[(String, InputKind)],
+) -> LidClosedChoice {
+    let Some((current, kind)) = current else {
+        return LidClosedChoice {
+            name: None,
+            built_in: false,
+        };
+    };
+    if kind != InputKind::BuiltIn {
+        return LidClosedChoice {
+            name: Some(current),
+            built_in: false,
+        };
+    }
+    let other = [InputKind::Wired, InputKind::Bluetooth]
+        .into_iter()
+        .find_map(|wanted| inputs.iter().find(|(_, kind)| *kind == wanted));
+    match other {
+        Some((name, _)) => LidClosedChoice {
+            name: Some(name.clone()),
+            built_in: false,
+        },
+        None => LidClosedChoice {
+            name: Some(current),
+            built_in: true,
+        },
+    }
+}
+
+/// Whether the Mac's lid is closed (IOPMrootDomain's AppleClamshellState).
+/// False on a Mac without a lid, when it can't be read, and off macOS.
+/// Debug builds: `CAP_GPUI_MEETING_LID=closed|open` says so instead.
+pub fn lid_closed() -> bool {
+    if cfg!(debug_assertions)
+        && let Ok(lid) = std::env::var("CAP_GPUI_MEETING_LID")
+    {
+        return lid.trim() == "closed";
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::lid_closed()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// Debug builds: `CAP_GPUI_MEETING_INPUT_KIND=<name>=builtin|wired|bluetooth|other;...`
 /// says what kind the named inputs are (a virtual device standing in for a
 /// built-in microphone on a computer without one).
 fn forced(name: &str) -> Option<InputKind> {
@@ -53,6 +119,7 @@ fn forced(name: &str) -> Option<InputKind> {
         match kind.trim() {
             "builtin" => Some(InputKind::BuiltIn),
             "wired" => Some(InputKind::Wired),
+            "bluetooth" => Some(InputKind::Bluetooth),
             "other" => Some(InputKind::Other),
             _ => None,
         }
@@ -61,9 +128,56 @@ fn forced(name: &str) -> Option<InputKind> {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    use std::ffi::{c_char, c_void};
+
     use cidre::core_audio::{DeviceTransportType, System};
+    use core_foundation::{
+        base::{CFType, TCFType, kCFAllocatorDefault},
+        boolean::CFBoolean,
+        string::CFString,
+    };
 
     use super::InputKind;
+
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOServiceMatching(name: *const c_char) -> *mut c_void;
+        fn IOServiceGetMatchingService(main_port: u32, matching: *mut c_void) -> u32;
+        fn IORegistryEntryCreateCFProperty(
+            entry: u32,
+            key: core_foundation::string::CFStringRef,
+            allocator: core_foundation::base::CFAllocatorRef,
+            options: u32,
+        ) -> core_foundation::base::CFTypeRef;
+        fn IOObjectRelease(object: u32) -> i32;
+    }
+
+    pub fn lid_closed() -> bool {
+        // SAFETY: IOServiceGetMatchingService takes the matching dictionary
+        // (a null one finds nothing); the service and the property are
+        // released here.
+        unsafe {
+            let service =
+                IOServiceGetMatchingService(0, IOServiceMatching(c"IOPMrootDomain".as_ptr()));
+            if service == 0 {
+                return false;
+            }
+            let key = CFString::from_static_string("AppleClamshellState");
+            let value = IORegistryEntryCreateCFProperty(
+                service,
+                key.as_concrete_TypeRef(),
+                kCFAllocatorDefault,
+                0,
+            );
+            IOObjectRelease(service);
+            if value.is_null() {
+                return false;
+            }
+            CFType::wrap_under_create_rule(value)
+                .downcast::<CFBoolean>()
+                .is_some_and(bool::from)
+        }
+    }
 
     pub fn of(name: &str) -> InputKind {
         let Ok(devices) = System::devices() else {
@@ -90,6 +204,9 @@ mod macos {
             | DeviceTransportType::THUNDERBOLT
             | DeviceTransportType::PCI
             | DeviceTransportType::FIRE_WIRE => InputKind::Wired,
+            DeviceTransportType::BLUETOOTH | DeviceTransportType::BLUETOOTH_LE => {
+                InputKind::Bluetooth
+            }
             _ => InputKind::Other,
         }
     }
@@ -118,5 +235,70 @@ mod macos {
                 assert_eq!(kind_for(transport).zeros_mean_cut(), cut, "{transport:?}");
             }
         }
+
+        #[test]
+        fn the_lid_reads_without_failing() {
+            // A Mac without a lid (the CI runners) has no clamshell state.
+            let _ = lid_closed();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(name: &str, kind: InputKind) -> (String, InputKind) {
+        (name.to_string(), kind)
+    }
+
+    #[test]
+    fn a_closed_lid_moves_auto_off_the_built_in_microphone_only() {
+        let built_in = input("MacBook Pro Microphone", InputKind::BuiltIn);
+        let usb = input("HD Pro Webcam C920", InputKind::Wired);
+        let airpods = input("AirPods", InputKind::Bluetooth);
+        let virtual_mic = input("BlackHole 2ch", InputKind::Other);
+        let iphone = input("iPhone Microphone", InputKind::Other);
+        let chosen = |current: Option<(String, InputKind)>, inputs: &[(String, InputKind)]| {
+            let choice = choose_lid_closed(current, inputs);
+            (choice.name, choice.built_in)
+        };
+        let all = [
+            built_in.clone(),
+            virtual_mic.clone(),
+            airpods.clone(),
+            usb.clone(),
+        ];
+        assert_eq!(
+            chosen(Some(built_in.clone()), &all),
+            (Some(usb.0.clone()), false),
+            "wired first"
+        );
+        assert_eq!(
+            chosen(Some(built_in.clone()), &[built_in.clone(), airpods.clone()]),
+            (Some(airpods.0.clone()), false)
+        );
+        assert_eq!(
+            chosen(
+                Some(built_in.clone()),
+                &[built_in.clone(), virtual_mic.clone(), iphone.clone()]
+            ),
+            (Some(built_in.0.clone()), true),
+            "virtual and Continuity inputs don't count"
+        );
+        assert_eq!(
+            chosen(Some(built_in.clone()), &[]),
+            (Some(built_in.0.clone()), true)
+        );
+        // Auto already off the built-in microphone: kept.
+        assert_eq!(
+            chosen(Some(virtual_mic.clone()), &all),
+            (Some(virtual_mic.0.clone()), false)
+        );
+        assert_eq!(
+            chosen(Some(airpods.clone()), &all),
+            (Some(airpods.0.clone()), false)
+        );
+        assert_eq!(chosen(None, &all), (None, false));
     }
 }

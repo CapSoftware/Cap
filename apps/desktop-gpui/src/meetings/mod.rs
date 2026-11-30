@@ -281,6 +281,9 @@ pub struct ActiveMeeting {
     pub audio_failed: bool,
     /// The disk is almost full.
     pub low_disk: bool,
+    /// The lid is closed and Auto found nothing but the built-in microphone,
+    /// which can't hear with it closed.
+    pub lid_closed: bool,
 }
 
 impl ActiveMeeting {
@@ -2057,9 +2060,16 @@ impl Meetings {
         }
         let (tx, rx) = flume::bounded::<MicrophoneSamples>(256);
         let current = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        // Auto with the lid closed: which input is chosen off this thread.
+        let lid_closed = self.settings.recording.microphone == Microphone::Auto && {
+            let closed = input_kind::lid_closed();
+            tracing::info!(closed, "the lid at the meeting's start");
+            closed
+        };
         let named = match &self.settings.recording.microphone {
             Microphone::Named(name) => Some(name.clone()),
-            Microphone::Auto => current,
+            Microphone::Auto if lid_closed => None,
+            Microphone::Auto => current.clone(),
         };
         let actor = match named.clone() {
             Some(name) => self.attach_mic(name, tx.clone(), cx),
@@ -2067,13 +2077,40 @@ impl Meetings {
                 let doc_id = doc_id.to_string();
                 let sender = tx.clone();
                 cx.spawn(async move |this, cx| {
-                    let name = cx
+                    let (name, built_in) = cx
                         .background_executor()
-                        .spawn(async { MicrophoneFeed::default_device().map(|(name, _, _)| name) })
+                        .spawn(async move {
+                            if !lid_closed {
+                                let name =
+                                    MicrophoneFeed::default_device().map(|(name, _, _)| name);
+                                return (name, false);
+                            }
+                            let current = current
+                                .or_else(|| {
+                                    MicrophoneFeed::default_device().map(|(name, _, _)| name)
+                                })
+                                .map(|name| {
+                                    let kind = input_kind::of(&name);
+                                    (name, kind)
+                                });
+                            let inputs: Vec<_> = MicrophoneFeed::list_names()
+                                .into_iter()
+                                .map(|name| {
+                                    let kind = input_kind::of(&name);
+                                    (name, kind)
+                                })
+                                .collect();
+                            let choice = input_kind::choose_lid_closed(current, &inputs);
+                            tracing::info!(?choice, "the lid is closed: the meeting's microphone");
+                            (choice.name, choice.built_in)
+                        })
                         .await;
                     this.update(cx, |this, cx| {
                         if this.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
                             return;
+                        }
+                        if built_in && let Some(active) = this.active.as_mut() {
+                            active.lid_closed = true;
                         }
                         match name {
                             Some(name) => {
@@ -2900,6 +2937,7 @@ impl Meetings {
                 not_hearing: false,
                 audio_failed: false,
                 low_disk,
+                lid_closed: false,
             };
             for source in [Source::Mic, Source::System] {
                 active.source_mut(source).health = if capture.has_source(source) {
