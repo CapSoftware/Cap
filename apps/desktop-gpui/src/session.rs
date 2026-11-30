@@ -438,6 +438,9 @@ pub struct RecordingSession {
     pub storage_notice: Option<String>,
     /// The last recording stopped because what it captured went away.
     pub capture_source_lost: bool,
+    /// Where the picture of the last recording stops changing, when screen
+    /// capture lost its device and the recording carried on without it.
+    pub screen_stopped_updating: Option<Duration>,
     /// Stop handed the app back while the last recording was still saving.
     pub recording_still_saving: bool,
     /// That recording stopped making progress, so it is not expected to
@@ -537,6 +540,7 @@ impl RecordingSession {
             storage_warning: false,
             storage_notice: None,
             capture_source_lost: false,
+            screen_stopped_updating: None,
             recording_still_saving: false,
             #[cfg(windows)]
             recording_save_stalled: false,
@@ -850,6 +854,7 @@ impl RecordingSession {
         self.storage_warning = false;
         self.storage_notice = None;
         self.capture_source_lost = false;
+        self.screen_stopped_updating = None;
         self.recording_still_saving = false;
         #[cfg(windows)]
         {
@@ -1689,6 +1694,14 @@ impl RecordingSession {
                         // never does that, so it goes with the placeholder it
                         // was standing in for.
                         tracing::info!(dir = %project_dir.display(), "recording finished");
+                        this.screen_stopped_updating =
+                            crate::recording::take_screen_stopped_updating(&project_dir);
+                        if let Some(at) = this.screen_stopped_updating {
+                            tracing::warn!(
+                                at_secs = at.as_secs_f64(),
+                                "screen capture lost its device during the recording; telling the user where the picture stops changing"
+                            );
+                        }
                         stop_sound.call_once(|| AppSound::StopRecording.play());
                         if low_storage {
                             this.storage_notice = Some(tr::dialog::storage::stopped_saved().into());
