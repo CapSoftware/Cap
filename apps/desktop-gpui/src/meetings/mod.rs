@@ -106,10 +106,6 @@ const RESUMED_LINE: Duration = Duration::from_secs(20);
 /// stays in its ledger and is finished at the next launch.
 const QUIT_DRAIN: Duration = Duration::from_secs(10);
 const HEALTH_TICK: Duration = Duration::from_secs(1);
-/// The lid-closed input lookup waits for the note's first microphone sample,
-/// checked this often, at most this many times.
-const FIRST_SAMPLE_CHECK: Duration = Duration::from_millis(50);
-const FIRST_SAMPLE_CHECKS: u32 = 40;
 const DISK_CHECK_EVERY: Duration = Duration::from_secs(30);
 const NO_TAP_CALLBACKS_AFTER: Duration = Duration::from_secs(3);
 const LOCAL_MODELS: [&str; 4] = ["best", "best-max", "medium", "small"];
@@ -146,6 +142,10 @@ pub const STILL_STARTING: &str = "a recording is still starting";
 /// open: the call output's first look (1.5 s), a followed output (3 s) and
 /// the default output (5 s).
 const NO_MIC_WAIT: Duration = Duration::from_secs(10);
+/// The lid-closed input lookup waits for the note's first microphone sample,
+/// checked this often, at most this many times.
+const FIRST_SAMPLE_CHECK: Duration = Duration::from_millis(50);
+const FIRST_SAMPLE_CHECKS: u32 = 40;
 
 /// Whether a start with no microphone goes ahead, from what came of the
 /// computer audio's first open (`None`: no answer in time). `wanted`: the
