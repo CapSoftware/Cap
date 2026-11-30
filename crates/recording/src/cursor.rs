@@ -56,6 +56,11 @@ pub struct CursorCaptureTarget {
     /// capture keeps it when the window is resized, so the cursor is placed
     /// against it rather than against the window alone.
     pub frame_size: Option<(u32, u32)>,
+    /// Lets the recorder find the display again after a graphics driver
+    /// restart gives it a new handle. Without it the cursor's positions stop
+    /// at the restart.
+    #[cfg(windows)]
+    pub display_identity: Option<scap_targets::DisplayIdentity>,
 }
 
 /// `frame_aspect` is the shape of the recording's frame, width over height.
@@ -84,6 +89,26 @@ fn macos_window_crop(
         None => bounds,
     };
     Some(CursorCropBounds::new_macos(frame))
+}
+
+#[cfg(windows)]
+struct LostDisplaySearch {
+    identity: scap_targets::DisplayIdentity,
+    searched_at: Option<Instant>,
+}
+
+#[cfg(windows)]
+impl LostDisplaySearch {
+    fn find(&mut self) -> Option<scap_targets::Display> {
+        if self
+            .searched_at
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1))
+        {
+            return None;
+        }
+        self.searched_at = Some(Instant::now());
+        scap_targets::Display::matching(&self.identity)
+    }
 }
 
 #[cfg(windows)]
@@ -739,7 +764,18 @@ pub fn spawn_cursor_recorder(
     let thread = std::thread::spawn(move || {
         let _completion = completion;
         let crop_bounds = target.crop_bounds;
+        #[cfg(not(windows))]
         let display = target.display;
+        #[cfg(windows)]
+        let mut display = target.display;
+        #[cfg(windows)]
+        let mut lost_display = target
+            .display_identity
+            .clone()
+            .map(|identity| LostDisplaySearch {
+                identity,
+                searched_at: None,
+            });
         #[cfg(target_os = "linux")]
         let window_cursor = target.window.as_ref().and_then(|id| {
             X11WindowCursor::new(id)
@@ -952,8 +988,14 @@ pub fn spawn_cursor_recorder(
                 // position.
                 if records_cursor_move(position_changed, previous_cursor_id.as_deref(), &cursor_id)
                 {
-                    let cropped_norm_pos = position
-                        .relative_to_display(display)
+                    let display_position = position.relative_to_display(display);
+                    #[cfg(windows)]
+                    if display_position.is_none()
+                        && let Some(found) = lost_display.as_mut().and_then(LostDisplaySearch::find)
+                    {
+                        display = found;
+                    }
+                    let cropped_norm_pos = display_position
                         .and_then(|p| p.normalize())
                         .map(|p| p.with_crop(crop_bounds))
                         .map(|p| (p.x(), p.y()));
@@ -2981,6 +3023,8 @@ mod stop_cut_input_tests {
                 display,
                 window: None,
                 frame_size: None,
+                #[cfg(windows)]
+                display_identity: None,
             },
             dir.join("cursors"),
             Cursors::default(),

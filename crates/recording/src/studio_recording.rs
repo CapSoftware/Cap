@@ -4507,6 +4507,12 @@ async fn create_segment_pipeline(
                             base_inputs.window_only,
                         ),
                         frame_size: screen_frame_size,
+                        #[cfg(windows)]
+                        display_identity: if segment_fragmented {
+                            cursor_display.identity()
+                        } else {
+                            None
+                        },
                     },
                     cursors_dir.to_path_buf(),
                     prev_cursors,

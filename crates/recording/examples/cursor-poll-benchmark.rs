@@ -54,6 +54,8 @@ fn main() -> anyhow::Result<()> {
             display,
             window: None,
             frame_size: None,
+            #[cfg(windows)]
+            display_identity: None,
         },
         dir.path().join("cursors"),
         Default::default(),
