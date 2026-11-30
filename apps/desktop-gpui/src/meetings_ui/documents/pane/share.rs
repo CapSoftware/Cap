@@ -201,6 +201,7 @@ impl Pane {
             }
             self.share_retry_at = None;
         }
+        self.share_signed_in = (!may_sign_in).then(|| id.clone());
         self.request_share(id, op, include, cx);
     }
 
@@ -257,6 +258,10 @@ impl Pane {
             return;
         };
         cx.notify();
+        let after_sign_in = self
+            .share_signed_in
+            .take_if(|sent| *sent == *doc_id)
+            .is_some();
         let open = self.doc_id().as_deref() == Some(doc_id.as_str());
         if open && let Some(state) = result.as_ref().ok().and_then(|outcome| outcome.state()) {
             if let Some(doc) = self.doc.as_mut() {
@@ -319,7 +324,9 @@ impl Pane {
                 };
                 match error {
                     ShareError::NotSignedIn => {
-                        self.share_signed_out(doc_id.clone(), *op, include, true, cx);
+                        // Signed in a moment ago and still refused: say so, and
+                        // do not open the browser again.
+                        self.share_signed_out(doc_id.clone(), *op, include, !after_sign_in, cx);
                         return;
                     }
                     ShareError::RateLimited { retry_after_secs } => {
@@ -541,6 +548,10 @@ impl Pane {
 impl Pane {
     pub fn share_status(&self) -> (bool, bool) {
         (self.share.link.is_some(), self.share_differs())
+    }
+
+    pub fn asks_to_sign_in(&self) -> bool {
+        self.share_after_sign_in.is_some()
     }
 }
 

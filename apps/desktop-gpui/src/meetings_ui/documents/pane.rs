@@ -364,6 +364,8 @@ pub struct Pane {
     share_check_transcript: bool,
     share_retry_at: Option<Instant>,
     share_after_sign_in: Option<(String, ShareOp)>,
+    /// The note whose share was sent right after a sign-in.
+    share_signed_in: Option<String>,
     share_anchor: Rc<Cell<Option<Point<Pixels>>>>,
     #[cfg(debug_assertions)]
     debug_stream_text: String,
@@ -681,6 +683,7 @@ impl Pane {
             share_check_transcript: false,
             share_retry_at: None,
             share_after_sign_in: None,
+            share_signed_in: None,
             share_anchor: Rc::new(Cell::new(None)),
             #[cfg(debug_assertions)]
             debug_stream_text: String::new(),

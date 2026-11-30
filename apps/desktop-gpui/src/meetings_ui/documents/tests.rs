@@ -3288,3 +3288,47 @@ fn a_transcript_edit_during_a_share_still_shows_as_not_shared(cx: &mut TestAppCo
         (true, true)
     );
 }
+
+#[gpui::test]
+fn a_share_refused_right_after_signing_in_does_not_sign_in_again(cx: &mut TestAppContext) {
+    use crate::meetings::share::{ShareError, Sharing};
+    use crate::sign_in::{SignIn, SignInEvent, SignInOrigin, SignInOutcome};
+    let account = tempfile::tempdir().unwrap();
+    crate::store::set_test_tauri_store_path(Some(account.path().join("store")));
+    assert!(crate::store::set_auth(Some(serde_json::json!({
+        "user_id": "user",
+        "secret": { "api_key": "revoked" }
+    }))));
+    cx.update(SignIn::init);
+    let (f, cx) = fixture(cx);
+    let script = cx.update(|_, cx| Sharing::script(cx));
+    let press = |cx: &mut VisualTestContext| {
+        f.pane
+            .update_in(cx, |pane, window, cx| pane.share_action(window, cx));
+        settle(cx);
+    };
+    let asks = |cx: &mut VisualTestContext| f.pane.read_with(cx, |pane, _| pane.asks_to_sign_in());
+
+    script.answer_now(Err(ShareError::NotSignedIn));
+    press(cx);
+    assert!(asks(cx));
+
+    script.answer_now(Err(ShareError::NotSignedIn));
+    cx.update(|_, cx| {
+        SignIn::global(cx).update(cx, |_, cx| {
+            cx.emit(SignInEvent::Finished {
+                origin: SignInOrigin::Settings,
+                outcome: SignInOutcome::SignedIn,
+            })
+        })
+    });
+    settle(cx);
+    assert_eq!(script.calls().len(), 2);
+    assert!(!asks(cx));
+
+    script.answer_now(Err(ShareError::NotSignedIn));
+    press(cx);
+    assert_eq!(script.calls().len(), 3);
+    assert!(asks(cx));
+    crate::store::set_test_tauri_store_path(None);
+}
