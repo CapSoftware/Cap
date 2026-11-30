@@ -92,3 +92,77 @@ object ShareLinkParser {
         return CapId.parse(trimmed)
     }
 }
+
+sealed class AuthCallbackError(message: String) : Exception(message) {
+    class Provider(val detail: String) : AuthCallbackError(detail)
+
+    class InvalidCallback : AuthCallbackError("Sign in did not return a Cap session. Try again.")
+}
+
+object AuthCallback {
+    const val SCHEME = "cap"
+    const val REDIRECT_URI = "cap://auth"
+
+    fun session(url: String): ApiKeySession {
+        val parts = UrlParts.parse(url)
+        if (
+            parts == null ||
+                parts.scheme?.lowercase() != SCHEME ||
+                parts.host?.lowercase() != "auth" ||
+                parts.userInfo != null ||
+                parts.port != null ||
+                (parts.path.isNotEmpty() && parts.path != "/")
+        ) {
+            throw AuthCallbackError.InvalidCallback()
+        }
+
+        val items = parts.queryItems
+        fun value(name: String) = items.singleOrNull { it.first == name }?.second?.trim()
+
+        val message = value("error_description")
+        if (!message.isNullOrEmpty()) {
+            val end =
+                message.offsetByCodePoints(0, minOf(200, message.codePointCount(0, message.length)))
+            throw AuthCallbackError.Provider(message.substring(0, end))
+        }
+        val apiKey = value("api_key")
+        val userId = value("user_id")
+        if (
+            apiKey == null ||
+                !ApiKeyValidator.isPlausible(apiKey) ||
+                userId == null ||
+                CapId.parse(userId) == null
+        ) {
+            throw AuthCallbackError.InvalidCallback()
+        }
+        return ApiKeySession(apiKey = apiKey, userId = userId)
+    }
+}
+
+object ApiKeyValidator {
+    fun isPlausible(key: String): Boolean =
+        key.length in 16..512 && key.all { it.code in 0x21..0x7E }
+}
+
+object EmailValidator {
+    fun normalize(email: String): String = email.trim().lowercase()
+
+    fun isValid(email: String): Boolean {
+        val value = normalize(email)
+        if (value.toByteArray().size > 254 || value.any { it.isWhitespace() }) return false
+        val parts = value.split('@')
+        if (parts.size != 2 || parts[0].isEmpty()) return false
+        if (parts[0].codePointCount(0, parts[0].length) > 64) return false
+        val labels = parts[1].split('.')
+        return labels.size >= 2 &&
+            labels.all { it.isNotEmpty() && !it.startsWith('-') && !it.endsWith('-') }
+    }
+}
+
+object VerificationCode {
+    const val LENGTH = 6
+
+    fun sanitize(input: String): String = input.filter { it in '0'..'9' }.take(LENGTH)
+
+    fun isComplete(code: String): Boolean = code.length == LENGTH && code.all { it in '0'..'9' }
+}

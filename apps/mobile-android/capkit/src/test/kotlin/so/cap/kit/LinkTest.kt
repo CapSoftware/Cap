@@ -4,8 +4,68 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+class AuthCallbackTest {
+    private val key = "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e"
+
+    @Test
+    fun acceptsExactCallback() {
+        val session = AuthCallback.session("cap://auth?api_key=$key&user_id=user_123")
+        assertEquals(ApiKeySession(apiKey = key, userId = "user_123"), session)
+    }
+
+    @Test
+    fun surfacesProviderErrors() {
+        val error =
+            assertThrows(AuthCallbackError.Provider::class.java) {
+                AuthCallback.session("cap://auth?error_description=Access%20denied")
+            }
+        assertEquals("Access denied", error.detail)
+        assertEquals("Access denied", error.message)
+    }
+
+    @Test
+    fun rejectsMalformedCallbacks() {
+        val cases =
+            listOf(
+                "https://auth?api_key=$key&user_id=user_123",
+                "cap://evil?api_key=$key&user_id=user_123",
+                "cap://auth/extra?api_key=$key&user_id=user_123",
+                "cap://user@auth?api_key=$key&user_id=user_123",
+                "cap://auth:8080?api_key=$key&user_id=user_123",
+                "cap://auth?api_key=short&user_id=user_123",
+                "cap://auth?api_key=$key&user_id=../../etc",
+                "cap://auth?api_key=$key&api_key=0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7f&user_id=user_123",
+                "cap://auth?user_id=user_123",
+                "cap://auth",
+            )
+        for (raw in cases) {
+            val error =
+                assertThrows(raw, AuthCallbackError.InvalidCallback::class.java) {
+                    AuthCallback.session(raw)
+                }
+            assertEquals("Sign in did not return a Cap session. Try again.", error.message)
+        }
+    }
+
+    @Test
+    fun trimsValuesAndCapsProviderMessages() {
+        val session = AuthCallback.session("CAP://AUTH/?api_key=%20$key%20&user_id=user_123")
+        assertEquals(key, session.apiKey)
+        val long = "👍".repeat(250)
+        val error =
+            assertThrows(AuthCallbackError.Provider::class.java) {
+                AuthCallback.session("cap://auth?error_description=$long")
+            }
+        assertEquals("👍".repeat(200), error.detail)
+        assertThrows(AuthCallbackError.InvalidCallback::class.java) {
+            AuthCallback.session("cap://auth?error_description=&user_id=user_123")
+        }
+    }
+}
 
 class DeepLinkTest {
     @Test
@@ -256,5 +316,35 @@ class EnvironmentTest {
         assertEquals("https://cap.so/docs", env.supportUrl)
         assertEquals("https://cap.so/dashboard", env.dashboardUrl)
         assertEquals("https://cap.so/dashboard/settings/organization/billing", env.upgradeUrl)
+    }
+
+    @Test
+    fun validatesEmailsAndCodes() {
+        assertTrue(EmailValidator.isValid(" Richie@Cap.so "))
+        assertEquals("richie@cap.so", EmailValidator.normalize(" Richie@Cap.so "))
+        assertFalse(EmailValidator.isValid("richie@cap"))
+        assertFalse(EmailValidator.isValid("richie cap@cap.so"))
+        assertFalse(EmailValidator.isValid("@cap.so"))
+        assertEquals("123456", VerificationCode.sanitize("12a3 45-678"))
+        assertEquals("", VerificationCode.sanitize("١٢٣"))
+        assertTrue(VerificationCode.isComplete("123456"))
+        assertFalse(VerificationCode.isComplete("12345"))
+    }
+
+    @Test
+    fun rejectsEmailsAndKeysOutsideTheLimits() {
+        assertTrue(EmailValidator.isValid("a".repeat(64) + "@cap.so"))
+        assertFalse(EmailValidator.isValid("a".repeat(65) + "@cap.so"))
+        assertFalse(EmailValidator.isValid("a@" + "b".repeat(250) + ".so"))
+        assertFalse(EmailValidator.isValid("a@b@cap.so"))
+        assertFalse(EmailValidator.isValid("a@cap..so"))
+        assertFalse(EmailValidator.isValid("a@-cap.so"))
+        assertFalse(EmailValidator.isValid("a@cap-.so"))
+        assertFalse(VerificationCode.isComplete("12345６"))
+        assertTrue(ApiKeyValidator.isPlausible("a".repeat(16)))
+        assertFalse(ApiKeyValidator.isPlausible("a".repeat(15)))
+        assertFalse(ApiKeyValidator.isPlausible("a".repeat(513)))
+        assertFalse(ApiKeyValidator.isPlausible("a".repeat(15) + " "))
+        assertFalse(ApiKeyValidator.isPlausible("a".repeat(15) + "é"))
     }
 }
