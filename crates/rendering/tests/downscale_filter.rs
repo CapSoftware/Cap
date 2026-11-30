@@ -1,5 +1,6 @@
 use cap_rendering::composite_frame::{
-    CompositeVideoFramePipeline, CompositeVideoFrameUniforms, plain_pipeline_enabled,
+    CompositeUniformsBuffer, CompositeVideoFramePipeline, CompositeVideoFrameUniforms,
+    editor_plain_pipeline_enabled, plain_pipeline_enabled,
 };
 
 struct Gpu {
@@ -636,6 +637,65 @@ fn full_pipeline_compiled_on_first_use_draws_the_same_pixels() {
             "ratio {ratio}"
         );
     }
+}
+
+/// The editor redraws one layer while the project changes under it: a crop, a
+/// zoom with zoom blur, Enhance in the paused preview, the preview quality.
+/// Every write has to pick the pipeline its uniforms need and draw the full
+/// pipeline's pixels.
+#[test]
+fn editor_pipeline_draws_the_same_pixels_through_live_changes() {
+    let Some(gpu) = gpu() else { return };
+    let editor = CompositeVideoFramePipeline::new_for_editor(&gpu.device, &gpu.adapter);
+    let mut uniforms_buffer = CompositeUniformsBuffer::new(&gpu.device);
+    let source = text_like(800, 600);
+    let none: fn(&mut CompositeVideoFrameUniforms) = |_| {};
+    let crop: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.crop_bounds = [200.0, 150.0, 600.0, 450.0];
+    };
+    let zoom_blur: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.motion_blur_params = [2.0, 1.0, 0.08, 0.0];
+    };
+    let enhance: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.enhance_params = [0.0, 1.0, 0.0, 0.0];
+    };
+    let steps = [
+        ("full quality", 0.85, none),
+        ("crop", 0.85, crop),
+        ("half quality", 1.7, none),
+        ("large source in a small preview", 3.0, none),
+        ("zoom blur", 0.85, zoom_blur),
+        ("Enhance in the paused preview", 0.85, enhance),
+        ("Enhance off again", 0.85, none),
+        ("half quality, cropped", 1.7, crop),
+    ];
+    let mut plain_draws = 0;
+    for (step, ratio, adjust) in steps {
+        let draw = Draw {
+            adjust,
+            ..shrunk_draw(&source, ratio)
+        };
+        let uniforms = uniforms_for(&source, &draw);
+        uniforms_buffer.write(&gpu.queue, &uniforms);
+        let chosen = uniforms_buffer.pipeline(&editor);
+        assert!(
+            std::ptr::eq(chosen, editor.pipeline_for(&uniforms)),
+            "{step}"
+        );
+        if !std::ptr::eq(chosen, editor.render_pipeline()) {
+            plain_draws += 1;
+        }
+        assert!(
+            render_with(&gpu, &source, &draw, chosen) == render(&gpu, &source, &draw),
+            "{step}"
+        );
+    }
+    let expected = if editor_plain_pipeline_enabled(&gpu.adapter) {
+        5
+    } else {
+        0
+    };
+    assert_eq!(plain_draws, expected);
 }
 
 #[test]
