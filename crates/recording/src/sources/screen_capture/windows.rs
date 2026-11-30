@@ -1699,7 +1699,15 @@ impl RecoveryContext {
         }
         progress.device_call("release", move || {
             self.recovery.unwatch();
-            drop(stop);
+            if let Some(StopWake {
+                device,
+                frame_scaler,
+                ..
+            }) = stop
+            {
+                drop(frame_scaler);
+                drop(device);
+            }
             drop(self);
         });
     }
