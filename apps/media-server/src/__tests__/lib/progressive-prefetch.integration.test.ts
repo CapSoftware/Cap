@@ -17,6 +17,7 @@ import {
 	readProgressiveSource,
 } from "../../lib/progressive-source";
 import { validateVideoInput } from "../../lib/video-input-validation";
+import { prefetchesToCancel } from "../../routes/video";
 
 const PART_BYTES = 192 * 1024;
 
@@ -432,5 +433,37 @@ describe("validateVideoInput on a stream", () => {
 			await validateVideoInput(damagedPath),
 		);
 		expect(await validateVideoInput(damagedPath)).toBe("damaged");
+	});
+});
+
+describe("prefetchesToCancel", () => {
+	const following = { id: "following", sourceComplete: false };
+	const finishing = { id: "finishing", sourceComplete: true };
+
+	test("leaves every prefetch running on a worker with room", () => {
+		expect(
+			prefetchesToCancel([following, finishing], {
+				draining: false,
+				full: false,
+			}),
+		).toEqual([]);
+	});
+
+	test("cancels only prefetches still following a recording on a full worker", () => {
+		expect(
+			prefetchesToCancel([following, finishing], {
+				draining: false,
+				full: true,
+			}),
+		).toEqual([following]);
+	});
+
+	test("cancels every prefetch on a draining worker", () => {
+		expect(
+			prefetchesToCancel([following, finishing], {
+				draining: true,
+				full: false,
+			}),
+		).toEqual([following, finishing]);
 	});
 });

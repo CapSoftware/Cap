@@ -267,7 +267,7 @@ export interface PrefetchOutcome {
 export async function runProgressivePrefetch(
 	request: PrefetchRequest,
 	signal: AbortSignal,
-	tuning: { pollIntervalMs?: number } = {},
+	options: { pollIntervalMs?: number; onSourceComplete?: () => void } = {},
 ): Promise<PrefetchOutcome> {
 	const startedAt = performance.now();
 	const lifetime = AbortSignal.any([
@@ -317,7 +317,7 @@ export async function runProgressivePrefetch(
 			signal: lifetime,
 			maxBytes: MAX_PREFETCH_SOURCE_BYTES,
 			idleTimeoutMs: PREFETCH_IDLE_MS,
-			pollIntervalMs: tuning.pollIntervalMs,
+			pollIntervalMs: options.pollIntervalMs,
 			onPart: async (bytes) => {
 				writer.write(bytes);
 				await writer.flush();
@@ -344,6 +344,7 @@ export async function runProgressivePrefetch(
 		await endWriter();
 		const sourceDoneAt = performance.now();
 		sourceComplete = true;
+		options.onSourceComplete?.();
 		void beat();
 
 		if (!encoder) {

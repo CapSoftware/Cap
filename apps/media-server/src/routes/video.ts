@@ -1041,7 +1041,11 @@ video.on("POST", ["/process", "/import"], async (c) => {
 
 const DEFAULT_MAX_PREFETCHES = 8;
 const PREFETCH_DRAIN_CHECK_MS = 1_000;
-const activePrefetches = new Set<AbortController>();
+interface ActivePrefetch {
+	controller: AbortController;
+	sourceComplete: boolean;
+}
+const activePrefetches = new Set<ActivePrefetch>();
 let prefetchDrainWatch: ReturnType<typeof setInterval> | undefined;
 
 export function maxPrefetchesFromEnv(
@@ -1052,14 +1056,27 @@ export function maxPrefetchesFromEnv(
 }
 
 // A prefetch runs as long as the recording it follows, so it is not one of the
-// tasks a shutdown waits for, and it gives way to processing: draining or a
-// worker with no room for another job cancels it, and the process job encodes
-// the recording itself.
+// tasks a shutdown waits for: draining cancels every prefetch. A worker with no
+// room for another job cancels the ones still following a recording, which are
+// the long-running ones; a prefetch that has its whole upload is about to be
+// taken by its own job and is left to finish.
+export function prefetchesToCancel<T extends { sourceComplete: boolean }>(
+	prefetches: Iterable<T>,
+	worker: { draining: boolean; full: boolean },
+): T[] {
+	return [...prefetches].filter(
+		(prefetch) => worker.draining || (worker.full && !prefetch.sourceComplete),
+	);
+}
+
 function watchPrefetches() {
 	if (prefetchDrainWatch) return;
 	prefetchDrainWatch = setInterval(() => {
-		if (isDraining() || !canAcceptNewVideoProcess())
-			for (const controller of activePrefetches) controller.abort();
+		for (const prefetch of prefetchesToCancel(activePrefetches, {
+			draining: isDraining(),
+			full: !canAcceptNewVideoProcess(),
+		}))
+			prefetch.controller.abort();
 		if (activePrefetches.size === 0) {
 			clearInterval(prefetchDrainWatch);
 			prefetchDrainWatch = undefined;
@@ -1084,10 +1101,17 @@ video.post("/prefetch", async (c) => {
 		return c.json({ error: "Prefetch capacity reached", code: "BUSY" }, 503);
 	}
 	const request = parsed.data;
-	const controller = new AbortController();
-	activePrefetches.add(controller);
+	const prefetch: ActivePrefetch = {
+		controller: new AbortController(),
+		sourceComplete: false,
+	};
+	activePrefetches.add(prefetch);
 	watchPrefetches();
-	void runProgressivePrefetch(request, controller.signal)
+	void runProgressivePrefetch(request, prefetch.controller.signal, {
+		onSourceComplete: () => {
+			prefetch.sourceComplete = true;
+		},
+	})
 		.then((result) => {
 			logVideoEvent("video_prefetch_finished", {
 				videoId: request.videoId,
@@ -1102,7 +1126,7 @@ video.post("/prefetch", async (c) => {
 			});
 		})
 		.finally(() => {
-			activePrefetches.delete(controller);
+			activePrefetches.delete(prefetch);
 		});
 	return c.json({ accepted: true }, 202);
 });
