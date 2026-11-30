@@ -3764,6 +3764,98 @@ mod device_loss_tests {
     }
 
     #[test]
+    fn device_loss_worker_takes_every_control_message_but_start() {
+        let (reply, _answer) = oneshot::channel();
+        let (started, _answer) = oneshot::channel();
+        for (control, route) in [
+            (VideoControl::Stop(reply), WorkerRoute::AnswerStop),
+            (VideoControl::DeviceLost, WorkerRoute::Forward),
+            (VideoControl::Restart, WorkerRoute::Forward),
+            (VideoControl::RecreateDevice, WorkerRoute::Forward),
+            (VideoControl::Start(started), WorkerRoute::Ignore),
+        ] {
+            assert_eq!(worker_route(&control), route);
+        }
+    }
+
+    #[test]
+    fn device_loss_worker_capture_delivers_only_with_every_signal_answered() {
+        for (capturing, received, answered, in_device_call, delivering) in [
+            (true, 1, 1, false, true),
+            (true, 4, 4, false, true),
+            (false, 1, 1, false, false),
+            (true, 1, 0, false, false),
+            (true, 3, 2, false, false),
+            (true, 1, 1, true, false),
+            (false, 2, 1, true, false),
+        ] {
+            assert_eq!(
+                worker_capture_delivers(capturing, received, answered, in_device_call),
+                delivering
+            );
+        }
+    }
+
+    #[test]
+    fn device_loss_stop_reads_a_worker_that_is_inside_a_device_call() {
+        let progress = Arc::new(RecoveryProgress::default());
+        progress
+            .signals_received
+            .store(1, atomic::Ordering::Release);
+        progress
+            .signals_answered
+            .store(1, atomic::Ordering::Release);
+        progress.capturing.store(true, atomic::Ordering::Release);
+        assert!(progress.delivering());
+
+        let (entered_tx, entered) = sync_channel(1);
+        let (leave, left) = sync_channel::<()>(1);
+        let worker = std::thread::spawn({
+            let progress = progress.clone();
+            move || {
+                progress.device_call("device creation", || {
+                    entered_tx.send(()).unwrap();
+                    let _ = left.recv();
+                })
+            }
+        });
+        entered.recv().unwrap();
+        assert_eq!(
+            progress.in_device_call().map(|(call, _)| call),
+            Some("device creation")
+        );
+        assert!(!progress.delivering());
+
+        leave.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(progress.in_device_call().is_none());
+        assert!(progress.delivering());
+    }
+
+    #[test]
+    fn device_loss_closed_capture_channels_end_for_every_holder() {
+        let (video_tx, mut video_rx) = mpsc::channel::<VideoFrame>(4);
+        let (mut error_tx, mut error_rx) = mpsc::channel::<CaptureClosureEvent>(4);
+        let mut held_by_worker = (video_tx.clone(), error_tx.clone());
+
+        close_capture_channels(&video_tx, &mut error_tx);
+
+        assert!(matches!(video_rx.next().now_or_never(), Some(None)));
+        assert!(matches!(error_rx.next().now_or_never(), Some(None)));
+        assert!(
+            held_by_worker
+                .1
+                .try_send(CaptureClosureEvent {
+                    kind: CaptureClosureKind::TargetLost,
+                    message: String::new(),
+                    generation: 0,
+                })
+                .is_err_and(|error| error.is_disconnected())
+        );
+        assert!(held_by_worker.0.is_closed());
+    }
+
+    #[test]
     fn device_loss_adapter_of_a_software_device_has_a_name() {
         let device = frame_scaler_tests::warp_device();
         assert!(adapter_name(&device).is_some_and(|name| !name.is_empty()));
