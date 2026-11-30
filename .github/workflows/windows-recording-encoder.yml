@@ -98,6 +98,9 @@ jobs:
       - name: Segmented encoder tests
         run: cargo test --locked -p cap-enc-ffmpeg --lib mux::segmented_stream -- --nocapture
 
+      - name: Failed hardware encoder is freed off the encoder thread
+        run: cargo test --locked -p cap-enc-ffmpeg --lib video::retired_encoder -- --nocapture
+
       # The variable lets the input recorder tests send real input into this
       # runner's session, and makes a hidden cursor a failure, not a skip.
       - name: Studio stop keeps recordings whose tracks finish late
