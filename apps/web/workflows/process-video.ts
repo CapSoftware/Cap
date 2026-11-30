@@ -4,6 +4,7 @@ import { serverEnv } from "@cap/env";
 import { Storage } from "@cap/web-backend/src/Storage/index";
 import { Video } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
+import { Option } from "effect";
 import { FatalError, sleep } from "workflow";
 import { isAiGenerationEnabledForUser } from "@/lib/ai-generation-entitlement";
 import {
@@ -17,6 +18,11 @@ import {
 	createMediaServerCapacityError,
 	isMediaServerCapacityError,
 } from "@/lib/media-server-backpressure";
+import {
+	type ProgressiveArm,
+	progressiveArm,
+	progressivePrefetchKeys,
+} from "@/lib/progressive-processing";
 import { transcribeVideo } from "@/lib/transcribe";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
@@ -31,6 +37,7 @@ interface ProcessVideoWorkflowPayload {
 	userId: string;
 	rawFileKey: string;
 	bucketId: string | null;
+	prefetchToken?: string;
 }
 
 interface VideoProcessingResult {
@@ -53,7 +60,7 @@ export async function processVideoWorkflow(
 ): Promise<VideoProcessingResult> {
 	"use workflow";
 
-	const { videoId, userId, rawFileKey, bucketId } = payload;
+	const { videoId, userId, rawFileKey, bucketId, prefetchToken } = payload;
 
 	try {
 		await validateProcessingRequest(videoId, rawFileKey);
@@ -68,6 +75,7 @@ export async function processVideoWorkflow(
 						userId,
 						rawFileKey,
 						bucketId,
+						prefetchToken,
 					);
 					break;
 				} catch (error) {
@@ -96,7 +104,7 @@ export async function processVideoWorkflow(
 
 		const outputKey = `${userId}/${videoId}/result.mp4`;
 		if (rawFileKey !== outputKey) {
-			await cleanupRawUpload(videoId, rawFileKey);
+			await cleanupRawUpload(videoId, rawFileKey, prefetchToken);
 		}
 
 		await queueProcessedVideoTranscription(videoId);
@@ -186,6 +194,8 @@ async function startMediaServerProcessJob(
 		audioLevels?: boolean;
 		importedOriginal?: boolean;
 		maxOutputSeconds?: number;
+		prefetch?: { manifestUrl: string; outputUrl: string };
+		progressiveArm?: ProgressiveArm;
 	},
 ): Promise<string> {
 	for (let attempt = 0; attempt < MEDIA_SERVER_START_MAX_ATTEMPTS; attempt++) {
@@ -269,6 +279,7 @@ async function processVideoOnMediaServer(
 	userId: string,
 	rawFileKey: string,
 	_bucketId: string | null,
+	prefetchToken?: string,
 ): Promise<void> {
 	"use step";
 
@@ -302,6 +313,26 @@ async function processVideoOnMediaServer(
 
 	const [bucket] =
 		await Storage.getAccessForVideo(videoDomain).pipe(runWorkflowPromise);
+
+	const arm = progressiveArmForSource(videoDomain, bucket.provider, rawFileKey);
+	const prefetchKeys = prefetchToken
+		? progressivePrefetchKeys(userId, videoId, prefetchToken)
+		: null;
+	const prefetch =
+		arm === "prefetch" && prefetchKeys
+			? {
+					manifestUrl: await bucket
+						.getInternalSignedObjectUrl(prefetchKeys.manifest, {
+							expiresIn: MEDIA_SERVER_PRESIGNED_GET_EXPIRES_SECONDS,
+						})
+						.pipe(runWorkflowPromise),
+					outputUrl: await bucket
+						.getInternalSignedObjectUrl(prefetchKeys.output, {
+							expiresIn: MEDIA_SERVER_PRESIGNED_GET_EXPIRES_SECONDS,
+						})
+						.pipe(runWorkflowPromise),
+				}
+			: undefined;
 
 	const rawVideoUrl = await bucket
 		.getInternalSignedObjectUrl(rawFileKey, {
@@ -386,7 +417,23 @@ async function processVideoOnMediaServer(
 		...(freePlanLimitSeconds === null
 			? {}
 			: { maxOutputSeconds: freePlanLimitSeconds }),
+		...(prefetch ? { prefetch } : {}),
+		...(arm ? { progressiveArm: arm } : {}),
 	});
+}
+
+function progressiveArmForSource(
+	video: Pick<Video.Video, "id" | "bucketId" | "storageIntegrationId">,
+	provider: string,
+	rawFileKey: string,
+): ProgressiveArm | null {
+	const fileName = rawFileKey.split("/").pop() ?? "";
+	return provider === "s3" &&
+		fileName.startsWith("raw-upload.") &&
+		Option.isNone(video.bucketId) &&
+		Option.isNone(video.storageIntegrationId)
+		? progressiveArm(video.id)
+		: null;
 }
 
 async function saveMetadataAndComplete(
@@ -415,6 +462,7 @@ async function saveMetadataAndComplete(
 async function cleanupRawUpload(
 	videoId: string,
 	rawFileKey: string,
+	prefetchToken?: string,
 ): Promise<void> {
 	"use step";
 
@@ -432,6 +480,22 @@ async function cleanupRawUpload(
 			await Storage.getAccessForVideo(videoDomain).pipe(runWorkflowPromise);
 
 		await bucket.deleteObject(rawFileKey).pipe(runWorkflowPromise);
+		if (
+			prefetchToken &&
+			progressiveArmForSource(videoDomain, bucket.provider, rawFileKey) ===
+				"prefetch"
+		) {
+			const prefetchKeys = progressivePrefetchKeys(
+				video.ownerId,
+				videoId,
+				prefetchToken,
+			);
+			await Promise.all(
+				[prefetchKeys.manifest, prefetchKeys.output].map((key) =>
+					bucket.deleteObject(key).pipe(runWorkflowPromise),
+				),
+			);
+		}
 	} catch (error) {
 		console.error("[process-video] Failed to delete raw upload", error);
 	}

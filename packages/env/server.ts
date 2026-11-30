@@ -288,6 +288,12 @@ function createServerEnv() {
 				.string()
 				.optional()
 				.describe("Secret for authenticating media server webhook callbacks"),
+			CAP_PROGRESSIVE_PROCESSING_PERCENT: z
+				.string()
+				.optional()
+				.describe(
+					"Percent of browser recordings the media server encodes while they upload",
+				),
 			MEDIA_SERVER_WEBHOOK_URL: z
 				.string()
 				.optional()
