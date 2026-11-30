@@ -304,12 +304,26 @@ pub fn manual_key_presses(display_text: &str) -> Vec<KeyPressDisplay> {
         }
     };
     let shortcut = display_text.chars().any(|c| matches!(c, '⌘' | '⌥' | '⌃'));
+    let chars: Vec<char> = display_text.chars().filter(|c| !c.is_control()).collect();
+    // A shortcut's key after its modifiers is one key even when its name
+    // takes several characters, as F5 does, and strikes once.
+    let modifiers = chars
+        .iter()
+        .take_while(|c| matches!(c, '⌘' | '⌥' | '⇧' | '⌃'))
+        .count();
+    let tail: String = chars[modifiers..].iter().collect();
+    let keys: Vec<String> = if shortcut && is_function_key_name(&tail) {
+        chars[..modifiers]
+            .iter()
+            .map(|c| key_name(*c))
+            .chain(std::iter::once(tail))
+            .collect()
+    } else {
+        chars.iter().map(|c| key_name(*c)).collect()
+    };
     let mut offset = 0.0;
-    display_text
-        .chars()
-        .filter(|c| !c.is_control())
-        .map(|c| {
-            let key = key_name(c);
+    keys.into_iter()
+        .map(|key| {
             let time_offset = if shortcut {
                 if is_modifier_key(&key) {
                     0.0
@@ -324,6 +338,12 @@ pub fn manual_key_presses(display_text: &str) -> Vec<KeyPressDisplay> {
             KeyPressDisplay { key, time_offset }
         })
         .collect()
+}
+
+fn is_function_key_name(name: &str) -> bool {
+    name.strip_prefix('F')
+        .and_then(|number| number.parse::<u8>().ok())
+        .is_some_and(|number| (1..=24).contains(&number))
 }
 
 pub(crate) fn is_modifier_key(key: &str) -> bool {
@@ -438,10 +458,24 @@ impl KeyboardTrackSegment {
             .collect();
         let removes_keys = retained.iter().any(|keep| !keep);
         let chars: Vec<char> = self.display_text.chars().collect();
-        if removes_keys && chars.len() != self.keys.len() {
+        // A shortcut added by hand is one combination, not typed text: a cut
+        // through some of its presses keeps its label, and it goes only when
+        // no key besides its modifiers is left.
+        let manual_shortcut =
+            is_manual_keyboard_segment(self) && self.display_text.contains(['⌘', '⌥', '⌃']);
+        if removes_keys && manual_shortcut {
+            let key_left = self
+                .keys
+                .iter()
+                .zip(&retained)
+                .any(|(key, keep)| *keep && !is_modifier_key(&key.key));
+            if !key_left {
+                return false;
+            }
+        } else if removes_keys && chars.len() != self.keys.len() {
             return false;
         }
-        if removes_keys {
+        if removes_keys && !manual_shortcut {
             self.display_text = chars
                 .into_iter()
                 .zip(&retained)
@@ -555,6 +589,14 @@ fn load_project_keyboard_events(
             Ok((events, take.latest_start_time().unwrap_or(0.0)))
         })
         .collect()
+}
+
+pub fn has_recorded_keyboard_events(meta: &crate::RecordingMeta) -> bool {
+    load_project_keyboard_events(meta).is_ok_and(|takes| {
+        takes
+            .into_iter()
+            .any(|(events, _)| !events.presses.is_empty())
+    })
 }
 
 pub fn generate_project_keyboard_segments(
@@ -2842,6 +2884,77 @@ mod timing_tests {
         assert!(segment.split_at(11.0).is_none());
         assert!(!segment.ripple_delete(10.5, 11.5, 1.0));
     }
+
+    #[test]
+    fn a_cut_through_a_hand_made_shortcut_keeps_its_label_while_its_key_is_left() {
+        let shortcut = || {
+            let mut segment: KeyboardTrackSegment = serde_json::from_value(serde_json::json!({
+                "id": format!("{MANUAL_KEYBOARD_PREFIX}1"),
+                "start": 2.0,
+                "end": 3.0,
+                "displayText": manual_key_text("ctrl F5"),
+                "keys": []
+            }))
+            .unwrap();
+            segment.keys = manual_key_presses(&segment.display_text);
+            segment
+        };
+        // Cutting only the Control press keeps the shortcut and its F5.
+        let mut segment = shortcut();
+        assert!(segment.ripple_delete(2.0, 2.05, 0.05));
+        assert_eq!(segment.display_text, "⌃F5");
+        let keys: Vec<(&str, f64)> = segment
+            .keys
+            .iter()
+            .map(|key| (key.key.as_str(), key.time_offset))
+            .collect();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].0, "F5");
+        assert!((keys[0].1 - 20.0).abs() < 1e-6, "{keys:?}");
+        // Cutting the F5 press leaves only a modifier: the shortcut goes.
+        assert!(!shortcut().ripple_delete(2.06, 2.1, 0.04));
+    }
+
+    #[test]
+    fn has_recorded_keyboard_events_detects_non_empty_keyboard_bin() {
+        let directory = tempfile::tempdir().unwrap();
+        KeyboardEvents::default()
+            .write_to_file(&directory.path().join("keyboard.bin"))
+            .unwrap();
+        let mut meta: crate::RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name": "empty keys",
+            "segments": [{"display": {"path": "display.mp4", "fps": 30}, "keyboard": "keyboard.bin"}],
+            "cursors": {}
+        }))
+        .unwrap();
+        meta.project_path = directory.path().to_path_buf();
+        assert!(!has_recorded_keyboard_events(&meta));
+
+        events(&[("a", 0.5)])
+            .write_to_file(&directory.path().join("keyboard.bin"))
+            .unwrap();
+        assert!(has_recorded_keyboard_events(&meta));
+    }
+
+    #[test]
+    fn has_recorded_keyboard_events_falls_back_to_segment_directory_keyboard_bin() {
+        let directory = tempfile::tempdir().unwrap();
+        let segment_dir = directory.path().join("content");
+        std::fs::create_dir_all(&segment_dir).unwrap();
+        let mut meta: crate::RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name": "fallback keys",
+            "segments": [{"display": {"path": "content/display.mp4", "fps": 30}}],
+            "cursors": {}
+        }))
+        .unwrap();
+        meta.project_path = directory.path().to_path_buf();
+        assert!(!has_recorded_keyboard_events(&meta));
+
+        events(&[("b", 1.25)])
+            .write_to_file(&segment_dir.join("keyboard.bin"))
+            .unwrap();
+        assert!(has_recorded_keyboard_events(&meta));
+    }
 }
 
 #[cfg(test)]
@@ -2941,5 +3054,32 @@ mod manual_key_tests {
                 .collect::<Vec<_>>(),
             vec![("H", 0.0), ("I", 110.0), ("Space", 220.0), ("Enter", 330.0)]
         );
+    }
+
+    #[test]
+    fn a_function_key_in_a_hand_made_shortcut_is_one_key() {
+        let keys = |text: &str| -> Vec<(String, f64)> {
+            manual_key_presses(text)
+                .into_iter()
+                .map(|key| (key.key, key.time_offset))
+                .collect()
+        };
+        assert_eq!(manual_key_text("ctrl F5"), "⌃F5");
+        assert_eq!(
+            keys("⌃F5"),
+            vec![("LControl".into(), 0.0), ("F5".into(), 70.0)]
+        );
+        assert_eq!(
+            keys("⌘⇧F12"),
+            vec![
+                ("Meta".into(), 0.0),
+                ("LShift".into(), 0.0),
+                ("F12".into(), 70.0)
+            ]
+        );
+        // Not a function key: each character is still its own key.
+        assert_eq!(keys("⌘F25").len(), 4);
+        // Typed text stays one key per character.
+        assert_eq!(keys("F5").len(), 2);
     }
 }

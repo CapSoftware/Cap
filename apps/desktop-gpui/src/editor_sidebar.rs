@@ -1118,6 +1118,11 @@ impl EditorWindow {
         }
         self.sidebar.tab = tab;
         self.sidebar.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        // A Caption Style jump still settling stops here: its loop keeps the
+        // old cell, which no longer hears where the Style block lands, so it
+        // cannot scroll the tab just opened.
+        self.sidebar.caption_style_top.set(None);
+        self.sidebar.caption_style_top = Default::default();
         cx.notify();
         window.refresh();
     }
@@ -2816,7 +2821,8 @@ impl EditorWindow {
             .into_iter()
             .map(|tab| {
                 // Camera and Cursor stay reachable without their data; the tab
-                // explains what is missing instead of refusing the click.
+                // explains what is missing, or offers a picture in place of a
+                // camera, instead of refusing the click.
                 let disabled = false;
                 // While a selection panel is up the rail shows no selected
                 // item at all: `KTabs`'s value is forced to `undefined` and
