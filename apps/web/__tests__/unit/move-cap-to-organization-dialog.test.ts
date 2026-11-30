@@ -109,12 +109,13 @@ async function render(node: ReactNode, loaded: CapOrganizationMoveOptions) {
 	container = document.createElement("div");
 	document.body.appendChild(container);
 	root = createRoot(container);
+	const rerender = (next: ReactNode) =>
+		root?.render(createElement(QueryClientProvider, { client }, next));
 	await act(async () => {
-		root?.render(
-			createElement(QueryClientProvider, { client }, node as ReactNode),
-		);
+		rerender(node);
 		await response;
 	});
+	return rerender;
 }
 
 function buttonNamed(name: string) {
@@ -246,6 +247,33 @@ describe("MoveCapToOrganizationDialog", () => {
 		);
 		expect(buttonNamed("Studio B")?.disabled).toBe(true);
 		expect(buttonNamed("Move")?.disabled).toBe(true);
+	});
+
+	it("asks again when it reopens, so a finished upload stops blocking the move", async () => {
+		const dialog = (open: boolean) =>
+			createElement(MoveCapToOrganizationDialog, {
+				open,
+				onOpenChange: vi.fn(),
+				videoId,
+			});
+		const rerender = await render(
+			dialog(true),
+			options({
+				blockedReason: "Wait for this Cap to finish uploading and processing",
+			}),
+		);
+		expect(buttonNamed("Move")?.disabled).toBe(true);
+
+		act(() => rerender(dialog(false)));
+		const uploaded = Promise.resolve(options());
+		mocks.getOptions.mockReturnValue(uploaded);
+		await act(async () => {
+			rerender(dialog(true));
+			await uploaded;
+		});
+
+		expect(mocks.getOptions).toHaveBeenCalledTimes(2);
+		expect(buttonNamed("Move to Studio B")?.disabled).toBe(false);
 	});
 
 	it("warns that a password from a space or folder stops applying", async () => {

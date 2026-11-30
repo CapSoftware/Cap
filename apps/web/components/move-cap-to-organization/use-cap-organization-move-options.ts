@@ -9,13 +9,15 @@ export const capOrganizationMoveOptionsQueryKey = (videoId: Video.VideoId) =>
 
 export function useCapOrganizationMoveOptions(
 	videoId: Video.VideoId,
-	{ enabled, refetchOnMount }: { enabled: boolean; refetchOnMount?: "always" },
+	{
+		enabled,
+		staleTime = 5 * 60 * 1000,
+	}: { enabled: boolean; staleTime?: number },
 ) {
 	return useQuery({
 		queryKey: capOrganizationMoveOptionsQueryKey(videoId),
 		queryFn: () => getCapOrganizationMoveOptions(videoId),
 		enabled,
-		staleTime: 5 * 60 * 1000,
-		refetchOnMount: refetchOnMount ?? true,
+		staleTime,
 	});
 }

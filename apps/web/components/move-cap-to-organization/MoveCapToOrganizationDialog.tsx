@@ -37,7 +37,7 @@ export default function MoveCapToOrganizationDialog({
 	const queryClient = useQueryClient();
 	const options = useCapOrganizationMoveOptions(videoId, {
 		enabled: open,
-		refetchOnMount: "always",
+		staleTime: 0,
 	});
 	const [pickedId, setPickedId] = useState<Organisation.OrganisationId | null>(
 		null,
