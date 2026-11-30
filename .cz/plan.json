@@ -1,0 +1,129 @@
+{
+ "build": [
+  {
+   "label": "pr2h",
+   "ref": "7c5e0de7b6343f4de932f9a8ac9717c906927e6d"
+  }
+ ],
+ "drive": [
+  {
+   "build": "main9ba",
+   "rows": "rows-cold.txt",
+   "run": "46485330268",
+   "devices": "few",
+   "slot": "1"
+  },
+  {
+   "build": "pr2h",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "1"
+  },
+  {
+   "build": "pr2h",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "2"
+  },
+  {
+   "build": "main9ba",
+   "rows": "rows-cold.txt",
+   "run": "46485330268",
+   "devices": "few",
+   "slot": "2"
+  },
+  {
+   "build": "main9ba",
+   "rows": "rows-cold.txt",
+   "run": "46485330268",
+   "devices": "few",
+   "slot": "3"
+  },
+  {
+   "build": "pr2h",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "3"
+  },
+  {
+   "build": "pr2h",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "4"
+  },
+  {
+   "build": "main9ba",
+   "rows": "rows-cold.txt",
+   "run": "46485330268",
+   "devices": "few",
+   "slot": "4"
+  },
+  {
+   "build": "main9ba",
+   "rows": "rows-cold.txt",
+   "run": "46485330268",
+   "devices": "few",
+   "slot": "5"
+  },
+  {
+   "build": "pr2h",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "5"
+  },
+  {
+   "build": "pr2h",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "6"
+  },
+  {
+   "build": "main9ba",
+   "rows": "rows-cold.txt",
+   "run": "46485330268",
+   "devices": "few",
+   "slot": "6"
+  },
+  {
+   "build": "pr2h",
+   "rows": "rows-lt.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "w"
+  },
+  {
+   "build": "main9ba",
+   "rows": "rows-lt.txt",
+   "run": "46485330268",
+   "devices": "few",
+   "slot": "w"
+  },
+  {
+   "build": "pr2h",
+   "rows": "rows-pr2.txt",
+   "run": "",
+   "devices": "",
+   "slot": "r"
+  },
+  {
+   "build": "pr2h",
+   "rows": "rows-lb.txt",
+   "run": "",
+   "devices": "",
+   "slot": "b1"
+  },
+  {
+   "build": "pr2h",
+   "rows": "rows-lb.txt",
+   "run": "",
+   "devices": "",
+   "slot": "b2"
+  }
+ ]
+}
