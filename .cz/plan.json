@@ -1,0 +1,12 @@
+{
+  "build": [
+    { "label": "pr2z", "ref": "a1334ca5fe684492a6556a728154a0d7170c5b3f" },
+    { "label": "pr3z", "ref": "3c5b9ddc7524377aa641c97a4373829716532f8a" }
+  ],
+  "drive": [
+    { "build": "pr2z", "rows": "rows-pr2.txt", "run": "" },
+    { "build": "pr3z", "rows": "rows-pr3.txt", "run": "" },
+    { "build": "pr3z", "rows": "rows-pr3x.txt", "run": "" },
+    { "build": "base3", "rows": "rows-pr3x.txt", "run": "46440538438" }
+  ]
+}

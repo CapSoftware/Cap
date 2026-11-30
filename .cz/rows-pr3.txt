@@ -1,0 +1,8 @@
+S-control-no-pick|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|24|both:23
+T-pick-mid-note|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|24|both:10,pick:BlackHole 16ch,both:13
+U-pick-and-back|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|30|both:8,pick:BlackHole 16ch,both:9,pick:BlackHole 2ch,both:12
+V-pick-same|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|14|both:5,pick:BlackHole 2ch,both:8
+W-pick-missing-device|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|14|both:5,pick:Unplugged USB Mic,both:8
+X-pick-at-start|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|12|pick:BlackHole 16ch,both:11
+Y-pick-at-stop|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|10|both:9,gap:1,pick:BlackHole 16ch
+Z-pick-auto|named:BlackHole 16ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|20|both:8,pick:auto,both:11
