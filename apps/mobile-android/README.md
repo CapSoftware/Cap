@@ -1,10 +1,10 @@
 # Cap for Android
 
-Native Android app for Cap, written in Kotlin and Jetpack Compose. This is the scaffold: an empty app and an empty `capkit` module that build, format, lint and test. [PLAN.md](PLAN.md) holds the audit of the iOS app and the plan for the rest.
+Native Android app for Cap, written in Kotlin and Jetpack Compose. So far it holds `capkit`, the client core the screens will be built on, and an app that is still an empty shell. [PLAN.md](PLAN.md) holds the audit of the iOS app and the plan for the rest.
 
 ## Layout
 
-- `capkit/` is a plain Kotlin module on the JVM with no Android imports, the counterpart of the Foundation-only CapKit Swift package. Its tests run without an emulator.
+- `capkit/` is a plain Kotlin module on the JVM with no Android imports, the counterpart of the Foundation-only CapKit Swift package. It holds the server environment and its URL rules, the share-link, deep-link and sign-in callback parsers, the JSON models with their lenient decoding, the error model, the API client with every mobile endpoint, and the text formatting helpers. It has no UI and stores nothing.
 - `app/` is the Android application, `so.cap.mobile`. For now it is one Compose activity that shows a blank screen titled "Cap".
 - `gradle/libs.versions.toml` is the one place versions are pinned. The Gradle wrapper is checked in with its distribution checksum.
 
@@ -28,6 +28,16 @@ Run the checks from this directory. This is also what CI runs, apart from the de
 - `spotlessCheck` checks Kotlin sources and Gradle scripts against ktfmt in the kotlinlang style. `./gradlew spotlessApply` rewrites them.
 - Kotlin warnings fail the build in both modules.
 - Android Lint treats warnings as errors. `app/lint-baseline.xml` is empty and should stay empty.
+
+## capkit tests
+
+`./gradlew :capkit:test` runs on the JVM, with no emulator and no network beyond loopback.
+
+- The client tests send real requests with OkHttp to an HTTP server from the JDK bound to 127.0.0.1, and check the method, path, query, headers and body that arrive. There are no mocks and no sleeps.
+- The decoding tests read the five JSON fixtures of the iOS tests in place, from `apps/mobile-ios/CapKit/Tests/CapKitTests/Fixtures`, which `capkit/build.gradle.kts` adds as a test resource directory. The files are not copied, so a change to a fixture reaches both clients, and CI runs the Android job when that directory changes.
+- `capkit/src/test/resources/relative-dates.txt` is relative-date text recorded from Swift's formatter for the en_US locale. The formatting tests compare against it, because the JVM has no formatter that produces the same wording.
+
+Any decision about where an HTTP request may go, or which URL may carry the API key, is made with OkHttp's own URL parser, the one that sends the request. Load a URL with OkHttp, or load the form `SafeUrl.media` returns, so that the loader and the check read the same host.
 
 ## Run on an emulator
 
