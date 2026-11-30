@@ -999,6 +999,18 @@ impl DeviceLossSignal {
         self.0.reported.store(false, atomic::Ordering::Release);
     }
 
+    /// The capture thread's answer to a reported loss. A healthy device means
+    /// the report came from a frame of a device already replaced, so the next
+    /// failure may be reported again; a removed one starts recovery.
+    fn begin_recovery(&self, device_removed: bool) -> bool {
+        if device_removed {
+            self.set_recovering(true);
+        } else {
+            self.rearm();
+        }
+        device_removed
+    }
+
     fn set_recovering(&self, recovering: bool) {
         self.0
             .recovering
@@ -1728,10 +1740,11 @@ impl output_pipeline::VideoSource for VideoSource {
                             let Some(recovery) = recovery.as_mut() else {
                                 continue;
                             };
-                            if unsafe { d3d_device.GetDeviceRemovedReason() }.is_ok() {
+                            let device_removed =
+                                unsafe { d3d_device.GetDeviceRemovedReason() }.is_err();
+                            if !recovery.signal.begin_recovery(device_removed) {
                                 continue;
                             }
-                            recovery.signal.set_recovering(true);
 
                             type Target = (DisplayId, (u32, u32));
                             let mut lost_at: Option<Instant> = None;
@@ -3421,6 +3434,27 @@ mod device_loss_tests {
         signal.rearm();
         signal.report_readback_failure(&error(DXGI_ERROR_DEVICE_RESET));
         assert_eq!(device_lost_messages(&rx), 1);
+    }
+
+    #[test]
+    fn device_loss_report_on_a_healthy_device_is_rearmed() {
+        let (signal, _control, rx) = connected(8);
+        let removed = error(DXGI_ERROR_DEVICE_REMOVED);
+
+        for (device_removed, recovers, next_report_is_sent) in
+            [(false, false, true), (true, true, false)]
+        {
+            signal.rearm();
+            signal.set_recovering(false);
+            signal.report_readback_failure(&removed);
+            assert_eq!(device_lost_messages(&rx), 1);
+
+            assert_eq!(signal.begin_recovery(device_removed), recovers);
+            assert_eq!(signal.is_recovering(), recovers);
+
+            signal.report_readback_failure(&removed);
+            assert_eq!(device_lost_messages(&rx), usize::from(next_report_is_sent));
+        }
     }
 
     #[test]
