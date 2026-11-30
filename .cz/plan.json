@@ -1,0 +1,10 @@
+{
+  "build": [
+    { "label": "base", "ref": "13a49efba262c58a9e4aa3bba237ce9cbdc185af" },
+    { "label": "pr1", "ref": "1d80a48f130a262e48fd0ad17b74cb2684b7b71e" }
+  ],
+  "drive": [
+    { "build": "base", "rows": "rows-pr1.txt", "run": "" },
+    { "build": "pr1", "rows": "rows-pr1.txt", "run": "" }
+  ]
+}
