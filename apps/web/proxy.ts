@@ -214,6 +214,7 @@ async function route(request: NextRequest) {
 				path.startsWith("/.well-known/oauth-") ||
 				path.startsWith("/.well-known/mcp") ||
 				path === "/.well-known/api-catalog" ||
+				path === "/.well-known/assetlinks.json" ||
 				path === "/openapi.json"
 			) &&
 			process.env.NODE_ENV !== "development"
