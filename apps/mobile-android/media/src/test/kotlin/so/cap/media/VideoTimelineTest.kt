@@ -1,0 +1,66 @@
+package so.cap.media
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class VideoTimelineTest {
+    private val timeline = VideoTimeline(30)
+
+    @Test
+    fun theFirstSampleBecomesZero() {
+        assertNull(timeline.offsetUs)
+        assertEquals(0L, timeline.ticks(5_000_000_000))
+        assertEquals(5_000_000_000L, timeline.offsetUs)
+        assertEquals(3_000L, timeline.ticks(5_000_033_333))
+        assertEquals(6_000L, timeline.ticks(5_000_066_667))
+        assertEquals(180_000L, timeline.ticks(5_002_000_000))
+        assertEquals(2_033_333L, timeline.endUs)
+    }
+
+    @Test
+    fun aSampleThatDoesNotMoveTimeForwardIsPlacedOneTickOn() {
+        timeline.ticks(1_000_000)
+        assertEquals(3_000L, timeline.ticks(1_033_333))
+        assertEquals(3_001L, timeline.ticks(1_033_333))
+        assertEquals(3_002L, timeline.ticks(1_000_000))
+        assertEquals(6_000L, timeline.ticks(1_066_667))
+        assertEquals(100_000L, timeline.endUs)
+    }
+
+    @Test
+    fun withoutAStopTheRecordingEndsOneFrameAfterTheLastSample() {
+        timeline.ticks(700)
+        timeline.ticks(1_000_700)
+        assertEquals(1_033_333L, timeline.finish(null))
+    }
+
+    @Test
+    fun aStillScreenIsHeldToTheStop() {
+        timeline.ticks(10_000_000)
+        timeline.ticks(18_000_000)
+        assertEquals(8_400_000L, timeline.finish(18_400_000))
+        assertEquals(756_000L, VideoTimeline.ticks90k(8_400_000))
+    }
+
+    @Test
+    fun aStopWithinAFrameOfTheEndChangesNothing() {
+        timeline.ticks(0)
+        assertEquals(33_333L, timeline.finish(60_000))
+        assertEquals(33_333L, timeline.finish(66_666))
+        assertEquals(66_667L, timeline.finish(66_667))
+    }
+
+    @Test
+    fun aStopFarFromTheSamplesIsIgnored() {
+        timeline.ticks(1_000_000)
+        assertEquals(33_333L, timeline.finish(6_033_333))
+        assertEquals(33_333L, timeline.finish(500_000))
+        assertEquals(5_033_332L, timeline.finish(6_033_332))
+    }
+
+    @Test
+    fun finishBeforeAnySampleIsZero() {
+        assertEquals(0L, timeline.finish(9_000_000))
+    }
+}
