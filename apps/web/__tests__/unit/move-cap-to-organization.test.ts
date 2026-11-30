@@ -1,5 +1,6 @@
 import { Organisation, User, Video } from "@cap/web-domain";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { FreePlanFit } from "@/lib/free-plan-measure";
 
 type OrganizationRow = {
 	id: string;
@@ -33,7 +34,7 @@ const mocks = vi.hoisted(() => ({
 	imports: [] as Array<{ source: string; sourceId: string }>,
 	targetHasImport: false,
 	updatedVideos: 1,
-	heldInTarget: vi.fn(async () => false),
+	freePlanFit: vi.fn(async (): Promise<FreePlanFit> => "fits"),
 	revalidatePath: vi.fn(),
 }));
 
@@ -52,7 +53,7 @@ vi.mock("@cap/database/auth/session", () => ({
 }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("@/lib/free-plan-measure", () => ({
-	wouldVideoBeOverFreePlanDuration: mocks.heldInTarget,
+	freePlanFitInOrganization: mocks.freePlanFit,
 }));
 
 const { getCapOrganizationMoveOptions, moveCapToOrganization } = await import(
@@ -154,8 +155,8 @@ beforeEach(() => {
 	mocks.query.mockImplementation(async (sql, params, method) =>
 		reply(sql, params, method),
 	);
-	mocks.heldInTarget.mockReset();
-	mocks.heldInTarget.mockResolvedValue(false);
+	mocks.freePlanFit.mockReset();
+	mocks.freePlanFit.mockResolvedValue("fits");
 	mocks.revalidatePath.mockReset();
 	mocks.user = { id: owner };
 	mocks.cap = capRow();
@@ -200,7 +201,7 @@ describe("moveCapToOrganization", () => {
 		expect(spaceDelete?.params).toEqual([videoId, source]);
 
 		expect(mocks.revalidatePath).toHaveBeenCalledWith(`/s/${videoId}`);
-		expect(mocks.heldInTarget).toHaveBeenCalledWith(
+		expect(mocks.freePlanFit).toHaveBeenCalledWith(
 			expect.objectContaining({
 				id: videoId,
 				orgId: target,
@@ -305,9 +306,16 @@ describe("moveCapToOrganization", () => {
 		[
 			"a Cap the free plan would hold in the new organization",
 			() => {
-				mocks.heldInTarget.mockResolvedValue(true);
+				mocks.freePlanFit.mockResolvedValue("over");
 			},
 			"This Cap is longer than the free plan allows, and Studio B isn't on Cap Pro",
+		],
+		[
+			"a Cap of unknown length for an organization without Pro",
+			() => {
+				mocks.freePlanFit.mockResolvedValue("unknown");
+			},
+			"This Cap's length isn't known, and Studio B isn't on Cap Pro",
 		],
 	])("refuses %s without writing anything", async (_label, arrange, error) => {
 		arrange();
@@ -376,11 +384,11 @@ describe("getCapOrganizationMoveOptions", () => {
 		expect(options?.destinations).toEqual([
 			{ id: target, name: "Studio B", blockedReason: null },
 		]);
-		expect(mocks.heldInTarget).not.toHaveBeenCalled();
+		expect(mocks.freePlanFit).not.toHaveBeenCalled();
 	});
 
 	it("marks an organization the free plan would hold the Cap in", async () => {
-		mocks.heldInTarget.mockResolvedValue(true);
+		mocks.freePlanFit.mockResolvedValue("over");
 
 		const options = await getCapOrganizationMoveOptions(videoId);
 

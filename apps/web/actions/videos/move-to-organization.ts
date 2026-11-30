@@ -21,7 +21,7 @@ import {
 	CAP_ORGANIZATION_MOVE_UPLOADING_REASON,
 	getCapOrganizationMoveBlockReason,
 } from "@/lib/cap-organization-move";
-import { wouldVideoBeOverFreePlanDuration } from "@/lib/free-plan-measure";
+import { freePlanFitInOrganization } from "@/lib/free-plan-measure";
 import { getEffectiveOrganizationRole } from "@/lib/permissions/roles";
 
 export type CapOrganizationMoveDestination = {
@@ -138,7 +138,7 @@ async function getMoveBlockReason(
 	});
 	if (reason) return reason;
 
-	const heldInTarget = await wouldVideoBeOverFreePlanDuration({
+	const fit = await freePlanFitInOrganization({
 		id: cap.id,
 		ownerId: cap.ownerId,
 		orgId: target.id,
@@ -146,9 +146,11 @@ async function getMoveBlockReason(
 		metadata: cap.metadata,
 		duration: cap.duration,
 	});
-	return heldInTarget
-		? `This Cap is longer than the free plan allows, and ${target.name} isn't on Cap Pro`
-		: null;
+	if (fit === "over")
+		return `This Cap is longer than the free plan allows, and ${target.name} isn't on Cap Pro`;
+	if (fit === "unknown")
+		return `This Cap's length isn't known, and ${target.name} isn't on Cap Pro`;
+	return null;
 }
 
 export async function getCapOrganizationMoveOptions(

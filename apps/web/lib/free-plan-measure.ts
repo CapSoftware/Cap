@@ -106,26 +106,28 @@ export async function isVideoOverFreePlanDuration(video: {
 	return freePlanHoldsOverLimitVideo(video);
 }
 
+export type FreePlanFit = "fits" | "over" | "unknown";
+
 // Only videos the free plan applies to are measured, so one kept on Pro by its
-// organization has no saved length. Moved to an organization without Pro, its
-// first view would measure and hold it, so its processed duration stands in.
-export async function wouldVideoBeOverFreePlanDuration(video: {
+// organization has no saved length. In an organization without Pro, its first
+// view would measure and hold it, so its processed duration stands in. With
+// neither, the length is unknown and the video can't be shown to fit.
+export async function freePlanFitInOrganization(video: {
 	id: Video.VideoId;
 	ownerId: Video.Video["ownerId"];
 	orgId: Video.Video["orgId"];
 	createdAt: Date;
 	metadata: MetadataInput;
 	duration: number | null;
-}): Promise<boolean> {
-	if (!buildEnv.NEXT_PUBLIC_IS_CAP) return false;
+}): Promise<FreePlanFit> {
+	if (!buildEnv.NEXT_PUBLIC_IS_CAP) return "fits";
 	const measure = readFreePlanMeasure(video.metadata);
-	const seconds = measure
-		? measure.seconds
-		: measuredByAge(video)
-			? video.duration
-			: null;
-	if (!exceedsFreePlanMeasuredDuration(seconds)) return false;
-	return freePlanHoldsOverLimitVideo(video);
+	if (!measure && !measuredByAge(video)) return "fits";
+	const seconds = measure ? measure.seconds : video.duration;
+	const unknown = !measure && seconds === null;
+	if (!unknown && !exceedsFreePlanMeasuredDuration(seconds)) return "fits";
+	if (!(await freePlanHoldsOverLimitVideo(video))) return "fits";
+	return unknown ? "unknown" : "over";
 }
 
 async function freePlanHoldsOverLimitVideo(video: {
