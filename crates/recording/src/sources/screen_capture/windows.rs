@@ -760,7 +760,6 @@ enum VideoControl {
 const MAX_CAPTURE_RESTARTS: u32 = 3;
 const RESTART_DELAY: Duration = Duration::from_secs(1);
 
-/// The longest Stop waits to learn whether the capture device was removed.
 const DEVICE_STATE_LIMIT: Duration = Duration::from_millis(200);
 
 /// Asks the capture device, once at stop, whether it was removed. A removed

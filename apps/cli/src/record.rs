@@ -1648,8 +1648,6 @@ fn persist_instant_recording_meta(
         .map_err(|e| format!("Failed to save instant project config: {e}"))
 }
 
-/// What `cap record` says when screen capture lost its device and the
-/// recording carried on without it.
 fn screen_stopped_updating_warning(at: Duration) -> String {
     let seconds = at.as_secs();
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);

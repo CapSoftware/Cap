@@ -2354,8 +2354,6 @@ struct CaptureExit {
     screen_device_removed: AtomicBool,
 }
 
-/// Where a screen source says, once at stop, that the device it captured
-/// with was removed.
 #[cfg(windows)]
 pub(crate) struct ScreenDeviceReport(Arc<CaptureExit>);
 
