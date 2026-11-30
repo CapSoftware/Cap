@@ -2351,16 +2351,22 @@ struct CaptureExit {
     source_stop_failed: AtomicBool,
     joined: AtomicBool,
     #[cfg(windows)]
-    screen_device_removed: AtomicBool,
+    screen_not_delivering: AtomicBool,
 }
 
+/// Where a screen source reports, with its answer to Stop, whether it was
+/// still delivering frames. Every place in a source that answers Stop calls
+/// [`Self::report`] with its own reason; nothing outside the source asks a
+/// device.
 #[cfg(windows)]
-pub(crate) struct ScreenDeviceReport(Arc<CaptureExit>);
+pub(crate) struct ScreenCaptureAtStop(Arc<CaptureExit>);
 
 #[cfg(windows)]
-impl ScreenDeviceReport {
-    pub(crate) fn device_removed(&self) {
-        self.0.screen_device_removed.store(true, Ordering::Release);
+impl ScreenCaptureAtStop {
+    pub(crate) fn report(&self, delivering: bool) {
+        if !delivering {
+            self.0.screen_not_delivering.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -2397,8 +2403,8 @@ impl SetupCtx {
     }
 
     #[cfg(windows)]
-    pub(crate) fn screen_device_report(&self) -> ScreenDeviceReport {
-        ScreenDeviceReport(self.capture_exit.clone())
+    pub(crate) fn screen_capture_at_stop(&self) -> ScreenCaptureAtStop {
+        ScreenCaptureAtStop(self.capture_exit.clone())
     }
 
     pub fn tasks(&mut self) -> &mut TaskPool {
@@ -5371,8 +5377,8 @@ pub struct FinishedOutputPipeline {
     pub video_timestamp_span: Option<(Duration, Duration)>,
     pub audio_gap_summary: Option<AudioGapSummary>,
     pub digital_silence_ms: Option<u32>,
-    /// Set when the screen source found its capture device removed at stop:
-    /// how far into the video its last frame is.
+    /// Set when the screen source was not delivering at stop: how far into
+    /// the video its last frame is.
     pub screen_stopped_updating_at: Option<Duration>,
 }
 
@@ -5553,7 +5559,7 @@ impl OutputPipeline {
                 #[cfg(windows)]
                 screen_stopped_updating_at: self
                     .capture_exit
-                    .screen_device_removed
+                    .screen_not_delivering
                     .load(Ordering::Acquire)
                     .then(|| self.video_timestamp_span.capture_end())
                     .flatten(),

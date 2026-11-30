@@ -1657,7 +1657,7 @@ fn screen_stopped_updating_warning(at: Duration) -> String {
         format!("{minutes}:{seconds:02}")
     };
     format!(
-        "warning: the graphics driver restarted during this recording; the picture stops changing at {time}, sound is complete"
+        "warning: the graphics driver stopped or restarted during this recording; the picture stops changing at {time}, sound is complete"
     )
 }
 
@@ -1885,7 +1885,7 @@ mod tests {
     fn screen_stop_warning_names_the_time_on_the_recording() {
         assert_eq!(
             screen_stopped_updating_warning(Duration::from_millis(20_900)),
-            "warning: the graphics driver restarted during this recording; the picture stops changing at 0:20, sound is complete"
+            "warning: the graphics driver stopped or restarted during this recording; the picture stops changing at 0:20, sound is complete"
         );
         assert!(
             screen_stopped_updating_warning(Duration::from_secs(3_725)).contains(" at 1:02:05,")
