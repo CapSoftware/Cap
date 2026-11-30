@@ -782,6 +782,17 @@ enum VideoControl {
 const MAX_CAPTURE_RESTARTS: u32 = 3;
 const RESTART_DELAY: Duration = Duration::from_secs(1);
 
+/// How many times, in this process, screen capture has been rebuilt after a
+/// device loss. It is per process, not per recording: a cursor recorder that
+/// sees it change looks its display up by identity once more, and keeps the
+/// display it has when no match is certain, so a rebuild in another recording
+/// costs it one lookup and can never give it another display.
+static CAPTURE_REBUILDS_AFTER_DEVICE_LOSS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn capture_rebuilds_after_device_loss() -> u64 {
+    CAPTURE_REBUILDS_AFTER_DEVICE_LOSS.load(atomic::Ordering::Relaxed)
+}
+
 const DEVICE_LOSS_POLL: Duration = Duration::from_millis(250);
 const DEVICE_LOSS_SLOW_POLL: Duration = Duration::from_secs(2);
 const DEVICE_LOSS_FAST_POLLS: Duration = Duration::from_secs(10);
@@ -1876,6 +1887,8 @@ impl output_pipeline::VideoSource for VideoSource {
                                         match rebuilt {
                                             Ok(rebuilt) => {
                                                 debug!(target = ?target, rebuild_us, "Windows capture rebuilt");
+                                                CAPTURE_REBUILDS_AFTER_DEVICE_LOSS
+                                                    .fetch_add(1, atomic::Ordering::Relaxed);
                                                 capturer = Some(rebuilt);
                                                 built_for = Some(target);
                                                 settling_since = Some(Instant::now());

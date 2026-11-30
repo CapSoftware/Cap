@@ -102,6 +102,26 @@ struct LostDisplaySearch {
     /// The cursor's bounds are the display's size, which can differ once the
     /// display has come back.
     whole_display: bool,
+    capture_rebuilds_seen: u64,
+}
+
+/// The display to place the cursor against once screen capture has been
+/// rebuilt after a device loss: Windows may by then have given this
+/// recorder's monitor handle to another monitor, where its bounds still read
+/// without error. `lookup` finds the recorded display by identity; without a
+/// certain match the recorder keeps the display it has.
+#[cfg(windows)]
+fn display_after_capture_rebuild<T>(
+    current: T,
+    rebuilds_seen: &mut u64,
+    rebuilds: u64,
+    lookup: impl FnOnce() -> Option<T>,
+) -> T {
+    if *rebuilds_seen == rebuilds {
+        return current;
+    }
+    *rebuilds_seen = rebuilds;
+    lookup().unwrap_or(current)
 }
 
 #[cfg(windows)]
@@ -793,6 +813,8 @@ pub fn spawn_cursor_recorder(
                 identity,
                 searched_at: None,
                 whole_display: target.whole_display,
+                capture_rebuilds_seen:
+                    crate::sources::screen_capture::capture_rebuilds_after_device_loss(),
             });
         #[cfg(windows)]
         let mut follow_display_size = false;
@@ -1008,6 +1030,21 @@ pub fn spawn_cursor_recorder(
                 // position.
                 if records_cursor_move(position_changed, previous_cursor_id.as_deref(), &cursor_id)
                 {
+                    #[cfg(windows)]
+                    if let Some(search) = lost_display.as_mut() {
+                        let rebuilds =
+                            crate::sources::screen_capture::capture_rebuilds_after_device_loss();
+                        if search.capture_rebuilds_seen != rebuilds {
+                            let identity = &search.identity;
+                            display = display_after_capture_rebuild(
+                                display,
+                                &mut search.capture_rebuilds_seen,
+                                rebuilds,
+                                || scap_targets::Display::matching(identity),
+                            );
+                            follow_display_size = search.whole_display;
+                        }
+                    }
                     let display_position = position.relative_to_display(display);
                     #[cfg(windows)]
                     let display_position = display_position.or_else(|| {
@@ -3031,6 +3068,35 @@ pub(crate) mod test_input {
 mod lost_display_tests {
     use super::*;
     use crate::sources::screen_capture::ScreenCaptureTarget;
+
+    #[test]
+    fn device_loss_cursor_display_after_a_capture_rebuild() {
+        const KEPT: u32 = 7;
+        const FOUND: u32 = 9;
+        for (seen_before, rebuilds, found, display_after, looked_up) in [
+            (0, 0, Some(FOUND), KEPT, false),
+            (3, 3, Some(FOUND), KEPT, false),
+            (0, 1, Some(FOUND), FOUND, true),
+            (0, 1, None, KEPT, true),
+            (2, 5, None, KEPT, true),
+            (2, 5, Some(KEPT), KEPT, true),
+        ] {
+            let mut seen = seen_before;
+            let mut looked = false;
+            let display = display_after_capture_rebuild(KEPT, &mut seen, rebuilds, || {
+                looked = true;
+                found
+            });
+            assert_eq!(display, display_after);
+            assert_eq!(looked, looked_up);
+            assert_eq!(seen, rebuilds);
+
+            let again = display_after_capture_rebuild(display, &mut seen, rebuilds, || {
+                panic!("looked the display up twice for one rebuild")
+            });
+            assert_eq!(again, display);
+        }
+    }
 
     #[test]
     fn device_loss_whole_display_cursor_bounds_are_the_displays_current_size() {
