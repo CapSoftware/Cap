@@ -503,8 +503,6 @@ impl ChoiceUndo {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MeetingEvent {
     SettingsChanged,
-    /// The microphone picked while this note recorded did not open; it
-    /// keeps the one it had.
     MicNotSwitched {
         doc_id: String,
         name: String,
@@ -568,7 +566,11 @@ struct Watch {
 struct MicPick {
     doc_id: String,
     seq: u64,
+    /// The feed's input and the note's own and substitute microphones from
+    /// before the first unfinished pick: what a failed one goes back to.
     fallback: Option<String>,
+    own: Option<String>,
+    moved: Option<String>,
 }
 
 struct Recording {
@@ -745,7 +747,6 @@ pub struct Meetings {
     /// That accept also opened the meeting's link ("Join and take notes").
     accepting_join: bool,
     pending_restore_mic: Option<(Option<String>, Option<String>)>,
-    /// A microphone picked while a note records, until it opens or fails.
     mic_pick: Option<MicPick>,
     mic_pick_seq: u64,
     /// A start waiting for the computer audio's first open (Windows, no
@@ -1224,6 +1225,7 @@ impl Meetings {
             // The screen recording holds the feed, and the note follows it.
             return;
         }
+        let before = (recording.mic_own.clone(), recording.mic_moved.clone());
         // The pick is the note's own microphone from now on, also when the
         // feed is already on it (the watch moved there while the note's own
         // was gone): the watch doesn't take it back.
@@ -1241,16 +1243,18 @@ impl Meetings {
         ));
         // What the note goes back to if this pick doesn't open: what an
         // unfinished pick was made from, else the input the feed is on.
-        let fallback = match &self.mic_pick {
-            Some(pick) if pick.doc_id == doc_id => pick.fallback.clone(),
-            _ => current,
+        let (fallback, own, moved) = match self.mic_pick.take() {
+            Some(pick) if pick.doc_id == doc_id => (pick.fallback, pick.own, pick.moved),
+            _ => (current, before.0, before.1),
         };
         self.mic_pick_seq += 1;
         let seq = self.mic_pick_seq;
         self.mic_pick = Some(MicPick {
             doc_id: doc_id.to_string(),
             seq,
-            fallback: fallback.clone(),
+            fallback,
+            own,
+            moved,
         });
         self.point_feed_at(&name, cx);
         let Some(ready) = feeds.read(cx).input_readiness().microphone else {
@@ -1261,23 +1265,28 @@ impl Meetings {
         cx.spawn(async move |this, cx| {
             let result = ready.await;
             this.update(cx, |this, cx| {
-                if this.mic_pick.as_ref().is_none_or(|pick| pick.seq != seq) {
+                let Some(pick) = this.mic_pick.take_if(|pick| pick.seq == seq) else {
                     // A later pick replaced this one.
                     return;
-                }
-                this.mic_pick = None;
+                };
                 let Err(error) = result else {
                     return;
                 };
-                if this.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
+                let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+                if this.recording.as_ref().is_none_or(|r| r.doc_id != doc_id)
+                    || feed.as_deref() != Some(name.as_str())
+                {
+                    // The note ended, or the feed was moved elsewhere since
+                    // (the main window's picker): that choice stands.
                     return;
                 }
                 tracing::warn!(%error, to = %name, "the picked microphone did not open; the note keeps its own");
-                if let Some(fallback) = fallback.as_deref() {
+                if let Some(fallback) = pick.fallback.as_deref() {
                     this.point_feed_at(fallback, cx);
                 }
                 if let Some(recording) = this.recording.as_mut() {
-                    recording.mic_own = fallback;
+                    recording.mic_own = pick.own;
+                    recording.mic_moved = pick.moved;
                 }
                 cx.emit(MeetingEvent::MicNotSwitched { doc_id, name });
             })
