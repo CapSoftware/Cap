@@ -25,8 +25,9 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(
                 colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
             ) {
-                Scaffold(topBar = { TopAppBar(title = { Text(stringResource(R.string.app_name)) }) }) {
-                    padding ->
+                Scaffold(
+                    topBar = { TopAppBar(title = { Text(stringResource(R.string.app_name)) }) }
+                ) { padding ->
                     Box(Modifier.fillMaxSize().padding(padding))
                 }
             }
