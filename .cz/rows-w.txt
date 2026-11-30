@@ -1,0 +1,4 @@
+W1-words-control|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|26|say2:24
+W2a-words-pick-at-10s|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|26|say2:10,pick:BlackHole 16ch,say16:14
+W2b-words-pick-at-10s|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|26|say2:10,pick:BlackHole 16ch,say16:14
+W2c-words-pick-at-10s|named:BlackHole 2ch||BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|26|say2:10,pick:BlackHole 16ch,say16:14
