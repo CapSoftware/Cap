@@ -175,6 +175,8 @@ type MobileOrganizationIconInput =
 type MobileProfileInput = (typeof Mobile.MobileProfileInput)["Type"];
 type MobileProfileImageInput = (typeof Mobile.MobileProfileImageInput)["Type"];
 type MobilePushTokenInput = (typeof Mobile.MobilePushTokenInput)["Type"];
+type MobilePushTokenRemoveInput =
+	(typeof Mobile.MobilePushTokenRemoveInput)["Type"];
 type MobileEventsInput = (typeof Mobile.MobileEventsInput)["Type"];
 type MobileNotificationPreferences =
 	(typeof Mobile.MobileNotificationPreferences)["Type"];
@@ -826,7 +828,13 @@ const registerPushToken = Effect.fn("Mobile.registerPushToken")(function* (
 	const apiKey = parseBearerToken(authorization);
 	if (!apiKey) return yield* Effect.fail(new HttpApiError.BadRequest());
 	const database = yield* Database;
-	const token = input.token.toLowerCase();
+	const { token, ...target } =
+		input.provider === "fcm"
+			? { token: input.token, provider: "fcm" as const, environment: null }
+			: {
+					token: input.token.toLowerCase(),
+					environment: input.environment,
+				};
 	const sessionHash = pushSessionHash(apiKey);
 	yield* database.use(async (db) => {
 		// A token belongs to one install; signing in as someone else on the same phone moves it.
@@ -837,10 +845,10 @@ const registerPushToken = Effect.fn("Mobile.registerPushToken")(function* (
 				userId: user.id,
 				token,
 				sessionHash,
-				environment: input.environment,
+				...target,
 			})
 			.onDuplicateKeyUpdate({
-				set: { userId: user.id, sessionHash, environment: input.environment },
+				set: { userId: user.id, sessionHash, ...target },
 			});
 		const stale = await db
 			.select({ id: Db.mobilePushTokens.id })
@@ -865,7 +873,7 @@ const registerPushToken = Effect.fn("Mobile.registerPushToken")(function* (
 });
 
 const removePushToken = Effect.fn("Mobile.removePushToken")(function* (
-	token: string,
+	input: MobilePushTokenRemoveInput,
 ) {
 	const user = yield* CurrentUser;
 	const database = yield* Database;
@@ -874,7 +882,10 @@ const removePushToken = Effect.fn("Mobile.removePushToken")(function* (
 			.delete(Db.mobilePushTokens)
 			.where(
 				and(
-					eq(Db.mobilePushTokens.token, token.toLowerCase()),
+					eq(
+						Db.mobilePushTokens.token,
+						input.provider === "fcm" ? input.token : input.token.toLowerCase(),
+					),
 					eq(Db.mobilePushTokens.userId, user.id),
 				),
 			),
@@ -3883,7 +3894,7 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 						withMappedErrors(registerPushToken(payload, headers.authorization)),
 					)
 					.handle("removePushToken", ({ payload }) =>
-						withMappedErrors(removePushToken(payload.token)),
+						withMappedErrors(removePushToken(payload)),
 					)
 					.handle("trackEvents", ({ payload, request }) =>
 						trackMobileEvents(payload, request),

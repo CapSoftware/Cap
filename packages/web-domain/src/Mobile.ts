@@ -198,12 +198,25 @@ export const MobileNotificationPreferencesInput = Schema.Struct({
 	reactions: Schema.optional(Schema.Boolean),
 });
 
-export const MobilePushTokenInput = Schema.Struct({
-	token: Schema.String.pipe(Schema.pattern(/^[0-9a-fA-F]{32,200}$/)),
-	environment: Schema.Literal("sandbox", "production"),
-});
+// The format Firebase's SDKs generate and check: VALID_FID_PATTERN in firebase-js-sdk, and
+// RandomFidGenerator in firebase-android-sdk.
+const FirebaseInstallationId = Schema.String.pipe(
+	Schema.pattern(/^[cdef][A-Za-z0-9_-]{21}$/),
+);
+export const MobilePushTokenInput = Schema.Union(
+	Schema.Struct({
+		provider: Schema.Literal("fcm"),
+		token: FirebaseInstallationId,
+	}),
+	Schema.Struct({
+		provider: Schema.optional(Schema.Literal("apns")),
+		token: Schema.String.pipe(Schema.pattern(/^[0-9a-fA-F]{32,200}$/)),
+		environment: Schema.Literal("sandbox", "production"),
+	}),
+);
 
 export const MobilePushTokenRemoveInput = Schema.Struct({
+	provider: Schema.optional(Schema.Literal("apns", "fcm")),
 	token: Schema.String.pipe(Schema.maxLength(200)),
 });
 

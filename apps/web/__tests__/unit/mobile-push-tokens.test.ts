@@ -237,4 +237,132 @@ describe("mobile push tokens", () => {
 		expect(sql).toContain("`mobile_push_tokens`.`userId` = ?");
 		expect(params).toEqual([token.toLowerCase(), "user"]);
 	});
+
+	const installationId = "cXw9Zk3_-Qx7AbCdEfGhIj";
+
+	it("writes an iPhone registration exactly as it did before providers", async () => {
+		expect(
+			(await post("user/push-tokens", { token, environment: "production" }))
+				.status,
+		).toBe(200);
+		expect(mocks.inserts[0]?.values).toEqual({
+			id: expect.any(String),
+			userId: "user",
+			token: token.toLowerCase(),
+			sessionHash,
+			environment: "production",
+		});
+		expect(mocks.inserts[0]?.onDuplicate).toEqual({
+			set: { userId: "user", sessionHash, environment: "production" },
+		});
+	});
+
+	it("accepts an iPhone registration that names its provider", async () => {
+		expect(
+			(
+				await post("user/push-tokens", {
+					provider: "apns",
+					token,
+					environment: "sandbox",
+				})
+			).status,
+		).toBe(200);
+		expect(mocks.inserts[0]?.values).toEqual({
+			id: expect.any(String),
+			userId: "user",
+			token: token.toLowerCase(),
+			sessionHash,
+			environment: "sandbox",
+		});
+	});
+
+	it("registers a Firebase installation ID as it was sent, with no environment", async () => {
+		const response = await post("user/push-tokens", {
+			provider: "fcm",
+			token: installationId,
+		});
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({ success: true });
+		expect(mocks.inserts).toHaveLength(1);
+		expect(mocks.inserts[0]?.values).toEqual({
+			id: expect.any(String),
+			userId: "user",
+			token: installationId,
+			sessionHash,
+			provider: "fcm",
+			environment: null,
+		});
+		expect(mocks.inserts[0]?.onDuplicate).toEqual({
+			set: { userId: "user", sessionHash, provider: "fcm", environment: null },
+		});
+	});
+
+	it("accepts installation IDs starting with each of c, d, e and f", async () => {
+		const accepted = ["c", "d", "e", "f"].map(
+			(first) => `${first}${installationId.slice(1)}`,
+		);
+		for (const fid of accepted) {
+			expect(
+				(await post("user/push-tokens", { provider: "fcm", token: fid }))
+					.status,
+			).toBe(200);
+		}
+		expect(mocks.inserts.map((insert) => insert.values.token)).toEqual(
+			accepted,
+		);
+	});
+
+	it("rejects FCM registrations that aren't an installation ID", async () => {
+		const rejected: unknown[] = [
+			{ provider: "fcm" },
+			{ provider: "fcm", token: "" },
+			{ provider: "fcm", token: installationId.slice(0, 21) },
+			{ provider: "fcm", token: `${installationId}A` },
+			{ provider: "fcm", token: `a${installationId.slice(1)}` },
+			{ provider: "fcm", token: `C${installationId.slice(1)}` },
+			{ provider: "fcm", token: `${installationId.slice(0, 21)}.` },
+			{ provider: "fcm", token: `${installationId.slice(0, 21)} ` },
+			{ provider: "fcm", token: `${installationId.slice(0, 21)}\n` },
+			{
+				provider: "fcm",
+				token: `${installationId.slice(0, 11)}:APA91b${"Zk3_-Qx7".repeat(17)}`,
+			},
+			{ provider: "fcm", token },
+			{ provider: "fcm", token, environment: "production" },
+			{ provider: "wns", token, environment: "production" },
+			{ token: installationId, environment: "production" },
+		];
+		for (const body of rejected) {
+			expect((await post("user/push-tokens", body)).status).toBe(400);
+		}
+		expect(mocks.inserts).toHaveLength(0);
+	});
+
+	it("removes an installation ID without changing its case", async () => {
+		expect(
+			(
+				await post("user/push-tokens/remove", {
+					provider: "fcm",
+					token: installationId,
+				})
+			).status,
+		).toBe(200);
+		expect(mocks.deletes).toHaveLength(1);
+		const { sql, params } = query(mocks.deletes[0]);
+		expect(sql).toContain("`mobile_push_tokens`.`token` = ?");
+		expect(sql).toContain("`mobile_push_tokens`.`userId` = ?");
+		expect(params).toEqual([installationId, "user"]);
+	});
+
+	it("rejects a removal for an unknown provider or an overlong token", async () => {
+		expect(
+			(await post("user/push-tokens/remove", { provider: "wns", token }))
+				.status,
+		).toBe(400);
+		expect(
+			(await post("user/push-tokens/remove", { token: "c".repeat(201) }))
+				.status,
+		).toBe(400);
+		expect(mocks.deletes).toHaveLength(0);
+	});
 });
