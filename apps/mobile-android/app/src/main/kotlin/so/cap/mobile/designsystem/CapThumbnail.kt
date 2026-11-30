@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.ceil
+import so.cap.kit.CapFormat
 import so.cap.kit.CapSummary
 import so.cap.kit.SafeUrl
 import so.cap.kit.UploadPhase
@@ -40,13 +41,13 @@ import so.cap.mobile.R
 @Composable
 fun CapThumbnail(
     cap: CapSummary,
-    duration: String?,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = CapTheme.thumbnailRadius,
     showsBadges: Boolean = true,
 ) {
     val environment = LocalCapEnvironment.current
     val upload = cap.upload
+    val duration = CapFormat.duration(cap.durationSeconds)
     val showsUploadOverlay =
         upload != null && (cap.isProcessing || upload.phase == UploadPhase.ERROR)
     BoxWithConstraints(

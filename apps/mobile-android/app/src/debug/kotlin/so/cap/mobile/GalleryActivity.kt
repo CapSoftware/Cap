@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import java.time.Instant
+import so.cap.kit.CapApiError
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CapSummary
 import so.cap.kit.UploadPhase
@@ -185,12 +186,7 @@ private fun TextSamples() {
         LocalTextStyle provides CapType.footnote.copy(fontWeight = FontWeight.Medium),
         LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant,
     ) {
-        StatLabel(
-            value = 1200,
-            text = "1.2K",
-            icon = R.drawable.ic_gallery_visibility,
-            noun = "views",
-        )
+        StatLabel(value = 1200, icon = R.drawable.ic_gallery_visibility, noun = "views")
     }
 }
 
@@ -215,17 +211,7 @@ private fun ToastSamples(center: ToastCenter) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         TonalButton(onClick = { center.show("Link copied") }) { Text("Success") }
-        TonalButton(
-            onClick = {
-                center.show(
-                    "You're offline. Check your connection and try again.",
-                    icon = R.drawable.ic_warning,
-                    style = Toast.Style.Error,
-                )
-            }
-        ) {
-            Text("Error")
-        }
+        TonalButton(onClick = { center.show(CapApiError.Offline) }) { Text("Error") }
         TonalButton(
             onClick = {
                 center.show(
@@ -261,8 +247,8 @@ private fun ImageSamples() {
 @Composable
 private fun ThumbnailSamples() {
     val image = LocalCapEnvironment.current.url("thumbnail.png")
-    CapThumbnail(cap = sampleCap("loaded", image, isProtected = true), duration = "12:34")
-    CapThumbnail(cap = sampleCap("placeholder", null), duration = "0:42")
+    CapThumbnail(cap = sampleCap("loaded", image, durationSeconds = 754.0, isProtected = true))
+    CapThumbnail(cap = sampleCap("placeholder", null, durationSeconds = 42.0))
     CapThumbnail(
         cap =
             sampleCap(
@@ -276,8 +262,7 @@ private fun ThumbnailSamples() {
                         processingMessage = null,
                         processingError = null,
                     ),
-            ),
-        duration = null,
+            )
     )
     CapThumbnail(
         cap =
@@ -290,8 +275,7 @@ private fun ThumbnailSamples() {
                         processingMessage = null,
                         processingError = null,
                     ),
-            ),
-        duration = null,
+            )
     )
 }
 
@@ -322,6 +306,7 @@ private fun SkeletonSamples() {
 private fun sampleCap(
     id: String,
     thumbnailUrl: String?,
+    durationSeconds: Double? = null,
     isProtected: Boolean = false,
     upload: UploadProgress? = null,
 ) =
@@ -332,7 +317,7 @@ private fun sampleCap(
         createdAt = Instant.EPOCH,
         updatedAt = Instant.EPOCH,
         ownerId = null,
-        durationSeconds = null,
+        durationSeconds = durationSeconds,
         thumbnailUrl = thumbnailUrl,
         thumbnailCacheKey = null,
         folderId = null,

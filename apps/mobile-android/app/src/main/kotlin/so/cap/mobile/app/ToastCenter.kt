@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import so.cap.kit.CapApiError
 import so.cap.mobile.R
 
 data class Toast(
@@ -44,6 +45,11 @@ class ToastCenter(private val scope: CoroutineScope) {
             delay(if (style == Toast.Style.Error) ERROR_DURATION else DEFAULT_DURATION)
             dismiss(toast.id)
         }
+    }
+
+    fun show(error: CapApiError) {
+        if (error == CapApiError.Cancelled) return
+        show(error.description, icon = R.drawable.ic_warning, style = Toast.Style.Error)
     }
 
     fun dismiss(id: UUID) {

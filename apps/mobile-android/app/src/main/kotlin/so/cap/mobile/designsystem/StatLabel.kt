@@ -16,12 +16,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
+import so.cap.kit.CapFormat
 import so.cap.mobile.R
 
 @Composable
 fun StatLabel(
     value: Int,
-    text: String,
     @DrawableRes icon: Int,
     noun: String,
     modifier: Modifier = Modifier,
@@ -39,6 +39,6 @@ fun StatLabel(
             contentDescription = null,
             modifier = Modifier.size(iconSize),
         )
-        Text(text = text, style = style)
+        Text(text = CapFormat.count(value), style = style)
     }
 }

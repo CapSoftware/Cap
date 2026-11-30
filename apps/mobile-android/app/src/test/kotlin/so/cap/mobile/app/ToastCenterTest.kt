@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import so.cap.kit.CapApiError
 import so.cap.mobile.R
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -49,6 +50,27 @@ class ToastCenterTest {
 
         advanceTimeBy(1.milliseconds)
         runCurrent()
+        assertNull(center.current.value)
+    }
+
+    @Test
+    fun anApiErrorShowsItsDescriptionAsAnErrorToast() = runTest {
+        val center = ToastCenter(backgroundScope)
+
+        center.show(CapApiError.Offline)
+
+        val toast = center.current.value
+        assertEquals("You're offline. Check your connection and try again.", toast?.message)
+        assertEquals(Toast.Style.Error, toast?.style)
+        assertEquals(R.drawable.ic_warning, toast?.icon)
+    }
+
+    @Test
+    fun aCancelledApiErrorShowsNothing() = runTest {
+        val center = ToastCenter(backgroundScope)
+
+        center.show(CapApiError.Cancelled)
+
         assertNull(center.current.value)
     }
 
