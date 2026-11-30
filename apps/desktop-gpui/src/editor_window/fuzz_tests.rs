@@ -199,7 +199,13 @@ fn open(
     cx: &mut gpui::TestAppContext,
     shape: Shape,
 ) -> Option<(Entity<EditorWindow>, &mut VisualTestContext)> {
-    cx.update(|cx| crate::session::RecordingSession::init(cx));
+    cx.update(|cx| {
+        crate::session::RecordingSession::init(cx);
+        if !cx.has_global::<FuzzTokio>() {
+            gpui_tokio::init(cx);
+            cx.set_global(FuzzTokio);
+        }
+    });
     let project = tempfile::tempdir().unwrap();
     let (handle, driver, _) = transport();
     let (path, loaded, runtime) = if shape.real() {
@@ -262,6 +268,9 @@ fn open(
     settle(cx);
     Some((editor, cx))
 }
+
+struct FuzzTokio;
+impl gpui::Global for FuzzTokio {}
 
 struct FuzzRig(std::sync::Mutex<Vec<Rig>>);
 impl gpui::Global for FuzzRig {}
