@@ -88,6 +88,7 @@ import {
 	CursorStylePicker,
 	isExplicitCursorFamily,
 } from "./CursorStylePicker";
+import { CameraPositionGrid } from "./camera-position-grid";
 import {
 	syncCaptionSourceFromTrack,
 	syncCaptionWordsWithText,
@@ -3146,7 +3147,7 @@ function CameraConfig(props: { scrollRef: HTMLDivElement }) {
 					<div class="flex flex-col gap-2">
 						<div>
 							<Subfield name="Position" />
-							<KRadioGroup
+							<CameraPositionGrid
 								value={cameraPositionValue()}
 								onChange={(v) => {
 									const [x, y] = v.split(":");
@@ -3165,43 +3166,7 @@ function CameraConfig(props: { scrollRef: HTMLDivElement }) {
 										setProject("camera", "manualPosition", null);
 									});
 								}}
-								class="mt-1 rounded-xl bg-ed-card-2 w-full h-30 relative"
-							>
-								<For
-									each={[
-										{ x: "left", y: "top" } as const,
-										{ x: "center", y: "top" } as const,
-										{ x: "right", y: "top" } as const,
-										{ x: "left", y: "bottom" } as const,
-										{ x: "center", y: "bottom" } as const,
-										{ x: "right", y: "bottom" } as const,
-									]}
-								>
-									{(item) => {
-										const itemValue = `${item.x}:${item.y}`;
-										const selected = () => cameraPositionValue() === itemValue;
-										return (
-											<RadioGroup.Item value={itemValue}>
-												<RadioGroup.ItemInput class="peer" />
-												<RadioGroup.ItemControl
-													class={cx(
-														"size-6 shrink-0 rounded-md absolute flex justify-center items-center focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-blue-9 focus-visible:outline-offset-2 peer-focus-visible:outline-solid peer-focus-visible:outline-2 peer-focus-visible:outline-blue-9 peer-focus-visible:outline-offset-2 transition-colors duration-100",
-														selected() ? "bg-ed-accent" : "bg-ed-ctl-active",
-														item.x === "left"
-															? "left-2"
-															: item.x === "right"
-																? "right-2"
-																: "left-1/2 transform -translate-x-1/2",
-														item.y === "top" ? "top-2" : "bottom-2",
-													)}
-												>
-													<div class="size-2 shrink-0 bg-solid-white rounded-full" />
-												</RadioGroup.ItemControl>
-											</RadioGroup.Item>
-										);
-									}}
-								</For>
-							</KRadioGroup>
+							/>
 							<Show when={project.camera.manualPosition}>
 								<div class="flex justify-between items-center mt-3">
 									<span class="text-[11px] text-ed-text-3">

@@ -482,6 +482,9 @@ export function EditorButton<T extends ValidComponent = "button">(
 	// re-entry that overflows the stack the instant such a trigger opens.
 	const resolvedChildren = children(() => local.children as JSX.Element);
 	const iconOnly = () => !resolvedChildren() && !local.rightIcon;
+	// The tooltip is all a sighted user sees of an icon-only button, so it
+	// names the button too unless the caller already did.
+	const tooltipName = () => (iconOnly() ? local.tooltipText : undefined);
 
 	const buttonContent = (
 		<>
@@ -529,6 +532,7 @@ export function EditorButton<T extends ValidComponent = "button">(
 				>
 					<Polymorphic
 						as="button"
+						aria-label={tooltipName()}
 						{...others}
 						class={buttonClass()}
 						disabled={local.comingSoon}

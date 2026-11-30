@@ -33,6 +33,7 @@
 	"devDependencies": {
 		"@iconify/json": "^2.2.239",
 		"@tailwindcss/postcss": "^4.2.2",
+		"@testing-library/dom": "^10.4.0",
 		"@types/dom-webcodecs": "^0.1.11",
 		"@webgpu/types": "^0.1.44",
 		"autoprefixer": "^10.4.21",
