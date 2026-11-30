@@ -6,8 +6,10 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.builtins.serializer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DecodingTest {
@@ -274,6 +276,249 @@ class DecodingTest {
                 listOf(appleAuthAvailable, googleAuthAvailable, workosAuthAvailable)
             },
         )
+    }
+
+    private fun capJson(extra: String = "") =
+        """{"id":"cap_1","shareUrl":"https://cap.so/s/cap_1","title":"Demo","createdAt":"2026-11-01T00:00:00.000Z","updatedAt":"2026-11-01T00:00:00.000Z","ownerName":"Owner","durationSeconds":null,"thumbnailUrl":null,"folderId":null,"public":true,"protected":false,"viewCount":0,"commentCount":0,"reactionCount":0,"upload":null$extra}"""
+
+    @Test
+    fun capLinkAccessIsOptionalAndToleratesUnknownValues() {
+        fun cap(extra: String) = json.decodeFromString<CapSummary>(capJson(extra))
+        assertNull(cap("").linkAccess)
+        assertEquals(LinkAccess.RESTRICTED, cap(""","linkAccess":"restricted"""").linkAccess)
+        assertEquals(LinkAccess.ANYONE, cap(""","linkAccess":"anyone"""").linkAccess)
+        assertNull(cap(""","linkAccess":"something-new"""").linkAccess)
+        assertNull(cap(""","linkAccess":null""").linkAccess)
+        assertNull(cap("").linkRestricted)
+        assertEquals(true, cap(""","linkRestricted":true""").linkRestricted)
+        assertEquals(false, cap(""","linkRestricted":false,"linkAccess":"anyone"""").linkRestricted)
+        assertNull(cap(""","linkRestricted":"yes"""").linkRestricted)
+    }
+
+    @Test
+    fun capSummaryKeepsWhatItCanAndFailsOnWhatItNeeds() {
+        val sparse =
+            json.decodeFromString<CapSummary>(
+                """{"id":"cap_1","shareUrl":"u","title":"Demo","createdAt":"2026-11-01T00:00:00Z","updatedAt":"2026-11-01T00:00:00Z","ownerName":null,"durationSeconds":"12","public":false,"protected":null,"viewCount":"9","commentCount":2.5,"upload":{"processingMessage":7},"linkRestricted":"true"}"""
+            )
+        assertEquals("", sparse.ownerName)
+        assertNull(sparse.ownerId)
+        assertNull(sparse.durationSeconds)
+        assertFalse(sparse.isProtected)
+        assertEquals(
+            listOf(0, 3, 0),
+            listOf(sparse.viewCount, sparse.commentCount, sparse.reactionCount),
+        )
+        assertNull(sparse.upload)
+        assertNull(sparse.linkRestricted)
+        assertFalse(sparse.isProcessing)
+        val required =
+            listOf(
+                capJson().replace(""""public":true,""", ""),
+                capJson().replace(""""public":true""", """"public":"true""""),
+                capJson()
+                    .replace(
+                        """"createdAt":"2026-11-01T00:00:00.000Z"""",
+                        """"createdAt":"last week"""",
+                    ),
+                capJson().replace(""""ownerName":"Owner"""", """"ownerName":7"""),
+                capJson().replace(""""protected":false""", """"protected":"no""""),
+                capJson(""","ownedByCurrentUser":"yes""""),
+                capJson(""","ownerId":7"""),
+            )
+        for (broken in required) {
+            assertThrows(broken, SerializationException::class.java) {
+                json.decodeFromString<CapSummary>(broken)
+            }
+        }
+    }
+
+    @Test
+    fun capOwnershipPrefersTheServerAnswer() {
+        val cap = json.decodeFromString<CapSummary>(capJson(""","ownerId":"user_1""""))
+        assertTrue(cap.isOwned("user_1"))
+        assertFalse(cap.isOwned("user_2"))
+        assertFalse(cap.isOwned(null))
+        assertTrue(cap.copy(ownedByCurrentUser = true).isOwned("user_2"))
+        assertFalse(cap.copy(ownedByCurrentUser = false).isOwned("user_1"))
+        assertFalse(cap.copy(ownerId = null).isOwned("user_1"))
+    }
+
+    @Test
+    fun uploadProgressReportsFractionAndStatus() {
+        fun progress(body: String) = json.decodeFromString<UploadProgress>(body)
+        val uploading =
+            progress("""{"uploaded":50,"total":200,"phase":"uploading","processingProgress":0}""")
+        assertEquals(0.25, uploading.fractionCompleted, 0.0)
+        assertEquals("Uploading", uploading.statusText)
+        assertEquals(
+            0.0,
+            progress("""{"uploaded":50,"total":0,"phase":"uploading"}""").fractionCompleted,
+            0.0,
+        )
+        assertEquals(
+            1.0,
+            progress("""{"uploaded":500,"total":200,"phase":"uploading"}""").fractionCompleted,
+            0.0,
+        )
+        val processing =
+            progress(
+                """{"phase":"processing","processingProgress":40,"processingMessage":"Transcoding"}"""
+            )
+        assertEquals(0.4, processing.fractionCompleted, 0.0)
+        assertEquals("Transcoding", processing.statusText)
+        assertEquals("Processing", progress("""{"phase":"processing"}""").statusText)
+        val thumbnail = progress("""{"phase":"generating_thumbnail","processingProgress":250}""")
+        assertEquals(1.0, thumbnail.fractionCompleted, 0.0)
+        assertEquals("Generating thumbnail", thumbnail.statusText)
+        val complete = progress("""{"phase":"complete"}""")
+        assertEquals(1.0, complete.fractionCompleted, 0.0)
+        assertEquals("Ready", complete.statusText)
+        val failed =
+            progress(
+                """{"phase":"error","processingProgress":80,"processingError":"ffmpeg exited 1"}"""
+            )
+        assertEquals(0.0, failed.fractionCompleted, 0.0)
+        assertEquals("Processing failed", failed.statusText)
+        val unknown =
+            progress("""{"uploaded":"1","total":null,"phase":"queued","processingProgress":true}""")
+        assertEquals(
+            UploadProgress(
+                0.0,
+                0.0,
+                UploadPhase.PROCESSING,
+                0.0,
+                processingMessage = null,
+                processingError = null,
+            ),
+            unknown,
+        )
+        assertEquals(UploadPhase.PROCESSING, progress("""{"phase":7}""").phase)
+        assertThrows(SerializationException::class.java) { progress("""{"processingError":7}""") }
+        val cap = json.decodeFromString<CapSummary>(capJson())
+        assertTrue(cap.copy(upload = uploading).isProcessing)
+        assertFalse(cap.copy(upload = complete).isProcessing)
+        assertFalse(cap.copy(upload = failed).isProcessing)
+    }
+
+    @Test
+    fun viewerSnapsPlaybackSpeedAndDefaultsFlags() {
+        assertEquals(CapViewer(), json.decodeFromString<CapViewer>("{}"))
+        val viewer =
+            json.decodeFromString<CapViewer>(
+                """{"settings":{"disableSummary":true,"disableComments":"yes"},"defaultPlaybackSpeed":1.6,"canDownload":true,"isScreenshot":1,"ownerImageUrl":7,"aiGenerationStatus":"QUEUED"}"""
+            )
+        assertEquals(ViewerSettings(disableSummary = true), viewer.settings)
+        assertEquals(1.5f, viewer.defaultPlaybackSpeed)
+        assertTrue(viewer.canDownload)
+        assertFalse(viewer.isScreenshot)
+        assertNull(viewer.ownerImageUrl)
+        assertTrue(viewer.isGeneratingAi)
+        assertTrue(viewer.copy(aiGenerationStatus = "PROCESSING").isGeneratingAi)
+        assertFalse(viewer.copy(aiGenerationStatus = "COMPLETE").isGeneratingAi)
+        assertEquals(
+            ViewerSettings(),
+            json.decodeFromString<CapViewer>("""{"settings":[]}""").settings,
+        )
+        for ((raw, speed) in
+            mapOf(
+                "0" to 1.2f,
+                "-1" to 1.2f,
+                "100" to 2f,
+                "0.1" to 0.5f,
+                "\"2\"" to 1.2f,
+                "null" to 1.2f,
+                "0.875" to 0.75f,
+            )) {
+            assertEquals(
+                raw,
+                speed,
+                json
+                    .decodeFromString<CapViewer>("""{"defaultPlaybackSpeed":$raw}""")
+                    .defaultPlaybackSpeed,
+            )
+        }
+        assertEquals(1.2f, CapViewer.nearestSpeed(Double.NaN))
+        assertEquals(viewer, json.decodeFromString<CapViewer>(json.encodeToString(viewer)))
+    }
+
+    @Test
+    fun capDetailDropsBrokenChaptersAndComments() {
+        val comment =
+            """{"id":"c_1","videoId":"cap_1","type":"sticker","content":"Hi","timestamp":null,"parentCommentId":null,"createdAt":"2026-10-28T11:00:00.000Z","updatedAt":"2026-10-28T11:00:00.000Z","author":{"id":"u","name":null,"imageUrl":null}}"""
+        val detail =
+            json.decodeFromString<CapDetail>(
+                """{"cap":${capJson()},"summary":null,"chapters":[{"title":"Intro","start":0},{"title":"Quoted","start":"4"},{"start":9}],"transcriptionStatus":"TRANSLATING","comments":[$comment,${comment.replace(""""timestamp":null""", """"timestamp":"12"""")},${comment.replace("2026-10-28T11:00:00.000Z", "today")}],"shareUrl":"https://cap.so/s/cap_1"}"""
+            )
+        assertEquals(listOf(Chapter("Intro", 0.0)), detail.chapters)
+        assertEquals(TranscriptionStatus.SKIPPED, detail.transcriptionStatus)
+        assertEquals(1, detail.comments.size)
+        assertEquals(CommentKind.TEXT, detail.comments[0].type)
+        assertEquals(CapViewer(), detail.viewer)
+        val bare =
+            json.decodeFromString<CapDetail>(
+                """{"cap":${capJson()},"transcriptionStatus":7,"viewer":"none","shareUrl":"u"}"""
+            )
+        assertEquals(emptyList<Chapter>(), bare.chapters)
+        assertEquals(emptyList<CapComment>(), bare.comments)
+        assertNull(bare.transcriptionStatus)
+        assertEquals(CapViewer(), bare.viewer)
+        assertThrows(SerializationException::class.java) {
+            json.decodeFromString<CapDetail>("""{"cap":${capJson()},"summary":7,"shareUrl":"u"}""")
+        }
+    }
+
+    @Test
+    fun capsPageNeedsItsPagingNumbers() {
+        val page =
+            json.decodeFromString<CapsPage>(
+                """{"caps":[${capJson()},{"id":"broken"}],"page":1,"limit":30.0,"total":1,"collectionTotal":"12","hasMore":false}"""
+            )
+        assertEquals(listOf("cap_1"), page.caps.map { it.id })
+        assertEquals(emptyList<Folder>(), page.folders)
+        assertEquals(30, page.limit)
+        assertNull(page.collectionTotal)
+        for (broken in
+            listOf(
+                """{"limit":30,"total":1,"hasMore":false}""",
+                """{"page":"1","limit":30,"total":1,"hasMore":false}""",
+                """{"page":1,"limit":30,"total":1}""",
+                """{"caps":{},"page":1,"limit":30,"total":1,"hasMore":false}""",
+            )) {
+            assertThrows(broken, SerializationException::class.java) {
+                json.decodeFromString<CapsPage>(broken)
+            }
+        }
+    }
+
+    @Test
+    fun accessUnlockAndStatusResponsesDecode() {
+        assertEquals(
+            listOf(
+                CapAccessStatus.GRANTED,
+                CapAccessStatus.PASSWORD_REQUIRED,
+                CapAccessStatus.RESTRICTED,
+                CapAccessStatus.UNKNOWN,
+            ),
+            listOf("granted", "password_required", "restricted", "banned").map {
+                json.decodeFromString<CapAccessResponse>("""{"status":"$it"}""").status
+            },
+        )
+        val unlock =
+            json.decodeFromString<CapUnlock>(
+                """{"accessToken":"token","expiresAt":"2026-11-01T12:00:00.000Z"}"""
+            )
+        assertEquals(CapUnlock("token", Instant.parse("2026-11-01T12:00:00Z")), unlock)
+        val statuses =
+            json.decodeFromString<CapStatusesResponse>(
+                """{"caps":[{"id":"cap_1","upload":null},{"id":"cap_2","upload":{"phase":"complete"}}]}"""
+            )
+        assertEquals(listOf(null, UploadPhase.COMPLETE), statuses.caps.map { it.upload?.phase })
+        assertThrows(SerializationException::class.java) {
+            json.decodeFromString<CapStatusesResponse>(
+                """{"caps":[{"id":"cap_1"},{"upload":null}]}"""
+            )
+        }
     }
 }
 

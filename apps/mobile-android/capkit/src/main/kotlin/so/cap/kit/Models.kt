@@ -1,9 +1,23 @@
-@file:UseSerializers(StrictBooleanSerializer::class)
+@file:UseSerializers(
+    StrictBooleanSerializer::class,
+    NumberSerializer::class,
+    InstantSerializer::class,
+)
 
 package so.cap.kit
 
+import java.time.Instant
+import kotlin.math.abs
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.UseSerializers
+import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 @Serializable(with = MemberRole.Serializer::class)
 enum class MemberRole(override val rawValue: String) : RawValue {
@@ -151,6 +165,233 @@ data class Folder(
     val parentId: String?,
     @Serializable(with = LenientCountSerializer::class) val videoCount: Int = 0,
 )
+
+@Serializable(with = UploadPhase.Serializer::class)
+enum class UploadPhase(override val rawValue: String) : RawValue {
+    UPLOADING("uploading"),
+    PROCESSING("processing"),
+    GENERATING_THUMBNAIL("generating_thumbnail"),
+    COMPLETE("complete"),
+    ERROR("error");
+
+    internal object Serializer : RawValueSerializer<UploadPhase>("UploadPhase", entries, PROCESSING)
+
+    internal object Lenient : LenientSerializer<UploadPhase>(Serializer, PROCESSING)
+}
+
+@Serializable
+data class UploadProgress(
+    @Serializable(with = LenientNumberSerializer::class) val uploaded: Double = 0.0,
+    @Serializable(with = LenientNumberSerializer::class) val total: Double = 0.0,
+    @Serializable(with = UploadPhase.Lenient::class)
+    val phase: UploadPhase = UploadPhase.PROCESSING,
+    @Serializable(with = LenientNumberSerializer::class) val processingProgress: Double = 0.0,
+    val processingMessage: String?,
+    val processingError: String?,
+) {
+    val fractionCompleted: Double
+        get() =
+            when (phase) {
+                UploadPhase.UPLOADING ->
+                    if (total > 0) (uploaded / total).coerceIn(0.0, 1.0) else 0.0
+                UploadPhase.PROCESSING,
+                UploadPhase.GENERATING_THUMBNAIL -> (processingProgress / 100).coerceIn(0.0, 1.0)
+                UploadPhase.COMPLETE -> 1.0
+                UploadPhase.ERROR -> 0.0
+            }
+
+    val statusText: String
+        get() =
+            when (phase) {
+                UploadPhase.UPLOADING -> "Uploading"
+                UploadPhase.PROCESSING -> processingMessage ?: "Processing"
+                UploadPhase.GENERATING_THUMBNAIL -> "Generating thumbnail"
+                UploadPhase.COMPLETE -> "Ready"
+                UploadPhase.ERROR -> "Processing failed"
+            }
+
+    internal object Lenient : LenientSerializer<UploadProgress?>(serializer().nullable, null)
+}
+
+enum class LinkAccess(override val rawValue: String) : RawValue {
+    ANYONE("anyone"),
+    RESTRICTED("restricted");
+
+    internal object Serializer : RawValueSerializer<LinkAccess>("LinkAccess", entries)
+
+    internal object Lenient : LenientSerializer<LinkAccess?>(Serializer.nullable, null)
+}
+
+@Serializable
+data class CapSummary(
+    val id: String,
+    val shareUrl: String,
+    val title: String,
+    val createdAt: Instant,
+    val updatedAt: Instant,
+    val ownerId: String?,
+    @Serializable(with = EmptyWhenNullSerializer::class) val ownerName: String = "",
+    @Serializable(with = LenientNullableNumberSerializer::class) val durationSeconds: Double?,
+    val thumbnailUrl: String?,
+    val thumbnailCacheKey: String?,
+    val folderId: String?,
+    @SerialName("public") val isPublic: Boolean,
+    @SerialName("protected")
+    @Serializable(with = FalseWhenNullSerializer::class)
+    val isProtected: Boolean = false,
+    @Serializable(with = LenientCountSerializer::class) val viewCount: Int = 0,
+    @Serializable(with = LenientCountSerializer::class) val commentCount: Int = 0,
+    @Serializable(with = LenientCountSerializer::class) val reactionCount: Int = 0,
+    @Serializable(with = UploadProgress.Lenient::class) val upload: UploadProgress?,
+    val ownedByCurrentUser: Boolean?,
+    @Serializable(with = LinkAccess.Lenient::class) val linkAccess: LinkAccess? = null,
+    @Serializable(with = LenientNullableBooleanSerializer::class)
+    val linkRestricted: Boolean? = null,
+) {
+    fun isOwned(userId: String?): Boolean {
+        if (ownedByCurrentUser != null) return ownedByCurrentUser
+        if (userId == null || ownerId == null) return false
+        return ownerId == userId
+    }
+
+    val isProcessing: Boolean
+        get() =
+            upload != null &&
+                upload.phase != UploadPhase.COMPLETE &&
+                upload.phase != UploadPhase.ERROR
+}
+
+@Serializable(with = CommentKind.Serializer::class)
+enum class CommentKind(override val rawValue: String) : RawValue {
+    TEXT("text"),
+    EMOJI("emoji");
+
+    internal object Serializer : RawValueSerializer<CommentKind>("CommentKind", entries, TEXT)
+}
+
+@Serializable data class CommentAuthor(val id: String, val name: String?, val imageUrl: String?)
+
+@Serializable
+data class CapComment(
+    val id: String,
+    val videoId: String,
+    val type: CommentKind,
+    val content: String,
+    val timestamp: Double?,
+    val parentCommentId: String?,
+    val createdAt: Instant,
+    val updatedAt: Instant,
+    val author: CommentAuthor,
+)
+
+@Serializable data class Chapter(val title: String, val start: Double)
+
+@Serializable(with = TranscriptionStatus.Serializer::class)
+enum class TranscriptionStatus(override val rawValue: String) : RawValue {
+    PROCESSING("PROCESSING"),
+    COMPLETE("COMPLETE"),
+    ERROR("ERROR"),
+    SKIPPED("SKIPPED"),
+    NO_AUDIO("NO_AUDIO");
+
+    internal object Serializer :
+        RawValueSerializer<TranscriptionStatus>("TranscriptionStatus", entries, SKIPPED)
+
+    internal object Lenient : LenientSerializer<TranscriptionStatus?>(Serializer.nullable, null)
+}
+
+@Serializable
+data class ViewerSettings(
+    @Serializable(with = LenientFalseSerializer::class) val disableSummary: Boolean = false,
+    @Serializable(with = LenientFalseSerializer::class) val disableCaptions: Boolean = false,
+    @Serializable(with = LenientFalseSerializer::class) val disableChapters: Boolean = false,
+    @Serializable(with = LenientFalseSerializer::class) val disableReactions: Boolean = false,
+    @Serializable(with = LenientFalseSerializer::class) val disableTranscript: Boolean = false,
+    @Serializable(with = LenientFalseSerializer::class) val disableComments: Boolean = false,
+) {
+    internal object Lenient : LenientSerializer<ViewerSettings>(serializer(), ViewerSettings())
+}
+
+@Serializable
+data class CapViewer(
+    @Serializable(with = ViewerSettings.Lenient::class)
+    val settings: ViewerSettings = ViewerSettings(),
+    @Serializable(with = PlaybackSpeedSerializer::class) val defaultPlaybackSpeed: Float = 1.2f,
+    @Serializable(with = LenientFalseSerializer::class) val canDownload: Boolean = false,
+    @Serializable(with = LenientFalseSerializer::class) val isScreenshot: Boolean = false,
+    @Serializable(with = LenientFalseSerializer::class) val overShareLimit: Boolean = false,
+    @Serializable(with = LenientNullableStringSerializer::class) val ownerImageUrl: String? = null,
+    @Serializable(with = LenientNullableStringSerializer::class)
+    val aiGenerationStatus: String? = null,
+) {
+    val isGeneratingAi: Boolean
+        get() = aiGenerationStatus == "QUEUED" || aiGenerationStatus == "PROCESSING"
+
+    internal object Lenient : LenientSerializer<CapViewer>(serializer(), CapViewer())
+
+    internal object PlaybackSpeedSerializer : KSerializer<Float> {
+        private val lenient = LenientSerializer(NumberSerializer, 1.2)
+
+        override val descriptor: SerialDescriptor =
+            PrimitiveSerialDescriptor("so.cap.kit.PlaybackSpeed", PrimitiveKind.FLOAT)
+
+        override fun serialize(encoder: Encoder, value: Float) = encoder.encodeFloat(value)
+
+        override fun deserialize(decoder: Decoder): Float =
+            nearestSpeed(lenient.deserialize(decoder))
+    }
+
+    companion object {
+        val PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1f, 1.2f, 1.5f, 1.75f, 2f)
+
+        fun nearestSpeed(value: Double): Float {
+            if (!value.isFinite() || value <= 0) return 1.2f
+            return PLAYBACK_SPEEDS.minBy { abs(it.toDouble() - value) }
+        }
+    }
+}
+
+@Serializable(with = CapAccessStatus.Serializer::class)
+enum class CapAccessStatus(override val rawValue: String) : RawValue {
+    GRANTED("granted"),
+    PASSWORD_REQUIRED("password_required"),
+    RESTRICTED("restricted"),
+    UNKNOWN("unknown");
+
+    internal object Serializer :
+        RawValueSerializer<CapAccessStatus>("CapAccessStatus", entries, UNKNOWN)
+}
+
+@Serializable internal data class CapAccessResponse(val status: CapAccessStatus)
+
+@Serializable internal data class CapUnlock(val accessToken: String, val expiresAt: Instant)
+
+@Serializable
+data class CapDetail(
+    val cap: CapSummary,
+    val summary: String?,
+    @Serializable(with = LossyListSerializer::class) val chapters: List<Chapter> = emptyList(),
+    @Serializable(with = TranscriptionStatus.Lenient::class)
+    val transcriptionStatus: TranscriptionStatus?,
+    @Serializable(with = LossyListSerializer::class) val comments: List<CapComment> = emptyList(),
+    val shareUrl: String,
+    @Serializable(with = CapViewer.Lenient::class) val viewer: CapViewer = CapViewer(),
+)
+
+@Serializable
+data class CapsPage(
+    @Serializable(with = LossyListSerializer::class) val folders: List<Folder> = emptyList(),
+    @Serializable(with = LossyListSerializer::class) val caps: List<CapSummary> = emptyList(),
+    @Serializable(with = CountSerializer::class) val page: Int,
+    @Serializable(with = CountSerializer::class) val limit: Int,
+    @Serializable(with = CountSerializer::class) val total: Int,
+    @Serializable(with = LenientNullableCountSerializer::class) val collectionTotal: Int?,
+    val hasMore: Boolean,
+)
+
+@Serializable data class CapStatus(val id: String, val upload: UploadProgress?)
+
+@Serializable internal data class CapStatusesResponse(val caps: List<CapStatus>)
 
 @Serializable
 data class Bootstrap(

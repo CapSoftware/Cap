@@ -6,9 +6,12 @@ import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.time.temporal.ChronoUnit
 import kotlin.math.roundToInt
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -125,9 +128,14 @@ internal open class LenientSerializer<T>(
 
     override fun serialize(encoder: Encoder, value: T) = strict.serialize(encoder, value)
 
+    // With explicitNulls off, the tree decoder calls a nullable serialiser for an absent key, and
+    // decodeJsonElement then throws NoSuchElementException; the null mark is the supported check.
+    @OptIn(ExperimentalSerializationApi::class)
     override fun deserialize(decoder: Decoder): T {
         val json = decoder.asJson()
-        val element = json.decodeJsonElement()
+        val element =
+            if (descriptor.isNullable && !json.decodeNotNullMark()) JsonNull
+            else json.decodeJsonElement()
         return try {
             json.json.decodeFromJsonElement(strict, element)
         } catch (_: IllegalArgumentException) {
@@ -178,6 +186,27 @@ internal class LossyListSerializer<T>(private val element: KSerializer<T>) : KSe
 }
 
 internal object LenientCountSerializer : LenientSerializer<Int>(CountSerializer, 0)
+
+internal object LenientNullableCountSerializer :
+    LenientSerializer<Int?>(CountSerializer.nullable, null)
+
+internal object LenientNumberSerializer : LenientSerializer<Double>(NumberSerializer, 0.0)
+
+internal object LenientNullableNumberSerializer :
+    LenientSerializer<Double?>(NumberSerializer.nullable, null)
+
+internal object LenientFalseSerializer : LenientSerializer<Boolean>(StrictBooleanSerializer, false)
+
+internal object LenientNullableBooleanSerializer :
+    LenientSerializer<Boolean?>(StrictBooleanSerializer.nullable, null)
+
+internal object LenientNullableStringSerializer :
+    LenientSerializer<String?>(String.serializer().nullable, null)
+
+internal object EmptyWhenNullSerializer : NullFallbackSerializer<String>(String.serializer(), "")
+
+internal object FalseWhenNullSerializer :
+    NullFallbackSerializer<Boolean>(StrictBooleanSerializer, false)
 
 private fun Decoder.asJson(): JsonDecoder =
     this as? JsonDecoder ?: throw SerializationException("Cap models decode from JSON only")
