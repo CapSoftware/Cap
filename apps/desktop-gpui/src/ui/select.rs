@@ -195,8 +195,9 @@ impl Select {
                 ..base
             }
         } else if cfg!(target_os = "linux") {
-            // libadwaita `button` inside `dropdown`: alpha(currentColor, .1 /
-            // .15 / .3), 6px radius, `pan-down-symbolic` at 16.
+            // libadwaita `GtkDropDown` (measured on Ubuntu 24.04): a 34px
+            // button at alpha(currentColor, .1 / .15 / .3), 6px radius, bold
+            // label, the pan-down triangle 16px in from the trailing edge.
             text = if dark {
                 gpui::white()
             } else {
@@ -204,7 +205,7 @@ impl Select {
             };
             let current = |alpha: f32| Hsla { a: alpha, ..text };
             Self {
-                padding_right: px(10.),
+                padding_right: px(16.),
                 height: px(34.),
                 hit_height: px(34.),
                 min_width: px(0.),
@@ -217,7 +218,8 @@ impl Select {
                 chevron: text,
                 chevron_icon: "icons/select-pan-down-linux.svg",
                 chevron_size: (px(16.), px(16.)),
-                gap: px(6.),
+                gap: px(0.),
+                weight: FontWeight::BOLD,
                 ..base
             }
         } else {
