@@ -309,6 +309,68 @@ class EnvironmentTest {
     }
 
     @Test
+    fun mediaURLsCannotSmuggleAnotherHostPastTheLocalOrigin() {
+        val local = CapEnvironment.parse("http://localhost:3000", allowInsecureLocalhost = true)!!
+        for (url in
+            listOf(
+                "http://evil.example\\@localhost:3000/x",
+                "http://evil.example:3000\\@localhost:3000/x",
+                "http://localhost:3000@evil.example/x",
+                "http://evil.example#@localhost:3000/x",
+                "http://localhost.:3000/x",
+                "http://localhost:3000.evil.example/x",
+                "\\\\evil.example/x",
+                "/\\evil.example/x",
+                "http://local\thost:3000/x",
+            )) {
+            assertNull(url, SafeUrl.media(url, local))
+        }
+        assertEquals(
+            "http://localhost:3000/@evil.example/x",
+            SafeUrl.media("http://localhost:3000\\@evil.example/x", local),
+        )
+        assertEquals("http://localhost:3000/x", SafeUrl.media("HTTP://LOCALHOST:3000/x", local))
+        assertEquals(
+            "https://evil.example/@cap.so/x",
+            SafeUrl.media("https://evil.example\\@cap.so/x", CapEnvironment.PRODUCTION),
+        )
+        assertEquals("https://cap.so/privacy", SafeUrl.web(" HTTPS://Cap.so/privacy "))
+        assertEquals(
+            "https://evil.example/@cap.so/x",
+            SafeUrl.web("https://evil.example\\@cap.so/x"),
+        )
+        assertNull(SafeUrl.web("https://cap.so\t/privacy"))
+        assertNull(SafeUrl.web("//cap.so/privacy"))
+    }
+
+    @Test
+    fun acceptedOriginsAreOnesTheHTTPClientCanReach() {
+        for (origin in
+            listOf(
+                "https://cap.so",
+                "https://cap.so:8443",
+                "https://my_host.local",
+                "https://cap.so.",
+                "https://[::1]:8443",
+                "http://localhost:3000",
+                "http://192.168.1.20:3000",
+            )) {
+            val environment = CapEnvironment.parse(origin, allowInsecureLocalhost = true)
+            assertEquals(origin, origin, environment?.baseUrl)
+            assertTrue(origin, environment!!.isSameOrigin(environment.url("api/mobile/bootstrap")))
+        }
+        for (origin in
+            listOf(
+                "https://a..b",
+                "https://cap.so..",
+                "https://cap.so:65536",
+                "https://cap.so:0",
+            )) {
+            assertNull(origin, CapEnvironment.parse(origin, allowInsecureLocalhost = true))
+        }
+    }
+
+    @Test
     fun buildsSiteLinksUnderTheBaseURL() {
         val env = CapEnvironment.PRODUCTION
         assertEquals("https://cap.so/privacy", env.privacyUrl)

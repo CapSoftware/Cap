@@ -475,14 +475,12 @@ class CapApi(
 
     suspend fun plan(): PlanStatus = fetch(ApiRequest(path = listOf("api", "desktop", "plan")))
 
-    fun authorizationHeader(url: String): String? {
-        if (!environment.isSameOrigin(url)) return null
-        return credentials()?.let { "Bearer ${it.apiKey}" }
-    }
+    fun authorizationHeader(url: String): String? = mediaHeaders(url)["Authorization"]
 
     fun mediaHeaders(url: String): Map<String, String> {
-        val authorization = authorizationHeader(url) ?: return emptyMap()
-        val parts = UrlParts.parse(url)?.pathSegments.orEmpty()
+        val target = environment.sameOrigin(url) ?: return emptyMap()
+        val authorization = credentials()?.let { "Bearer ${it.apiKey}" } ?: return emptyMap()
+        val parts = target.pathSegments.filter { it.isNotEmpty() }
         val token =
             parts
                 .takeIf {

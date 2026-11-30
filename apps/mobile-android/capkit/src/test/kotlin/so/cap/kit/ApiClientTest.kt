@@ -29,6 +29,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -575,6 +577,118 @@ class ApiClientTest {
         assertNull(api.authorizationHeader("https://s3.amazonaws.com/x"))
         assertNull(api.authorizationHeader("http://cap.so/x"))
         assertNull(productionApi(credentials = null).authorizationHeader("https://cap.so/x"))
+    }
+
+    @Test
+    fun credentialsFollowTheHostTheHTTPClientConnectsTo() {
+        val api = productionApi()
+        for (url in
+            listOf(
+                "https://evil.example\\@cap.so/x",
+                "https://evil.example:443\\@cap.so:443/x",
+                "https://evil.example\\.cap.so/x",
+                "https://cap.so@evil.example/x",
+                "https://cap.so:443@evil.example:444/x",
+                "https://evil.example#@cap.so/x",
+                "https://evil.example?@cap.so/x",
+                "https://evil.example/@cap.so/x",
+                "https://cap.so%2Eevil.example/x",
+                "https://cap.so%00.evil.example/x",
+                "https://cap.so;evil.example/x",
+                "https://cap.so,evil.example/x",
+                "https://cap.so./x",
+                "https://cap.so:444/x",
+                "https://cap.so:443:444/x",
+                "https://cap.so\t/x",
+                "https://cap.so\n.evil.example/x",
+                "https://ca\tp.so/x",
+                "ht\ttps://cap.so/x",
+                "https://cap.so /x",
+                "https://сap.so/x",
+                "http:\\\\cap.so/x",
+                "//cap.so/x",
+                "cap.so/x",
+            )) {
+            assertFalse(url, CapEnvironment.PRODUCTION.isSameOrigin(url))
+            assertNull(url, api.authorizationHeader(url))
+            assertEquals(url, emptyMap<String, String>(), api.mediaHeaders(url))
+        }
+        for (url in
+            listOf(
+                "https://cap.so\\@evil.example/x",
+                "https://evil.example%2f@cap.so/x",
+                "https://evil.example@cap.so/x",
+                "https://evil.example\t@cap.so/x",
+                "HTTPS://CAP.SO/x",
+                "https://cap.so:0443/x",
+                "https://cap。so/x",
+                "https://ｃａｐ.so/x",
+                "https:\\\\cap.so/x",
+                "https:cap.so/x",
+                " https://cap.so/x ",
+            )) {
+            assertTrue(url, CapEnvironment.PRODUCTION.isSameOrigin(url))
+            assertEquals(url, "Bearer ${testCredentials.apiKey}", api.authorizationHeader(url))
+        }
+    }
+
+    @Test
+    fun hostileMediaURLsNeverCarryCredentialsToAnotherServer() = runTest {
+        LoopbackServer(::cannedReply).use { cap ->
+            LoopbackServer { Reply(200) }
+                .use { other ->
+                    val api = cap.api()
+                    api.unlockCap(CapId.parse("cap_1")!!, password = "pw")
+                    val capHost = cap.environment.baseUrl.removePrefix("http://")
+                    val otherHost = other.environment.baseUrl.removePrefix("http://")
+                    val path = "api/mobile/caps/cap_1/thumbnail"
+                    val toOther =
+                        listOf(
+                            "http://$otherHost\\@$capHost/$path",
+                            "http://$otherHost\\.$capHost/$path",
+                            "http://$capHost@$otherHost/$path",
+                            "http://$otherHost#@$capHost/$path",
+                            "http://$otherHost?@$capHost/$path",
+                            "http://$otherHost/@$capHost/$path",
+                            "HTTP:\\\\$otherHost/$path#$capHost",
+                        )
+                    val toCapUnderAnotherName =
+                        "http://localhost:${capHost.substringAfter(':')}/$path"
+                    val toCap =
+                        listOf(
+                            "http://$capHost/$path",
+                            "HTTP://$capHost/$path",
+                            "http://$otherHost%2f@$capHost/$path",
+                            "http://$otherHost\t@$capHost/$path",
+                            "http://$capHost\\@$otherHost/$path",
+                        )
+                    val client = OkHttpClient()
+                    for (url in toOther + toCapUnderAnotherName + toCap) {
+                        val request = Request.Builder().url(url)
+                        api.mediaHeaders(url).forEach { (name, value) ->
+                            request.header(name, value)
+                        }
+                        client.newCall(request.build()).execute().close()
+                    }
+
+                    val fetches = cap.requests.filter { it.method == "GET" }
+                    val strays = other.requests + fetches.filter { it.header("Host") != capHost }
+                    assertEquals(toOther.size, other.requests.size)
+                    assertEquals(toOther.size + 1, strays.size)
+                    for (request in strays) {
+                        assertNull(request.path, request.header("Authorization"))
+                        assertNull(request.path, request.header("X-Cap-Video-Access"))
+                    }
+                    val served = fetches.filter { it.header("Host") == capHost }
+                    assertEquals(toCap.size, served.size)
+                    assertTrue(
+                        served.all {
+                            it.header("Authorization") == "Bearer ${testCredentials.apiKey}"
+                        }
+                    )
+                    assertEquals("sealed-token", served.first().header("X-Cap-Video-Access"))
+                }
+        }
     }
 
     @Test

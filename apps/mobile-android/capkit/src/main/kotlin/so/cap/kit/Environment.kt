@@ -1,18 +1,20 @@
 package so.cap.kit
 
 import java.io.ByteArrayOutputStream
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @JvmInline
 value class CapEnvironment private constructor(val baseUrl: String) {
     fun url(path: String): String = "$baseUrl/$path"
 
-    fun isSameOrigin(url: String): Boolean {
-        val other = UrlParts.parse(url) ?: return false
-        val base = UrlParts.parse(baseUrl) ?: return false
-        val scheme = other.scheme?.lowercase()
-        return scheme == base.scheme &&
-            other.host?.lowercase() == base.host &&
-            (other.port ?: defaultPort(scheme)) == (base.port ?: defaultPort(base.scheme))
+    fun isSameOrigin(url: String): Boolean = sameOrigin(url) != null
+
+    internal fun sameOrigin(url: String): HttpUrl? {
+        val base = baseUrl.toHttpUrlOrNull() ?: return null
+        return url.toHttpUrlOrNull()?.takeIf {
+            it.scheme == base.scheme && it.host == base.host && it.port == base.port
+        }
     }
 
     fun shareUrl(capId: CapId): String = "$baseUrl/s/${capId.rawValue}"
@@ -49,15 +51,12 @@ value class CapEnvironment private constructor(val baseUrl: String) {
             if (!hostPattern.matches(host)) return null
             if (parts.userInfo != null || parts.query != null || parts.fragment != null) return null
             if (parts.path.isNotEmpty() && parts.path != "/") return null
-            val allowed =
-                when (scheme) {
-                    "https" -> true
-                    "http" -> allowInsecureLocalhost && isLocalDevelopmentHost(host)
-                    else -> false
-                }
-            if (!allowed) return null
             val port = parts.port?.let { ":$it" }.orEmpty()
-            return CapEnvironment("$scheme://$host$port")
+            val baseUrl = "$scheme://$host$port"
+            val requestHost = baseUrl.toHttpUrlOrNull()?.host ?: return null
+            val allowed =
+                scheme == "https" || (allowInsecureLocalhost && isLocalDevelopmentHost(requestHost))
+            return if (allowed) CapEnvironment(baseUrl) else null
         }
 
         fun isLocalDevelopmentHost(host: String): Boolean {
@@ -68,31 +67,15 @@ value class CapEnvironment private constructor(val baseUrl: String) {
                 (parts[0] == 192 && parts[1] == 168) ||
                 (parts[0] == 172 && parts[1] in 16..31)
         }
-
-        private fun defaultPort(scheme: String?): Int? =
-            when (scheme) {
-                "https" -> 443
-                "http" -> 80
-                else -> null
-            }
     }
 }
 
 object SafeUrl {
-    fun web(string: String?): String? {
-        val parts = string?.let(UrlParts::parse) ?: return null
-        return if (parts.scheme?.lowercase() == "https" && parts.host != null) string else null
-    }
+    fun web(string: String?): String? = string?.toHttpUrlOrNull()?.takeIf { it.isHttps }?.toString()
 
     fun media(string: String?, environment: CapEnvironment): String? {
-        val url = string?.let { UrlParts.resolve(it, environment.baseUrl) } ?: return null
-        val parts = UrlParts.parse(url) ?: return null
-        if (parts.host == null) return null
-        return when (parts.scheme?.lowercase()) {
-            "https" -> url
-            "http" -> url.takeIf(environment::isSameOrigin)
-            else -> null
-        }
+        val url = string?.let { environment.baseUrl.toHttpUrlOrNull()?.resolve(it) } ?: return null
+        return url.toString().takeIf { url.isHttps || environment.isSameOrigin(it) }
     }
 }
 
@@ -149,16 +132,6 @@ private constructor(
                 query = groups[4]?.value,
                 fragment = groups[5]?.value,
             )
-        }
-
-        fun resolve(reference: String, baseUrl: String): String? {
-            val parts = parse(reference) ?: return null
-            return when {
-                parts.scheme != null -> reference
-                reference.startsWith("//") -> "${baseUrl.substringBefore("//")}$reference"
-                reference.startsWith("/") -> "$baseUrl$reference"
-                else -> "$baseUrl/$reference"
-            }
         }
 
         private fun percentDecode(value: String): String {
