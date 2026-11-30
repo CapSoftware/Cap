@@ -4,4 +4,5 @@
     <string name="button_loading_label">%1$s, loading</string>
     <string name="error_text_label">Error: %1$s</string>
     <string name="stat_label">%1$d %2$s</string>
+    <string name="toast_dismiss">Dismiss</string>
 </resources>
