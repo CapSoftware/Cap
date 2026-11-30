@@ -377,6 +377,7 @@ impl RenderOnce for Select {
             });
 
         let control = div()
+            .id("select-control")
             .relative()
             .flex()
             .flex_row()
@@ -416,6 +417,7 @@ impl RenderOnce for Select {
             .map(|this| match chip {
                 Some(fill) => this.child(
                     div()
+                        .id("select-chip")
                         .size(px(MAC_CHIP))
                         .flex_shrink_0()
                         .flex()
