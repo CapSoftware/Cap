@@ -2067,9 +2067,12 @@ impl Meetings {
         };
         let named = match &self.settings.recording.microphone {
             Microphone::Named(name) => Some(name.clone()),
-            Microphone::Auto if lid_closed => None,
+            Microphone::Auto if lid_closed && current.is_none() => None,
             Microphone::Auto => current.clone(),
         };
+        if lid_closed && let Some(current) = current.clone() {
+            self.move_off_built_in(doc_id, current, cx);
+        }
         let actor = match named.clone() {
             Some(name) => self.attach_mic(name, tx.clone(), cx),
             None => {
@@ -2149,6 +2152,69 @@ impl Meetings {
             actor,
             own: named,
         }
+    }
+
+    /// The lid is closed and Auto attached `current` at once: off this thread,
+    /// if that is the built-in microphone (cut off with the lid closed), the
+    /// note moves to another input as the watch moves it, or says nothing else
+    /// can hear.
+    fn move_off_built_in(&mut self, doc_id: &str, current: String, cx: &mut Context<Self>) {
+        let doc_id = doc_id.to_string();
+        cx.spawn(async move |this, cx| {
+            let step = cx
+                .background_executor()
+                .spawn(async move {
+                    let kind_of = |name: String| {
+                        let kind = input_kind::of(&name).unwrap_or(input_kind::InputKind::Other);
+                        (name, kind)
+                    };
+                    let inputs: Vec<_> = MicrophoneFeed::list_names()
+                        .into_iter()
+                        .map(kind_of)
+                        .collect();
+                    input_kind::lid_closed_move(kind_of(current), &inputs)
+                })
+                .await;
+            tracing::info!(?step, "the lid is closed: the meeting's microphone");
+            this.update(cx, |this, cx| {
+                let attached = crate::feeds::Feeds::global(cx)
+                    .read(cx)
+                    .mic_actor()
+                    .map(|actor| actor.id());
+                let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
+                    == crate::session::Phase::Idle;
+                let Some(recording) = this.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
+                    return;
+                };
+                match step {
+                    input_kind::LidClosedMove::Stay => {}
+                    input_kind::LidClosedMove::MoveTo(name) => {
+                        if !screen_idle
+                            || recording.mic_actor.is_none()
+                            || recording.mic_actor != attached
+                        {
+                            return;
+                        }
+                        recording.mic_own = Some(name.clone());
+                        let at_ms = recording.timeline_offset_ms
+                            + recording.started.elapsed().as_millis() as u64;
+                        recording.echo.devices_changed(at_ms);
+                        let _ = recording.engine.send(EngineCommand::EchoStretches(
+                            recording.echo.stretches().to_vec(),
+                        ));
+                        this.point_feed_at(&name, cx);
+                    }
+                    input_kind::LidClosedMove::OnlyBuiltIn => {
+                        if let Some(active) = this.active.as_mut() {
+                            active.lid_closed = true;
+                            this.mark_active(cx);
+                        }
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Hands the meeting's sender to the microphone feed, on `name` unless a

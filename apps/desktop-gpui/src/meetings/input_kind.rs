@@ -64,6 +64,29 @@ pub fn choose_lid_closed(
         .map_or(Some(current), |(name, _)| Some(name.clone()))
 }
 
+/// What Auto does with the lid closed when it already records `current`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LidClosedMove {
+    Stay,
+    MoveTo(String),
+    /// The built-in microphone, and nothing else can hear the room.
+    OnlyBuiltIn,
+}
+
+pub fn lid_closed_move(
+    current: (String, InputKind),
+    inputs: &[(String, InputKind)],
+) -> LidClosedMove {
+    if current.1 != InputKind::BuiltIn {
+        return LidClosedMove::Stay;
+    }
+    let built_in = current.0.clone();
+    match choose_lid_closed(Some(current), inputs) {
+        Some(name) if name != built_in => LidClosedMove::MoveTo(name),
+        _ => LidClosedMove::OnlyBuiltIn,
+    }
+}
+
 /// Whether the Mac's lid is closed (IOPMrootDomain's AppleClamshellState).
 /// False on a Mac without a lid, when it can't be read, and off macOS.
 /// Debug builds: `CAP_GPUI_MEETING_LID=closed|open` says so instead.
@@ -272,5 +295,23 @@ mod tests {
             Some(airpods.0.clone())
         );
         assert_eq!(choose_lid_closed(None, &all), None);
+    }
+
+    #[test]
+    fn a_note_already_on_a_microphone_moves_only_off_the_built_in_one() {
+        let built_in = input("MacBook Pro Microphone", InputKind::BuiltIn);
+        let usb = input("HD Pro Webcam C920", InputKind::Wired);
+        let airpods = input("AirPods", InputKind::Bluetooth);
+        let all = [built_in.clone(), usb.clone(), airpods.clone()];
+        assert_eq!(lid_closed_move(usb.clone(), &all), LidClosedMove::Stay);
+        assert_eq!(lid_closed_move(airpods.clone(), &all), LidClosedMove::Stay);
+        assert_eq!(
+            lid_closed_move(built_in.clone(), &all),
+            LidClosedMove::MoveTo(usb.0.clone())
+        );
+        assert_eq!(
+            lid_closed_move(built_in.clone(), &[built_in.clone()]),
+            LidClosedMove::OnlyBuiltIn
+        );
     }
 }
