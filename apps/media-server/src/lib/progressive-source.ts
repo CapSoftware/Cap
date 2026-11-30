@@ -26,11 +26,15 @@ export interface ReadProgressiveSourceOptions {
 	onPart: (bytes: Uint8Array, part: ProgressiveSourcePart) => Promise<void>;
 	signal: AbortSignal;
 	maxBytes: number;
+	maxPartBytes?: number;
 	pollIntervalMs?: number;
 	idleTimeoutMs?: number;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 500;
+// Browser recorders upload 5 to 16 MiB parts; anything far larger is not a
+// recording part and is never read into memory.
+const DEFAULT_MAX_PART_BYTES = 64 * 1024 * 1024;
 const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000;
 const UPLOAD_STATUS_HEADER = "x-amz-multipart-upload-status";
 
@@ -52,6 +56,35 @@ export function multipartObjectEtag(
 async function s3ErrorCode(response: Response): Promise<string> {
 	const body = await response.text().catch(() => "");
 	return body.match(/<Code>([^<]+)<\/Code>/)?.[1] ?? `HTTP ${response.status}`;
+}
+
+async function readPart(
+	response: Response,
+	limit: number,
+): Promise<Uint8Array> {
+	const declared = Number(response.headers.get("content-length"));
+	if (Number.isFinite(declared) && declared > limit) {
+		await response.body?.cancel();
+		throw new ProgressiveSourceUnavailableError("part too large");
+	}
+	if (!response.body) return new Uint8Array();
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	for await (const chunk of response.body) {
+		size += chunk.byteLength;
+		if (size > limit) {
+			await response.body.cancel().catch(() => {});
+			throw new ProgressiveSourceUnavailableError("part too large");
+		}
+		chunks.push(chunk);
+	}
+	const bytes = new Uint8Array(size);
+	let offset = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return bytes;
 }
 
 async function uploadCompletedAfter(
@@ -94,7 +127,13 @@ export async function readProgressiveSource(
 				await response.body?.cancel();
 				throw new ProgressiveSourceUnavailableError("part has no ETag");
 			}
-			const bytes = new Uint8Array(await response.arrayBuffer());
+			const bytes = await readPart(
+				response,
+				Math.min(
+					options.maxPartBytes ?? DEFAULT_MAX_PART_BYTES,
+					options.maxBytes - totalBytes,
+				),
+			);
 			const digest = createHash("md5").update(bytes).digest("hex");
 			if (`"${digest}"` !== etag)
 				throw new ProgressiveSourceUnavailableError(

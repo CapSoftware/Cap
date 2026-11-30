@@ -212,6 +212,22 @@ describe("readProgressiveSource", () => {
 		).toBe(`"${expected}-2"`);
 	});
 
+	test("refuses a part larger than a recording part before keeping it", async () => {
+		startUpload("oversized");
+		const error = await readProgressiveSource({
+			partUrls: partUrls("oversized"),
+			signal: AbortSignal.timeout(4_000),
+			maxBytes: source.byteLength,
+			maxPartBytes: PART_BYTES - 1,
+			pollIntervalMs: 1,
+			onPart: async () => {},
+		}).catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(ProgressiveSourceUnavailableError);
+		expect((error as ProgressiveSourceUnavailableError).reason).toBe(
+			"part too large",
+		);
+	});
+
 	test("stops when the upload is abandoned", async () => {
 		startUpload("abandoned");
 		const upload = uploads.get("abandoned") as Upload;
