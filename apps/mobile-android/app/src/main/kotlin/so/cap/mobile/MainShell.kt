@@ -1,0 +1,179 @@
+package so.cap.mobile
+
+import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.navigation3.runtime.NavKey
+import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.ui.NavDisplay
+import kotlinx.serialization.Serializable
+import so.cap.mobile.app.ToastCenter
+import so.cap.mobile.designsystem.ToastHost
+
+enum class AppTab(@StringRes val title: Int, @DrawableRes val icon: Int) {
+    Caps(R.string.tab_caps, R.drawable.ic_video_library),
+    Analytics(R.string.tab_analytics, R.drawable.ic_monitoring),
+    Settings(R.string.tab_settings, R.drawable.ic_settings),
+}
+
+@Serializable
+sealed interface Route : NavKey {
+    @Serializable data object Caps : Route
+
+    @Serializable data object Analytics : Route
+
+    @Serializable data object Settings : Route
+}
+
+@Composable
+fun MainShell() {
+    val scope = rememberCoroutineScope()
+    val toasts = remember(scope) { ToastCenter(scope) }
+    var tab by rememberSaveable { mutableStateOf(AppTab.Caps) }
+    var recorderOpen by rememberSaveable { mutableStateOf(false) }
+    val capsStack = rememberNavBackStack(Route.Caps)
+    val analyticsStack = rememberNavBackStack(Route.Analytics)
+    val settingsStack = rememberNavBackStack(Route.Settings)
+    val backStack =
+        when (tab) {
+            AppTab.Caps -> capsStack
+            AppTab.Analytics -> analyticsStack
+            AppTab.Settings -> settingsStack
+        }
+
+    BackHandler(enabled = tab != AppTab.Caps && backStack.size == 1) { tab = AppTab.Caps }
+
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            modifier = if (recorderOpen) Modifier.clearAndSetSemantics {} else Modifier,
+            contentWindowInsets = WindowInsets(0),
+            bottomBar = {
+                NavigationBar {
+                    TabItem(AppTab.Caps, selected = tab == AppTab.Caps) { tab = AppTab.Caps }
+                    NavigationBarItem(
+                        selected = false,
+                        onClick = { recorderOpen = true },
+                        colors = tabColors(),
+                        icon = {
+                            Icon(
+                                painterResource(R.drawable.ic_radio_button_checked),
+                                contentDescription = null,
+                            )
+                        },
+                        label = { Text(stringResource(R.string.tab_record)) },
+                    )
+                    TabItem(AppTab.Analytics, selected = tab == AppTab.Analytics) {
+                        tab = AppTab.Analytics
+                    }
+                    TabItem(AppTab.Settings, selected = tab == AppTab.Settings) {
+                        tab = AppTab.Settings
+                    }
+                }
+            },
+        ) { padding ->
+            NavDisplay(
+                backStack = backStack,
+                modifier = Modifier.padding(padding),
+                onBack = { backStack.removeLastOrNull() },
+                entryProvider =
+                    entryProvider {
+                        entry<Route.Caps> { PlaceholderPage(R.string.tab_caps) }
+                        entry<Route.Analytics> { PlaceholderPage(R.string.tab_analytics) }
+                        entry<Route.Settings> { PlaceholderPage(R.string.tab_settings) }
+                    },
+            )
+        }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) { ToastHost(toasts) }
+        AnimatedVisibility(
+            visible = recorderOpen,
+            enter = slideInVertically { it },
+            exit = slideOutVertically { it },
+        ) {
+            BackHandler { recorderOpen = false }
+            RecorderPlaceholder(onClose = { recorderOpen = false })
+        }
+    }
+}
+
+@Composable
+private fun RowScope.TabItem(
+    tab: AppTab,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    NavigationBarItem(
+        selected = selected,
+        onClick = onClick,
+        colors = tabColors(),
+        icon = { Icon(painterResource(tab.icon), contentDescription = null) },
+        label = { Text(stringResource(tab.title)) },
+    )
+}
+
+@Composable
+private fun tabColors() =
+    NavigationBarItemDefaults.colors(
+        selectedIconColor = MaterialTheme.colorScheme.primary,
+        selectedTextColor = MaterialTheme.colorScheme.primary,
+        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+    )
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlaceholderPage(@StringRes title: Int) {
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Box { TopAppBar(title = { Text(stringResource(title)) }) }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RecorderPlaceholder(onClose: () -> Unit) {
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Box {
+            TopAppBar(
+                title = { Text(stringResource(R.string.tab_record)) },
+                navigationIcon = {
+                    IconButton(onClick = onClose) {
+                        Icon(
+                            painterResource(R.drawable.ic_close),
+                            contentDescription = stringResource(R.string.recorder_close),
+                        )
+                    }
+                },
+            )
+        }
+    }
+}
