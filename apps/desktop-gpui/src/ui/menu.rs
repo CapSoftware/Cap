@@ -489,6 +489,22 @@ struct MenuLayoutState {
     labels: Vec<SharedString>,
     style: Option<TextStyle>,
     widest: usize,
+    revealed: Option<usize>,
+}
+
+fn reveal_row(scroll: &ScrollHandle, index: usize, max_height: Pixels) {
+    let visible = max_height - px(2. * MENU_BORDER);
+    let low = px(index as f32 * MENU_ROW_HEIGHT);
+    let high = low + px(MENU_ROW_HEIGHT + 2. * MENU_PADDING);
+    let top = -scroll.offset().y;
+    let top = if low < top {
+        low
+    } else if high > top + visible {
+        high - visible
+    } else {
+        return;
+    };
+    scroll.set_offset(point(scroll.offset().x, -top));
 }
 
 impl MenuLayoutState {
@@ -594,6 +610,12 @@ impl RenderOnce for Menu {
             window.with_global_id("menu-layout".into(), |global_id, window| {
                 window.with_element_state(global_id, |state: Option<MenuLayoutState>, window| {
                     let mut state = state.unwrap_or_default();
+                    if highlighted != state.revealed {
+                        state.revealed = highlighted;
+                        if let Some(index) = highlighted {
+                            reveal_row(&state.scroll, index, max_height);
+                        }
+                    }
                     // Keep GPUI's pending click state alive if a pressed row scrolls offscreen.
                     let widest = (virtualized && !state.pressed.get())
                         .then(|| state.widest(&items, style, window));
@@ -1033,6 +1055,75 @@ mod virtual_menu_tests {
                 }
                 div()
             },
+        );
+    }
+
+    struct KeyboardMenu {
+        highlighted: usize,
+        selected: Option<usize>,
+    }
+
+    impl gpui::Render for KeyboardMenu {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let items = (0..40)
+                .map(|index| MenuItem::new(format!("Choice {index}"), false))
+                .collect::<Vec<_>>();
+            let mut state = MenuState::new(point(px(100.), px(100.)), &items);
+            state.highlighted = Some(self.highlighted);
+            state.highlight_visible = true;
+            div().size_full().relative().child(
+                Menu::settings(&Theme::light(), "keyboard-menu", items, &state).on_select(
+                    cx.listener(|this, index, _, cx| {
+                        this.selected = Some(*index);
+                        cx.notify();
+                    }),
+                ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_keyboard_highlight_scrolls_into_view(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(1000.), px(700.)), |_, _| KeyboardMenu {
+            highlighted: 30,
+            selected: None,
+        });
+        let redraw = |cx: &mut TestAppContext| {
+            for _ in 0..3 {
+                VisualTestContext::from_window(window.into(), cx).update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear();
+                });
+            }
+        };
+        let last_visible_row = point(
+            px(140.),
+            px(100. + 320. - MENU_BORDER - MENU_PADDING - MENU_ROW_HEIGHT / 2.),
+        );
+        let first_visible_row = point(
+            px(140.),
+            px(100. + MENU_BORDER + MENU_PADDING + MENU_ROW_HEIGHT / 2.),
+        );
+        redraw(cx);
+        VisualTestContext::from_window(window.into(), cx)
+            .simulate_click(last_visible_row, Modifiers::none());
+        assert_eq!(
+            window.read_with(cx, |menu, _| menu.selected).unwrap(),
+            Some(30)
+        );
+
+        window
+            .update(cx, |menu, _, cx| {
+                menu.highlighted = 2;
+                cx.notify();
+            })
+            .unwrap();
+        redraw(cx);
+        VisualTestContext::from_window(window.into(), cx)
+            .simulate_click(first_visible_row, Modifiers::none());
+        assert_eq!(
+            window.read_with(cx, |menu, _| menu.selected).unwrap(),
+            Some(2)
         );
     }
 
