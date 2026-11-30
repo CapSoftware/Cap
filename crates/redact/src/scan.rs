@@ -1347,10 +1347,20 @@ impl Scan {
         let (w, h) = (self.width as f32, self.height as f32);
         let mut keys: Vec<RedactionKey> = Vec::new();
         let mut seed_reading = u32::MAX;
+        // Whether the region being built has a hit from its line's own read,
+        // and a hit from a wrapped-line join.
+        let made = std::cell::Cell::new((false, false));
         let flush = |keys: &mut Vec<RedactionKey>, regions: &mut Vec<RedactionRegion>| {
+            let (own, joined) = made.replace((false, false));
             let (Some(first), Some(last)) = (keys.first().copied(), keys.last().copied()) else {
                 return;
             };
+            // A join alone is not enough: the address must also be read on
+            // the line itself somewhere in the region.
+            if joined && !own {
+                keys.clear();
+                return;
+            }
             let start = (first.t - frame).max(0.0);
             let end = self.shown_until(last.t, frame);
             regions.push(RedactionRegion {
@@ -1401,10 +1411,18 @@ impl Scan {
                         later.t0 <= self.nth_frame_after(run.t1, self.switches.strict) + 1e-6
                     })
                     .any(|(_, values)| values.iter().any(|value| value.contains(&read_plain)));
+            let mut hit = (false, false);
             let (rect, t1) = if piece_of_coming {
                 let whole = [(0, reading.spans.len())];
                 (self.span_rect(run.rect, reading, &whole), run.t1)
             } else if !ranges.is_empty() {
+                let len = reading.spans.len();
+                let own = ranges.iter().any(|&(start, end)| {
+                    reading.own.iter().any(|f| {
+                        f.category == category && f.start == start && f.end.min(len) == end
+                    })
+                });
+                hit = (own, !own);
                 let rect = self.span_rect(run.rect, reading, &ranges);
                 let limit = self.nth_frame_after(run.t1, self.switches.strict);
                 hold = Some((rect, run.rect, run.reading, limit));
@@ -1442,6 +1460,8 @@ impl Scan {
             }) {
                 flush(&mut keys, regions);
             }
+            let (own, joined) = made.get();
+            made.set((own || hit.0, joined || hit.1));
             let key = |t: f64| RedactionKey {
                 t,
                 x: rect.x / w,
@@ -2231,6 +2251,75 @@ mod tests {
         let masked = |t| regions.iter().any(|region| region.rect_at(t).is_some());
         assert!(masked(7.0), "{regions:?}");
         assert!(!masked(10.0), "{regions:?}");
+    }
+
+    /// A scan of one line with a run per `(t0, t1, text, own)`: an email over
+    /// the whole text joined from a wrap on every run, and found by the
+    /// line's own read too where `own`.
+    fn joined_email_scan(runs: &[(f64, f64, &str, bool)]) -> Vec<RedactionRegion> {
+        let mut scan = Scan::new(0, 1000, 500, 960);
+        scan.fps_estimate = 30.0;
+        scan.end_time = Some(4.0);
+        scan.frame_times = (0..120).map(|i| f64::from(i) / 30.0).collect();
+        let mut identity = Identity::default();
+        for (index, &(t0, t1, text, own)) in runs.iter().enumerate() {
+            let hit = Finding {
+                category: RedactCategory::Email,
+                start: 0,
+                end: text.len(),
+            };
+            scan.readings.push(Reading {
+                text: text.into(),
+                spans: (0..text.len())
+                    .map(|i| {
+                        (
+                            i as f32 / text.len() as f32,
+                            (i + 1) as f32 / text.len() as f32,
+                        )
+                    })
+                    .collect(),
+                own: if own { vec![hit] } else { Vec::new() },
+                cut_left: false,
+                cut_right: false,
+                confidence: 1.0,
+            });
+            identity.strict_joins.insert(index as u32, vec![hit]);
+            if own {
+                identity.findings.insert(index as u32, vec![hit]);
+            }
+            identity.runs.push(Run {
+                t0,
+                t1,
+                rect: Rect::new(100.0, 100.0, 200.0, 20.0),
+                reading: index as u32,
+            });
+        }
+        scan.identities.push(identity);
+        scan.regions()
+    }
+
+    #[test]
+    fn an_email_found_only_by_joining_wrapped_lines_is_not_masked() {
+        let regions = joined_email_scan(&[(0.0, 1.0, "jo@example.com", false)]);
+        assert!(regions.is_empty(), "{regions:?}");
+    }
+
+    #[test]
+    fn a_joined_email_the_line_also_reads_is_masked() {
+        let regions = joined_email_scan(&[(0.0, 1.0, "jo@example.com", true)]);
+        assert_eq!(regions.len(), 1, "{regions:?}");
+        assert!(regions[0].rect_at(0.5).is_some(), "{regions:?}");
+    }
+
+    #[test]
+    fn a_join_only_stretch_after_a_gap_is_not_masked_but_the_read_one_is() {
+        let regions = joined_email_scan(&[
+            (0.0, 0.5, "jo@example.com", true),
+            (2.0, 2.5, "jo@example.org", false),
+        ]);
+        assert_eq!(regions.len(), 1, "{regions:?}");
+        assert!(regions[0].rect_at(0.25).is_some(), "{regions:?}");
+        assert!(regions[0].rect_at(2.25).is_none(), "{regions:?}");
     }
 
     #[test]
