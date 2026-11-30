@@ -3332,3 +3332,54 @@ fn a_share_refused_right_after_signing_in_does_not_sign_in_again(cx: &mut TestAp
     assert!(asks(cx));
     crate::store::set_test_tauri_store_path(None);
 }
+
+#[gpui::test]
+fn a_share_waiting_its_turn_is_not_sent_for_another_account(cx: &mut TestAppContext) {
+    use crate::meetings::share::{Outcome, ShareError, ShareOp, Sharing, SharingEvent};
+    let account = tempfile::tempdir().unwrap();
+    crate::store::set_test_tauri_store_path(Some(account.path().join("store")));
+    let sign_in_as = |user: &str| {
+        assert!(crate::store::set_auth(Some(serde_json::json!({
+            "user_id": user,
+            "secret": { "api_key": format!("key-{user}") }
+        }))));
+    };
+    sign_in_as("first");
+    let (f, cx) = fixture(cx);
+    let id = meeting_id(&f, cx);
+    let script = cx.update(|_, cx| Sharing::script(cx));
+    let first = script.answer_later();
+    script.answer_now(Ok(Some(shared("cap1"))));
+    let results = std::rc::Rc::new(std::cell::RefCell::new(
+        Vec::<(ShareOp, Result<Outcome, ShareError>)>::new(),
+    ));
+    let seen = results.clone();
+    cx.update(|_, cx| {
+        let sharing = Sharing::global(cx);
+        cx.subscribe(&sharing, move |_, event: &SharingEvent, _| {
+            if let SharingEvent::Finished { op, result, .. } = event {
+                seen.borrow_mut().push((*op, result.clone()));
+            }
+        })
+        .detach();
+    });
+    let request = |op: ShareOp, cx: &mut VisualTestContext| {
+        let (library, id) = (f.library.clone(), id.clone());
+        cx.update(|_, cx| {
+            Sharing::global(cx).update(cx, |s, cx| s.request(library, id, op, false, cx))
+        });
+    };
+
+    request(ShareOp::Create, cx);
+    settle(cx);
+    request(ShareOp::Update, cx);
+    sign_in_as("second");
+    let _ = first.send(Ok(Some(shared("cap1"))));
+    settle(cx);
+
+    assert_eq!(script.calls().len(), 1);
+    let results = results.borrow();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[1], (ShareOp::Update, Err(ShareError::Failed)));
+    crate::store::set_test_tauri_store_path(None);
+}

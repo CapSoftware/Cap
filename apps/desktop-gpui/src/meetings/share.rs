@@ -607,6 +607,24 @@ impl Scripted {
 struct Request {
     library: Library,
     include_transcript: bool,
+    account: Account,
+}
+
+/// Who asked for a share: it is sent only while that account is signed in.
+#[derive(Debug, PartialEq)]
+struct Account {
+    server: String,
+    user: Option<String>,
+}
+
+impl Account {
+    fn now() -> Self {
+        let auth = crate::store::auth_snapshot();
+        Self {
+            server: auth.server_url,
+            user: auth.user_id.or(auth.token),
+        }
+    }
 }
 
 pub struct Sharing {
@@ -661,6 +679,7 @@ impl Sharing {
         let request = Request {
             library,
             include_transcript,
+            account: Account::now(),
         };
         if let Some((op, request)) = self.queue.push(&id, op, request) {
             self.start(id, op, request, cx);
@@ -704,8 +723,12 @@ async fn run(
     let Request {
         library,
         include_transcript,
+        account,
     } = request;
     if op == ShareOp::Stop {
+        if Account::now() != account {
+            return Err(ShareError::Failed);
+        }
         transport.unpublish(document_id(id), cx).await?;
         let (_, state) = save_state(library, id.to_string(), ShareState::stopped).await?;
         return Ok(Outcome::Stopped { state });
@@ -739,6 +762,9 @@ async fn run(
         .await
         .ok_or(ShareError::Failed)??
     };
+    if Account::now() != account {
+        return Err(ShareError::Failed);
+    }
     let published = transport.publish(note.clone(), cx).await?;
     let link = note.link(&published);
     let (before, state) = save_state(library, id.to_string(), move |before| {
