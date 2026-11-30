@@ -257,6 +257,40 @@ test("publishes a browser-rendered Save and marks it published", async () => {
 	bridge.dispose();
 });
 
+test("a browser Save that started offline still publishes once back online", async () => {
+	let starts = 0;
+	const calls = stubFetch(({ method }) => {
+		if (method === "POST") {
+			starts++;
+			if (starts === 1) throw new TypeError("Failed to fetch");
+			return Response.json({ saveId: "save-2" });
+		}
+		return Response.json({ ok: true });
+	});
+	const { bridge, invoke } = await connectedHost();
+	await invoke("tauri:webEditorBrowserSaveProgress", [0.1]);
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	const metadata = { duration: 12, width: 1920, height: 1080, fps: 30 };
+	const file = new Blob([new Uint8Array(16)], { type: "video/mp4" });
+	const reply = await invoke("tauri:webEditorPublishRendered", [
+		file,
+		metadata,
+		"__CHANNEL__:4",
+	]);
+	expect(reply.error).toBeUndefined();
+	expect(reply.value).toEqual({ shareUrl: `${ORIGIN}/s/video` });
+	expect(uploadWebEditorFile).toHaveBeenCalledWith(
+		"video",
+		"save-2",
+		file,
+		metadata,
+		expect.any(AbortSignal),
+		expect.any(Function),
+	);
+	expect(calls.filter(({ method }) => method === "POST")).toHaveLength(2);
+	bridge.dispose();
+});
+
 test("worker-only commands fail with a clear message", async () => {
 	stubFetch(() => new Response(null, { status: 500 }));
 	const { bridge, invoke } = await connectedHost();

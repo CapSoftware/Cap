@@ -346,7 +346,14 @@ export class EditorHostBridge {
 						: null;
 				})
 				.catch(() => null);
-			this.browserSave = { saveId };
+			const browserSave = { saveId };
+			this.browserSave = browserSave;
+			// A start that failed (offline for a moment) is retried by the next
+			// report or by the publish, instead of failing the finished render.
+			void saveId.then((id) => {
+				if (id === null && this.browserSave === browserSave)
+					this.browserSave = null;
+			});
 		}
 		return this.browserSave.saveId;
 	}
