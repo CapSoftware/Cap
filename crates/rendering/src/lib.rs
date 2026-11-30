@@ -9235,6 +9235,17 @@ fn join_layer<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
+/// Which composite pipelines a set of layers compiles.
+#[derive(Clone, Copy)]
+enum CompositePipelines<'a> {
+    /// Main's single full pipeline: previews, thumbnails and tests.
+    Full,
+    /// [`composite_frame::CompositeVideoFramePipeline::new_for_editor`].
+    Editor(&'a wgpu::AdapterInfo),
+    /// [`composite_frame::CompositeVideoFramePipeline::new_for_export`].
+    Export(&'a wgpu::AdapterInfo, bool),
+}
+
 impl RendererLayers {
     pub fn caption_frame_box(&self) -> Option<CaptionFrameBox> {
         self.overlays.as_ref()?.captions.frame_box()
@@ -9274,7 +9285,30 @@ impl RendererLayers {
         queue: &wgpu::Queue,
         prefer_cpu_conversion: bool,
     ) -> Self {
-        Self::new_with_overlay_layers(device, queue, prefer_cpu_conversion, true, None)
+        Self::new_with_overlay_layers(
+            device,
+            queue,
+            prefer_cpu_conversion,
+            true,
+            CompositePipelines::Full,
+        )
+    }
+
+    /// Layers for the editor's preview, with
+    /// [`composite_frame::CompositeVideoFramePipeline::new_for_editor`].
+    pub fn new_for_editor(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        prefer_cpu_conversion: bool,
+        adapter: &wgpu::AdapterInfo,
+    ) -> Self {
+        Self::new_with_overlay_layers(
+            device,
+            queue,
+            prefer_cpu_conversion,
+            true,
+            CompositePipelines::Editor(adapter),
+        )
     }
 
     /// Layers for an export, with
@@ -9291,7 +9325,7 @@ impl RendererLayers {
             queue,
             prefer_cpu_conversion,
             true,
-            Some((adapter, may_need_layer_filters)),
+            CompositePipelines::Export(adapter, may_need_layer_filters),
         )
     }
 
@@ -9307,7 +9341,7 @@ impl RendererLayers {
             queue,
             prefer_cpu_conversion,
             false,
-            None,
+            CompositePipelines::Full,
         ))
     }
 
@@ -9316,7 +9350,7 @@ impl RendererLayers {
         queue: &wgpu::Queue,
         prefer_cpu_conversion: bool,
         include_overlays: bool,
-        export_adapter: Option<(&wgpu::AdapterInfo, bool)>,
+        composite_pipelines: CompositePipelines,
     ) -> Self {
         let layers_phase = readiness::Phase::start("layers.new");
         // Each layer compiles its own shaders and pipelines, and none reads
@@ -9348,15 +9382,22 @@ impl RendererLayers {
                 })
             });
             let shared_composite_pipeline = readiness::measure("layers.shared_composite", || {
-                Arc::new(match export_adapter {
-                    Some((adapter, may_need_layer_filters)) => {
+                Arc::new(match composite_pipelines {
+                    CompositePipelines::Export(adapter, may_need_layer_filters) => {
                         composite_frame::CompositeVideoFramePipeline::new_for_export(
                             device,
                             adapter,
                             may_need_layer_filters,
                         )
                     }
-                    None => composite_frame::CompositeVideoFramePipeline::new(device),
+                    CompositePipelines::Editor(adapter) => {
+                        composite_frame::CompositeVideoFramePipeline::new_for_editor(
+                            device, adapter,
+                        )
+                    }
+                    CompositePipelines::Full => {
+                        composite_frame::CompositeVideoFramePipeline::new(device)
+                    }
                 })
             });
             let shared_yuv_pipelines = join_layer(shared_yuv_pipelines);
@@ -11052,6 +11093,161 @@ mod project_uniforms_tests {
         timeline.image_segments.push(Default::default());
         timeline.shape_segments.push(Default::default());
         assert!(!check(&overlaid, false, false));
+    }
+
+    /// The editor's layers draw the same frames as main's while the project
+    /// changes under one session: a crop, a zoom with zoom blur, padding, the
+    /// preview quality, and Enhance in the paused preview.
+    #[tokio::test]
+    async fn editor_layers_draw_the_same_frames_through_live_changes() {
+        let mut constants = cursor_test_constants().await;
+        let size = XY::new(800, 600);
+        constants.options.screen_size = size;
+        let mut rgba = Vec::with_capacity((size.x * size.y * 4) as usize);
+        for y in 0..size.y {
+            for x in 0..size.x {
+                let ink = (x / 3 + y / 5) % 4 == 0 || (x % 41 < 2 && y % 7 < 5);
+                let v = if ink { 30 } else { 225 };
+                rgba.extend_from_slice(&[v, (x % 256) as u8, (y % 256) as u8, 255]);
+            }
+        }
+        let source = DecodedFrame::new(rgba, size.x, size.y);
+        let events = CursorEvents::default();
+        let adapter = constants._adapter.get_info();
+        let mut editor_renderer = FrameRenderer::new(&constants);
+        let mut main_renderer = FrameRenderer::new(&constants);
+        let mut editor_layers = RendererLayers::new_for_editor(
+            &constants.device,
+            &constants.queue,
+            constants.is_software_adapter,
+            &adapter,
+        );
+        let mut main_layers = RendererLayers::new_with_options(
+            &constants.device,
+            &constants.queue,
+            constants.is_software_adapter,
+        );
+        let zoom_segment = cap_project::ZoomSegment {
+            start: 0.5,
+            end: 1.5,
+            amount: 2.0,
+            mode: cap_project::ZoomMode::Manual { x: 0.3, y: 0.4 },
+            glide_direction: Default::default(),
+            glide_speed: 0.5,
+            instant_animation: false,
+            edge_snap_ratio: 0.25,
+        };
+        let full = XY::new(936, 702);
+        let half = XY::new(468, 351);
+        let steps: [(&str, XY<u32>, u32, fn(&mut ProjectConfiguration), bool); 8] = [
+            ("full quality", full, 6, |_| {}, false),
+            (
+                "crop",
+                full,
+                12,
+                |project| {
+                    project.background.crop = Some(Crop {
+                        position: XY::new(100, 80),
+                        size: XY::new(500, 400),
+                    });
+                },
+                false,
+            ),
+            ("half quality", half, 18, |_| {}, false),
+            (
+                "padding",
+                full,
+                24,
+                |project| project.background.padding = 20.0,
+                false,
+            ),
+            (
+                "zooming in, with zoom blur",
+                full,
+                18,
+                |project| project.screen_motion_blur = 1.0,
+                true,
+            ),
+            ("zoomed in", half, 36, |_| {}, true),
+            (
+                "Enhance in the paused preview",
+                full,
+                36,
+                |project| project.screen_enhancement = cap_project::ScreenEnhancement::on(),
+                true,
+            ),
+            (
+                "Enhance off again",
+                full,
+                6,
+                |project| project.screen_enhancement = Default::default(),
+                false,
+            ),
+        ];
+        let mut project = ProjectConfiguration::default();
+        for (step, resolution_base, frame_number, change, zoomed) in steps {
+            change(&mut project);
+            let mut timeline: cap_project::TimelineConfiguration =
+                serde_json::from_value(serde_json::json!({
+                    "segments": [{ "start": 0.0, "end": 2.0, "timescale": 1.0 }],
+                    "zoomSegments": []
+                }))
+                .expect("timeline");
+            if zoomed {
+                timeline.zoom_segments.push(zoom_segment.clone());
+            }
+            project.timeline = Some(timeline);
+            let zoom = ZoomTransformTimeline::from_project(&project, &events, 2.0, size);
+            let project_arc = Arc::new(project.clone());
+            let time = frame_number as f32 / 30.0;
+            let frames = DecodedSegmentFrames {
+                screen_size: size,
+                screen_frame: Some(source.clone()),
+                camera_frame: None,
+                segment_time: time,
+                recording_time: time,
+                segment_has_camera: false,
+            };
+            let uniforms = |constants: &RenderVideoConstants| {
+                let uniforms = ProjectUniforms::new(
+                    constants,
+                    &project_arc,
+                    frame_number,
+                    30,
+                    resolution_base,
+                    &events,
+                    &frames,
+                    2.0,
+                    &zoom,
+                );
+                if step.starts_with("Enhance in") {
+                    uniforms.with_quality(RenderQuality::PausedPreview)
+                } else {
+                    uniforms
+                }
+            };
+            let edited = editor_renderer
+                .render_immediate(
+                    frames.clone(),
+                    uniforms(&constants),
+                    &events,
+                    true,
+                    &mut editor_layers,
+                )
+                .await
+                .expect("editor frame");
+            let main = main_renderer
+                .render_immediate(
+                    frames.clone(),
+                    uniforms(&constants),
+                    &events,
+                    true,
+                    &mut main_layers,
+                )
+                .await
+                .expect("main frame");
+            assert!(edited.data == main.data, "{step}: preview pixels changed");
+        }
     }
 
     /// The export check against the uniforms the screen really gets: a
