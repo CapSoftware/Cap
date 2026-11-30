@@ -40,6 +40,8 @@ jobs:
             ref: 5a1b9c73a5b63fe6ab349a1c849c579c961f645a
           - name: ship9eff
             ref: 9eff8a80c1ff24cf22e5feedd956465a862bda5e
+          - name: shipab
+            ref: 80d4ae13311dd4cc375f421edc321f90dcf9dd26
           - name: shipb4385
             ref: f0d5767c16e1a309d521bec7d224f94107dd463a
           - name: shipa4398
