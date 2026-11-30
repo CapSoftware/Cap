@@ -2,12 +2,18 @@
 //! frame-to-frame path for pans and zooms, and a shadow that trails with the
 //! card.
 
-use cap_rendering::composite_frame::{CompositeVideoFramePipeline, CompositeVideoFrameUniforms};
+use cap_rendering::composite_frame::{
+    CompositeVideoFramePipeline, CompositeVideoFrameUniforms, plain_pipeline_enabled,
+};
 
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: CompositeVideoFramePipeline,
+    /// What exports draw with: on Metal, Direct3D 12 and lavapipe it adds the
+    /// plain pipeline, which takes every draw no layer filter applies to.
+    export: CompositeVideoFramePipeline,
+    plain: bool,
 }
 
 fn gpu() -> Option<Gpu> {
@@ -22,10 +28,14 @@ fn gpu() -> Option<Gpu> {
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
             .expect("create motion blur test device");
     let pipeline = CompositeVideoFramePipeline::new(&device);
+    let info = adapter.get_info();
+    let export = CompositeVideoFramePipeline::new_for_export(&device, &info, true);
     Some(Gpu {
         device,
         queue,
         pipeline,
+        export,
+        plain: plain_pipeline_enabled(&info),
     })
 }
 
@@ -47,11 +57,39 @@ fn edge_source() -> Vec<u8> {
 }
 
 fn render(gpu: &Gpu, uniforms: CompositeVideoFrameUniforms, output: [u32; 2]) -> Vec<u8> {
-    let Gpu {
-        device,
-        queue,
-        pipeline,
-    } = gpu;
+    draw(
+        gpu,
+        &gpu.pipeline,
+        gpu.pipeline.render_pipeline(),
+        uniforms,
+        output,
+    )
+}
+
+/// Draws as an export does, through whichever pipeline the export pipelines
+/// pick for these uniforms.
+fn render_for_export(
+    gpu: &Gpu,
+    uniforms: CompositeVideoFrameUniforms,
+    output: [u32; 2],
+) -> Vec<u8> {
+    draw(
+        gpu,
+        &gpu.export,
+        gpu.export.pipeline_for(&uniforms),
+        uniforms,
+        output,
+    )
+}
+
+fn draw(
+    gpu: &Gpu,
+    pipeline: &CompositeVideoFramePipeline,
+    render_pipeline: &wgpu::RenderPipeline,
+    uniforms: CompositeVideoFrameUniforms,
+    output: [u32; 2],
+) -> Vec<u8> {
+    let Gpu { device, queue, .. } = gpu;
     let frame = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -124,7 +162,7 @@ fn render(gpu: &Gpu, uniforms: CompositeVideoFrameUniforms, output: [u32; 2]) ->
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(pipeline.render_pipeline());
+        pass.set_pipeline(render_pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -306,5 +344,43 @@ fn shadow_trails_with_the_card_only_on_the_path_kernel() {
         "trailed {} against still {}",
         alpha_at(&path, x, y),
         alpha_at(&still, x, y)
+    );
+}
+
+#[test]
+fn exports_draw_the_path_kernel_as_the_full_pipeline_does() {
+    let Some(gpu) = gpu() else { return };
+    // A pan with the path kernel and a trailing shadow takes no layer
+    // filter, so where the plain pipeline exists an export draws it there.
+    let output = [520, 320];
+    let pan = CompositeVideoFrameUniforms {
+        output_size: [output[0] as f32, output[1] as f32],
+        target_bounds: [60.0, 60.0, 460.0, 260.0],
+        target_size: [400.0, 200.0],
+        shadow: 50.0,
+        shadow_opacity: 60.0,
+        shadow_blur: 100.0,
+        motion_blur_vector: [24.0 / 400.0, 0.0],
+        motion_blur_params: [1.0, 1.0, 0.0, 0.0],
+        ..card(1.0)
+    };
+    assert!(!pan.uses_layer_filters());
+    if gpu.plain {
+        assert!(!std::ptr::eq(
+            gpu.export.pipeline_for(&pan),
+            gpu.export.render_pipeline()
+        ));
+    }
+    let full = render(&gpu, pan, output);
+    let export = render_for_export(&gpu, pan, output);
+    let worst = full
+        .iter()
+        .zip(&export)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        worst <= 1,
+        "export pixels differ from the full pipeline by {worst}"
     );
 }
