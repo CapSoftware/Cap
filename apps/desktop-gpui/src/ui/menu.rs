@@ -23,31 +23,25 @@ use crate::theme::Theme;
 
 const MAC: bool = cfg!(target_os = "macos");
 const WINDOWS: bool = cfg!(target_os = "windows");
-/// Row pitch: `NSMenu` 24; WinUI `ComboBoxItem` 32 plus a 2 margin above and
-/// below; libadwaita menu rows 32.
+/// Row pitch: `NSMenu` 24; the Fluent `ComboBox` drop-down 38.5 (a 34 fill
+/// with a gap, measured from WPF's Fluent theme); libadwaita menu rows 32.
 const MENU_ROW_HEIGHT: f32 = if MAC {
     24.
 } else if WINDOWS {
-    36.
+    38.5
 } else {
     32.
 };
 /// The part of the pitch a row's fill leaves empty above and below it.
-const ROW_INSET_Y: f32 = if WINDOWS { 2. } else { 0. };
+const ROW_INSET_Y: f32 = if WINDOWS { 2.25 } else { 0. };
 const MENU_TEXT_SIZE: f32 = if MAC { 13. } else { 14. };
-const MENU_PADDING: f32 = if MAC {
-    5.
-} else if WINDOWS {
-    4.
-} else {
-    6.
-};
+const MENU_PADDING: f32 = if MAC { 5. } else { 6. };
 const MENU_BORDER: f32 = 1.;
 const MENU_CHROME_HEIGHT: f32 = 2. * (MENU_PADDING + MENU_BORDER);
 const ROW_PADDING_X: f32 = if MAC {
     8.
 } else if WINDOWS {
-    11.
+    10.
 } else {
     12.
 };
@@ -144,12 +138,12 @@ impl MenuState {
         }
     }
 
-    /// A select's menu: over the trigger on macOS and Windows (`NSPopUpButton`
-    /// and WinUI's `ComboBox` both open on the current value), dropped below
-    /// it on Linux, as `GtkDropDown` does.
+    /// A select's menu: over the trigger on macOS, as `NSPopUpButton` opens;
+    /// dropped below it elsewhere, as the Fluent `ComboBox` and `GtkDropDown`
+    /// do.
     pub fn popup(trigger_bounds: Bounds<Pixels>, items: &[MenuItem]) -> Self {
         Self {
-            over_trigger: MAC || WINDOWS,
+            over_trigger: MAC,
             ..Self::anchored(trigger_bounds, items)
         }
     }
@@ -297,7 +291,7 @@ impl Menu {
                 gpui::hsla(0., 0., 0., 0.894)
             };
             Self {
-                min_width: px(120.),
+                min_width: px(0.),
                 radius: px(8.),
                 shadow: vec![shadow(if dark { 0.26 } else { 0.14 }, 8., 16.)],
                 bg: Hsla::from(gpui::rgb(if dark { 0x2c2c2c } else { 0xf9f9f9 })),
@@ -456,7 +450,7 @@ fn anchored_placement(
     max_height: Pixels,
     viewport: Size<Pixels>,
 ) -> (Point<Pixels>, Anchor, Pixels) {
-    let gap = px(4.);
+    let gap = px(if WINDOWS { 1. } else { 4. });
     let margin = px(12.);
     let below = (viewport.height - margin - trigger.bottom() - gap).max(px(0.));
     let above = (trigger.top() - gap - margin).max(px(0.));
@@ -848,10 +842,10 @@ mod tests {
     }
 
     #[test]
-    fn macos_and_windows_open_a_popup_over_its_trigger() {
+    fn only_macos_opens_a_popup_over_its_trigger() {
         let bounds = Bounds::new(point(px(300.), px(200.)), gpui::size(px(120.), px(26.)));
         let state = MenuState::popup(bounds, &items(Some(1)));
-        assert_eq!(state.over_trigger, !cfg!(target_os = "linux"));
+        assert_eq!(state.over_trigger, cfg!(target_os = "macos"));
         assert_eq!(state.trigger_bounds, Some(bounds));
     }
 
