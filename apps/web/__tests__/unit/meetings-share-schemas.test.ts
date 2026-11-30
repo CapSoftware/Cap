@@ -154,6 +154,26 @@ describe("note share request", () => {
 		).toContain("transcript");
 	});
 
+	it("bounds the whole transcript in characters, not UTF-16 units", () => {
+		const turn = {
+			speaker: "Sam",
+			startMs: 0,
+			text: "🎥".repeat(MEETING_SHARE_TURN_MAX_CHARS),
+		};
+		const turns =
+			MEETING_NOTES_TRANSCRIPT_MAX_CHARS / MEETING_SHARE_TURN_MAX_CHARS;
+
+		expect(parse({ ...note, transcript: Array(turns).fill(turn) }).ok).toBe(
+			true,
+		);
+		expect(
+			rejected({
+				...note,
+				transcript: [...Array(turns).fill(turn), { ...turn, text: "a" }],
+			}),
+		).toContain("transcript");
+	});
+
 	it("counts title characters, not UTF-16 units", () => {
 		expect(
 			parse({ ...note, title: "🎥".repeat(MEETING_SHARE_TITLE_MAX_CHARS) }).ok,

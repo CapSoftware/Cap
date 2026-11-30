@@ -220,10 +220,19 @@ export const meetingShareRequestSchema = z
 	)
 	.refine(
 		(value) => {
+			const turns = value.transcript ?? [];
+			let units = 0;
+			for (const turn of turns) {
+				units += turn.text.length;
+			}
+			if (units <= MEETING_NOTES_TRANSCRIPT_MAX_CHARS) return true;
+			// Characters, as the desktop counts them and as every field above does.
 			let total = 0;
-			for (const turn of value.transcript ?? []) {
-				total += turn.text.length;
-				if (total > MEETING_NOTES_TRANSCRIPT_MAX_CHARS) return false;
+			for (const turn of turns) {
+				for (const _ of turn.text) {
+					total += 1;
+					if (total > MEETING_NOTES_TRANSCRIPT_MAX_CHARS) return false;
+				}
 			}
 			return true;
 		},
