@@ -1,12 +1,13 @@
 use cap_rendering::composite_frame::{
-    CompositeVideoFramePipeline, CompositeVideoFrameUniforms, plain_pipeline_measured,
+    CompositeVideoFramePipeline, CompositeVideoFrameUniforms, plain_pipeline_enabled,
 };
 
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: CompositeVideoFramePipeline,
-    plain_measured: bool,
+    plain_enabled: bool,
+    adapter: wgpu::AdapterInfo,
 }
 
 fn gpu() -> Option<Gpu> {
@@ -22,12 +23,13 @@ fn gpu() -> Option<Gpu> {
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
             .expect("create downscale filter test device");
     let info = adapter.get_info();
-    let pipeline = CompositeVideoFramePipeline::new_for_export(&device, &info);
+    let pipeline = CompositeVideoFramePipeline::new_for_export(&device, &info, true);
     Some(Gpu {
         device,
         queue,
         pipeline,
-        plain_measured: plain_pipeline_measured(&info),
+        plain_enabled: plain_pipeline_enabled(&info),
+        adapter: info,
     })
 }
 
@@ -594,7 +596,7 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
                         );
                     let zoom_blur = uniforms.motion_blur_params[0] > 1.5;
                     let filtered =
-                        !gpu.plain_measured || zoom_blur || (shrink > 2.19 && !preserve_alpha);
+                        !gpu.plain_enabled || zoom_blur || (shrink > 2.19 && !preserve_alpha);
                     assert_eq!(
                         std::ptr::eq(chosen, gpu.pipeline.render_pipeline()),
                         filtered,
@@ -613,9 +615,27 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
         }
     }
     assert!(
-        !gpu.plain_measured || checked > 100,
+        !gpu.plain_enabled || checked > 100,
         "{checked} draws compared"
     );
+}
+
+#[test]
+fn full_pipeline_compiled_on_first_use_draws_the_same_pixels() {
+    let Some(gpu) = gpu() else { return };
+    let on_first_use =
+        CompositeVideoFramePipeline::new_for_export(&gpu.device, &gpu.adapter, false);
+    let source = text_like(440, 220);
+    for ratio in [1.0, 3.0] {
+        let draw = shrunk_draw(&source, ratio);
+        let uniforms = uniforms_for(&source, &draw);
+        assert_eq!(uniforms.uses_layer_filters(), ratio > 2.19);
+        assert!(
+            render_with(&gpu, &source, &draw, on_first_use.pipeline_for(&uniforms))
+                == render_with(&gpu, &source, &draw, gpu.pipeline.pipeline_for(&uniforms)),
+            "ratio {ratio}"
+        );
+    }
 }
 
 #[test]
