@@ -697,6 +697,22 @@ impl SetupWindow {
         cx.notify();
     }
 
+    pub(crate) fn open_select(
+        &mut self,
+        kind: SetupMenu,
+        trigger: gpui::Bounds<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.menu_items(kind);
+        self.focus_root(window, cx);
+        self.menu = Some(OpenMenu {
+            kind,
+            state: ui::MenuState::popup(trigger, &items),
+        });
+        cx.notify();
+    }
+
     pub(crate) fn menu_items(&self, kind: SetupMenu) -> Vec<ui::MenuItem> {
         match kind {
             SetupMenu::Lead => shared::LEAD_OPTIONS
