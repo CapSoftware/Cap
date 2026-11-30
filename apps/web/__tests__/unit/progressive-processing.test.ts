@@ -4,6 +4,7 @@ import { S3BucketClientProvider } from "@cap/web-backend/src/S3Buckets/S3BucketC
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 import {
+	isPrefetchSettled,
 	progressiveArm,
 	progressivePrefetchKeys,
 	progressivePrefetchToken,
@@ -37,6 +38,39 @@ describe("progressivePrefetchKeys", () => {
 			manifest: `owner/video/prefetch/${token}/manifest.json`,
 			output: `owner/video/prefetch/${token}/output.mp4`,
 		});
+	});
+});
+
+describe("isPrefetchSettled", () => {
+	const now = 1_000_000;
+
+	it("treats a missing or unreadable manifest as settled", () => {
+		expect(isPrefetchSettled(null, now)).toBe(true);
+		expect(isPrefetchSettled("not json", now)).toBe(true);
+	});
+
+	it("waits for a prefetch that is still heartbeating", () => {
+		expect(
+			isPrefetchSettled(
+				JSON.stringify({ state: "running", heartbeatAt: now - 5_000 }),
+				now,
+			),
+		).toBe(false);
+	});
+
+	it("stops waiting once the prefetch is final or its heartbeat has stopped", () => {
+		expect(isPrefetchSettled(JSON.stringify({ state: "ready" }), now)).toBe(
+			true,
+		);
+		expect(
+			isPrefetchSettled(JSON.stringify({ state: "failed", reason: "x" }), now),
+		).toBe(true);
+		expect(
+			isPrefetchSettled(
+				JSON.stringify({ state: "running", heartbeatAt: now - 20_000 }),
+				now,
+			),
+		).toBe(true);
 	});
 });
 
