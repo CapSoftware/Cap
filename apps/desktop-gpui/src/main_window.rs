@@ -1093,10 +1093,48 @@ struct MicrophoneWarning {
     error: Option<String>,
 }
 
-struct QueuedLinkStart {
-    config: recording::StartConfig,
+struct QueuedLinkStart<T> {
+    config: T,
     permit: RecordingStartPermit,
     _timeout: Task<()>,
+}
+
+struct LinkStartSlot<T>(Option<QueuedLinkStart<T>>);
+
+impl<T> Default for LinkStartSlot<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> LinkStartSlot<T> {
+    fn queue(&mut self, config: T, permit: RecordingStartPermit, timeout: Task<()>) {
+        self.0 = Some(QueuedLinkStart {
+            config,
+            permit,
+            _timeout: timeout,
+        });
+    }
+
+    fn take(&mut self) -> Option<(T, RecordingStartPermit)> {
+        self.0.take().map(|queued| (queued.config, queued.permit))
+    }
+
+    fn expire(&mut self, permit: &RecordingStartPermit) -> bool {
+        if !self
+            .0
+            .as_ref()
+            .is_some_and(|queued| queued.permit.same(permit))
+        {
+            return false;
+        }
+        self.0 = None;
+        true
+    }
+
+    fn clear(&mut self) {
+        self.0 = None;
+    }
 }
 
 pub struct MainWindow {
@@ -1151,7 +1189,7 @@ pub struct MainWindow {
     pub(crate) session: Entity<RecordingSession>,
     checking_storage: bool,
     deep_link_start: Option<RecordingStartPermit>,
-    queued_link_start: Option<QueuedLinkStart>,
+    queued_link_start: LinkStartSlot<recording::StartConfig>,
     microphone_warning: Option<MicrophoneWarning>,
     sign_in_prompt: Option<SignInPrompt>,
     copied_error: Option<String>,
@@ -1494,7 +1532,7 @@ impl MainWindow {
             session,
             checking_storage: false,
             deep_link_start: None,
-            queued_link_start: None,
+            queued_link_start: LinkStartSlot::default(),
             microphone_warning: None,
             sign_in_prompt: None,
             copied_error: None,
@@ -2891,7 +2929,7 @@ impl MainWindow {
 
     pub(crate) fn cancel_deep_link_start(&mut self) {
         self.microphone_warning = None;
-        self.queued_link_start = None;
+        self.queued_link_start.clear();
         if RecordingStartPermit::cancel_current(&mut self.deep_link_start) {
             self.checking_storage = false;
         }
@@ -2943,19 +2981,14 @@ impl MainWindow {
         permit: RecordingStartPermit,
         cx: &mut Context<Self>,
     ) {
-        if let Some(previous) = self.queued_link_start.take() {
-            self.finish_recording_start(&previous.permit);
+        if let Some((_, previous)) = self.queued_link_start.take() {
+            self.finish_recording_start(&previous);
         }
         let waiting = permit.clone();
         let timeout = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LINK_START_DEVICE_WAIT).await;
             this.update(cx, |this, cx| {
-                if this
-                    .queued_link_start
-                    .as_ref()
-                    .is_some_and(|queued| queued.permit.same(&waiting))
-                {
-                    this.queued_link_start = None;
+                if this.queued_link_start.expire(&waiting) {
                     if this.recording_start_is_current(&waiting, cx) {
                         this.refuse_link_start(&waiting, cx);
                     } else {
@@ -2965,16 +2998,12 @@ impl MainWindow {
             })
             .ok();
         });
-        self.queued_link_start = Some(QueuedLinkStart {
-            config,
-            permit,
-            _timeout: timeout,
-        });
+        self.queued_link_start.queue(config, permit, timeout);
     }
 
     fn resume_queued_link_start(&mut self, cx: &mut Context<Self>) {
-        if let Some(queued) = self.queued_link_start.take() {
-            self.start_recording_config_with_permit(queued.config, queued.permit, cx);
+        if let Some((config, permit)) = self.queued_link_start.take() {
+            self.start_recording_config_with_permit(config, permit, cx);
         }
     }
 
@@ -8336,14 +8365,6 @@ mod remembered_device_tests {
     }
 
     #[test]
-    fn link_start_waits_only_for_first_enumeration() {
-        assert_eq!(link_start_devices(false, false), LinkStartDevices::Ready);
-        assert_eq!(link_start_devices(true, false), LinkStartDevices::Wait);
-        assert_eq!(link_start_devices(true, true), LinkStartDevices::NotReady);
-        assert_eq!(link_start_devices(false, true), LinkStartDevices::NotReady);
-    }
-
-    #[test]
     fn restores_model_identity_after_device_id_changes() {
         let candidates = [
             camera("other", Some("other:model")),
@@ -8506,6 +8527,49 @@ mod device_format_tests {
 #[cfg(test)]
 mod recording_start_permit_tests {
     use super::*;
+
+    fn link_permit() -> RecordingStartPermit {
+        RecordingStartPermit::prepare(Phase::Idle, false, false).unwrap()
+    }
+
+    #[test]
+    fn link_start_waits_only_for_first_enumeration() {
+        assert_eq!(link_start_devices(false, false), LinkStartDevices::Ready);
+        assert_eq!(link_start_devices(true, false), LinkStartDevices::Wait);
+        assert_eq!(link_start_devices(true, true), LinkStartDevices::NotReady);
+        assert_eq!(link_start_devices(false, true), LinkStartDevices::NotReady);
+    }
+
+    #[test]
+    fn queued_link_start_resumes_once_with_its_permit() {
+        let permit = link_permit();
+        let mut slot = LinkStartSlot::default();
+        slot.queue(7, permit.clone(), Task::ready(()));
+        let (config, resumed) = slot.take().unwrap();
+        assert_eq!(config, 7);
+        assert!(resumed.same(&permit));
+        assert!(slot.take().is_none());
+    }
+
+    #[test]
+    fn cancelled_link_start_is_not_resumed_when_devices_arrive() {
+        let mut slot = LinkStartSlot::default();
+        slot.queue(7, link_permit(), Task::ready(()));
+        slot.clear();
+        assert!(slot.take().is_none());
+    }
+
+    #[test]
+    fn expired_link_start_is_not_resumed_and_others_are_kept() {
+        let permit = link_permit();
+        let other = link_permit();
+        let mut slot = LinkStartSlot::default();
+        slot.queue(7, permit.clone(), Task::ready(()));
+        assert!(!slot.expire(&other));
+        assert!(slot.expire(&permit));
+        assert!(!slot.expire(&permit));
+        assert!(slot.take().is_none());
+    }
 
     #[test]
     fn start_dispatch_rejects_owned_inputs_before_any_side_effect() {
