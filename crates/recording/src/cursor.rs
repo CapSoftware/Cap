@@ -95,6 +95,19 @@ fn macos_window_crop(
 struct LostDisplaySearch {
     identity: scap_targets::DisplayIdentity,
     searched_at: Option<Instant>,
+    /// The recording covers the whole display, so the cursor's bounds are the
+    /// display's size, which can differ once the display has come back.
+    whole_display: bool,
+}
+
+#[cfg(windows)]
+fn whole_display_crop(display: &scap_targets::Display) -> Option<CursorCropBounds> {
+    Some(CursorCropBounds::new_windows(
+        scap_targets::bounds::PhysicalBounds::new(
+            scap_targets::bounds::PhysicalPosition::new(0.0, 0.0),
+            display.physical_size()?,
+        ),
+    ))
 }
 
 #[cfg(windows)]
@@ -775,7 +788,10 @@ pub fn spawn_cursor_recorder(
             .map(|identity| LostDisplaySearch {
                 identity,
                 searched_at: None,
+                whole_display: whole_display_crop(&target.display) == Some(crop_bounds),
             });
+        #[cfg(windows)]
+        let mut follow_display_size = false;
         #[cfg(target_os = "linux")]
         let window_cursor = target.window.as_ref().and_then(|id| {
             X11WindowCursor::new(id)
@@ -991,9 +1007,17 @@ pub fn spawn_cursor_recorder(
                     let display_position = position.relative_to_display(display);
                     #[cfg(windows)]
                     let display_position = display_position.or_else(|| {
-                        display = lost_display.as_mut().and_then(LostDisplaySearch::find)?;
+                        let search = lost_display.as_mut()?;
+                        display = search.find()?;
+                        follow_display_size = search.whole_display;
                         position.relative_to_display(display)
                     });
+                    #[cfg(windows)]
+                    let crop_bounds = if follow_display_size {
+                        whole_display_crop(&display).unwrap_or(crop_bounds)
+                    } else {
+                        crop_bounds
+                    };
                     let cropped_norm_pos = display_position
                         .and_then(|p| p.normalize())
                         .map(|p| p.with_crop(crop_bounds))
@@ -2996,6 +3020,20 @@ pub(crate) mod test_input {
             response.keyboard_presses.len(),
             last_event_ms(response)
         )
+    }
+}
+
+#[cfg(all(test, windows))]
+mod lost_display_tests {
+    use super::*;
+    use crate::sources::screen_capture::ScreenCaptureTarget;
+
+    #[test]
+    fn device_loss_whole_display_cursor_bounds_are_the_displays_current_size() {
+        let display = scap_targets::Display::primary();
+        let recorded = ScreenCaptureTarget::Display { id: display.id() }.cursor_crop();
+        assert!(recorded.is_some());
+        assert_eq!(whole_display_crop(&display), recorded);
     }
 }
 
