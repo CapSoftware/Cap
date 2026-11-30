@@ -1,0 +1,13 @@
+{
+  "build": [
+    { "label": "pr2", "ref": "6a04f464a1f90ae6a7427517a6f805f1e91e6fa7" },
+    { "label": "pr3", "ref": "7611566a645201a2d1c2a8edb15789686deb2ab9" },
+    { "label": "base3", "ref": "91b147311b30cbd831b8525c14b0334765c16048" }
+  ],
+  "drive": [
+    { "build": "base", "rows": "rows-pr2.txt", "run": "46439069790" },
+    { "build": "pr2", "rows": "rows-pr2.txt", "run": "" },
+    { "build": "base3", "rows": "rows-pr3.txt", "run": "" },
+    { "build": "pr3", "rows": "rows-pr3.txt", "run": "" }
+  ]
+}
