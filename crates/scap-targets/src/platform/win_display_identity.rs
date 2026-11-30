@@ -239,6 +239,87 @@ mod tests {
         assert_eq!(recorded.position_in(&present), None);
     }
 
+    fn layouts() -> Vec<Vec<DisplayIdentity>> {
+        const FAR_RIGHT: (i32, i32) = (3840, 0);
+        const ABOVE: (i32, i32) = (0, -1080);
+        vec![
+            vec![only(monitor(Some("A"), r"\\.\DISPLAY1", LEFT))],
+            vec![only(monitor(None, r"\\.\DISPLAY1", LEFT))],
+            vec![
+                monitor(Some("A"), r"\\.\DISPLAY1", LEFT),
+                monitor(Some("B"), r"\\.\DISPLAY2", RIGHT),
+            ],
+            vec![
+                monitor(Some("MODEL#UID1"), r"\\.\DISPLAY1", LEFT),
+                monitor(Some("MODEL#UID2"), r"\\.\DISPLAY2", RIGHT),
+            ],
+            vec![
+                monitor(None, r"\\.\DISPLAY1", LEFT),
+                monitor(None, r"\\.\DISPLAY2", RIGHT),
+            ],
+            vec![
+                monitor(Some("A"), r"\\.\DISPLAY1", LEFT),
+                monitor(None, r"\\.\DISPLAY2", RIGHT),
+            ],
+            vec![
+                monitor(Some("A"), r"\\.\DISPLAY1", LEFT),
+                monitor(Some("B"), r"\\.\DISPLAY2", RIGHT),
+                monitor(Some("C"), r"\\.\DISPLAY3", FAR_RIGHT),
+            ],
+            vec![
+                monitor(Some("MODEL#UID1"), r"\\.\DISPLAY1", LEFT),
+                monitor(Some("MODEL#UID2"), r"\\.\DISPLAY2", RIGHT),
+                monitor(None, r"\\.\DISPLAY3", ABOVE),
+            ],
+            vec![
+                monitor(None, r"\\.\DISPLAY1", LEFT),
+                monitor(None, r"\\.\DISPLAY2", RIGHT),
+                monitor(None, r"\\.\DISPLAY3", FAR_RIGHT),
+            ],
+            vec![
+                monitor(Some("A"), r"\\.\DISPLAY1", LEFT),
+                monitor(Some("A"), r"\\.\DISPLAY2", RIGHT),
+                monitor(Some("B"), r"\\.\DISPLAY3", FAR_RIGHT),
+            ],
+        ]
+    }
+
+    #[test]
+    fn on_an_unchanged_layout_every_monitor_is_itself_or_left_alone() {
+        for layout in layouts() {
+            for (index, recorded) in layout.iter().enumerate() {
+                let found = recorded.position_in(&layout);
+                assert!(
+                    found.is_none() || found == Some(index),
+                    "monitor {index} of {layout:?} was taken for monitor {found:?}"
+                );
+                let ambiguous = recorded.interface_path.is_some()
+                    && layout
+                        .iter()
+                        .filter(|other| other.interface_path == recorded.interface_path)
+                        .count()
+                        > 1;
+                assert_eq!(found.is_some(), !ambiguous);
+            }
+        }
+    }
+
+    #[test]
+    fn a_monitor_whose_old_place_now_holds_another_is_found_where_it_is() {
+        for layout in layouts().into_iter().filter(|layout| layout.len() > 1) {
+            let mut rotated = layout.clone();
+            rotated.rotate_left(1);
+            for recorded in &layout {
+                let found = recorded.position_in(&rotated);
+                let expected = rotated.iter().position(|now| now == recorded);
+                assert!(
+                    found.is_none() || found == expected,
+                    "{recorded:?} was taken for monitor {found:?} of {rotated:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_connected_display_is_found_again_by_its_own_identity() {
         for display in DisplayImpl::list() {
