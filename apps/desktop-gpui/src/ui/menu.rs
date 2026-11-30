@@ -37,6 +37,8 @@ const ROW_INSET_Y: f32 = if WINDOWS { 2.25 } else { 0. };
 const MENU_TEXT_SIZE: f32 = if MAC { 13. } else { 14. };
 const MENU_PADDING: f32 = if MAC { 5. } else { 6. };
 const MENU_BORDER: f32 = 1.;
+/// Between a select and the menu dropped below it; Fluent's sits nearly flush.
+const MENU_GAP: f32 = if WINDOWS { 1. } else { 4. };
 const MENU_CHROME_HEIGHT: f32 = 2. * (MENU_PADDING + MENU_BORDER);
 const ROW_PADDING_X: f32 = if MAC {
     8.
@@ -450,7 +452,7 @@ fn anchored_placement(
     max_height: Pixels,
     viewport: Size<Pixels>,
 ) -> (Point<Pixels>, Anchor, Pixels) {
-    let gap = px(if WINDOWS { 1. } else { 4. });
+    let gap = px(MENU_GAP);
     let margin = px(12.);
     let below = (viewport.height - margin - trigger.bottom() - gap).max(px(0.));
     let above = (trigger.top() - gap - margin).max(px(0.));
@@ -793,7 +795,7 @@ mod tests {
         let bounds = Bounds::new(point(px(100.), px(80.)), gpui::size(px(160.), px(36.)));
         let (origin, anchor, height) =
             anchored_placement(bounds, 4, px(320.), gpui::size(px(800.), px(600.)));
-        assert_eq!(origin, point(px(100.), px(120.)));
+        assert_eq!(origin, point(px(100.), px(116. + MENU_GAP)));
         assert_eq!(anchor, Anchor::TopLeft);
         assert_eq!(height, px(320.));
     }
@@ -803,7 +805,7 @@ mod tests {
         let bounds = Bounds::new(point(px(100.), px(540.)), gpui::size(px(160.), px(36.)));
         let (origin, anchor, height) =
             anchored_placement(bounds, 4, px(320.), gpui::size(px(800.), px(600.)));
-        assert_eq!(origin, point(px(100.), px(536.)));
+        assert_eq!(origin, point(px(100.), px(540. - MENU_GAP)));
         assert_eq!(anchor, Anchor::BottomLeft);
         assert_eq!(height, px(320.));
     }
@@ -813,9 +815,9 @@ mod tests {
         let bounds = Bounds::new(point(px(100.), px(220.)), gpui::size(px(160.), px(36.)));
         let (origin, anchor, height) =
             anchored_placement(bounds, 40, px(320.), gpui::size(px(800.), px(420.)));
-        assert_eq!(origin, point(px(100.), px(216.)));
+        assert_eq!(origin, point(px(100.), px(220. - MENU_GAP)));
         assert_eq!(anchor, Anchor::BottomLeft);
-        assert_eq!(height, px(204.));
+        assert_eq!(height, px(208. - MENU_GAP));
     }
 
     #[test]
