@@ -46,6 +46,10 @@ jobs:
             ref: da2591acf7ee38405478156f85b7356b31acaeda
           - name: shipa4509
             ref: c97e2df4544d7e01902e2f8c58261643cd68cb4c
+          - name: shipb4332
+            ref: 5b07a0ba15bb95911a6d3635ababfea733a1dc06
+          - name: shipa4332
+            ref: ee4b9717a996af15151323d200f99e300a078355
           - name: s2adbg
             ref: 98fb6a55bc6960e9eadf280a6434081edb07b131
           - name: pre4506dbg
