@@ -1653,6 +1653,7 @@ impl output_pipeline::VideoSource for VideoSource {
                             let mut seen: Option<(Target, Instant)> = None;
                             let mut failed_attempts = 0u32;
                             let mut no_hardware_adapter = false;
+                            let mut target_missing_logged = false;
 
                             let ended = loop {
                                 if let Err(error) = unsafe { d3d_device.GetDeviceRemovedReason() } {
@@ -1724,7 +1725,23 @@ impl output_pipeline::VideoSource for VideoSource {
                                     target.map(|size| (display_id.clone(), size));
 
                                 match target {
-                                    None => seen = None,
+                                    None => {
+                                        seen = None;
+                                        if !target_missing_logged
+                                            && window_id.is_none()
+                                            && unsafe { d3d_device.GetDeviceRemovedReason() }.is_ok()
+                                        {
+                                            target_missing_logged = true;
+                                            debug!(
+                                                recorded = ?recovery.display,
+                                                connected = ?Display::list()
+                                                    .iter()
+                                                    .filter_map(Display::identity)
+                                                    .collect::<Vec<_>>(),
+                                                "Recorded display not found among the connected displays yet"
+                                            );
+                                        }
+                                    }
                                     Some(target)
                                         if capturer.is_some()
                                             && built_for.as_ref() == Some(&target) =>
@@ -1759,6 +1776,7 @@ impl output_pipeline::VideoSource for VideoSource {
                                         });
                                         match rebuilt {
                                             Ok(rebuilt) => {
+                                                debug!(target = ?target, "Windows capture rebuilt");
                                                 capturer = Some(rebuilt);
                                                 built_for = Some(target);
                                                 settling_since = Some(Instant::now());
