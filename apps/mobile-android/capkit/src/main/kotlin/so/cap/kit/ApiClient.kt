@@ -3,9 +3,16 @@ package so.cap.kit
 import java.io.IOException
 import java.time.Duration
 import java.time.Instant
+import java.util.Base64
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.serializer
 import okhttp3.Call
 import okhttp3.Callback
@@ -129,6 +136,366 @@ class CapApi(
         }
     }
 
+    private fun mobile(
+        method: HttpMethod,
+        vararg path: String,
+        query: List<Pair<String, String?>> = emptyList(),
+        body: JsonObject? = null,
+        authenticated: Boolean = true,
+        access: CapId? = null,
+    ) = ApiRequest(method, mobilePath + path, query, body, authenticated, access)
+
+    private suspend fun expectSuccess(request: ApiRequest) {
+        if (!fetch<SuccessResponse>(request).success) {
+            throw CapApiException(CapApiError.InvalidResponse)
+        }
+    }
+
+    suspend fun authConfig(): AuthConfig =
+        fetch(mobile(HttpMethod.GET, "session", "config", authenticated = false))
+
+    suspend fun requestEmailCode(email: String) {
+        val body = buildJsonObject { put("email", EmailValidator.normalize(email)) }
+        expectSuccess(
+            mobile(
+                HttpMethod.POST,
+                "session",
+                "email",
+                "request",
+                body = body,
+                authenticated = false,
+            )
+        )
+    }
+
+    suspend fun verifyEmailCode(email: String, code: String): ApiKeySession {
+        val body = buildJsonObject {
+            put("email", EmailValidator.normalize(email))
+            put("code", code)
+        }
+        val session: ApiKeySession =
+            fetch(
+                mobile(
+                    HttpMethod.POST,
+                    "session",
+                    "email",
+                    "verify",
+                    body = body,
+                    authenticated = false,
+                )
+            )
+        if (!ApiKeyValidator.isPlausible(session.apiKey) || CapId.parse(session.userId) == null) {
+            throw CapApiException(CapApiError.InvalidResponse)
+        }
+        return session
+    }
+
+    fun sessionRequestUrl(provider: String): String {
+        val redirectUri = percentEncode(AuthCallback.REDIRECT_URI)
+        return "${environment.baseUrl}${CapKit.API_PATH_PREFIX}/session/request" +
+            "?redirectUri=$redirectUri&provider=${percentEncode(provider)}"
+    }
+
+    suspend fun revokeSession() = expectSuccess(mobile(HttpMethod.POST, "session", "revoke"))
+
+    suspend fun bootstrap(): Bootstrap = fetch(mobile(HttpMethod.GET, "bootstrap"))
+
+    suspend fun setActiveOrganization(organizationId: String): Bootstrap {
+        val body = buildJsonObject { put("organizationId", organizationId) }
+        return fetch(mobile(HttpMethod.PATCH, "user", "active-organization", body = body))
+    }
+
+    suspend fun updateProfile(name: String, lastName: String?): CapUser {
+        val body = buildJsonObject {
+            put("name", name)
+            put("lastName", lastName)
+        }
+        return fetch(mobile(HttpMethod.PATCH, "user", "profile", body = body))
+    }
+
+    suspend fun updateProfileImage(image: EncodedImage): CapUser =
+        fetch(mobile(HttpMethod.PUT, "user", "profile", "image", body = image.payload))
+
+    suspend fun removeProfileImage(): CapUser =
+        fetch(mobile(HttpMethod.DELETE, "user", "profile", "image"))
+
+    suspend fun requestAccountDeletion() {
+        val body = buildJsonObject { put("confirmation", "DELETE") }
+        expectSuccess(mobile(HttpMethod.POST, "user", "account-deletion", body = body))
+    }
+
+    suspend fun blockUser(userId: String) {
+        val body = buildJsonObject { put("userId", userId) }
+        expectSuccess(mobile(HttpMethod.POST, "user", "blocks", body = body))
+    }
+
+    suspend fun notificationPreferences(): NotificationPreferences =
+        fetch(mobile(HttpMethod.GET, "user", "notification-preferences"))
+
+    suspend fun setNotification(
+        kind: NotificationPreferences.Kind,
+        enabled: Boolean,
+    ): NotificationPreferences {
+        val body = buildJsonObject { put(kind.rawValue, enabled) }
+        return fetch(mobile(HttpMethod.PATCH, "user", "notification-preferences", body = body))
+    }
+
+    suspend fun registerPushToken(token: String, environment: PushEnvironment) {
+        val body = buildJsonObject {
+            put("token", token)
+            put("environment", environment.rawValue)
+        }
+        expectSuccess(mobile(HttpMethod.POST, "user", "push-tokens", body = body))
+    }
+
+    suspend fun removePushToken(token: String) {
+        val body = buildJsonObject { put("token", token) }
+        expectSuccess(mobile(HttpMethod.POST, "user", "push-tokens", "remove", body = body))
+    }
+
+    suspend fun listCaps(
+        folderId: String? = null,
+        spaceId: String? = null,
+        page: Int = 1,
+        limit: Int = 30,
+    ): CapsPage {
+        val query =
+            listOf(
+                "folderId" to folderId,
+                "spaceId" to spaceId,
+                "page" to page.coerceAtLeast(1).toString(),
+                "limit" to limit.coerceIn(1, 50).toString(),
+            )
+        return fetch(mobile(HttpMethod.GET, "caps", query = query))
+    }
+
+    suspend fun capStatuses(ids: List<String>): List<CapStatus> {
+        val unique = ids.distinct().sorted().take(25)
+        if (unique.isEmpty()) return emptyList()
+        val body = buildJsonObject { putJsonArray("ids") { unique.forEach(::add) } }
+        return fetch<CapStatusesResponse>(mobile(HttpMethod.POST, "caps", "statuses", body = body))
+            .caps
+    }
+
+    suspend fun createFolder(name: String, color: FolderColor, spaceId: String?): Folder {
+        val body = buildJsonObject {
+            put("name", name)
+            put("color", color.rawValue)
+            if (spaceId != null) put("spaceId", spaceId)
+        }
+        return fetch(mobile(HttpMethod.POST, "folders", body = body))
+    }
+
+    suspend fun cap(id: CapId): CapDetail =
+        fetch(mobile(HttpMethod.GET, "caps", id.rawValue, access = id))
+
+    suspend fun capAccess(id: CapId): CapAccessStatus =
+        fetch<CapAccessResponse>(mobile(HttpMethod.GET, "caps", id.rawValue, "access", access = id))
+            .status
+
+    suspend fun unlockCap(id: CapId, password: String) {
+        val body = buildJsonObject { put("password", password) }
+        val unlock: CapUnlock =
+            fetch(mobile(HttpMethod.POST, "caps", id.rawValue, "unlock", body = body))
+        if (unlock.accessToken.isEmpty() || unlock.accessToken.toByteArray().size > 4096) {
+            throw CapApiException(CapApiError.InvalidResponse)
+        }
+        rememberVideoAccess(id, unlock)
+    }
+
+    suspend fun trackView(id: CapId, sessionId: String) {
+        val body = buildJsonObject { put("sessionId", sessionId) }
+        expectSuccess(
+            mobile(HttpMethod.POST, "caps", id.rawValue, "views", body = body, access = id)
+        )
+    }
+
+    suspend fun reportCap(id: CapId, reason: ContentReportReason) {
+        val body = buildJsonObject { put("reason", reason.rawValue) }
+        expectSuccess(
+            mobile(HttpMethod.POST, "caps", id.rawValue, "report", body = body, access = id)
+        )
+    }
+
+    suspend fun updateSharing(
+        id: CapId,
+        isPublic: Boolean,
+        linkAccess: LinkAccess? = null,
+    ): CapSummary {
+        val body = buildJsonObject {
+            put("public", isPublic)
+            if (linkAccess != null) put("linkAccess", linkAccess.rawValue)
+        }
+        return fetch(mobile(HttpMethod.PATCH, "caps", id.rawValue, "sharing", body = body))
+    }
+
+    suspend fun updateTitle(id: CapId, title: String): CapSummary {
+        val body = buildJsonObject { put("title", title) }
+        return fetch(mobile(HttpMethod.PATCH, "caps", id.rawValue, "title", body = body))
+    }
+
+    suspend fun updatePassword(id: CapId, password: String?): CapSummary {
+        val body = buildJsonObject { put("password", password) }
+        return fetch(mobile(HttpMethod.PATCH, "caps", id.rawValue, "password", body = body))
+    }
+
+    suspend fun deleteCap(id: CapId) = expectSuccess(mobile(HttpMethod.DELETE, "caps", id.rawValue))
+
+    suspend fun playback(id: CapId): Playback =
+        fetch(mobile(HttpMethod.GET, "caps", id.rawValue, "playback", access = id))
+
+    suspend fun download(id: CapId): DownloadLink =
+        fetch(mobile(HttpMethod.GET, "caps", id.rawValue, "download", access = id))
+
+    suspend fun capAnalytics(id: CapId, range: AnalyticsRange): AnalyticsResponse {
+        val query = listOf("range" to range.rawValue)
+        return fetch(mobile(HttpMethod.GET, "caps", id.rawValue, "analytics", query = query))
+    }
+
+    suspend fun organizationAnalytics(
+        range: AnalyticsRange,
+        spaceId: String? = null,
+    ): AnalyticsResponse {
+        val query = listOf("range" to range.rawValue, "spaceId" to spaceId)
+        return fetch(mobile(HttpMethod.GET, "analytics", query = query))
+    }
+
+    suspend fun organizationSettings(): OrganizationSettings =
+        fetch(mobile(HttpMethod.GET, "organization", "settings"))
+
+    suspend fun updateOrganizationSettings(
+        name: String,
+        allowedEmailDomain: String?,
+    ): OrganizationSettings {
+        val body = buildJsonObject {
+            put("name", name)
+            put("allowedEmailDomain", allowedEmailDomain)
+        }
+        return fetch(mobile(HttpMethod.PATCH, "organization", "settings", body = body))
+    }
+
+    suspend fun updateOrganizationIcon(image: EncodedImage): OrganizationSettings =
+        fetch(mobile(HttpMethod.PUT, "organization", "settings", "icon", body = image.payload))
+
+    suspend fun removeOrganizationIcon(): OrganizationSettings =
+        fetch(mobile(HttpMethod.DELETE, "organization", "settings", "icon"))
+
+    suspend fun importLoom(url: String): LoomImportResult {
+        val body = buildJsonObject { put("loomUrl", url) }
+        return fetch(mobile(HttpMethod.POST, "imports", "loom", body = body))
+    }
+
+    suspend fun createComment(
+        id: CapId,
+        content: String,
+        timestamp: Double?,
+        parentCommentId: String? = null,
+    ): CapComment {
+        val body = buildJsonObject {
+            put("content", content)
+            put("timestamp", finite(timestamp))
+            if (parentCommentId != null) put("parentCommentId", parentCommentId)
+        }
+        return fetch(
+            mobile(HttpMethod.POST, "caps", id.rawValue, "comments", body = body, access = id)
+        )
+    }
+
+    suspend fun deleteComment(commentId: String) =
+        expectSuccess(mobile(HttpMethod.DELETE, "comments", commentId))
+
+    suspend fun createReaction(id: CapId, emoji: String, timestamp: Double?): CapComment {
+        val body = buildJsonObject {
+            put("content", emoji)
+            put("timestamp", finite(timestamp))
+        }
+        return fetch(
+            mobile(HttpMethod.POST, "caps", id.rawValue, "reactions", body = body, access = id)
+        )
+    }
+
+    suspend fun createUpload(input: UploadRequest): UploadCreated =
+        fetch(mobile(HttpMethod.POST, "uploads", body = encode(input)))
+
+    suspend fun updateUploadProgress(id: CapId, uploaded: Long, total: Long) {
+        val body = buildJsonObject {
+            put("uploaded", uploaded)
+            put("total", total)
+        }
+        expectSuccess(mobile(HttpMethod.POST, "uploads", id.rawValue, "progress", body = body))
+    }
+
+    suspend fun completeUpload(id: CapId, rawFileKey: String, contentLength: Long?) {
+        val body = buildJsonObject {
+            put("rawFileKey", rawFileKey)
+            if (contentLength != null) put("contentLength", contentLength)
+        }
+        expectSuccess(mobile(HttpMethod.POST, "uploads", id.rawValue, "complete", body = body))
+    }
+
+    suspend fun createRecording(
+        fileName: String,
+        width: Int,
+        height: Int,
+        fps: Int,
+        organizationId: String?,
+        folderId: String?,
+    ): RecordingCreated {
+        val body = buildJsonObject {
+            if (organizationId != null) put("organizationId", organizationId)
+            if (folderId != null) put("folderId", folderId)
+            put("fileName", fileName)
+            put("width", width)
+            put("height", height)
+            put("fps", fps)
+        }
+        return fetch(mobile(HttpMethod.POST, "recordings", body = body))
+    }
+
+    suspend fun recordingUploadTargets(
+        id: CapId,
+        subpaths: List<String>,
+    ): Map<String, UploadTarget> {
+        val body = buildJsonObject { putJsonArray("subpaths") { subpaths.forEach(::add) } }
+        val request =
+            mobile(HttpMethod.POST, "recordings", id.rawValue, "segments", "targets", body = body)
+        return fetch<RecordingTargetsResponse>(request).uploads
+    }
+
+    suspend fun completeRecording(id: CapId, completion: RecordingCompletion) =
+        expectSuccess(
+            mobile(
+                HttpMethod.POST,
+                "recordings",
+                id.rawValue,
+                "complete",
+                body = encode(completion),
+            )
+        )
+
+    suspend fun plan(): PlanStatus = fetch(ApiRequest(path = listOf("api", "desktop", "plan")))
+
+    fun authorizationHeader(url: String): String? {
+        if (!environment.isSameOrigin(url)) return null
+        return credentials()?.let { "Bearer ${it.apiKey}" }
+    }
+
+    fun mediaHeaders(url: String): Map<String, String> {
+        val authorization = authorizationHeader(url) ?: return emptyMap()
+        val parts = UrlParts.parse(url)?.pathSegments.orEmpty()
+        val token =
+            parts
+                .takeIf {
+                    it.size == 5 && it.take(3) == mobilePath + "caps" && it[4] == "thumbnail"
+                }
+                ?.let { CapId.parse(it[3]) }
+                ?.let(::videoAccessToken)
+        return buildMap {
+            put("Authorization", authorization)
+            if (token != null) put("X-Cap-Video-Access", token)
+        }
+    }
+
     private fun videoAccessToken(id: CapId): String? =
         synchronized(videoAccessTokens) {
             val unlock = videoAccessTokens[id] ?: return null
@@ -151,6 +518,20 @@ class CapApi(
 
     private companion object {
         val json = "application/json".toMediaType()
+
+        val mobilePath = CapKit.API_PATH_PREFIX.split('/').filter { it.isNotEmpty() }
+
+        fun finite(value: Double?): Double? {
+            if (value != null && !value.isFinite()) throw CapApiException(CapApiError.BadRequest)
+            return value
+        }
+
+        inline fun <reified Body> encode(value: Body): JsonObject =
+            try {
+                CapJson.json.encodeToJsonElement(serializer<Body>(), value).jsonObject
+            } catch (error: IllegalArgumentException) {
+                throw CapApiException(CapApiError.BadRequest, error)
+            }
 
         const val UNRESERVED = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
 
@@ -185,4 +566,45 @@ class CapApi(
                 )
             }
     }
+}
+
+@Serializable
+internal class SuccessResponse(
+    @Serializable(with = StrictBooleanSerializer::class) val success: Boolean
+)
+
+@Serializable internal class RecordingTargetsResponse(val uploads: Map<String, UploadTarget>)
+
+class EncodedImage(val data: ByteArray, val contentType: String, val fileName: String) {
+    internal val payload: JsonObject
+        get() = buildJsonObject {
+            put("data", Base64.getEncoder().encodeToString(data))
+            put("contentType", contentType)
+            put("fileName", fileName)
+        }
+}
+
+@Serializable
+data class UploadRequest(
+    val organizationId: String?,
+    val folderId: String?,
+    val fileName: String,
+    val contentType: String,
+    val contentLength: Long?,
+    val durationSeconds: Double?,
+    val width: Int?,
+    val height: Int?,
+    val fps: Double?,
+)
+
+@Serializable data class RecordingCreated(val id: String, val shareUrl: String)
+
+@Serializable
+data class RecordingCompletion(
+    val durationSeconds: Double,
+    val totalBytes: Long,
+    val videoSegments: List<Segment>,
+    val audioSegments: List<Segment>,
+) {
+    @Serializable data class Segment(val index: Int, val duration: Double)
 }

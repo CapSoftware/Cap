@@ -22,9 +22,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -371,6 +374,659 @@ class ApiClientTest {
                 assertTrue(call.isCancelled)
             }
     }
+
+    @Test
+    fun attachesBearerOnlyToAuthenticatedRequests() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            val config = api.authConfig()
+            assertFalse(config.googleAuthAvailable)
+            api.bootstrap()
+            val requests = server.requests
+            assertNull(requests[0].header("Authorization"))
+            assertEquals("Bearer ${testCredentials.apiKey}", requests[1].header("Authorization"))
+            assertEquals("/api/mobile/bootstrap", requests[1].path)
+            assertTrue(requests.all { it.header("Cookie") == null })
+        }
+    }
+
+    @Test
+    fun refusesAuthenticatedRequestsWithoutSession() = runTest {
+        LoopbackServer { Reply(200, "{}") }
+            .use { server ->
+                assertEquals(CapApiError.MissingSession, failure { server.api(null).bootstrap() })
+                assertEquals(emptyList<RecordedRequest>(), server.requests)
+            }
+    }
+
+    @Test
+    fun dropsEmptyQueryItemsAndClampsPaging() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            server.api().listCaps(folderId = null, spaceId = "space_1", page = 0, limit = 500)
+            assertEquals("spaceId=space_1&page=1&limit=50", server.requests.single().query)
+        }
+    }
+
+    @Test
+    fun reportsUnauthorizedWithTheCredentialsThatFailed() = runTest {
+        LoopbackServer { Reply(401) }
+            .use { server ->
+                val calls = CopyOnWriteArrayList<CredentialSnapshot>()
+                val api = server.api(onUnauthorized = calls::add)
+                assertEquals(CapApiError.Unauthorized, failure { api.bootstrap() })
+                assertEquals(listOf(testCredentials), calls.toList())
+            }
+    }
+
+    @Test
+    fun doesNotSignOutOnPublicUnauthorized() = runTest {
+        LoopbackServer { Reply(401) }
+            .use { server ->
+                val calls = CopyOnWriteArrayList<CredentialSnapshot>()
+                val api = server.api(onUnauthorized = calls::add)
+                assertEquals(CapApiError.Unauthorized, failure { api.authConfig() })
+                assertEquals(emptyList<CredentialSnapshot>(), calls.toList())
+            }
+    }
+
+    @Test
+    fun invalidJSONBecomesInvalidResponse() = runTest {
+        LoopbackServer { Reply(200, "<html>") }
+            .use { server ->
+                assertEquals(CapApiError.InvalidResponse, failure { server.api().bootstrap() })
+            }
+    }
+
+    @Test
+    fun encodesExplicitNullsWhereTheContractRequiresThem() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            val id = CapId.parse("cap_1")!!
+            api.updateProfile(name = "R", lastName = null)
+            api.updatePassword(id, password = null)
+            api.updateOrganizationSettings(name = "Cap", allowedEmailDomain = null)
+            api.createReaction(id, emoji = "👍", timestamp = null)
+            api.createComment(id, content = "Hi", timestamp = null)
+
+            val bodies = server.requests.map { it.json }
+            assertEquals(JsonNull, bodies[0]["lastName"])
+            assertEquals(JsonNull, bodies[1]["password"])
+            assertEquals(JsonNull, bodies[2]["allowedEmailDomain"])
+            assertEquals(JsonNull, bodies[3]["timestamp"])
+            assertEquals(JsonNull, bodies[4]["timestamp"])
+            assertFalse("parentCommentId" in bodies[4])
+            assertEquals(
+                listOf("PATCH", "PATCH", "PATCH", "POST", "POST"),
+                server.requests.map { it.method },
+            )
+            assertTrue(server.requests.all { it.header("Content-Type") == "application/json" })
+        }
+    }
+
+    @Test
+    fun emailRequestsNormalizeAddresses() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            api.requestEmailCode(email = " Richie@Cap.so ")
+            val session = api.verifyEmailCode(email = "Richie@Cap.so", code = "123456")
+            assertEquals("user_123", session.userId)
+            val bodies = server.requests.map { it.json }
+            assertEquals(json("""{"email":"richie@cap.so"}"""), bodies[0])
+            assertEquals(json("""{"email":"richie@cap.so","code":"123456"}"""), bodies[1])
+            assertTrue(server.requests.all { it.header("Authorization") == null })
+        }
+    }
+
+    @Test
+    fun registersAndRemovesPushTokens() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            api.registerPushToken("ab12", PushEnvironment.SANDBOX)
+            api.removePushToken("ab12")
+            val requests = server.requests
+            assertEquals(
+                listOf("/api/mobile/user/push-tokens", "/api/mobile/user/push-tokens/remove"),
+                requests.map { it.path },
+            )
+            assertEquals(listOf("POST", "POST"), requests.map { it.method })
+            assertTrue(
+                requests.all { it.header("Authorization") == "Bearer ${testCredentials.apiKey}" }
+            )
+            assertEquals(json("""{"token":"ab12","environment":"sandbox"}"""), requests[0].json)
+            assertEquals(json("""{"token":"ab12"}"""), requests[1].json)
+        }
+    }
+
+    @Test
+    fun sharingSendsLinkAccessOnlyWhenChosen() = runTest {
+        LoopbackServer { Reply(200, CAP_JSON.replace("}", ""","linkAccess":"anyone"}""")) }
+            .use { server ->
+                val api = server.api()
+                val id = CapId.parse("cap_1")!!
+                api.updateSharing(id, isPublic = false)
+                val opened = api.updateSharing(id, isPublic = true, linkAccess = LinkAccess.ANYONE)
+                api.updateSharing(id, isPublic = true, linkAccess = LinkAccess.RESTRICTED)
+                val requests = server.requests
+                assertTrue(
+                    requests.all {
+                        it.path == "/api/mobile/caps/cap_1/sharing" && it.method == "PATCH"
+                    }
+                )
+                assertEquals(json("""{"public":false}"""), requests[0].json)
+                assertEquals(json("""{"public":true,"linkAccess":"anyone"}"""), requests[1].json)
+                assertEquals(
+                    json("""{"public":true,"linkAccess":"restricted"}"""),
+                    requests[2].json,
+                )
+                assertEquals(LinkAccess.ANYONE, opened.linkAccess)
+            }
+    }
+
+    @Test
+    fun rejectsImplausibleSessionsFromVerify() = runTest {
+        LoopbackServer { Reply(200, """{"type":"api_key","apiKey":"x","userId":"user_123"}""") }
+            .use { server ->
+                val error = failure {
+                    server.api().verifyEmailCode(email = "r@cap.so", code = "123456")
+                }
+                assertEquals(CapApiError.InvalidResponse, error)
+            }
+    }
+
+    @Test
+    fun sessionRequestURLUsesFixedRedirect() {
+        val url = productionApi().sessionRequestUrl(provider = "google")
+        assertEquals(
+            "https://cap.so/api/mobile/session/request?redirectUri=cap%3A%2F%2Fauth&provider=google",
+            url,
+        )
+        val parts = UrlParts.parse(url)!!
+        assertEquals("cap.so", parts.host)
+        assertEquals("/api/mobile/session/request", parts.path)
+        assertEquals(
+            listOf("redirectUri" to "cap://auth", "provider" to "google"),
+            parts.queryItems,
+        )
+    }
+
+    @Test
+    fun authorizationHeaderOnlyForCapOrigin() {
+        val api = productionApi()
+        assertEquals(
+            "Bearer ${testCredentials.apiKey}",
+            api.authorizationHeader("https://cap.so/api/mobile/caps/x/thumbnail"),
+        )
+        assertNull(api.authorizationHeader("https://s3.amazonaws.com/x"))
+        assertNull(api.authorizationHeader("http://cap.so/x"))
+        assertNull(productionApi(credentials = null).authorizationHeader("https://cap.so/x"))
+    }
+
+    @Test
+    fun capStatusesDedupesAndCaps() = runTest {
+        LoopbackServer { Reply(200, """{"caps":[]}""") }
+            .use { server ->
+                val api = server.api()
+                api.capStatuses(ids = (0 until 40).map { "cap_${it % 30}" })
+                val ids =
+                    server.requests[0].json.getValue("ids").jsonArray.map {
+                        it.jsonPrimitive.content
+                    }
+                assertEquals(25, ids.size)
+                assertEquals(25, ids.toSet().size)
+                assertEquals(ids.sorted(), ids)
+                api.capStatuses(ids = emptyList())
+                assertEquals(1, server.requests.size)
+            }
+    }
+
+    @Test
+    fun passwordUnlockIsSentOnlyForThatCap() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            val abc = CapId.parse("cap_1")!!
+            val other = CapId.parse("other")!!
+            api.unlockCap(abc, password = "hunter2")
+            api.capAccess(abc)
+            api.capAccess(other)
+            val requests = server.requests
+            assertNull(requests[0].header("X-Cap-Video-Access"))
+            assertEquals(json("""{"password":"hunter2"}"""), requests[0].json)
+            assertEquals("sealed-token", requests[1].header("X-Cap-Video-Access"))
+            assertNull(requests[2].header("X-Cap-Video-Access"))
+            api.clearVideoAccess()
+            assertFalse(api.hasVideoAccess(abc))
+        }
+    }
+
+    @Test
+    fun unlockTravelsOnlyWithThatCapsThumbnail() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            val origin = server.environment.baseUrl
+            api.unlockCap(CapId.parse("cap_1")!!, password = "pw")
+            fun unlock(url: String) = api.mediaHeaders(url)["X-Cap-Video-Access"]
+            assertEquals("sealed-token", unlock("$origin/api/mobile/caps/cap_1/thumbnail?v=1"))
+            assertNull(unlock("$origin/api/mobile/caps/other/thumbnail"))
+            assertNull(unlock("$origin/api/mobile/caps/cap_1"))
+            assertNull(unlock("$origin/api/desktop/caps/cap_1/thumbnail"))
+            assertEquals(
+                emptyMap<String, String>(),
+                api.mediaHeaders("https://s3.amazonaws.com/api/mobile/caps/cap_1/thumbnail"),
+            )
+            assertEquals(
+                "Bearer ${testCredentials.apiKey}",
+                api.mediaHeaders("$origin/api/mobile/caps/cap_1/thumbnail")["Authorization"],
+            )
+            assertEquals(
+                mapOf("Authorization" to "Bearer ${testCredentials.apiKey}"),
+                api.mediaHeaders("$origin/avatars/user_1.png"),
+            )
+        }
+    }
+
+    @Test
+    fun expiredUnlocksAreDropped() = runTest {
+        LoopbackServer {
+            Reply(200, """{"accessToken":"t","expiresAt":"2001-01-01T00:00:00.000Z"}""")
+        }
+            .use { server ->
+                val api = server.api()
+                api.unlockCap(CapId.parse("abc")!!, password = "pw")
+                assertFalse(api.hasVideoAccess(CapId.parse("abc")!!))
+            }
+    }
+
+    @Test
+    fun accessStatusFallsBackToUnknown() = runTest {
+        LoopbackServer { Reply(200, """{"status":"sign_in_required"}""") }
+            .use { server ->
+                assertEquals(CapAccessStatus.UNKNOWN, server.api().capAccess(CapId.parse("abc")!!))
+            }
+    }
+
+    @Test
+    fun rejectsUnusableUnlockTokens() = runTest {
+        val tokens = listOf("", "x".repeat(4097))
+        LoopbackServer {
+            val token = tokens[it.path.split('/')[4].removePrefix("cap").toInt()]
+            Reply(200, """{"accessToken":"$token","expiresAt":"2099-01-01T00:00:00.000Z"}""")
+        }
+            .use { server ->
+                val api = server.api()
+                for (index in tokens.indices) {
+                    val id = CapId.parse("cap$index")!!
+                    assertEquals(CapApiError.InvalidResponse, failure { api.unlockCap(id, "pw") })
+                    assertFalse(api.hasVideoAccess(id))
+                }
+            }
+    }
+
+    @Test
+    fun sessionAndAccountRequestsMatchTheContract() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            api.revokeSession()
+            val bootstrap = api.setActiveOrganization("org_2")
+            api.requestAccountDeletion()
+            api.blockUser("user_9")
+            assertEquals("org_1", bootstrap.user.activeOrganizationId)
+            server.assertShapes(
+                Shape("POST", "/api/mobile/session/revoke"),
+                Shape(
+                    "PATCH",
+                    "/api/mobile/user/active-organization",
+                    """{"organizationId":"org_2"}""",
+                ),
+                Shape("POST", "/api/mobile/user/account-deletion", """{"confirmation":"DELETE"}"""),
+                Shape("POST", "/api/mobile/user/blocks", """{"userId":"user_9"}"""),
+            )
+        }
+    }
+
+    @Test
+    fun imageUploadsSendBase64JSON() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            val image = EncodedImage(byteArrayOf(-1, -40, -1, 0, 62), "image/jpeg", "image.jpg")
+            val payload =
+                """{"data":"/9j/AD4=","contentType":"image/jpeg","fileName":"image.jpg"}"""
+            assertEquals("user_123", api.updateProfileImage(image).id)
+            assertEquals("user_123", api.removeProfileImage().id)
+            assertEquals("org_123", api.updateOrganizationIcon(image).id)
+            assertEquals("org_123", api.removeOrganizationIcon().id)
+            server.assertShapes(
+                Shape("PUT", "/api/mobile/user/profile/image", payload),
+                Shape("DELETE", "/api/mobile/user/profile/image"),
+                Shape("PUT", "/api/mobile/organization/settings/icon", payload),
+                Shape("DELETE", "/api/mobile/organization/settings/icon"),
+            )
+        }
+    }
+
+    @Test
+    fun folderAndReportRequestsMatchTheContract() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            val id = CapId.parse("cap_1")!!
+            assertEquals(
+                FolderColor.BLUE,
+                api.createFolder("Product", FolderColor.BLUE, spaceId = null).color,
+            )
+            api.createFolder("Design", FolderColor.NORMAL, spaceId = "space_1")
+            for (reason in ContentReportReason.entries) {
+                api.reportCap(id, reason)
+            }
+            val reasons = listOf("harassment", "hate", "sexual", "violence", "copyright", "other")
+            server.assertShapes(
+                Shape("POST", "/api/mobile/folders", """{"name":"Product","color":"blue"}"""),
+                Shape(
+                    "POST",
+                    "/api/mobile/folders",
+                    """{"name":"Design","color":"normal","spaceId":"space_1"}""",
+                ),
+                *reasons
+                    .map { Shape("POST", "/api/mobile/caps/cap_1/report", """{"reason":"$it"}""") }
+                    .toTypedArray(),
+            )
+        }
+    }
+
+    @Test
+    fun userAndOrganisationRequestsMatchTheContract() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            assertEquals("Richie", api.updateProfile(name = "Richie", lastName = "McIlroy").name)
+            assertFalse(api.notificationPreferences().replies)
+            api.setNotification(NotificationPreferences.Kind.ANONYMOUS_VIEWS, enabled = false)
+            assertEquals("Cap", api.organizationSettings().name)
+            api.updateOrganizationSettings(name = "Cap", allowedEmailDomain = "cap.so")
+            assertTrue(api.plan().upgraded)
+            server.assertShapes(
+                Shape(
+                    "PATCH",
+                    "/api/mobile/user/profile",
+                    """{"name":"Richie","lastName":"McIlroy"}""",
+                ),
+                Shape("GET", "/api/mobile/user/notification-preferences"),
+                Shape(
+                    "PATCH",
+                    "/api/mobile/user/notification-preferences",
+                    """{"anonymousViews":false}""",
+                ),
+                Shape("GET", "/api/mobile/organization/settings"),
+                Shape(
+                    "PATCH",
+                    "/api/mobile/organization/settings",
+                    """{"name":"Cap","allowedEmailDomain":"cap.so"}""",
+                ),
+                Shape("GET", "/api/desktop/plan"),
+            )
+        }
+    }
+
+    @Test
+    fun capRequestsMatchTheContract() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            val id = CapId.parse("cap_1")!!
+            assertEquals(1, api.listCaps(folderId = "folder_1", page = 3).page)
+            assertEquals("cap_1", api.cap(id).cap.id)
+            assertEquals(CapAccessStatus.GRANTED, api.capAccess(id))
+            api.trackView(id, sessionId = "session_1")
+            assertEquals("Demo", api.updateTitle(id, title = "Renamed").title)
+            api.updatePassword(id, password = "hunter2")
+            assertEquals(PlaybackKind.HLS, api.playback(id).kind)
+            assertEquals("Demo.mp4", api.download(id).fileName)
+            assertFalse(api.capAnalytics(id, AnalyticsRange.DAY).available)
+            api.organizationAnalytics(AnalyticsRange.LIFETIME)
+            api.organizationAnalytics(AnalyticsRange.MONTH, spaceId = "space_1")
+            assertEquals("cap_9", api.importLoom("https://www.loom.com/share/abc").id)
+            api.deleteCap(id)
+            server.assertShapes(
+                Shape("GET", "/api/mobile/caps", query = "folderId=folder_1&page=3&limit=30"),
+                Shape("GET", "/api/mobile/caps/cap_1"),
+                Shape("GET", "/api/mobile/caps/cap_1/access"),
+                Shape("POST", "/api/mobile/caps/cap_1/views", """{"sessionId":"session_1"}"""),
+                Shape("PATCH", "/api/mobile/caps/cap_1/title", """{"title":"Renamed"}"""),
+                Shape("PATCH", "/api/mobile/caps/cap_1/password", """{"password":"hunter2"}"""),
+                Shape("GET", "/api/mobile/caps/cap_1/playback"),
+                Shape("GET", "/api/mobile/caps/cap_1/download"),
+                Shape("GET", "/api/mobile/caps/cap_1/analytics", query = "range=24h"),
+                Shape("GET", "/api/mobile/analytics", query = "range=lifetime"),
+                Shape("GET", "/api/mobile/analytics", query = "range=30d&spaceId=space_1"),
+                Shape(
+                    "POST",
+                    "/api/mobile/imports/loom",
+                    """{"loomUrl":"https://www.loom.com/share/abc"}""",
+                ),
+                Shape("DELETE", "/api/mobile/caps/cap_1"),
+            )
+        }
+    }
+
+    @Test
+    fun commentRequestsMatchTheContract() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            val id = CapId.parse("cap_1")!!
+            assertEquals(
+                CommentKind.EMOJI,
+                api.createReaction(id, emoji = "🔥", timestamp = 12.5).type,
+            )
+            api.createComment(id, content = "Reply", timestamp = 3.0, parentCommentId = "c_1")
+            api.deleteComment("c/1")
+            assertEquals(
+                CapApiError.BadRequest,
+                failure { api.createComment(id, "Hi", Double.NaN) },
+            )
+            assertEquals(
+                CapApiError.BadRequest,
+                failure { api.createReaction(id, "🔥", Double.POSITIVE_INFINITY) },
+            )
+            server.assertShapes(
+                Shape(
+                    "POST",
+                    "/api/mobile/caps/cap_1/reactions",
+                    """{"content":"🔥","timestamp":12.5}""",
+                ),
+                Shape(
+                    "POST",
+                    "/api/mobile/caps/cap_1/comments",
+                    """{"content":"Reply","timestamp":3.0,"parentCommentId":"c_1"}""",
+                ),
+                Shape("DELETE", "/api/mobile/comments/c%2F1"),
+            )
+        }
+    }
+
+    @Test
+    fun uploadRequestsMatchTheContract() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            val id = CapId.parse("cap_1")!!
+            val full =
+                UploadRequest(
+                    organizationId = "org_1",
+                    folderId = "folder_1",
+                    fileName = "clip.mp4",
+                    contentType = "video/mp4",
+                    contentLength = 5_000_000_000,
+                    durationSeconds = 12.5,
+                    width = 1920,
+                    height = 1080,
+                    fps = 29.97,
+                )
+            val created = api.createUpload(full)
+            assertEquals(
+                UploadTarget.Put("https://r2.example.com/x", mapOf("Content-Type" to "video/mp4")),
+                created.upload,
+            )
+            api.createUpload(
+                full.copy(
+                    organizationId = null,
+                    folderId = null,
+                    contentLength = null,
+                    durationSeconds = null,
+                    width = null,
+                    height = null,
+                    fps = null,
+                )
+            )
+            api.updateUploadProgress(id, uploaded = 2_500_000_000, total = 5_000_000_000)
+            api.completeUpload(
+                id,
+                rawFileKey = "user_123/cap_1/raw-upload.mp4",
+                contentLength = 5_000_000_000,
+            )
+            api.completeUpload(
+                id,
+                rawFileKey = "user_123/cap_1/raw-upload.mp4",
+                contentLength = null,
+            )
+            assertEquals(
+                CapApiError.BadRequest,
+                failure { api.createUpload(full.copy(durationSeconds = Double.NaN)) },
+            )
+            server.assertShapes(
+                Shape(
+                    "POST",
+                    "/api/mobile/uploads",
+                    """{"organizationId":"org_1","folderId":"folder_1","fileName":"clip.mp4","contentType":"video/mp4","contentLength":5000000000,"durationSeconds":12.5,"width":1920,"height":1080,"fps":29.97}""",
+                ),
+                Shape(
+                    "POST",
+                    "/api/mobile/uploads",
+                    """{"fileName":"clip.mp4","contentType":"video/mp4"}""",
+                ),
+                Shape(
+                    "POST",
+                    "/api/mobile/uploads/cap_1/progress",
+                    """{"uploaded":2500000000,"total":5000000000}""",
+                ),
+                Shape(
+                    "POST",
+                    "/api/mobile/uploads/cap_1/complete",
+                    """{"rawFileKey":"user_123/cap_1/raw-upload.mp4","contentLength":5000000000}""",
+                ),
+                Shape(
+                    "POST",
+                    "/api/mobile/uploads/cap_1/complete",
+                    """{"rawFileKey":"user_123/cap_1/raw-upload.mp4"}""",
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun recordingRequestsMatchTheContract() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            val id = CapId.parse("cap_1")!!
+            val created =
+                api.createRecording(
+                    "Recording.mp4",
+                    1080,
+                    1920,
+                    30,
+                    organizationId = "org_1",
+                    folderId = null,
+                )
+            assertEquals(RecordingCreated("cap_9", "https://cap.so/s/cap_9"), created)
+            api.createRecording(
+                "Recording.mp4",
+                1080,
+                1920,
+                30,
+                organizationId = null,
+                folderId = "folder_1",
+            )
+            val subpaths = listOf("segments/video/init.mp4", "segments/video/segment_001.m4s")
+            val targets = api.recordingUploadTargets(id, subpaths)
+            assertEquals(
+                mapOf(subpaths[0] to UploadTarget.Put("https://r2.example.com/init", emptyMap())),
+                targets,
+            )
+            val segment = RecordingCompletion.Segment(index = 1, duration = 2.0)
+            api.completeRecording(id, RecordingCompletion(2.0, 4096, listOf(segment), emptyList()))
+            server.assertShapes(
+                Shape(
+                    "POST",
+                    "/api/mobile/recordings",
+                    """{"organizationId":"org_1","fileName":"Recording.mp4","width":1080,"height":1920,"fps":30}""",
+                ),
+                Shape(
+                    "POST",
+                    "/api/mobile/recordings",
+                    """{"folderId":"folder_1","fileName":"Recording.mp4","width":1080,"height":1920,"fps":30}""",
+                ),
+                Shape(
+                    "POST",
+                    "/api/mobile/recordings/cap_1/segments/targets",
+                    """{"subpaths":["segments/video/init.mp4","segments/video/segment_001.m4s"]}""",
+                ),
+                Shape(
+                    "POST",
+                    "/api/mobile/recordings/cap_1/complete",
+                    """{"durationSeconds":2.0,"totalBytes":4096,"videoSegments":[{"index":1,"duration":2.0}],"audioSegments":[]}""",
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun everySignedInRequestCarriesTheBearerAndOnlyViewerRequestsTheUnlock() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            val id = CapId.parse("cap_1")!!
+            api.unlockCap(id, password = "pw")
+            api.cap(id)
+            api.capAccess(id)
+            api.trackView(id, sessionId = "s")
+            api.reportCap(id, ContentReportReason.OTHER)
+            api.playback(id)
+            api.download(id)
+            api.createComment(id, content = "Hi", timestamp = null)
+            api.createReaction(id, emoji = "👍", timestamp = null)
+            api.updateSharing(id, isPublic = true)
+            api.updateTitle(id, title = "T")
+            api.updatePassword(id, password = null)
+            api.capAnalytics(id, AnalyticsRange.WEEK)
+            api.updateUploadProgress(id, uploaded = 1, total = 2)
+            api.deleteCap(id)
+            val requests = server.requests
+            assertTrue(
+                requests.all { it.header("Authorization") == "Bearer ${testCredentials.apiKey}" }
+            )
+            assertTrue(requests.all { it.header("User-Agent") == TEST_USER_AGENT })
+            assertEquals(
+                listOf(
+                    "cap_1",
+                    "access",
+                    "views",
+                    "report",
+                    "playback",
+                    "download",
+                    "comments",
+                    "reactions",
+                ),
+                requests
+                    .filter { it.header("X-Cap-Video-Access") == "sealed-token" }
+                    .map { it.path.substringAfterLast('/') },
+            )
+        }
+    }
+
+    @Test
+    fun anUnsuccessfulAcknowledgementIsAnInvalidResponse() = runTest {
+        LoopbackServer { Reply(200, """{"success":false}""") }
+            .use { server ->
+                assertEquals(CapApiError.InvalidResponse, failure { server.api().revokeSession() })
+                assertEquals(
+                    CapApiError.InvalidResponse,
+                    failure { server.api().deleteComment("c_1") },
+                )
+            }
+    }
 }
 
 internal class RecordedRequest(
@@ -453,4 +1109,90 @@ internal suspend fun failure(block: suspend () -> Unit): CapApiError {
         return exception.error
     }
     throw AssertionError("Expected a CapApiException")
+}
+
+internal class Shape(
+    val method: String,
+    val path: String,
+    val body: String? = null,
+    val query: String? = null,
+)
+
+internal fun LoopbackServer.assertShapes(vararg expected: Shape) {
+    val actual = requests
+    assertEquals(
+        expected.map { "${it.method} ${it.path}?${it.query.orEmpty()}" },
+        actual.map { "${it.method} ${it.path}?${it.query.orEmpty()}" },
+    )
+    for ((shape, request) in expected.zip(actual)) {
+        val label = "${shape.method} ${shape.path}"
+        if (shape.body == null) {
+            assertEquals(label, "", request.body)
+            assertNull(label, request.header("Content-Type"))
+        } else {
+            assertEquals(label, json(shape.body), request.json)
+            assertEquals(label, "application/json", request.header("Content-Type"))
+        }
+    }
+}
+
+internal fun json(text: String): JsonObject = CapJson.json.parseToJsonElement(text).jsonObject
+
+private fun productionApi(credentials: CredentialSnapshot? = testCredentials) =
+    CapApi(CapEnvironment.PRODUCTION, TEST_USER_AGENT, { credentials })
+
+private const val USER_JSON =
+    """{"id":"user_123","name":"Richie","lastName":null,"email":"r@cap.so","imageUrl":null,"activeOrganizationId":"org_1"}"""
+
+private const val CAP_JSON =
+    """{"id":"cap_1","shareUrl":"https://cap.so/s/cap_1","title":"Demo","createdAt":"2026-11-01T00:00:00.000Z","updatedAt":"2026-11-01T00:00:00.000Z","ownerName":"Owner","durationSeconds":null,"thumbnailUrl":null,"folderId":null,"public":true,"protected":false,"viewCount":0,"commentCount":0,"reactionCount":0,"upload":null}"""
+
+private const val COMMENT_JSON =
+    """{"id":"c","videoId":"cap_1","type":"emoji","content":"👍","timestamp":null,"parentCommentId":null,"createdAt":"2026-10-28T11:00:00.000Z","updatedAt":"2026-10-28T11:00:00.000Z","author":{"id":"u","name":null,"imageUrl":null}}"""
+
+private const val SETTINGS_JSON =
+    """{"id":"org_123","name":"Cap","role":"admin","canManage":true,"iconUrl":null,"allowedEmailDomain":"cap.so","customDomain":null,"domainVerified":false}"""
+
+private fun cannedReply(request: RecordedRequest): Reply {
+    val path = request.path.removePrefix("/api/mobile/")
+    val body =
+        when {
+            path == "session/config" ->
+                """{"appleAuthAvailable":true,"googleAuthAvailable":false,"workosAuthAvailable":true}"""
+            path == "session/email/verify" ->
+                """{"type":"api_key","apiKey":"${testCredentials.apiKey}","userId":"user_123"}"""
+            path == "bootstrap" || path == "user/active-organization" ->
+                """{"user":$USER_JSON,"organizations":[],"activeOrganizationId":"org_1","rootFolders":[]}"""
+            path.startsWith("user/profile") -> USER_JSON
+            path == "user/notification-preferences" ->
+                """{"comments":true,"replies":false,"views":true,"anonymousViews":true,"reactions":true}"""
+            path == "caps" ->
+                """{"folders":[],"caps":[$CAP_JSON],"page":1,"limit":30,"total":1,"hasMore":false}"""
+            path == "folders" ->
+                """{"id":"folder_9","name":"Product","color":"blue","parentId":null,"videoCount":0}"""
+            path == "caps/cap_1" && request.method == "GET" ->
+                """{"cap":$CAP_JSON,"summary":null,"chapters":[],"transcriptionStatus":null,"comments":[],"shareUrl":"https://cap.so/s/cap_1"}"""
+            path.endsWith("/access") -> """{"status":"granted"}"""
+            path.endsWith("/unlock") ->
+                """{"accessToken":"sealed-token","expiresAt":"2099-01-01T00:00:00.000Z"}"""
+            path.endsWith("/sharing") || path.endsWith("/title") || path.endsWith("/password") ->
+                CAP_JSON
+            path.endsWith("/playback") ->
+                """{"kind":"hls","url":"https://cap.so/api/playlist?videoId=cap_1","transcriptUrl":null}"""
+            path.endsWith("/download") ->
+                """{"fileName":"Demo.mp4","url":"https://s3.example.com/x"}"""
+            path.endsWith("analytics") -> """{"available":false,"data":null}"""
+            path.startsWith("organization/settings") -> SETTINGS_JSON
+            path == "imports/loom" || path == "recordings" ->
+                """{"id":"cap_9","shareUrl":"https://cap.so/s/cap_9"}"""
+            path.endsWith("/comments") || path.endsWith("/reactions") -> COMMENT_JSON
+            path == "uploads" ->
+                """{"id":"cap_9","shareUrl":"https://cap.so/s/cap_9","rawFileKey":"user_123/cap_9/raw-upload.mp4","upload":{"type":"put","url":"https://r2.example.com/x","headers":{"Content-Type":"video/mp4"}}}"""
+            path.endsWith("/segments/targets") ->
+                """{"uploads":{"segments/video/init.mp4":{"type":"put","url":"https://r2.example.com/init","headers":{}}}}"""
+            request.path == "/api/desktop/plan" ->
+                """{"upgraded":true,"stripeSubscriptionStatus":"active"}"""
+            else -> """{"success":true}"""
+        }
+    return Reply(200, body)
 }
