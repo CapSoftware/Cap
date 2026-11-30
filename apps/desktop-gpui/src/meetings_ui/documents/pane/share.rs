@@ -264,6 +264,7 @@ impl Pane {
             }
             self.share = state.clone();
             self.share_changed = (false, false);
+            self.check_share(true, Duration::ZERO, cx);
         }
         match (op, result) {
             (ShareOp::Auto, Ok(Outcome::Shared { state, .. })) if open => {

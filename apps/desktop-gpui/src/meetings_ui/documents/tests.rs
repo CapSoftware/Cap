@@ -3252,3 +3252,39 @@ fn an_unreadable_transcript_sends_nothing_and_keeps_the_shared_copy(cx: &mut Tes
         ShareState::of(&meta)
     );
 }
+
+#[gpui::test]
+fn a_transcript_edit_during_a_share_still_shows_as_not_shared(cx: &mut TestAppContext) {
+    use crate::meetings::share::{ShareOp, ShareState, Sharing};
+    use cap_meetings::transcript::append_jsonl;
+    let (f, cx) = fixture(cx);
+    let id = meeting_id(&f, cx);
+    f.store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    cx.run_until_parked();
+    let path = f.library.transcript_path(&id).unwrap();
+    append_jsonl(&path, &[utterance("u1", Source::Mic, 0, "Shall we start", true)]).unwrap();
+    let mut meta = f.library.load(&id).unwrap();
+    ShareState {
+        include_transcript: true,
+        ..ShareState::default()
+    }
+    .store(&mut meta);
+    f.library.save(&meta).unwrap();
+    let script = cx.update(|_, cx| Sharing::script(cx));
+    let answer = script.answer_later();
+    f.pane.update(cx, |pane, cx| {
+        pane.request_share(id.clone(), ShareOp::Create, true, cx)
+    });
+    settle(cx);
+
+    append_jsonl(&path, &[utterance("u1", Source::Mic, 0, "Shall we begin", true)]).unwrap();
+    let _ = answer.send(Ok(Some(shared("cap1"))));
+    settle(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(1300));
+    settle(cx);
+    assert_eq!(
+        f.pane.read_with(cx, |pane, _| pane.share_status()),
+        (true, true)
+    );
+}
