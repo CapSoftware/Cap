@@ -126,7 +126,6 @@ function liveTokens(userId: string) {
 
 type Sender = (message: PushMessage) => Promise<Map<string, PushResult>>;
 
-/** One sender per configured provider that the user has live tokens for; none means nothing to deliver. */
 async function sendersFor(userId: string): Promise<Sender[]> {
 	const apns = apnsConfig();
 	const fcm = fcmConfig();

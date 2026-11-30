@@ -197,7 +197,6 @@ const sendOne = async (
 	}
 };
 
-/** Sends one message to each installation ID. Never throws; each one gets its own result. */
 export async function sendFcmPushes(
 	config: FcmConfig,
 	installationIds: string[],
