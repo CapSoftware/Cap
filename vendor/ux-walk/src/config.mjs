@@ -23,9 +23,11 @@ const DEFAULTS = {
   sectionsModel: 'haiku',
   windowSize: '1440,960',
   trace: true,
-  transcriber: 'elevenlabs', // elevenlabs | assemblyai | descript | none (src/transcribe.mjs)
+  transcriber: 'elevenlabs', // elevenlabs | assemblyai | cloudflare | descript | none (src/transcribe.mjs)
   elevenlabsKeychainItem: 'ux-walk-elevenlabs',
   assemblyaiKeychainItem: 'ux-walk-assemblyai',
+  cloudflareKeychainItem: 'ux-walk-cloudflare',
+  cloudflareAccountId: '246355770c9ff4630b40496b282a7b46', // Workers AI account for the cloudflare transcriber
   descriptKeychainItem: 'descript-mcp-token',
   project: '', // default project id (<configDir>/projects/<id>.json): its glossary, tracker, source folder and notes
   githubKeychainItem: 'ux-walk-github', // issue trackers (src/trackers/): GITHUB_TOKEN / LINEAR_API_KEY win

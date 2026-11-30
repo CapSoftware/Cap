@@ -33,6 +33,13 @@ pub const PROVIDERS: &[Provider] = &[
         keychain_default: "ux-walk-assemblyai",
     },
     Provider {
+        id: "cloudflare",
+        label: "Cloudflare Workers AI",
+        environment: "CLOUDFLARE_API_TOKEN",
+        keychain_setting: "cloudflareKeychainItem",
+        keychain_default: "ux-walk-cloudflare",
+    },
+    Provider {
         id: "descript",
         label: "Descript",
         environment: "DESCRIPT_API_TOKEN",
@@ -98,6 +105,7 @@ pub fn text<'a>(settings: &'a Map<String, Value>, key: &str) -> &'a str {
             "outDir" => "~/Movies/ux-walk",
             "transcriber" => "elevenlabs",
             "language" => "en",
+            "cloudflareAccountId" => "246355770c9ff4630b40496b282a7b46",
             "agent" => "copy",
             _ => "",
         })
@@ -133,9 +141,14 @@ fn validate(key: &str, value: &Value) -> Result<(), String> {
             .is_some_and(|id| HANDOFFS.iter().any(|(value, _)| *value == id)),
         "askSpeakers" | "brief" | "screenNames" | "trace" | "liveTranscription"
         | RECORDING_NOTES => value.is_boolean(),
-        "me" | "url" | "outDir" | "sourceRoot" | "speakers" | "glossary" | "language" => {
-            value.as_str().is_some_and(|text| !text.contains('\0'))
-        }
+        "me"
+        | "url"
+        | "outDir"
+        | "sourceRoot"
+        | "speakers"
+        | "glossary"
+        | "language"
+        | "cloudflareAccountId" => value.as_str().is_some_and(|text| !text.contains('\0')),
         // The default project's id, or empty for none.
         "project" => value
             .as_str()

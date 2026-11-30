@@ -312,3 +312,37 @@ test("a provider rejection after sending keeps the paid retry limit", async (t) 
 	jobs.retry(job.jobId);
 	assert.equal(jobs.read(job.jobId).manualRetries, 1);
 });
+
+test("a cloudflare job is live-supported and a quota fallback records the provider that answered", async (t) => {
+	const store = jobStore(t);
+	const direct = new CheckpointJobs(
+		store,
+		{ transcriber: "cloudflare" },
+		{ hasKey: () => true, materialize: async () => "x.wav", words: async () => [] },
+	);
+	assert.equal(direct.options().provider, "cloudflare");
+	assert.equal(direct.options().model, "whisper-large-v3-turbo");
+	const store2 = jobStore(t);
+	const jobs = new CheckpointJobs(
+		store2,
+		{ transcriber: "elevenlabs" },
+		{
+			hasKey: () => true,
+			materialize: async () => "x.wav",
+			words: async () => {
+				const words = [{ text: "hi", start: 0, end: 0.5 }];
+				Object.defineProperties(words, {
+					provider: { value: "cloudflare" },
+					model: { value: "whisper-large-v3-turbo" },
+				});
+				return words;
+			},
+		},
+	);
+	const job = jobs.prepare("segment-0:microphone", [], 0, 1000);
+	await jobs.runNext();
+	assert.equal(jobs.read(job.jobId).state, "complete");
+	const result = JSON.parse(fs.readFileSync(jobs.resultPath(job.jobId), "utf8"));
+	assert.equal(result.provider, "cloudflare");
+	assert.equal(result.model, "whisper-large-v3-turbo");
+});

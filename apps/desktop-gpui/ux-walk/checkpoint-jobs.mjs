@@ -131,7 +131,9 @@ export class CheckpointJobs {
 			model:
 				this.cfg.transcriber === "assemblyai"
 					? (this.cfg.assemblyaiModel ?? "universal-3-5-pro")
-					: (this.cfg.elevenlabsModel ?? "scribe_v2"),
+					: this.cfg.transcriber === "cloudflare"
+						? "whisper-large-v3-turbo"
+						: (this.cfg.elevenlabsModel ?? "scribe_v2"),
 			language: this.cfg.language ?? "en",
 			glossary: this.cfg.glossary ?? "",
 			terms: glossaryTerms(resolveGlossaries(this.cfg.glossary)),
@@ -267,7 +269,7 @@ export class CheckpointJobs {
 		if (
 			this.cfg.transcriber === "none" ||
 			this.cfg.liveTranscription === false ||
-			!["elevenlabs", "assemblyai"].includes(this.cfg.transcriber)
+			!["elevenlabs", "assemblyai", "cloudflare"].includes(this.cfg.transcriber)
 		)
 			return;
 		if (!this.requeuedNotSent) {
@@ -352,8 +354,9 @@ export class CheckpointJobs {
 					schemaVersion: 1,
 					jobId: job.jobId,
 					source: job.source,
-					provider: job.provider,
-					model: job.model,
+					// A quota fallback records the provider that actually answered.
+					provider: words.provider ?? job.provider,
+					model: words.model ?? job.model,
 					optionsHash: job.optionsHash,
 					sourceStartMs: job.sourceStartMs,
 					sourceEndMs: job.sourceEndMs,

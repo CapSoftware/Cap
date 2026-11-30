@@ -2,11 +2,14 @@
 // "Speaker N:" labels, so the timeline code does not care which one ran.
 //   elevenlabs  ElevenLabs Scribe: one upload, diarized words back in the same call (about $0.27 an hour)
 //   assemblyai  AssemblyAI Universal: upload, submit, poll (about $0.28 an hour)
+//   cloudflare  Cloudflare Workers AI Whisper (large-v3-turbo): 5-minute chunks, no speaker labels (about $0.03 an hour)
 //   descript    a private Descript project per chapter (src/descript.mjs)
 // Keys: env (ELEVENLABS_API_KEY, ASSEMBLYAI_API_KEY, DESCRIPT_API_TOKEN), else the login Keychain item named in
 // config, stored by `ux-walk setup` or the app's Settings.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
 import * as descript from './descript.mjs';
 import { keyFor, keyPresent } from './keys.mjs';
 
@@ -15,6 +18,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const PROVIDERS = {
   elevenlabs: { name: 'ElevenLabs', env: 'ELEVENLABS_API_KEY', item: (cfg) => cfg.elevenlabsKeychainItem, keyUrl: 'https://elevenlabs.io/app/settings/api-keys' },
   assemblyai: { name: 'AssemblyAI', env: 'ASSEMBLYAI_API_KEY', item: (cfg) => cfg.assemblyaiKeychainItem, keyUrl: 'https://www.assemblyai.com/dashboard/api-keys' },
+  cloudflare: { name: 'Cloudflare', env: 'CLOUDFLARE_API_TOKEN', item: (cfg) => cfg.cloudflareKeychainItem || 'ux-walk-cloudflare', keyUrl: 'Cloudflare dashboard > My Profile > API Tokens (Workers AI)' },
   descript: { name: 'Descript', env: 'DESCRIPT_API_TOKEN', item: (cfg) => cfg.descriptKeychainItem, keyUrl: 'Descript > Settings > API' },
 };
 for (const p of Object.values(PROVIDERS)) p.keychainItem = p.item;
@@ -65,6 +69,55 @@ export function wordsToSrt(words, firstVoices = []) {
   return cues.map((c, i) => `${i + 1}\n${ts(c.start)} --> ${ts(c.end)}\n${c.speaker != null ? `Speaker ${order.indexOf(c.speaker) + 1}: ` : ''}${c.text}\n`).join('\n');
 }
 
+// ElevenLabs out of credits: HTTP 401 with detail.code "quota_exceeded" (retrying cannot help).
+export function isQuotaError(status, body) {
+  if (status !== 401) return false;
+  try { const d = JSON.parse(body)?.detail; return d?.code === 'quota_exceeded' || d?.status === 'quota_exceeded'; } catch { return false; }
+}
+
+const CF_ACCOUNT = '246355770c9ff4630b40496b282a7b46';
+const CF_CHUNK_S = 300;
+const run = (cmd, args, signal) => new Promise((resolve, reject) => execFile(cmd, args, { maxBuffer: 1 << 24, timeout: 600000, ...(signal ? { signal } : {}) }, (e, out, err) => (e ? reject(new Error(`${cmd}: ${String(err || e.message).slice(0, 300)}`)) : resolve(out))));
+
+// One Whisper result -> words [{ text, start, end }] (seconds, plus the chunk's offset). A segment without
+// word times gets its words spread evenly over the segment.
+export function cloudflareWords(result, offset = 0) {
+  const out = [];
+  for (const seg of result?.segments || []) {
+    const timed = (seg.words || []).filter((w) => String(w.word ?? '').trim() && Number.isFinite(w.start) && Number.isFinite(w.end));
+    if (timed.length) { for (const w of timed) out.push({ text: String(w.word).trim(), start: w.start + offset, end: Math.max(w.start, w.end) + offset }); continue; }
+    const toks = String(seg.text || '').trim().split(/\s+/).filter(Boolean);
+    if (!toks.length || !Number.isFinite(seg.start) || !Number.isFinite(seg.end)) continue;
+    const step = Math.max(0, seg.end - seg.start) / toks.length;
+    toks.forEach((t, i) => out.push({ text: t, start: seg.start + i * step + offset, end: seg.start + (i + 1) * step + offset }));
+  }
+  return out;
+}
+
+async function cloudflare(audio, { key, terms, cfg, log, signal }) {
+  const account = cfg.cloudflareAccountId || CF_ACCOUNT;
+  const url = `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/@cf/openai/whisper-large-v3-turbo`;
+  const prompt = hints(terms, 5).join(', ').slice(0, 600);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uxw-cf-'));
+  try {
+    await run('ffmpeg', ['-v', 'error', '-y', '-i', audio, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'libmp3lame', '-b:a', '32k', '-f', 'segment', '-segment_time', String(CF_CHUNK_S), '-reset_timestamps', '1', path.join(dir, 'chunk%04d.mp3')], signal);
+    const chunks = fs.readdirSync(dir).filter((f) => f.endsWith('.mp3')).sort();
+    log(`transcribing with Cloudflare Workers AI (${chunks.length} chunk${chunks.length === 1 ? '' : 's'})`);
+    const all = [];
+    for (let i = 0; i < chunks.length; i++) {
+      const body = { audio: fs.readFileSync(path.join(dir, chunks[i])).toString('base64'), language: cfg.language || 'en', vad_filter: true, ...(prompt ? { initial_prompt: prompt } : {}) };
+      const r = await fetch(url, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
+      const text = await r.text();
+      if (!r.ok) throw new Error(`Cloudflare ${r.status}: ${text.slice(0, 300)}`);
+      let res;
+      try { res = JSON.parse(text); } catch { throw new Error(`Cloudflare returned non-JSON: ${text.slice(0, 120)}`); }
+      if (res.success === false) throw new Error(`Cloudflare error: ${JSON.stringify(res.errors || res).slice(0, 300)}`);
+      all.push(...cloudflareWords(res.result, i * CF_CHUNK_S));
+    }
+    return all;
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
 async function elevenlabs(audio, { key, terms, cfg, log, signal }) {
   const form = new FormData();
   form.append('file', await fs.openAsBlob(audio, { type: path.extname(audio).toLowerCase() === '.wav' ? 'audio/wav' : 'audio/mp4' }), path.basename(audio));
@@ -77,7 +130,11 @@ async function elevenlabs(audio, { key, terms, cfg, log, signal }) {
   log(`uploading to ElevenLabs (${(fs.statSync(audio).size / 1e6).toFixed(1)} MB)`);
   const r = await fetch('https://api.elevenlabs.io/v1/speech-to-text', { method: 'POST', headers: { 'xi-api-key': key }, body: form, signal });
   const text = await r.text();
-  if (!r.ok) throw new Error(`ElevenLabs ${r.status}: ${text.slice(0, 300)}`);
+  if (!r.ok) {
+    const err = new Error(`ElevenLabs ${r.status}: ${text.slice(0, 300)}`);
+    err.quota = isQuotaError(r.status, text);
+    throw err;
+  }
   const res = JSON.parse(text);
   return (res.words || []).filter((w) => w.type === 'word').map((w) => ({ text: w.text, start: w.start, end: w.end, speaker: w.speaker_id }));
 }
@@ -106,24 +163,41 @@ async function assemblyai(audio, { key, terms, cfg, log, signal }) {
   throw new Error(`AssemblyAI job ${job.id} still running after an hour`);
 }
 
+const IMPLS = { elevenlabs, assemblyai, cloudflare };
+export const LIVE_PROVIDERS = Object.keys(IMPLS);
+
+// ElevenLabs out of credits: the same audio goes to Cloudflare once, only when a Cloudflare token is
+// configured. Never a second submission to the billable provider. The result says which provider answered.
 async function words(audio, cfg, { terms, log, retry = true, signal }) {
   const id = cfg.transcriber;
   const key = providerKey(cfg, id);
-  const fn = id === 'elevenlabs' ? elevenlabs : assemblyai;
-  if (!retry) return fn(audio, { key, terms, cfg, log, signal });
+  const fn = IMPLS[id];
+  if (!fn) throw new Error(`${PROVIDERS[id]?.name || id} has no word transcription`);
+  // provider/model ride on the array without being enumerable, so the words compare and serialize as before.
+  const done = (w, provider) => Object.defineProperties(w, { provider: { value: provider, configurable: true }, ...(provider === 'cloudflare' ? { model: { value: 'whisper-large-v3-turbo', configurable: true } } : {}) });
   // One retry: a dropped connection on a long upload is the usual failure.
-  try { return await fn(audio, { key, terms, cfg, log, signal }); }
+  const withRetry = async (f) => {
+    if (!retry) return f();
+    try { return await f(); }
+    catch (e) {
+      if (/\b4\d\d:/.test(e.message)) throw e; // a bad key or request (or no credits) fails the same way twice
+      log(`${PROVIDERS[id].name} failed (${e.message}); retrying once`);
+      await sleep(5000);
+      return f();
+    }
+  };
+  try { return done(await withRetry(() => fn(audio, { key, terms, cfg, log, signal })), id); }
   catch (e) {
-    if (/\b4\d\d:/.test(e.message)) throw e; // a bad key or request fails the same way twice
-    log(`${PROVIDERS[id].name} failed (${e.message}); retrying once`);
-    await sleep(5000);
-    return fn(audio, { key, terms, cfg, log, signal });
+    if (!(id === 'elevenlabs' && e.quota && providerKeyPresent(cfg, 'cloudflare'))) throw e;
+    // One attempt, outside the retry above: no second ElevenLabs request, no repeated Cloudflare chunks.
+    log('ElevenLabs is out of credits; transcribing with Cloudflare Workers AI instead (speaker labels are not available)');
+    return done(await cloudflare(audio, { key: providerKey(cfg, 'cloudflare'), terms, cfg, log, signal }), 'cloudflare');
   }
 }
 
 export async function transcribeWords(audio, cfg, { terms = [], log = console.log, signal } = {}) {
   if (cfg.transcriber === 'none') return [];
-  if (!['elevenlabs', 'assemblyai'].includes(cfg.transcriber)) throw new Error('Live word transcription is supported by ElevenLabs and AssemblyAI only');
+  if (!LIVE_PROVIDERS.includes(cfg.transcriber)) throw new Error('Live word transcription is supported by ElevenLabs, AssemblyAI and Cloudflare only');
   return words(audio, cfg, { terms, log, retry: false, signal });
 }
 
@@ -135,7 +209,7 @@ export async function transcribe(audio, cfg, { terms = [], projectName, log = co
   if (!w.length) throw new Error(`${PROVIDERS[id].name} returned no words`);
   const out = path.join(path.dirname(audio), 'transcript.srt');
   fs.writeFileSync(out, wordsToSrt(w));
-  fs.writeFileSync(path.join(path.dirname(audio), 'transcriber'), `${id}\n`);
+  fs.writeFileSync(path.join(path.dirname(audio), 'transcriber'), `${w.provider || id}\n`);
   fs.rmSync(path.join(path.dirname(audio), 'transcript.json'), { force: true });
   return out;
 }
@@ -160,7 +234,7 @@ export async function transcribeSplit(micAudio, callAudio, cfg, { terms = [], lo
   const out = path.join(dir, 'transcript.srt');
   fs.writeFileSync(out, srt);
   fs.writeFileSync(path.join(dir, 'transcript.json'), JSON.stringify(meta, null, 2));
-  fs.writeFileSync(path.join(dir, 'transcriber'), `${cfg.transcriber} (split tracks)\n`);
+  fs.writeFileSync(path.join(dir, 'transcriber'), `${[...new Set([mic.provider, call.provider].filter(Boolean))].join(' + ') || cfg.transcriber} (split tracks)\n`);
   log(`transcribed the tracks apart: ${meta.mic.length} voice(s) at this Mac, ${meta.call.length} on the call${meta.echoDropped ? `, ${meta.echoDropped} echoed words dropped` : ''}`);
   return out;
 }
