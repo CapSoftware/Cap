@@ -3354,15 +3354,15 @@ mod tests {
             mic_after(&mut worker, &zeros, ZEROS_AFTER),
             SourceHealth::Silent
         );
-        // Sound clears it at once.
         assert_eq!(
             mic_after(&mut worker, &open_speech(), Duration::ZERO),
-            SourceHealth::Ok
+            SourceHealth::Ok,
+            "sound clears it"
         );
-        // A mute switch later on: the same.
         assert_eq!(
             mic_after(&mut worker, &zeros, ZEROS_AFTER),
-            SourceHealth::Silent
+            SourceHealth::Silent,
+            "a mute switch later on"
         );
     }
 

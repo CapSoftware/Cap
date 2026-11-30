@@ -2060,7 +2060,6 @@ impl Meetings {
         }
         let (tx, rx) = flume::bounded::<MicrophoneSamples>(256);
         let current = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
-        // Auto with the lid closed: which input is chosen off this thread.
         let lid_closed = self.settings.recording.microphone == Microphone::Auto && {
             let closed = input_kind::lid_closed();
             tracing::info!(closed, "the lid at the meeting's start");
@@ -2083,34 +2082,34 @@ impl Meetings {
                             if !lid_closed {
                                 let name =
                                     MicrophoneFeed::default_device().map(|(name, _, _)| name);
-                                return (name, false);
+                                return (name, None);
                             }
+                            let kind_of = |name: String| {
+                                let kind =
+                                    input_kind::of(&name).unwrap_or(input_kind::InputKind::Other);
+                                (name, kind)
+                            };
                             let current = current
                                 .or_else(|| {
                                     MicrophoneFeed::default_device().map(|(name, _, _)| name)
                                 })
-                                .map(|name| {
-                                    let kind = input_kind::of(&name);
-                                    (name, kind)
-                                });
+                                .map(kind_of);
+                            let built_in = current
+                                .as_ref()
+                                .filter(|(_, kind)| *kind == input_kind::InputKind::BuiltIn)
+                                .map(|(name, _)| name.clone());
                             let inputs: Vec<_> = MicrophoneFeed::list_names()
                                 .into_iter()
-                                .map(|name| {
-                                    let kind = input_kind::of(&name);
-                                    (name, kind)
-                                })
+                                .map(kind_of)
                                 .collect();
                             let choice = input_kind::choose_lid_closed(current, &inputs);
                             tracing::info!(?choice, "the lid is closed: the meeting's microphone");
-                            (choice.name, choice.built_in)
+                            (choice.name, built_in)
                         })
                         .await;
                     this.update(cx, |this, cx| {
                         if this.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
                             return;
-                        }
-                        if built_in && let Some(active) = this.active.as_mut() {
-                            active.lid_closed = true;
                         }
                         match name {
                             Some(name) => {
@@ -2127,6 +2126,16 @@ impl Meetings {
                                 }
                                 this.mark_active(cx);
                             }
+                        }
+                        // Still on the built-in microphone: nothing else was
+                        // there, or a screen recording holds the feed on it.
+                        let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+                        if built_in.is_some()
+                            && feed == built_in
+                            && let Some(active) = this.active.as_mut()
+                        {
+                            active.lid_closed = true;
+                            this.mark_active(cx);
                         }
                     })
                     .ok();
@@ -2343,12 +2352,19 @@ impl Meetings {
                 return;
             };
             this.update(cx, |this, _| {
-                let Some(recording) = this.recording.as_ref().filter(|r| r.doc_id == doc_id) else {
+                let Some(recording) = this.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
                     return;
                 };
-                if recording.mic_zeros_for.as_deref() == Some(name.as_str()) {
-                    tracing::info!(?kind, "the meeting microphone's kind");
-                    recording.mic_zeros.set(kind.zeros_mean_cut());
+                if recording.mic_zeros_for.as_deref() != Some(name.as_str()) {
+                    return;
+                }
+                match kind {
+                    Some(kind) => {
+                        tracing::info!(?kind, "the meeting microphone's kind");
+                        recording.mic_zeros.set(kind.zeros_mean_cut());
+                    }
+                    // Asked again at the next tick.
+                    None => recording.mic_zeros_for = None,
                 }
             })
             .ok();
@@ -3335,6 +3351,9 @@ impl Meetings {
         }
         if let Some(tap) = stats.tap {
             active.system.dropped_batches += tap.dropped;
+        }
+        if active.lid_closed && stats.mic.is_some_and(|mic| mic.sound_at_ms > 0) {
+            active.lid_closed = false;
         }
         if let Some(health) = heard.and_then(|heard| {
             health::system_permission_health(
