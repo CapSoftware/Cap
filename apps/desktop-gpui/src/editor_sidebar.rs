@@ -1109,6 +1109,11 @@ impl EditorWindow {
         }
         self.sidebar.tab = tab;
         self.sidebar.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        // A Caption Style jump still settling stops here: its loop keeps the
+        // old cell, which no longer hears where the Style block lands, so it
+        // cannot scroll the tab just opened.
+        self.sidebar.caption_style_top.set(None);
+        self.sidebar.caption_style_top = Default::default();
         cx.notify();
         window.refresh();
     }

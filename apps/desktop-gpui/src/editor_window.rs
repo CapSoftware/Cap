@@ -15772,6 +15772,25 @@ mod tests {
         }
 
         #[gpui::test]
+        fn a_tab_switch_stops_a_caption_style_jump(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = fixture(cx);
+            let jump = editor.update_in(cx, |editor, window, cx| {
+                editor.open_caption_style(window, cx);
+                editor.sidebar.caption_style_top.clone()
+            });
+            // The Captions tab drew its Style block well down the panel.
+            jump.set(Some(px(800.)));
+            editor.update_in(cx, |editor, window, cx| {
+                editor.select_sidebar_tab(0, window, cx)
+            });
+            // The jump still settling no longer knows a place to scroll to.
+            assert_eq!(jump.get(), None);
+            editor.read_with(cx, |editor, _| {
+                assert!(!Rc::ptr_eq(&jump, &editor.sidebar.caption_style_top));
+            });
+        }
+
+        #[gpui::test]
         fn an_unready_project_only_opens_on_style(cx: &mut gpui::TestAppContext) {
             let (editor, cx) = fixture(cx);
             for tab in [PanelTab::Transcript, PanelTab::Clips] {
