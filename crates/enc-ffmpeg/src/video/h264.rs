@@ -1474,9 +1474,6 @@ impl H264Encoder {
         self.past_ceiling_hardware = true;
     }
 
-    /// Makes the injected failure look like `codec` failing with a live
-    /// hardware session, and holds its free behind `hold` wherever that
-    /// free runs on a thread of its own.
     #[cfg(all(test, windows))]
     pub(crate) fn pose_as_failed_hardware(
         &mut self,
