@@ -3780,6 +3780,8 @@ struct SegmentPipelineFactory {
     completion_tx: watch::Sender<Option<Result<(), PipelineDoneError>>>,
     #[cfg(windows)]
     encoder_preferences: crate::capture_pipeline::EncoderPreferences,
+    #[cfg(windows)]
+    display_identity: Option<scap_targets::DisplayIdentity>,
     /// The camera input of the segment built last, which a camera switch
     /// moves to another camera while that segment records.
     live_camera: Option<StudioCameraInput>,
@@ -3807,6 +3809,19 @@ impl SegmentPipelineFactory {
         video_bitrate: Option<u32>,
         completion_tx: watch::Sender<Option<Result<(), PipelineDoneError>>>,
     ) -> Self {
+        #[cfg(windows)]
+        let display_identity = match &base_inputs.capture_target {
+            screen_capture::ScreenCaptureTarget::Display { .. }
+            | screen_capture::ScreenCaptureTarget::Area { .. }
+                if fragmented =>
+            {
+                base_inputs
+                    .capture_target
+                    .display()
+                    .and_then(|display| display.identity())
+            }
+            _ => None,
+        };
         Self {
             #[cfg(test)]
             prepare_override: None,
@@ -3825,6 +3840,8 @@ impl SegmentPipelineFactory {
             completion_tx,
             #[cfg(windows)]
             encoder_preferences: crate::capture_pipeline::EncoderPreferences::new(),
+            #[cfg(windows)]
+            display_identity,
             live_camera: None,
             #[cfg(target_os = "macos")]
             screen_frames: Default::default(),
@@ -3886,12 +3903,35 @@ impl SegmentPipelineFactory {
         pipeline.spawn_start_time_persister();
     }
 
+    /// A display's id changes when the graphics driver restarts. When that
+    /// happened while paused, the next segment records the same display under
+    /// the id it has now.
+    #[cfg(windows)]
+    fn follow_recorded_display(&mut self) {
+        let Some(identity) = &self.display_identity else {
+            return;
+        };
+        if self.index == 0 || self.base_inputs.capture_target.display().is_some() {
+            return;
+        }
+        let Some(display) = scap_targets::Display::matching(identity) else {
+            return;
+        };
+        match &mut self.base_inputs.capture_target {
+            screen_capture::ScreenCaptureTarget::Display { id } => *id = display.id(),
+            screen_capture::ScreenCaptureTarget::Area { screen, .. } => *screen = display.id(),
+            _ => {}
+        }
+    }
+
     #[cfg(not(target_os = "linux"))]
     pub async fn create_next(
         &mut self,
         cursors: Cursors,
         next_cursors_id: u32,
     ) -> anyhow::Result<Pipeline> {
+        #[cfg(windows)]
+        self.follow_recorded_display();
         let camera_input = self.next_camera_input();
         let startup = async {
             #[cfg(test)]
