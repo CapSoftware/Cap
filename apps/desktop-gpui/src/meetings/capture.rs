@@ -2300,7 +2300,10 @@ struct SystemPlatform {
     child: Arc<std::sync::Mutex<Option<std::process::Child>>>,
     thread: Option<JoinHandle<()>>,
     /// Picks the output to read (`sink.rs`) and restarts the reader on a change.
-    watch: Option<JoinHandle<()>>,
+    /// Started by the monitor's thread once the first look is done.
+    watch: Arc<std::sync::Mutex<Option<JoinHandle<()>>>>,
+    /// The monitor's thread is still taking its first look at the sound server.
+    starting: Arc<AtomicBool>,
     /// The default output and the one followed, as the watch last saw them.
     outputs: Arc<std::sync::Mutex<Option<String>>>,
     dropped: Arc<AtomicU64>,
@@ -2442,47 +2445,16 @@ impl SystemPlatform {
         }
         let (tx, rx) = flume::bounded::<SystemChunk>(SOURCE_CHANNEL);
         let counters = MonitorCounters::default();
-        // A screen reader already speaking (PipeWire): Cap's reader-free
-        // capture comes first, so its speech never reaches the meeting even
-        // for a moment. Otherwise the default; the watch looks at once, off
-        // this thread.
-        let info = pactl(&["info"]);
-        let pipewire = reader_free::on_pipewire(&info);
-        let mut free = None;
-        let mut told = false;
-        if pipewire
-            && sink::parse_streams(&pactl(&["list", "sink-inputs"]), "Sink")
-                .iter()
-                .any(|stream| reader_free::is_reader_stream(&stream.app))
-            && reader_free::screen_reader_running()
-            && let Some(default) = sink::parse_default_sink(&info)
-        {
-            match reader_free::ReaderFree::start(&default, reader_free_sink(&tx, &counters)) {
-                Ok(made) => {
-                    tracing::info!(
-                        "a screen reader is speaking; its speech is left out of computer audio"
-                    );
-                    made.go_live();
-                    free = Some(made);
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "could not leave the screen reader's speech out of computer audio; recording as before");
-                    told = true;
-                }
-            }
-        }
-        let target: SinkTarget = Arc::new(std::sync::Mutex::new(
-            free.as_ref().map(|_| reader_free::NODE.to_string()),
-        ));
-        let first = if free.is_some() {
-            None
-        } else {
-            let first = spawn_monitor_reader(None)
-                .map_err(|e| HealthIssue::Failed(format!("Computer audio capture failed: {e}")))?;
-            Some(first)
-        };
         let stop = Arc::new(AtomicBool::new(false));
-        let child = Arc::new(std::sync::Mutex::new(first));
+        let child = Arc::new(std::sync::Mutex::new(None));
+        let target: SinkTarget = Arc::new(std::sync::Mutex::new(None));
+        let outputs = Arc::new(std::sync::Mutex::new(None));
+        let watch = Arc::new(std::sync::Mutex::new(None));
+        let starting = Arc::new(AtomicBool::new(true));
+        // The first look at the sound server can take seconds (pactl, and a
+        // reader-free capture when a screen reader speaks), so it runs on the
+        // monitor's thread, not on the one starting the meeting (the app's).
+        // Nothing is read before it has chosen.
         let thread = std::thread::Builder::new()
             .name("cap-meeting-monitor".into())
             .spawn({
@@ -2492,33 +2464,37 @@ impl SystemPlatform {
                     counters.clone(),
                     target.clone(),
                 );
-                let tx = tx.clone();
-                move || run_monitor(&stop, &child, &tx, &counters, &target)
+                let (outputs, watch, starting) = (outputs.clone(), watch.clone(), starting.clone());
+                move || {
+                    let reader = open_first(&stop, &child, &target, &tx, &counters);
+                    // Under the watch's lock, so Drop sees either a start
+                    // still looking or the watch it has to wait for.
+                    let Ok(mut slot) = watch.lock() else { return };
+                    starting.store(false, Ordering::Release);
+                    if stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let monitor = std::thread::current();
+                    *slot = std::thread::Builder::new()
+                        .name("cap-meeting-sink-watch".into())
+                        .spawn({
+                            let (stop, child, target) =
+                                (stop.clone(), child.clone(), target.clone());
+                            move || watch_sink(&stop, &child, &target, &outputs, &monitor, reader)
+                        })
+                        .ok();
+                    drop(slot);
+                    run_monitor(&stop, &child, &tx, &counters, &target)
+                }
             })
             .map_err(|e| HealthIssue::Failed(e.to_string()))?;
-        let outputs = Arc::new(std::sync::Mutex::new(None));
-        let watch = std::thread::Builder::new()
-            .name("cap-meeting-sink-watch".into())
-            .spawn({
-                let (stop, child, target) = (stop.clone(), child.clone(), target.clone());
-                let outputs = outputs.clone();
-                let monitor = thread.thread().clone();
-                let reader = ReaderState {
-                    pipewire,
-                    free,
-                    told,
-                    tx,
-                    counters: counters.clone(),
-                };
-                move || watch_sink(&stop, &child, &target, &outputs, &monitor, reader)
-            })
-            .ok();
         Ok((
             Self {
                 stop,
                 child,
                 thread: Some(thread),
                 watch,
+                starting,
                 outputs,
                 dropped: counters.dropped,
                 callbacks: counters.callbacks,
@@ -2559,6 +2535,78 @@ struct MonitorCounters {
     restarts: Arc<AtomicU64>,
     /// The reader-free capture's deliveries.
     reader_free: Arc<AtomicU64>,
+}
+
+/// The meeting's first reading of computer audio. A screen reader already
+/// speaking (PipeWire): Cap's reader-free capture comes first, so its speech
+/// never reaches the meeting even for a moment. Otherwise the default; the
+/// watch looks again at once. A reader that cannot open is told, and the
+/// monitor loop keeps trying.
+#[cfg(target_os = "linux")]
+fn open_first(
+    stop: &AtomicBool,
+    child: &std::sync::Mutex<Option<std::process::Child>>,
+    target: &SinkTarget,
+    tx: &flume::Sender<SystemChunk>,
+    counters: &MonitorCounters,
+) -> ReaderState {
+    let info = pactl(&["info"]);
+    let pipewire = reader_free::on_pipewire(&info);
+    let mut free = None;
+    let mut told = false;
+    if pipewire
+        && sink::parse_streams(&pactl(&["list", "sink-inputs"]), "Sink")
+            .iter()
+            .any(|stream| reader_free::is_reader_stream(&stream.app))
+        && reader_free::screen_reader_running()
+        && let Some(default) = sink::parse_default_sink(&info)
+    {
+        match reader_free::ReaderFree::start(&default, reader_free_sink(tx, counters)) {
+            Ok(made) => {
+                tracing::info!(
+                    "a screen reader is speaking; its speech is left out of computer audio"
+                );
+                made.go_live();
+                free = Some(made);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not leave the screen reader's speech out of computer audio; recording as before");
+                told = true;
+            }
+        }
+    }
+    if free.is_some() {
+        if let Ok(mut current) = target.lock() {
+            *current = Some(reader_free::NODE.to_string());
+        }
+    } else {
+        match spawn_monitor_reader(None) {
+            Ok(mut first) => {
+                // Checked under the lock Drop takes, so a reader started while
+                // stopping is never left behind.
+                if let Ok(mut slot) = child.lock() {
+                    if stop.load(Ordering::Acquire) {
+                        let _ = first.kill();
+                        let _ = first.wait();
+                    } else {
+                        *slot = Some(first);
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = tx.try_send(SystemChunk::Unavailable(HealthIssue::Failed(format!(
+                    "Computer audio capture failed: {e}"
+                ))));
+            }
+        }
+    }
+    ReaderState {
+        pipewire,
+        free,
+        told,
+        tx: tx.clone(),
+        counters: counters.clone(),
+    }
 }
 
 /// Where Cap's reader-free capture delivers: the meeting's channel, as the
@@ -2833,11 +2881,18 @@ impl Drop for SystemPlatform {
             let _ = child.kill();
             let _ = child.wait();
         }
+        // A first look still running ends on its own once it sees `stop` and
+        // leaves nothing behind; waiting for it would hold the app for as
+        // long as the sound server takes to answer.
+        let watch = match self.watch.lock() {
+            Ok(mut slot) if !self.starting.load(Ordering::Acquire) => slot.take(),
+            _ => return,
+        };
         if let Some(thread) = self.thread.take() {
             thread.thread().unpark();
             let _ = thread.join();
         }
-        if let Some(watch) = self.watch.take() {
+        if let Some(watch) = watch {
             watch.thread().unpark();
             let _ = watch.join();
         }
@@ -3195,5 +3250,64 @@ mod tests {
         assert!(ledger[0].len > 0);
         assert_eq!(summary.stats.dropped_segments, 1);
         assert_eq!(queued.len(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_computer_audio_starts_without_waiting_on_the_sound_server() {
+        const CHILD: &str = "CAP_GPUI_TEST_SLOW_PACTL_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let started = Instant::now();
+            let result = SystemPlatform::start();
+            println!(
+                "SLOW_PACTL_START ok={} ms={}",
+                result.is_ok(),
+                started.elapsed().as_millis()
+            );
+            return;
+        }
+        // A sound server that takes 3 s to answer pactl; parec reads nothing.
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        let script = |name: &str, body: &str| {
+            let path = bin.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        script("pactl", "#!/bin/sh\nsleep 3\n");
+        script(
+            "parec",
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo parec; exit 0; fi\nexec sleep 30\n",
+        );
+        let path = format!(
+            "{}:{}",
+            bin.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        // Its own process, so the PATH change reaches no other test.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "meetings::capture::tests::linux_computer_audio_starts_without_waiting_on_the_sound_server",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let result = stdout
+            .split("SLOW_PACTL_START ")
+            .nth(1)
+            .and_then(|rest| rest.lines().next())
+            .unwrap_or_else(|| panic!("no result from the child: {stdout}"));
+        println!("{result}");
+        assert!(result.starts_with("ok=true "), "{result}");
+        let ms: u128 = result.rsplit("ms=").next().unwrap().trim().parse().unwrap();
+        assert!(
+            ms < 1_000,
+            "starting computer audio waited {ms} ms on a sound server that takes 3 s to answer"
+        );
     }
 }
