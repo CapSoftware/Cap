@@ -2986,3 +2986,62 @@ fn a_meeting_row_says_just_you_only_when_one_voice_was_heard() {
     // saved before the count was kept: unchanged ("Just you" with no app)
     assert_eq!(row(None, None, &[]), None);
 }
+
+/// A note with a link says when it was edited since, after the save has
+/// landed, and still says so when it is opened again. A note without a link
+/// is never compared.
+#[gpui::test]
+fn a_shared_note_says_when_an_edit_is_not_shared_yet(cx: &mut TestAppContext) {
+    use crate::meetings::share::{ShareLink, ShareState, fingerprints};
+    let (f, cx) = fixture(cx);
+    let id = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    let wait = |cx: &mut VisualTestContext, ms: u64| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    let edit = |cx: &mut VisualTestContext, text: &'static str| {
+        f.pane.update_in(cx, |pane, _, cx| {
+            pane.notes
+                .update(cx, |e, cx| e.apply(|ed| ed.insert_text(text), cx));
+        });
+        cx.run_until_parked();
+    };
+    let status = |cx: &mut VisualTestContext| f.pane.read_with(cx, |pane, _| pane.share_status());
+
+    edit(cx, " first");
+    wait(cx, 900);
+    wait(cx, 1300);
+    assert_eq!(status(cx), (false, false));
+
+    let (fingerprint, transcript_fingerprint) = fingerprints(&f.library, &id, None).unwrap();
+    let link = ShareLink {
+        id: "cap1".into(),
+        url: "https://cap.test/s/cap1".into(),
+        shared_at: Utc::now(),
+        fingerprint,
+        transcript_fingerprint,
+    };
+    let state = ShareState::default().shared(link, false);
+    let stored = state.clone();
+    f.store.update(cx, |s, cx| {
+        s.update_meta(&id, move |meta| stored.store(meta), cx)
+    });
+    wait(cx, 1300);
+    assert_eq!(ShareState::of(&f.library.load(&id).unwrap()), state);
+    assert_eq!(status(cx), (true, false));
+
+    edit(cx, " second");
+    assert_eq!(status(cx), (true, false));
+    wait(cx, 900);
+    wait(cx, 1300);
+    assert_eq!(status(cx), (true, true));
+
+    let other = f.store.read_with(cx, |s, _| s.snapshot.docs[1].id.clone());
+    f.store.update(cx, |s, cx| s.open(Some(other), cx));
+    cx.run_until_parked();
+    assert_eq!(status(cx), (false, false));
+    f.store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    cx.run_until_parked();
+    assert_eq!(status(cx), (true, true));
+}

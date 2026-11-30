@@ -13,6 +13,7 @@ pub(crate) mod cap_ai_row_metrics {
 #[cfg(test)]
 mod collapse_tests;
 mod commands;
+pub(crate) use commands::markdown_of;
 #[cfg(debug_assertions)]
 pub mod dev;
 mod doodles;
@@ -87,6 +88,7 @@ actions!(
         ToggleRecording,
         WriteNotes,
         ToggleAsk,
+        ShareNote,
         CloseDocuments,
         Dismiss,
         FindInTranscript,
@@ -126,6 +128,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-r", ToggleRecording, window),
         KeyBinding::new("secondary-enter", WriteNotes, window),
         KeyBinding::new("secondary-j", ToggleAsk, window),
+        KeyBinding::new("secondary-shift-l", ShareNote, window),
+        KeyBinding::new(
+            "secondary-shift-l",
+            ShareNote,
+            Some("DocumentsWindow > NotesEditor"),
+        ),
         KeyBinding::new("secondary-w", CloseDocuments, window),
         KeyBinding::new("escape", Dismiss, window),
         KeyBinding::new("secondary-f", FindInTranscript, transcript),

@@ -26,6 +26,7 @@ fn defaults_match_the_spec() {
     assert_eq!(s.transcription.language, Language::Auto);
     assert!(s.transcription.live);
     assert!(s.notes.auto_generate);
+    assert!(!s.notes.auto_share);
     assert_eq!(s.notes.default_template_id, "general");
     assert!(s.calendar.show_next_in_menu_bar);
     assert!(s.calendar.hide_declined && s.calendar.hide_all_day);
