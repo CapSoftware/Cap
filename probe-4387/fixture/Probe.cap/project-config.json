@@ -1,0 +1,14 @@
+{
+  "captions": {
+    "segments": [
+      { "id": "seg-0", "start": 0.5, "end": 3.0, "text": "Welcome to the probe recording.",
+        "words": [ {"text":"Welcome","start":0.5,"end":1.0}, {"text":"to","start":1.0,"end":1.2}, {"text":"the","start":1.2,"end":1.4}, {"text":"probe","start":1.4,"end":2.0}, {"text":"recording.","start":2.0,"end":3.0} ] },
+      { "id": "seg-1", "start": 3.5, "end": 6.0, "text": "This transcript already exists.",
+        "words": [ {"text":"This","start":3.5,"end":3.9}, {"text":"transcript","start":3.9,"end":4.6}, {"text":"already","start":4.6,"end":5.2}, {"text":"exists.","start":5.2,"end":6.0} ] },
+      { "id": "seg-2", "start": 6.5, "end": 9.0, "text": "Captions should show it.",
+        "words": [ {"text":"Captions","start":6.5,"end":7.2}, {"text":"should","start":7.2,"end":7.7}, {"text":"show","start":7.7,"end":8.2}, {"text":"it.","start":8.2,"end":9.0} ] }
+    ],
+    "settings": { "enabled": false },
+    "sourceTimed": true
+  }
+}

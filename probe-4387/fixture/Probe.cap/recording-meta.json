@@ -1,0 +1,11 @@
+{
+  "platform": "MacOS",
+  "pretty_name": "Probe",
+  "segments": [
+    {
+      "display": { "path": "content/segments/segment-0/display.mp4", "fps": 30, "start_time": 0.0 },
+      "mic": { "path": "content/segments/segment-0/audio-input.ogg", "start_time": 0.0 }
+    }
+  ],
+  "status": { "status": "Complete" }
+}
