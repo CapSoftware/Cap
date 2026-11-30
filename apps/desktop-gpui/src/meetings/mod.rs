@@ -15,6 +15,7 @@ mod echo_periods;
 pub mod engine;
 pub mod generate;
 pub mod health;
+mod input_kind;
 mod mic_watch;
 pub(crate) mod persist;
 pub mod speakers;
@@ -577,6 +578,10 @@ struct Recording {
     mic_watch: mic_watch::MicWatch,
     /// Whether the meeting may go back to its own microphone.
     mic_return: mic_watch::OwnReturn,
+    /// What the capture knows of the input the feed is on, and the input it
+    /// was last told about.
+    mic_zeros: std::sync::Arc<capture::MicZeros>,
+    mic_zeros_for: Option<String>,
     restore_mic: Option<(Option<String>, Option<String>)>,
     awaiting_mode: bool,
     voices: LiveVoices,
@@ -2261,6 +2266,59 @@ impl Meetings {
         .detach();
     }
 
+    /// macOS: when the feed moves to another input, tells the capture whether
+    /// that input's exact zeros mean it is cut off (a closed lid, a mute
+    /// switch), so it says so in seconds rather than after two minutes.
+    fn watch_mic_kind(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let current = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        let Some(recording) = self.recording.as_mut() else {
+            return;
+        };
+        if recording.mic_zeros_for == current {
+            return;
+        }
+        // Not judged until the new input's kind is known.
+        recording.mic_zeros_for = current.clone();
+        recording.mic_zeros.set(false);
+        let Some(name) = current else {
+            return;
+        };
+        let doc_id = recording.doc_id.clone();
+        // Its own thread, as the watch's: the audio system can be slow to
+        // answer while a device changes.
+        let (kind_tx, kind_rx) = flume::bounded(1);
+        let asked = name.clone();
+        if std::thread::Builder::new()
+            .name("cap-meeting-mic-kind".into())
+            .spawn(move || {
+                let _ = kind_tx.send(input_kind::of(&asked));
+            })
+            .is_err()
+        {
+            recording.mic_zeros_for = None;
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let Ok(kind) = kind_rx.recv_async().await else {
+                return;
+            };
+            this.update(cx, |this, _| {
+                let Some(recording) = this.recording.as_ref().filter(|r| r.doc_id == doc_id) else {
+                    return;
+                };
+                if recording.mic_zeros_for.as_deref() == Some(name.as_str()) {
+                    tracing::info!(?kind, "the meeting microphone's kind");
+                    recording.mic_zeros.set(kind.zeros_mean_cut());
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Every couple of seconds: which outputs the computer plays through
     /// (what the capture already tracks; on Windows a look off this
     /// thread). A change (speakers to a headset, a call followed to another
@@ -2705,6 +2763,7 @@ impl Meetings {
             }
         });
         let mic_issue = mic.as_ref().err().cloned();
+        let mic_zeros = std::sync::Arc::<capture::MicZeros>::default();
         let mut capture = MeetingCapture::start(CaptureConfig {
             audio_dir: audio_dir.clone(),
             file_suffix: suffix.clone(),
@@ -2717,6 +2776,7 @@ impl Meetings {
             missed: engine.missed.clone(),
             engine_busy: engine.busy.clone(),
             events: capture_tx,
+            mic_zeros: mic_zeros.clone(),
         });
         if !capture.has_source(Source::Mic) && !capture.has_source(Source::System) {
             let reason = mic_issue
@@ -2872,6 +2932,8 @@ impl Meetings {
                 mic_moved: None,
                 mic_watch: mic_watch::MicWatch::default(),
                 mic_return: mic_watch::OwnReturn::default(),
+                mic_zeros,
+                mic_zeros_for: None,
                 restore_mic,
                 awaiting_mode,
                 voices: live_voices,
@@ -3252,6 +3314,7 @@ impl Meetings {
     /// a look at the disk now and then, and the one health line.
     fn health_tick(&mut self, cx: &mut Context<Self>) {
         self.watch_mic(cx);
+        self.watch_mic_kind(cx);
         self.watch_output(cx);
         // Debug builds: CAP_GPUI_MEETING_FAKE_CALL=1 acts as if a meeting app
         // held the microphone.
