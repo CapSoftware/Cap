@@ -23,14 +23,16 @@ use crate::theme::Theme;
 
 const MAC: bool = cfg!(target_os = "macos");
 const WINDOWS: bool = cfg!(target_os = "windows");
+const LINUX: bool = !MAC && !WINDOWS;
 /// Row pitch: `NSMenu` 24; the Fluent `ComboBox` drop-down 38.5 (a 34 fill
-/// with a gap, measured from WPF's Fluent theme); libadwaita menu rows 32.
+/// with a gap, measured from WPF's Fluent theme); `GtkDropDown` 35 (measured
+/// on Ubuntu 24.04).
 const MENU_ROW_HEIGHT: f32 = if MAC {
     24.
 } else if WINDOWS {
     38.5
 } else {
-    32.
+    35.
 };
 /// The part of the pitch a row's fill leaves empty above and below it.
 const ROW_INSET_Y: f32 = if WINDOWS { 2.25 } else { 0. };
@@ -47,8 +49,8 @@ const ROW_PADDING_X: f32 = if MAC {
 } else {
     12.
 };
-/// The check mark leads on macOS and trails on Linux; Windows marks the
-/// value with a pill instead.
+/// The check mark leads on macOS and follows the label on Linux; Windows
+/// marks the value with a pill instead.
 const CHECK_WIDTH: f32 = if WINDOWS {
     0.
 } else if MAC {
@@ -57,7 +59,13 @@ const CHECK_WIDTH: f32 = if WINDOWS {
     16.
 };
 const CHECK_LEADS: bool = MAC;
-const ROW_GAP: f32 = if WINDOWS { 0. } else { 6. };
+const ROW_GAP: f32 = if WINDOWS {
+    0.
+} else if MAC {
+    6.
+} else {
+    10.
+};
 /// From the panel's outer edge to a row's text.
 const TEXT_INSET: f32 = MENU_BORDER
     + MENU_PADDING
@@ -310,8 +318,9 @@ impl Menu {
                 ..base
             }
         } else if cfg!(target_os = "linux") {
-            // libadwaita `popover.menu`: popover_bg_color, 12 radius, 6
-            // padding, rows washed with alpha(currentColor, .07) on hover.
+            // `GtkDropDown`'s popover (measured on Ubuntu 24.04):
+            // popover_bg_color, 12 radius, 6 padding, the check right after
+            // the label, rows washed with alpha(currentColor, .07) on hover.
             let text = if dark {
                 gpui::white()
             } else {
@@ -322,7 +331,7 @@ impl Menu {
                 radius: px(12.),
                 shadow: vec![shadow(0.09, 1., 6.), shadow(0.05, 2., 16.)],
                 bg: Hsla::from(gpui::rgb(if dark { 0x383838 } else { 0xffffff })),
-                border: gpui::hsla(0., 0., 0., if dark { 0.4 } else { 0.14 }),
+                border: gpui::hsla(0., 0., 0., if dark { 0.4 } else { 0.05 }),
                 hover: Hsla { a: 0.07, ..text },
                 text,
                 highlight_text: text,
@@ -645,7 +654,7 @@ impl RenderOnce for Menu {
                 .when(CHECK_LEADS, |this| this.child(check()))
                 .child(
                     div()
-                        .flex_1()
+                        .when(!LINUX, |this| this.flex_1())
                         .min_w_0()
                         .truncate()
                         .child(item.label.clone()),
