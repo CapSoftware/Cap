@@ -342,6 +342,7 @@ mod tests {
         // are named on `MediaKind`, next to the `Recents.tsx` lines they come
         // from, so the table has to scan here too.
         include_str!("library.rs"),
+        include_str!("library_window/mod.rs"),
         include_str!("controls_window.rs"),
         include_str!("live_draw.rs"),
         include_str!("camera_window.rs"),
