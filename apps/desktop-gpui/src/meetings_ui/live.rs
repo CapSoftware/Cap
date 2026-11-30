@@ -178,6 +178,7 @@ impl Live {
                 cx.defer(move |cx| crate::meetings_ui::documents::auto_start_failed(error, cx));
             }
             MeetingEvent::NotesProgress { .. }
+            | MeetingEvent::MicNotSwitched { .. }
             | MeetingEvent::LibraryChanged
             | MeetingEvent::TranscriptChanged { .. }
             | MeetingEvent::AskProgress { .. }

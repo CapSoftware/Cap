@@ -4326,6 +4326,8 @@ hide = "Hide transcript"
 listening_hint = "Say something and it appears here."
 empty_hint = "The transcript appears here once someone speaks."
 mic_auto = "Automatic microphone"
+mic_next_note = "Changes apply from the next note"
+mic_not_switched = { text = "{name} didn't open. This note keeps its microphone.", context = "{name} is the microphone the person picked while a note was recording." }
 consent = "Audio stays on this computer. Let people know you're taking notes."
 
 [documents.note]

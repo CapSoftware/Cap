@@ -2536,6 +2536,9 @@ impl Pane {
                 self.sync_bar(cx);
                 cx.notify();
             }
+            MeetingEvent::MicNotSwitched { doc_id, name } if *doc_id == id => {
+                self.toast(tr::documents::panel::mic_not_switched(name), cx);
+            }
             MeetingEvent::SpeakerRenamed { doc_id, from, to } if *doc_id == id => {
                 self.rename_in_summary(from, to, cx);
             }
@@ -3146,6 +3149,10 @@ impl Pane {
                 Entry::new(name.clone(), PaneAction::Microphone(Some(name.clone())))
                     .checked(current == Microphone::Named(name.clone())),
             );
+        }
+        if !crate::meetings::MIC_FOLLOWS_SETTING && self.bar.read(cx).recording(cx) {
+            entries.push(Entry::separator());
+            entries.push(Entry::disabled(tr::documents::panel::mic_next_note()));
         }
         self.menu = Some(OpenMenu {
             id: "documents-mic-menu",
