@@ -96,6 +96,8 @@
     <string name="editor_pro_title">Editing is part of Cap Pro</string>
     <string name="editor_timeline">Timeline</string>
     <string name="editor_title">Edit</string>
+    <string name="editor_trim_end">Trim end</string>
+    <string name="editor_trim_start">Trim start</string>
     <string name="error_text_label">Error: %1$s</string>
     <plurals name="folder_cap_count">
         <item quantity="one">%d Cap</item>

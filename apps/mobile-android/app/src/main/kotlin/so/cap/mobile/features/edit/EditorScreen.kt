@@ -21,6 +21,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -30,6 +31,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
+import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapTheme
@@ -100,6 +102,13 @@ private fun EditorContent(model: EditorModel, preview: EditorPreview?) {
                     player = preview.player,
                     modifier = Modifier.aspectRatio(preview.videoAspect),
                 )
+                if (model.showsSource) {
+                    PlayerSurface(
+                        player = preview.sourcePlayer,
+                        modifier = Modifier.aspectRatio(preview.videoAspect),
+                        surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+                    )
+                }
             }
         }
         val length = CapFormat.timestamp(model.timeline.outputDuration)
@@ -110,9 +119,10 @@ private fun EditorContent(model: EditorModel, preview: EditorPreview?) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.End,
             modifier =
-                Modifier.fillMaxWidth().padding(horizontal = CapTheme.spacing).semantics {
-                    contentDescription = label
-                },
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = CapTheme.spacing)
+                    .alpha(if (model.isTrimming) 0f else 1f)
+                    .semantics { contentDescription = label },
         )
         EditorTimeline(model, preview, Modifier.padding(horizontal = 15.dp))
     }

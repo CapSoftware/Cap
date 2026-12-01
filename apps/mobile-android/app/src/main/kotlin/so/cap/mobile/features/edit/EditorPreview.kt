@@ -39,6 +39,8 @@ class EditorPreview(
 
     val player: ExoPlayer = ExoPlayer.Builder(context).setMediaSourceFactory(factory).build()
 
+    val sourcePlayer: ExoPlayer = ExoPlayer.Builder(context).setMediaSourceFactory(factory).build()
+
     var videoAspect by mutableFloatStateOf(9f / 16f)
         private set
 
@@ -73,6 +75,10 @@ class EditorPreview(
                     if (playbackState == Player.STATE_ENDED) model.ended()
                 }
 
+                override fun onRenderedFirstFrame() {
+                    model.previewShown()
+                }
+
                 override fun onPlayerError(error: PlaybackException) {
                     model.previewFailed()
                 }
@@ -85,6 +91,8 @@ class EditorPreview(
                 }
             }
         )
+        sourcePlayer.setMediaItem(MediaItem.fromUri(url))
+        sourcePlayer.prepare()
     }
 
     private val outputTime: Double
@@ -121,6 +129,13 @@ class EditorPreview(
         player.seekTo(index, millis(offset))
     }
 
+    fun seekSource(time: Double, exact: Boolean) {
+        sourcePlayer.setSeekParameters(
+            if (exact) SeekParameters.EXACT else SeekParameters.PREVIOUS_SYNC
+        )
+        sourcePlayer.seekTo(millis(time))
+    }
+
     fun play() {
         player.play()
     }
@@ -132,6 +147,7 @@ class EditorPreview(
     fun release() {
         scope.cancel()
         player.release()
+        sourcePlayer.release()
     }
 
     private fun millis(seconds: Double): Long = (seconds * 1000).roundToLong()

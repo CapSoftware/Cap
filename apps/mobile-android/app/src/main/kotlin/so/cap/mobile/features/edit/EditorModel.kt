@@ -16,6 +16,7 @@ import so.cap.kit.CapId
 import so.cap.kit.EditTimeline
 import so.cap.kit.PlaybackKind
 import so.cap.kit.SafeUrl
+import so.cap.kit.TrimEdge
 
 class EditorModel(
     val capId: CapId,
@@ -52,10 +53,19 @@ class EditorModel(
     var isScrubbing by mutableStateOf(false)
         private set
 
+    var isTrimming by mutableStateOf(false)
+        private set
+
+    var showsSource by mutableStateOf(false)
+        private set
+
+    var trimPreview: EditTimeline? by mutableStateOf(null)
+        private set
+
     private var settling: Job? = null
 
     val displayedTimeline: EditTimeline
-        get() = timeline
+        get() = trimPreview ?: timeline
 
     val activeClip: Int?
         get() {
@@ -123,8 +133,12 @@ class EditorModel(
         phase = Phase.Failed(PREVIEW_FAILED)
     }
 
+    fun previewShown() {
+        if (!isTrimming) showsSource = false
+    }
+
     fun played(output: Double) {
-        if (isScrubbing) return
+        if (isScrubbing || isTrimming) return
         outputTime = output.coerceIn(0.0, timeline.outputDuration)
     }
 
@@ -174,6 +188,59 @@ class EditorModel(
         preview?.seek(outputTime, exact = true)
     }
 
+    fun beginTrim() {
+        if (isPlaying) {
+            preview?.pause()
+            isPlaying = false
+        }
+        settling?.cancel()
+        isTrimming = true
+        showsSource = preview != null
+        trimPreview = timeline
+    }
+
+    fun trim(index: Int, edge: TrimEdge, source: Double) {
+        val next =
+            if (edge == TrimEdge.START) timeline.trimmingStart(index, source)
+            else timeline.trimmingEnd(index, source)
+        trimPreview = next
+        val clip = next.clips[index]
+        val shown = if (edge == TrimEdge.START) clip.start else maxOf(clip.start, clip.end - FRAME)
+        preview?.seekSource(shown, exact = false)
+        settle { preview?.seekSource(shown, exact = true) }
+    }
+
+    fun endTrim(index: Int, edge: TrimEdge) {
+        settling?.cancel()
+        isTrimming = false
+        val next = trimPreview
+        trimPreview = null
+        if (next == null || next == timeline || index !in next.clips.indices) {
+            showsSource = false
+            return
+        }
+        val start = next.outputStarts[index]
+        val resumeAt =
+            if (edge == TrimEdge.START) start else start + next.clips[index].duration - END_SLACK
+        apply(next, resumeAt.coerceAtLeast(0.0))
+    }
+
+    private fun apply(next: EditTimeline, seekTo: Double) {
+        val previous = timeline
+        timeline = next
+        show(next, previous, seekTo)
+    }
+
+    private fun show(next: EditTimeline, previous: EditTimeline, seekTo: Double) {
+        outputTime = seekTo.coerceIn(0.0, next.outputDuration)
+        if (next.playsSame(previous)) {
+            showsSource = false
+            return
+        }
+        preview?.show(next, outputTime)
+        if (isPlaying) preview?.play()
+    }
+
     private fun settle(seek: () -> Unit) {
         settling?.cancel()
         settling = scope.launch {
@@ -193,6 +260,7 @@ class EditorModel(
         const val OPEN_FAILED = "Cap couldn't open this video for editing. Try again."
         const val PREVIEW_FAILED = "Cap couldn't load the preview for this edit. Try again."
         private const val END_SLACK = 0.05
+        private const val FRAME = 1.0 / 30
         private val SETTLE_DELAY = 120.milliseconds
     }
 }
