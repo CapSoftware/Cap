@@ -96,7 +96,6 @@ def derive(reference, out_dir, preset):
 
 
 def prepare(fixtures_dir, work_dir):
-    """Map fixture names to project folders, deriving the variants into work_dir."""
     reference = Path(fixtures_dir) / REFERENCE
     if not (reference / "project-config.json").exists():
         raise SystemExit(

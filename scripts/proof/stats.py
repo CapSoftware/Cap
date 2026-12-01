@@ -68,7 +68,6 @@ def summarize_exact(a, b):
 
 
 def summarize_row(metrics, reps_a, reps_b):
-    """reps_*: list of {metric: value} dicts from each arm."""
     out = {}
     for name, kind in metrics.items():
         a = [r[name] for r in reps_a if r.get(name) is not None]
@@ -152,7 +151,6 @@ def sequential_decision(kind, base, head_values, envelope_pct, min_reps=3, max_r
 
 
 def drifted(control_values, base_summary):
-    """True when the base re-measured now sits outside its stored envelope."""
     if not control_values:
         return True
     median = statistics.median(control_values)
