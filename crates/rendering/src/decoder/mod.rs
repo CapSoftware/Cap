@@ -3675,4 +3675,99 @@ mod managed_worker_tests {
         assert!(display_dropped.load(Ordering::Acquire));
         assert!(camera_dropped.load(Ordering::Acquire));
     }
+
+    /// Samples 0..180 at 30 fps with a keyframe every 61, so a decode error
+    /// from sample 158 lasts to the end of the file.
+    fn keyframe_every_61() -> cap_video_decode::scripted::Script {
+        cap_video_decode::scripted::Script {
+            time_base: (1, 30),
+            frames: (0..180)
+                .map(|pts| cap_video_decode::scripted::ScriptFrame {
+                    pts,
+                    keyframe: pts % 61 == 0,
+                })
+                .collect(),
+            last_duration: 1,
+        }
+    }
+
+    fn scripted_sample(frame: &DecodedFrame) -> Option<u32> {
+        let data = frame.y_plane().unwrap_or_else(|| frame.data());
+        cap_video_decode::scripted::frame_id(&data[..data.len().min(16)])
+    }
+
+    /// A decode error leaves no correct picture for the samples after it until
+    /// the next keyframe. An export must then get the exact frame or an error,
+    /// never an older picture passed off as the frame on screen.
+    #[tokio::test]
+    async fn ffmpeg_export_never_passes_off_an_older_frame_after_a_decode_error() {
+        let registration = cap_video_decode::scripted::register(keyframe_every_61());
+        registration.fail_ffmpeg_decode_from(158);
+        let handle = spawn_decoder("model", registration.path().to_path_buf(), 30, 0.0, true)
+            .await
+            .unwrap();
+        let mut wrong = Vec::new();
+        let mut failed = Vec::new();
+        for k in 0..360u32 {
+            let expected = k / 2;
+            let time = (k as f32 + 0.25) / 60.0;
+            match handle.get_frame_for_export(time, k == 0).await {
+                Ok(Some(frame)) if scripted_sample(&frame) == Some(expected) => {}
+                Ok(frame) => wrong.push((expected, frame.and_then(|f| scripted_sample(&f)))),
+                Err(_) => failed.push(k),
+            }
+        }
+        assert!(wrong.is_empty(), "export answers not on screen: {wrong:?}");
+        // Every request from sample 158 on fails. So does the last request in
+        // sample 157, whose next-index check reads sample 158.
+        assert_eq!(failed, (315..360).collect::<Vec<_>>());
+    }
+
+    /// A hardware decode error during an export switches that stream to
+    /// software decoding from the keyframe before the request, so every answer
+    /// is still the frame on screen. Linux asks for no hardware device unless
+    /// told to.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[tokio::test]
+    async fn ffmpeg_export_decodes_in_software_after_a_hardware_decode_error() {
+        let registration = cap_video_decode::scripted::register(keyframe_every_61());
+        registration.fail_ffmpeg_hardware_decode_from(158);
+        let (handle, join) =
+            ordinary_worker_with_fps(registration.path().to_path_buf(), 0.0, true, 30).await;
+        assert_eq!(handle.decoder_type(), DecoderType::FFmpegHardware);
+        let mut wrong = Vec::new();
+        for k in 0..360u32 {
+            let expected = k / 2;
+            let time = (k as f32 + 0.25) / 60.0;
+            match handle.get_frame_for_export(time, k == 0).await {
+                Ok(Some(frame)) if scripted_sample(&frame) == Some(expected) => {}
+                other => wrong.push((expected, other.map(|f| f.and_then(|f| scripted_sample(&f))))),
+            }
+        }
+        assert!(wrong.is_empty(), "export answers not on screen: {wrong:?}");
+        drop(handle);
+        join.join().unwrap();
+    }
+
+    /// Playback is unchanged by a decode error: it keeps showing the newest
+    /// good frame until the next keyframe.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[tokio::test]
+    async fn ffmpeg_playback_holds_the_last_good_frame_after_a_hardware_decode_error() {
+        let registration = cap_video_decode::scripted::register(keyframe_every_61());
+        registration.fail_ffmpeg_hardware_decode_from(158);
+        let (handle, join) =
+            ordinary_worker_with_fps(registration.path().to_path_buf(), 0.0, true, 30).await;
+        for sample in 150..170u32 {
+            let time = (sample as f32 + 0.25) / 30.0;
+            let frame = handle.get_frame(time).await.expect("playback frame");
+            assert_eq!(
+                scripted_sample(&frame),
+                Some(sample.min(157)),
+                "sample {sample}"
+            );
+        }
+        drop(handle);
+        join.join().unwrap();
+    }
 }
