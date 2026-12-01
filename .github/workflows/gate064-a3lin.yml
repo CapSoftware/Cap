@@ -1,0 +1,77 @@
+name: gate064 2B Linux export rows (lavapipe)
+
+on:
+  push:
+    branches: ["ci/gate064-a3lin"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  a3:
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Linux desktop dependencies
+        uses: ./.github/actions/install-desktop-deps
+      - name: Rig packages
+        run: sudo apt-get install -y xvfb openbox xdotool ffmpeg mesa-vulkan-drivers
+      - uses: actions/download-artifact@v4
+        with: { name: cli-linux, run-id: 46251464823, github-token: "${{ github.token }}", path: dl/v063 }
+      - uses: actions/download-artifact@v4
+        with: { name: cli-linux, run-id: 46656871372, github-token: "${{ github.token }}", path: dl/main }
+      - uses: actions/download-artifact@v4
+        with: { name: cli-linux, run-id: 46656870012, github-token: "${{ github.token }}", path: dl/e }
+      - name: Unpack CLIs (e2 = byte copy of e)
+        run: |
+          set -euo pipefail
+          for s in v063 main e; do mkdir -p bins/$s && tar -xzf dl/$s/*.tgz -C bins/$s && cat bins/$s/commit.txt; done
+          cp -a bins/e bins/e2
+          for s in v063 main e e2; do
+            printf '#!/bin/sh\nexport LD_LIBRARY_PATH=%s/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\nexec %s/bin/cap "$@"\n' "$PWD/bins/$s" "$PWD/bins/$s" > bins/$s/cap.sh
+            chmod +x bins/$s/cap.sh
+          done
+          sha256sum bins/*/bin/cap
+      - name: Record the motion fixture with the 0.6.3 CLI (cursor sweep + clicks, moving test pattern)
+        run: |
+          set -euo pipefail
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1920x1080x24 >/tmp/xvfb.log 2>&1 &
+          sleep 2; openbox >/tmp/openbox.log 2>&1 &
+          sleep 1
+          ffplay -loglevel error -fs -f lavfi "testsrc2=s=1920x1080:r=60" >/tmp/ffplay.log 2>&1 &
+          sleep 3
+          ( for i in $(seq 1 700); do x=$(( 960 + 700 * (i % 40 - 20) / 20 )); y=$(( 540 + 380 * ((i / 3) % 20 - 10) / 10 )); xdotool mousemove $x $y; [ $((i % 45)) -eq 0 ] && xdotool click 1; sleep 0.033; done ) &
+          sid=$(bins/v063/cap.sh targets screens --format json | python3 -c 'import json,sys; t=sys.stdin.read(); a=json.loads(t[t.index("["):]); print(([s for s in a if s.get("primary")] or a)[0]["id"])')
+          mkdir -p proj
+          bins/v063/cap.sh record start --screen "$sid" --mode studio --fps 30 --duration 12 --path proj/motion.cap --format json | tail -3
+          ls proj/motion.cap/content/segments/segment-0/
+      - name: Build projects (plain, old-style zoom, blur-off control, each build's new-recording config)
+        run: |
+          set -euo pipefail
+          python3 gate064/mkmotion.py proj/motion.cap /none gate064 proj v063 main e e2
+          cp -a proj/motion.cap proj/plain.cap
+      - name: Export rows
+        run: |
+          set -euo pipefail
+          B=$PWD/bins
+          A4="--arm v063=$B/v063/cap.sh --arm main=$B/main/cap.sh --arm e=$B/e/cap.sh --arm e2=$B/e2/cap.sh"
+          python3 gate064/exptime7.py out/plain $A4 --proj plain=proj/plain.cap --kinds p1080 --reps 4 --ff /usr/bin
+          python3 gate064/exptime7.py out/oldzoom $A4 --proj old=proj/old.cap --kinds p1080 --reps 4 --ff /usr/bin
+          python3 gate064/exptime7.py out/oldnb --arm main=$B/main/cap.sh --arm e=$B/e/cap.sh --proj oldnb=proj/oldnb.cap --kinds p1080 --reps 2 --ff /usr/bin
+          python3 gate064/exptime7.py out/a3new $A4 --proj new=proj/new-{side}.cap --kinds p1080,p4k --reps 4 --ff /usr/bin
+      - name: Pack text results
+        if: always()
+        run: |
+          mkdir -p res
+          find out -name '*.json' -exec sh -c 'mkdir -p res/$(dirname "$1") && cp "$1" res/"$1"' _ {} \;
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: a3lin-results
+          path: res
+          retention-days: 5

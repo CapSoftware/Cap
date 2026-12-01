@@ -1,0 +1,136 @@
+{
+  "aspectRatio": null,
+  "background": {
+    "source": {
+      "type": "color",
+      "value": [
+        255,
+        255,
+        255
+      ],
+      "alpha": 255
+    },
+    "blur": 0.0,
+    "padding": 10.0,
+    "rounding": 7.5,
+    "roundingType": "squircle",
+    "inset": 0,
+    "crop": null,
+    "displayPosition": null,
+    "shadow": 73.6,
+    "advancedShadow": {
+      "size": 14.4,
+      "opacity": 68.1,
+      "blur": 3.8
+    },
+    "border": null,
+    "frame": null,
+    "notch": null
+  },
+  "camera": {
+    "hide": false,
+    "mirror": false,
+    "position": {
+      "x": "right",
+      "y": "bottom"
+    },
+    "manualPosition": null,
+    "size": 30.0,
+    "zoomSize": 60.0,
+    "rounding": 100.0,
+    "shadow": 62.5,
+    "advancedShadow": {
+      "size": 33.9,
+      "opacity": 44.2,
+      "blur": 10.5
+    },
+    "shape": "square",
+    "roundingType": "squircle",
+    "scaleDuringZoom": 0.7,
+    "backgroundBlur": {
+      "mode": "off"
+    }
+  },
+  "audio": {
+    "mute": false,
+    "improve": false,
+    "isolation": "balanced",
+    "micVolumeDb": 0.0,
+    "micStereoMode": "stereo",
+    "systemVolumeDb": 0.0
+  },
+  "cursor": {
+    "hide": false,
+    "hideWhenIdle": false,
+    "hideWhenIdleDelay": 2.0,
+    "size": 100,
+    "type": "auto",
+    "animationStyle": "mellow",
+    "tension": 470.0,
+    "mass": 3.0,
+    "friction": 70.0,
+    "raw": false,
+    "motionBlur": 1.0,
+    "useSvg": true,
+    "rotationAmount": 0.15,
+    "baseRotation": 0.0,
+    "clickSpring": null,
+    "stopMovementInLastSeconds": null,
+    "ripple": {
+      "enabled": false,
+      "color": [
+        71,
+        133,
+        255
+      ],
+      "strength": 0.7,
+      "size": 1.0,
+      "duration": 0.6
+    }
+  },
+  "hotkeys": {
+    "show": false
+  },
+  "timeline": null,
+  "captions": null,
+  "keyboard": null,
+  "clips": [],
+  "annotations": [],
+  "screenMotionBlur": 1.0,
+  "screenMovementSpring": {
+    "stiffness": 200.0,
+    "damping": 40.0,
+    "mass": 2.25
+  },
+  "colorCorrection": {
+    "screen": {
+      "preset": "none",
+      "intensity": 1.0,
+      "exposure": 0.0,
+      "contrast": 0.0,
+      "saturation": 0.0,
+      "temperature": 0.0,
+      "tint": 0.0,
+      "fade": 0.0,
+      "splitTone": 0.0,
+      "vignette": 0.0,
+      "grain": 0.0
+    },
+    "camera": {
+      "preset": "none",
+      "intensity": 1.0,
+      "exposure": 0.0,
+      "contrast": 0.0,
+      "saturation": 0.0,
+      "temperature": 0.0,
+      "tint": 0.0,
+      "fade": 0.0,
+      "splitTone": 0.0,
+      "vignette": 0.0,
+      "grain": 0.0
+    },
+    "gradeCursor": true
+  },
+  "textSizeVersion": 1,
+  "textAnimVersion": 1
+}
