@@ -219,6 +219,9 @@ pub struct EngineConfig {
     pub voices: Option<VoicesConfig>,
     /// The meeting's saved tracks, read again to repair gaps.
     pub audio: Vec<AudioPart>,
+    /// The backup microphone's files (as the microphone's), what gaps of
+    /// [`reason::BACKUP`] are read from.
+    pub backup_audio: Vec<AudioPart>,
     /// Gaps already in the transcript (a resumed or recovered meeting).
     pub gaps: Vec<Gap>,
     pub runtime: tokio::runtime::Handle,
@@ -746,6 +749,7 @@ impl Worker {
         let mut config = config;
         let voices = config.voices.take().map(Voices::new);
         let gaps = std::mem::take(&mut config.gaps);
+        let backup_audio = std::mem::take(&mut config.backup_audio);
         let mut worker = Self {
             config,
             segments,
@@ -784,7 +788,7 @@ impl Worker {
             #[cfg(test)]
             hooks: TestHooks::default(),
             backup_spans: Default::default(),
-            backup_audio: Vec::new(),
+            backup_audio,
             reading_backup: false,
         };
         worker.status.gaps = worker.gaps.len() as u32;
@@ -1984,7 +1988,13 @@ impl Worker {
     }
 
     fn gap_jobs(&mut self, gap: &Gap) -> Option<Vec<SegmentJob>> {
-        self.reading_backup = gap.reason == reason::BACKUP && !self.backup_audio.is_empty();
+        self.reading_backup = gap.reason == reason::BACKUP;
+        if self.reading_backup && self.backup_audio.is_empty() {
+            // The microphone track holds silence there: the gap waits for
+            // the backup's file rather than closing empty.
+            self.reading_backup = false;
+            return None;
+        }
         if self.reading_backup {
             tracing::info!(
                 id = gap.id,

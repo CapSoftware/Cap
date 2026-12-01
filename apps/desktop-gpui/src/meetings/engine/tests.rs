@@ -260,6 +260,7 @@ fn run_opts(opts: Opts) -> Ran {
         slow_cloud_live,
         voices: None,
         audio: Vec::new(),
+        backup_audio: Vec::new(),
         gaps,
         runtime: runtime.handle().clone(),
         events: events_tx,
@@ -1067,6 +1068,7 @@ fn a_repair_never_writes_words_a_line_already_has() {
             slow_cloud_live: None,
             voices: None,
             audio: Vec::new(),
+            backup_audio: Vec::new(),
             gaps: vec![gap],
             runtime: runtime.handle().clone(),
             events: events_tx,
@@ -1308,6 +1310,7 @@ fn bench(gap: Gap, audio: Vec<AudioPart>) -> Bench {
             slow_cloud_live: None,
             voices: None,
             audio,
+            backup_audio: Vec::new(),
             gaps: vec![gap],
             runtime: runtime.handle().clone(),
             events: events_tx,
@@ -1707,4 +1710,27 @@ fn a_failed_clip_mixing_the_backups_words_and_the_microphones_keeps_each_with_it
             (reason::CLOUD.to_string(), vec![(START + 64_000, 32_000)]),
         ]
     );
+}
+
+#[test]
+fn a_backup_gap_waits_for_the_backups_file_rather_than_closing_empty() {
+    let gap = Gap {
+        id: Gap::id_for(Source::Mic, START),
+        source: Source::Mic,
+        start_sample: START,
+        end_sample: START + 32_000,
+        segments: vec![(START, 32_000)],
+        reason: reason::BACKUP.into(),
+    };
+    let ran = run_opts(Opts {
+        mode: EngineMode::Local(local_model()),
+        gaps: vec![gap],
+        ..Opts::default()
+    });
+    assert_eq!(
+        ran.last_status().unwrap().gaps,
+        1,
+        "no backup file known: still open"
+    );
+    assert!(ran.saved().is_empty());
 }

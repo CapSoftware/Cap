@@ -3067,6 +3067,7 @@ impl Meetings {
             slow_cloud_live,
             voices: voices_config,
             audio: persist::audio_parts(&library, &meta),
+            backup_audio: persist::backup_parts(&library, &meta),
             gaps: transcript.gaps().to_vec(),
             runtime: gpui_tokio::Tokio::handle(cx),
             events: engine_tx,
@@ -4179,13 +4180,11 @@ impl Meetings {
             slow_cloud_live: None,
             voices,
             audio: parts.clone(),
+            backup_audio: persist::backup_parts(&library, &meta),
             gaps: repairable,
             runtime: gpui_tokio::Tokio::handle(cx),
             events: engine_tx,
         });
-        for part in persist::backup_parts(&library, &meta) {
-            let _ = engine.send(EngineCommand::BackupAudio(part));
-        }
         let _ = engine.send(EngineCommand::Finish);
         let engine_pump = cx.spawn(async move |this, cx| {
             while let Ok(event) = engine_rx.recv_async().await {
