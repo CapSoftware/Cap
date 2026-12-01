@@ -85,18 +85,22 @@ class AppServices(
 
     val recordingCoordinator: RecordingCoordinator by lazy {
         RecordingCoordinator(
-            recordings = recordingUploads,
-            api = api,
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-            clipboard = { url ->
-                context
-                    .getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(
-                        ClipData.newPlainText(context.getString(R.string.cap_link_clip_label), url)
-                    )
-            },
-            startUploads = { RecordingUploadWorker.enqueue(context) },
-        )
+                recordings = recordingUploads,
+                api = api,
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+                clipboard = { url ->
+                    context
+                        .getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(
+                            ClipData.newPlainText(
+                                context.getString(R.string.cap_link_clip_label),
+                                url,
+                            )
+                        )
+                },
+                startUploads = { RecordingUploadWorker.enqueue(context) },
+            )
+            .also(uploadCenter::followRecordings)
     }
 
     val images: ImageLoader =

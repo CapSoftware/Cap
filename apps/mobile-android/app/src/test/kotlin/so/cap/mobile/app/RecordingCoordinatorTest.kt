@@ -7,6 +7,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -134,6 +136,44 @@ class RecordingCoordinatorTest {
             "Recordings on the free plan can be up to 5 minutes. Upgrade to Cap Pro for longer ones."
         assertEquals(RecentStatus.Failed(message), coordinator.recent.single().status)
         assertEquals(message, coordinator.session?.toasts?.current?.value?.message)
+    }
+
+    @Test
+    fun aStoppedRecordingsUploadIsFedToTheUploadNotification() {
+        val coordinator = coordinator()
+        val job = job()
+        coordinator.recordings.begin(job)
+        coordinator.cameraRecordingStopped(job.id)
+        runBlocking { copied.await() }
+        for (segment in
+            listOf(
+                RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
+                RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 8),
+            )) {
+            File(coordinator.recordings.directory(job.id), segment.fileName)
+                .writeBytes(ByteArray(8))
+            coordinator.recordings.add(segment, job.id)
+        }
+        coordinator.recordings.finish(job.id, 2.0)
+
+        val updates = runBlocking {
+            coordinator
+                .updates()
+                .transformWhile {
+                    emit(it)
+                    it.state.isActive
+                }
+                .toList()
+        }
+
+        assertTrue(updates.all { it.capId == "cap_rec" && it.title == "Cap Recording" })
+        assertEquals(LivePhase.Uploading, updates.first().state.phase)
+        val message =
+            "Recordings on the free plan can be up to 5 minutes. Upgrade to Cap Pro for longer ones."
+        assertEquals(LivePhase.Failed, updates.last().state.phase)
+        assertEquals(message, updates.last().state.message)
+        assertEquals("cap_rec", updates.last().state.capId)
+        assertEquals("/api/mobile/caps/cap_rec", runBlocking { deleted.await() })
     }
 
     @Test

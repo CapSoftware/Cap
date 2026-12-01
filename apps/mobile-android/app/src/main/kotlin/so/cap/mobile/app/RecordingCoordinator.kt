@@ -4,6 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiException
@@ -36,7 +39,7 @@ class RecordingCoordinator(
     private val scope: CoroutineScope,
     private val clipboard: (String) -> Unit,
     private val startUploads: () -> Unit,
-) {
+) : RecordingUploadFeed {
     var session: SessionModel? = null
     var activeModel: RecordModel? = null
     var isRecorderVisible = false
@@ -46,6 +49,9 @@ class RecordingCoordinator(
 
     private val links = mutableMapOf<String, Pair<String, String>>()
     private var started = false
+    private val uploadUpdates = Channel<RecordingUploadUpdate>(Channel.UNLIMITED)
+
+    override fun updates(): Flow<RecordingUploadUpdate> = uploadUpdates.receiveAsFlow()
 
     fun start() {
         if (started) return
@@ -57,6 +63,7 @@ class RecordingCoordinator(
         val link = links.remove(jobId)
         insert(RecentRecording(jobId, RecentStatus.Uploading(0.0), link?.first, link?.second))
         copyLinkIfNewest(jobId)
+        recordings.job(jobId)?.let { publish(it, LivePhase.Uploading) }
         startUploads()
         session?.refreshLibraries()
     }
@@ -90,13 +97,17 @@ class RecordingCoordinator(
                 } else {
                     links[event.jobId] = event.capId to event.shareUrl
                 }
-                if (recordings.job(event.jobId)?.phase != RecordingJob.Phase.RECORDING) {
+                val job = recordings.job(event.jobId)
+                if (job != null && job.phase != RecordingJob.Phase.RECORDING) {
+                    publish(job, LivePhase.Uploading)
                     session?.refreshLibraries()
                 }
             }
             is RecordingUploadEvent.Progress -> {
                 if (event.total <= 0) return
-                if (recordings.job(event.jobId)?.phase == RecordingJob.Phase.RECORDING) return
+                val job = recordings.job(event.jobId) ?: return
+                if (job.phase == RecordingJob.Phase.RECORDING) return
+                publish(job, LivePhase.Uploading)
                 val fraction = event.uploaded.toDouble() / event.total
                 update(event.jobId) {
                     if (it.status is RecentStatus.Uploading) {
@@ -108,11 +119,13 @@ class RecordingCoordinator(
             }
             is RecordingUploadEvent.Completed -> {
                 update(event.job.id) { it.copy(status = RecentStatus.Ready) }
+                publish(event.job, LivePhase.Done)
                 session?.refreshLibraries()
             }
             is RecordingUploadEvent.Failed -> {
                 links.remove(event.job.id)
                 update(event.job.id) { it.copy(status = RecentStatus.Failed(event.message)) }
+                publish(event.job, LivePhase.Failed, event.message)
                 activeModel?.uploadFailed(event.job.id)
                 if (!isRecorderVisible) {
                     session?.toasts?.show(event.message, R.drawable.ic_warning, Toast.Style.Error)
@@ -122,6 +135,15 @@ class RecordingCoordinator(
             }
             is RecordingUploadEvent.Discarded -> Unit
         }
+    }
+
+    private fun publish(job: RecordingJob, phase: LivePhase, message: String? = null) {
+        val capId = job.capId ?: return
+        val fraction =
+            if (job.totalBytes > 0) job.uploadedBytes.toDouble() / job.totalBytes else 0.0
+        uploadUpdates.trySend(
+            RecordingUploadUpdate(capId, job.title, LiveState(phase, fraction, message, capId))
+        )
     }
 
     private fun update(jobId: String, change: (RecentRecording) -> RecentRecording) {
