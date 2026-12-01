@@ -272,7 +272,7 @@ class CommentsModelTest {
     }
 
     @Test
-    fun aReplyNamesItsParentHasNoMomentAndHighlightsWhatItAnswers() = runBlocking {
+    fun aReplyNamesItsParentHasNoMomentAndHighlightsTheReply() = runBlocking {
         val model =
             model(
                 handler =
@@ -293,7 +293,7 @@ class CommentsModelTest {
             posts().single().body,
         )
         assertEquals(listOf("c_new"), model.threads.single().replies.map { it.id })
-        assertEquals("c1", model.highlightedCommentId)
+        assertEquals("c_new", model.highlightedCommentId)
         assertNull(model.replyingTo)
         assertNull(model.composerTimestamp)
     }

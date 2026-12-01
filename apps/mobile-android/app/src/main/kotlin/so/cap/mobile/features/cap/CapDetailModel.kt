@@ -427,7 +427,7 @@ class CapDetailModel(
                 val created = api.createComment(id, text, timestamp, parent?.id)
                 edits.recordCreated(created)
                 edits.pages.toList().forEach { it.replaceLocal(placeholder.id, created) }
-                if (scope.isActive) highlightedCommentId = created.parentCommentId ?: created.id
+                if (scope.isActive) highlightedCommentId = created.id
             } catch (failure: CapApiException) {
                 if (scope.isActive) {
                     removeLocal(placeholder.id)
