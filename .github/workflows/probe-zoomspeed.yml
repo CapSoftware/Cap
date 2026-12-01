@@ -1,0 +1,115 @@
+name: Probe zoom speed (temporary)
+
+on:
+  push:
+    branches:
+      - "probe/zoomspeed*"
+
+permissions:
+  contents: read
+
+env:
+  BASE_SHA: 721903970b8e8319949eda94a1a7a9b41379916f
+  HEAD_SHA: cb3e9d131a32db38ff7dae32b2544e81b065a899
+
+jobs:
+  export-ab:
+    name: export ab ${{ matrix.os.name }} ${{ matrix.group.name }}
+    runs-on: ${{ matrix.os.runner }}
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - { name: linux, runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { name: windows, runner: windows-2022, target: x86_64-pc-windows-msvc }
+        group:
+          - { name: a, defaults: "ref many", speeds: "", v063: "0" }
+          - { name: b, defaults: "v1 instant_legacy", speeds: "", v063: "0" }
+          - { name: c, defaults: "", speeds: "many_speeds v1_speeds", v063: "1" }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/checkout@v4
+        with:
+          repository: CapSoftware/cap-performance-fixtures
+          path: performance-fixtures
+          persist-credentials: false
+      - name: Stage probe scripts
+        shell: bash
+        run: |
+          cp -R .github/zsprobe "$RUNNER_TEMP/zsprobe"
+          mv performance-fixtures "$RUNNER_TEMP/fixtures"
+          python3 "$RUNNER_TEMP/zsprobe/make_projects.py" "$RUNNER_TEMP/fixtures/reference-recording.cap" "$RUNNER_TEMP/projects" \
+            || python "$RUNNER_TEMP/zsprobe/make_projects.py" "$RUNNER_TEMP/fixtures/reference-recording.cap" "$RUNNER_TEMP/projects"
+          for sha in $BASE_SHA $HEAD_SHA; do
+            git -c protocol.version=2 fetch --no-tags --depth 1 "https://github.com/${{ github.repository }}" "$sha"
+          done
+          git checkout -f --detach $BASE_SHA
+      - name: Allow long paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: ${{ matrix.os.target }}
+      - name: Install desktop dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-desktop-deps
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.os.target }}
+          prefix-key: v1-rust-release
+          save-cache: "false"
+      - name: Native dependencies
+        shell: bash
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.os.target }}
+        run: node scripts/setup.js
+      - name: Tools
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update -qq && sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan1 ffmpeg >/dev/null ;;
+            macOS) command -v ffmpeg || brew install ffmpeg >/dev/null ;;
+            Windows) command -v ffmpeg || choco install ffmpeg-full -y --no-progress >/dev/null ;;
+          esac
+      - name: Build base and head CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          for side in base head; do
+            sha=$BASE_SHA; [ $side = head ] && sha=$HEAD_SHA
+            git checkout -q -f --detach "$sha"
+            echo "::group::build $side $sha"
+            cargo build --locked --release -p cap
+            echo "::endgroup::"
+            out="$RUNNER_TEMP/bins/cap-$side"; mkdir -p "$out"
+            if [ "$RUNNER_OS" = Windows ]; then
+              cp target/release/cap.exe "$out/"
+              for d in target/ffmpeg/bin target/native-deps/dxc target/native-deps/onnxruntime/lib target/native-deps/vcruntime; do
+                if [ -d "$d" ]; then find "$d" -maxdepth 1 -iname '*.dll' -exec cp {} "$out/" \; ; fi
+              done
+            else
+              cp target/release/cap "$out/"
+            fi
+            echo "$sha" > "$out/head.sha"
+          done
+      - name: Export A/B
+        shell: bash
+        run: |
+          export PATH="/c/ProgramData/chocolatey/bin:$PATH"
+          export RES=960x540 DEFAULT_PROJECTS="${{ matrix.group.defaults }}" SPEED_PROJECTS="${{ matrix.group.speeds }}" RUN_V063="${{ matrix.group.v063 }}"
+          bash "$RUNNER_TEMP/zsprobe/ab.sh"
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ab-${{ matrix.os.name }}-${{ matrix.group.name }}
+          path: |
+            ${{ runner.temp }}/ab/*.tsv
+            ${{ runner.temp }}/ab/*.txt
+            ${{ runner.temp }}/ab/*.log
+            ${{ runner.temp }}/ab/*.framemd5
+          retention-days: 7
