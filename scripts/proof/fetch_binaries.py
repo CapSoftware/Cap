@@ -14,11 +14,12 @@ Exit codes: 0 ok, 2 bad arguments or verify failure, 3 no build for REV.
 
 Needs git (a Cap clone, default: the one holding this script) and an
 authenticated gh. --build-if-missing pushes REV with these tools on top to
-prebuilt/auto/<sha> (needs push rights) and waits for that build (one
+prebuilt/auto/<sha>-<time> (needs push rights) and waits for that build (one
 artifact check a minute).
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -184,7 +185,7 @@ def download(artifact, dest_dir):
 def request_build(repo, sha, target):
     """Build a commit no push or pull request built (a release tag, an old
     merge base): push that commit's tree with these tools on top to
-    prebuilt/auto/<sha>, which the Prebuilt binaries workflow builds. The key
+    prebuilt/auto/<sha>-<time>, which the Prebuilt binaries workflow builds. The key
     covers source paths and the tools in use, so the result keys the same as
     the commit itself. Returns the pushed commit, or None."""
     if short_target(target) != "macos":
@@ -205,7 +206,7 @@ def request_build(repo, sha, target):
             git("update-index", "--add", "--cacheinfo", "{},{},{}".format(mode, blob, path.relative_to(root).as_posix()))
         tree = git("write-tree")
         commit = git("commit-tree", tree, "-p", sha, "-m", "prebuilt: {} with the build tools".format(sha[:10]))
-        branch = "prebuilt/auto/{}".format(sha[:12])
+        branch = "prebuilt/auto/{}-{}".format(sha[:12], time.strftime("%Y%m%d%H%M%S", time.gmtime()))
         git("push", "--quiet", "origin", "{}:refs/heads/{}".format(commit, branch))
         log("pushed {} to {} for a build".format(commit[:10], branch))
         return commit
@@ -256,52 +257,104 @@ def main(argv=None):
     out = Path(args.dest) / "{}-{}".format(key, target)
     log("{} {} -> inputs key {}".format(args.rev, sha[:10], key))
 
-    if (out / "manifest.json").is_file():
-        manifest = json.loads((out / "manifest.json").read_text())
-        problems = verify_tree(out, manifest)
-        if not problems:
-            log("cached and verified: " + str(out))
+    Path(args.dest).mkdir(parents=True, exist_ok=True)
+    with entry_lock(out):
+        if check_cached(out, key, target, args.no_smoke):
             print(out)
             return 0
-        log("cached copy failed verification ({}); fetching again".format(problems[0]))
-        shutil.rmtree(out)
+        artifact = find_artifact(name)
+        if artifact is None and (args.build_if_missing or args.wait):
+            # Only wait for a build that exists: one requested now or one already
+            # running for this commit (after a key change nothing else would come).
+            requested = request_build(Path(args.repo), sha, target) if args.build_if_missing else None
+            if requested or build_running(sha):
+                artifact = wait_for(name, args.wait_min)
+            else:
+                log("no build of {} is running for {}".format(name, sha[:10]))
+        if artifact is None:
+            log("no prebuilt binaries named {}; rerun with --build-if-missing".format(name))
+            return 3
+        code = install(artifact, out, key, target, args)
+        if code:
+            return code
+    print(out)
+    return 0
 
-    artifact = find_artifact(name)
-    if artifact is None and (args.build_if_missing or args.wait):
-        # Wait only for a build that exists: one dispatched now, or one
-        # already running for this commit. Anything else would wait for ever
-        # (for example after build-inputs.txt changed every key).
-        requested = request_build(Path(args.repo), sha, target) if args.build_if_missing else None
-        if requested or build_running(sha):
-            artifact = wait_for(name, args.wait_min)
-        else:
-            log("no build of {} is running for {}".format(name, sha[:10]))
-    if artifact is None:
-        log("no prebuilt binaries named {}. Rerun with --build-if-missing, or dispatch {} with ref={}".format(name, WORKFLOW, sha))
-        return 3
 
-    Path(args.dest).mkdir(parents=True, exist_ok=True)
+@contextlib.contextmanager
+def entry_lock(out, timeout_s=3600):
+    """One fetch per cache entry at a time, so a second fetch never replaces a
+    folder the first one has handed to a caller."""
+    lock = out.with_name(out.name + ".lock")
+    deadline = time.time() + timeout_s
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError:
+            if time.time() - lock.stat().st_mtime > timeout_s:
+                shutil.rmtree(lock, ignore_errors=True)
+                continue
+            if time.time() > deadline:
+                raise SystemExit("timed out waiting for " + str(lock))
+            time.sleep(2)
+    try:
+        yield
+    finally:
+        shutil.rmtree(lock, ignore_errors=True)
+
+
+def check_cached(out, key, target, no_smoke):
+    if not (out / "manifest.json").is_file():
+        return False
+    manifest = json.loads((out / "manifest.json").read_text())
+    if manifest.get("key") != key or manifest.get("target") != target:
+        problems = ["cached manifest is for {} {}".format(manifest.get("key"), manifest.get("target"))]
+    else:
+        problems = verify_tree(out, manifest)
+        if not problems and not no_smoke:
+            problems = smoke(out, target)
+    if not problems:
+        log("cached and verified: " + str(out))
+        return True
+    log("cached copy failed verification ({}); fetching again".format(problems[0]))
+    shutil.rmtree(out)
+    return False
+
+
+def unsafe_member(member):
+    """Archive entries that could write outside the extraction folder."""
+    name = member.name
+    if name.startswith("/") or ".." in Path(name).parts:
+        return "path " + name
+    if member.issym() or member.islnk():
+        target = member.linkname
+        if os.path.isabs(target):
+            return "absolute link {} -> {}".format(name, target)
+        base = Path(name).parent if member.issym() else Path(".")
+        if ".." in Path(os.path.normpath(str(base / target))).parts:
+            return "link outside the folder {} -> {}".format(name, target)
+    return None
+
+
+def install(artifact, out, key, target, args):
     work = Path(tempfile.mkdtemp(prefix=".fetch-", dir=args.dest))
     try:
         started = time.time()
         download(artifact, work / "zip")
         manifest = json.loads((work / "zip" / "manifest.json").read_text())
         if manifest.get("key") != key or manifest.get("target") != target:
-            log("artifact manifest is for {} {}, expected {} {}".format(manifest.get("key"), manifest.get("target"), key, target))
+            log("artifact manifest is for {} {}, expected {} {}".format(
+                manifest.get("key"), manifest.get("target"), key, target))
             return 2
         tree = work / "tree"
         with tarfile.open(work / "zip" / "cap-bin.tar.gz") as tar:
-            members = []
-            for member in tar.getmembers():
-                if member.name.startswith(("/", "..")) or "/../" in member.name:
-                    log("refusing archive entry " + member.name)
+            members = tar.getmembers()
+            for member in members:
+                problem = unsafe_member(member)
+                if problem:
+                    log("refusing archive: " + problem)
                     return 2
-                # Older builds kept the framework's links to absolute build
-                # paths (Headers): nothing loads them, and safe extraction
-                # refuses them.
-                if member.issym() and os.path.isabs(member.linkname):
-                    continue
-                members.append(member)
             if sys.version_info >= (3, 12):
                 tar.extractall(tree, members=members, filter="data")
             else:
@@ -317,11 +370,10 @@ def main(argv=None):
             shutil.rmtree(out)
         tree.rename(out)
         log("fetched {} (built from {} in run {}) in {:.0f} s".format(
-            name, manifest["sha"][:10], manifest["builder"].get("run_id"), time.time() - started))
+            artifact["name"], manifest["sha"][:10], manifest["builder"].get("run_id"), time.time() - started))
+        return 0
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    print(out)
-    return 0
 
 
 if __name__ == "__main__":

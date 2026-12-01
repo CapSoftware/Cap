@@ -41,7 +41,6 @@ final class Flicker: NSView {
     var count = 0
     override func draw(_ dirtyRect: NSRect) {
         count += 1
-        // A different colour every frame and a moving bar: every frame is unique.
         NSColor(calibratedHue: CGFloat(count % 360) / 360, saturation: 0.8, brightness: 0.9, alpha: 1).setFill()
         bounds.fill()
         NSColor.white.setFill()

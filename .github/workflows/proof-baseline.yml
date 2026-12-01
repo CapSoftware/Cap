@@ -77,7 +77,9 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           path: tools
-          sparse-checkout: scripts/proof
+          sparse-checkout: |
+            scripts/proof
+            .github/workflows
 
       - name: Test the proof tools
         run: python3 -m unittest discover -s tools/scripts/proof -p 'test_*.py' -v

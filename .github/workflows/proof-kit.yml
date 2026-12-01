@@ -1,17 +1,9 @@
 name: Proof kit
 
-# Proves a pull request against main with scripts/proof/kit.py, in parallel:
-# a plan job picks the rows (impact map), every row then runs on its own
-# hosted Mac at the same time against main's stored baseline (each runner
-# checks its own machine with base control reps), Notes reads the change's
-# scripted-meeting runs, and a report job merges the PASS/FAIL tables into
-# the job summary. Wall clock is the slowest row, not the sum.
-#
-# Start it with a dispatch (pr=<number>), the proof-kit label on a pull
-# request, or a push of any commit holding these tools to
-# proof-kit/<pr>-<area> or proof-kit/h<full head sha>-b<full base sha>-<area>
-# (runs before this workflow is on main). Rows that need a real GPU counter, a
-# real microphone or a Windows GPU box are listed with the machine they need.
+# Proves a pull request against main with scripts/proof/kit.py, one hosted Mac
+# per row. Start it with a dispatch (pr=<number>), the proof-kit label, or a
+# push of these tools to proof-kit/<pr>-<area> or
+# proof-kit/h<full head sha>-b<full base sha>-<area>.
 
 on:
   workflow_dispatch:
@@ -59,6 +51,10 @@ jobs:
     timeout-minutes: 15
     outputs:
       target: ${{ steps.plan.outputs.target }}
+      head: ${{ steps.plan.outputs.head }}
+      base: ${{ steps.plan.outputs.base }}
+      branch: ${{ steps.plan.outputs.branch }}
+      timing_rows: ${{ steps.plan.outputs.timing_rows }}
       area: ${{ steps.plan.outputs.area }}
       rows: ${{ steps.plan.outputs.rows }}
       any_rows: ${{ steps.plan.outputs.any_rows }}
@@ -95,6 +91,10 @@ jobs:
           python3 scripts/proof/kit.py "$AREA" $target --repo . --plan-json "$RUNNER_TEMP/plan.json" > /dev/null
           {
             echo "target=$target"
+            echo "head=$(jq -r .head "$RUNNER_TEMP/plan.json")"
+            echo "base=$(jq -r .base "$RUNNER_TEMP/plan.json")"
+            echo "branch=$(jq -r '.branch // ""' "$RUNNER_TEMP/plan.json")"
+            echo "timing_rows=$(jq -r '.timing_rows | join(",")' "$RUNNER_TEMP/plan.json")"
             echo "area=$AREA"
             echo "rows=$(jq -c .rows "$RUNNER_TEMP/plan.json")"
             echo "any_rows=$(jq -r 'if (.rows | length) > 0 then "true" else "false" end' "$RUNNER_TEMP/plan.json")"
@@ -138,15 +138,17 @@ jobs:
       - name: Prove
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET: ${{ needs.plan.outputs.target }}
+          HEAD_SHA: ${{ needs.plan.outputs.head }}
+          BASE_SHA: ${{ needs.plan.outputs.base }}
+          TIMING_ROWS: ${{ needs.plan.outputs.timing_rows }}
           ROW: ${{ matrix.row }}
           REPS: ${{ inputs.reps || '5' }}
           EXPECT: ${{ inputs.expect_change }}
         run: |
           set -uo pipefail
           mkdir -p "$RUNNER_TEMP/report/$ROW"
-          # shellcheck disable=SC2086
-          python3 scripts/proof/kit.py auto $TARGET --only-rows "$ROW" --repo . --fixtures .proof-fixtures \
+          python3 scripts/proof/kit.py auto --head "$HEAD_SHA" --base "$BASE_SHA" --only-rows "$ROW" \
+            --timing-rows "$TIMING_ROWS" --no-build-request --repo . --fixtures .proof-fixtures \
             --reps "$REPS" --expect-change "$EXPECT" --grant-capture \
             --work "$RUNNER_TEMP/proof" --cache "$RUNNER_TEMP/baselines" --bin-dir "$RUNNER_TEMP/cap-bin" \
             --out "$RUNNER_TEMP/report/$ROW"
@@ -154,8 +156,6 @@ jobs:
           echo "$code" > "$RUNNER_TEMP/report/$ROW/exit"
           exit $code
 
-      # A row that had to measure main stores it, so the next proof on the
-      # same merge base only runs control reps.
       - name: Measured baseline
         id: measured
         if: always()
@@ -197,12 +197,14 @@ jobs:
       - name: Prove
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET: ${{ needs.plan.outputs.target }}
+          HEAD_SHA: ${{ needs.plan.outputs.head }}
+          BASE_SHA: ${{ needs.plan.outputs.base }}
+          BRANCH: ${{ needs.plan.outputs.branch }}
         run: |
           set -uo pipefail
           mkdir -p "$RUNNER_TEMP/report/notes"
-          # shellcheck disable=SC2086
-          python3 scripts/proof/kit.py notes $TARGET --repo . --machine meetings-reliability --dispatch-notes \
+          python3 scripts/proof/kit.py notes --head "$HEAD_SHA" --base "$BASE_SHA" --repo . --machine meetings-reliability \
+            --branch "$BRANCH" --dispatch-notes --no-build-request \
             --work "$RUNNER_TEMP/proof" --out "$RUNNER_TEMP/report/notes"
           code=$?
           echo "$code" > "$RUNNER_TEMP/report/notes/exit"

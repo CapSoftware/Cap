@@ -82,14 +82,14 @@ def areas_for(args, head, base):
         return ["export", "playback", "render"], None
     if args.area != "auto":
         return [args.area], None
-    files = run(["git", "-C", args.repo, "diff", "--name-only", "{}...{}".format(base, head)]).splitlines()
+    files = run(["git", "-C", args.repo, "diff", "--name-only", "--no-renames", "{}...{}".format(base, head)]).splitlines()
     plan = impact.ImpactMap.load().plan([f for f in files if f])
     return plan["areas"], plan
 
 
 def fetch(rev, args):
     cmd = [sys.executable, str(HERE / "fetch_binaries.py"), rev, "--target", args.target, "--repo", args.repo,
-           "--dest", args.bin_dir, "--build-if-missing"]
+           "--dest", args.bin_dir, "--wait" if args.no_build_request else "--build-if-missing"]
     return run(cmd).splitlines()[-1]
 
 
@@ -153,7 +153,6 @@ def prove_machine_rows(args, rows, base_bins, head_bins, base_key, base_sha, out
         fresh = Path(args.work) / "measured-baseline.json"
         subprocess.run(proof_cmd("baseline", "--bins", base_bins, "--out", str(fresh), "--key", base_key,
                                  "--sha", base_sha, *common(missing)), check=True)
-        # The CI workflow stores this as proof-baseline-<key>-<machine>-<rows> for the next proof.
         shared = Path(out).parent / "measured-baseline"
         shared.mkdir(parents=True, exist_ok=True)
         shutil.copy2(fresh, shared / "baseline.json")
@@ -175,19 +174,23 @@ def prove_machine_rows(args, rows, base_bins, head_bins, base_key, base_sha, out
 def prove_notes(args, head, branch, base_key, out):
     """The head's scripted-meeting runs against main's stored Notes rows."""
     runs = gh_json("api", "repos/{}/actions/workflows/meetings-reliability.yml/runs?head_sha={}&per_page=5".format(GH_REPO, head))
+    dispatched = False
     if not (runs or {}).get("workflow_runs") and branch and args.dispatch_notes:
         log("no scripted-meeting run for {}; dispatching one on {}".format(head[:10], branch))
         subprocess.run(["gh", "workflow", "run", "meetings-reliability.yml", "-R", GH_REPO, "--ref", branch], check=True)
+        dispatched = True
     deadline = time.time() + args.wait_min * 60
-    while True:
+    done = []
+    while time.time() < deadline:
         runs = gh_json("api", "repos/{}/actions/workflows/meetings-reliability.yml/runs?head_sha={}&per_page=5".format(GH_REPO, head))
-        done = [r for r in (runs or {}).get("workflow_runs", []) if r["status"] == "completed"]
-        if done or time.time() > deadline or not (runs or {}).get("workflow_runs"):
+        listed = (runs or {}).get("workflow_runs", [])
+        done = [r for r in listed if r["status"] == "completed"]
+        if done or (not listed and not dispatched):
             break
         log("waiting for the scripted-meeting run on {}".format(head[:10]))
         time.sleep(60)
     if not done:
-        return None, "| notes | | | | | | NOT RUN: no completed meetings-reliability run for {} |".format(head[:10])
+        return 2, "| notes | | | | | | INCOMPLETE: no completed meetings-reliability run for {} |".format(head[:10])
     run_id = done[0]["id"]
     artifact = find_artifact("proof-baseline-{}-meetings-reliability".format(base_key))
     if artifact is None:
@@ -196,9 +199,9 @@ def prove_notes(args, head, branch, base_key, out):
         stored.sort(key=lambda a: a["created_at"], reverse=True)
         artifact = stored[0] if stored else None
     if artifact is None:
-        return None, "| notes | | | | | | NOT RUN: no stored Notes baseline |"
+        return 2, "| notes | | | | | | INCOMPLETE: no stored Notes baseline |"
     baseline = download(artifact, Path(args.work) / "notes-baseline")
-    tables, failed = [], False
+    tables, failed, incomplete = [], False, False
     for platform in ("linux", "windows"):
         dest = Path(args.work) / "notes-run" / platform
         if dest.exists():
@@ -206,14 +209,15 @@ def prove_notes(args, head, branch, base_key, out):
         got = subprocess.run(["gh", "run", "download", str(run_id), "-R", GH_REPO, "-n", "meetings-reliability-" + platform,
                               "-D", str(dest)]).returncode == 0
         if not got:
-            tables.append("Notes {}: NOT RUN in run {} (no artifact)".format(platform, run_id))
+            incomplete = True
+            tables.append("Notes {}: INCOMPLETE, run {} has no results for it".format(platform, run_id))
             continue
         result = subprocess.run([sys.executable, str(HERE / "notes_rows.py"), "compare", "--baseline", str(baseline),
                                  "--run", str(dest), "--platform", platform], stdout=subprocess.PIPE, text=True)
         failed |= result.returncode != 0
         tables.append(result.stdout.strip())
     (Path(out) / "notes.md").write_text("\n\n".join(tables) + "\n")
-    return (1 if failed else 0), "\n\n".join(tables)
+    return (1 if failed else 2 if incomplete else 0), "\n\n".join(tables)
 
 
 def main(argv=None):
@@ -244,6 +248,9 @@ def main(argv=None):
     parser.add_argument("--timing-rows", default=None, help="rows that need timing statistics (default: from the impact map)")
     parser.add_argument("--no-golden", action="store_true", help="statistics on every row, as before golden outputs")
     parser.add_argument("--fixed-reps", action="store_true", help="always --reps head reps (no early stop)")
+    parser.add_argument("--branch", default="", help="branch of the head, for dispatching the scripted meetings")
+    parser.add_argument("--no-build-request", action="store_true",
+                        help="never push a build request; wait for a build already running (CI tokens cannot push)")
     args = parser.parse_args(argv)
     if not args.pr and not args.head:
         parser.error("give --pr or --head")
@@ -258,14 +265,13 @@ def main(argv=None):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     head, base, branch = resolve(args)
+    branch = branch or args.branch or None
     areas, plan = areas_for(args, head, base)
     base_key = build_key.inputs_key(args.repo, base)[0]
     head_key = build_key.inputs_key(args.repo, head)[0]
     log("head {} (inputs {}), base {} (inputs {}), areas {}".format(head[:10], head_key, base[:10], base_key, areas))
 
     rows = [r for a in areas if a in PROOF_ROWS for r in PROOF_ROWS[a]]
-    # Timing statistics only where the change can affect speed; everything
-    # else is proven by golden outputs (one rep, bit for bit).
     timing_areas = plan["timing_areas"] if plan else [a for a in areas if a != "render"]
     timing_rows = [r for a in timing_areas if a in PROOF_ROWS for r in PROOF_ROWS[a]]
     if args.timing_rows is not None:
@@ -300,13 +306,12 @@ def main(argv=None):
         sections.append(table)
     if "notes" in areas:
         code, table = prove_notes(args, head, branch, base_key, out)
-        if code is not None:
-            codes.append(code)
+        codes.append(code)
         sections.append(table)
     if plan:
         sections.append(impact.render(plan))
 
-    verdict = "FAIL" if any(codes) else ("PASS" if codes else "NOTHING MEASURED")
+    verdict = "FAIL" if 1 in codes else "INCOMPLETE" if any(codes) else ("PASS" if codes else "NOTHING MEASURED")
     minutes = (time.time() - started) / 60
     header = "# {} {} head {} vs main {} ({:.1f} min, {})".format(
         verdict, "#{}".format(args.pr) if args.pr else "", head[:10], base[:10], minutes, args.machine)
@@ -315,7 +320,7 @@ def main(argv=None):
     (out / "report.json").write_text(json.dumps({"verdict": verdict, "head": head, "base": base, "areas": areas,
                                                  "minutes": round(minutes, 1), "machine": args.machine}, indent=1) + "\n")
     print(report)
-    return 1 if verdict == "FAIL" else 0
+    return {"FAIL": 1, "INCOMPLETE": 2}.get(verdict, 0)
 
 
 if __name__ == "__main__":

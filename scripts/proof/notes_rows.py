@@ -90,21 +90,32 @@ def cmd_baseline(args):
 def cmd_compare(args):
     baseline = json.loads(Path(args.baseline).read_text())
     head = read_run(args.run, args.platform)
+    prefix = "notes.{}.".format(args.platform)
+    expected = sorted(r for r in baseline["rows"] if r.startswith(prefix))
     lines = ["| row | metric | base | head | change | verdict |", "|---|---|---|---|---|---|"]
     failed = False
+    for row_id in expected:
+        if row_id not in head:
+            failed = True
+            lines.append("| {} | | | | | INCOMPLETE: case missing from this run |".format(row_id))
+    if not head:
+        failed = True
+        lines.append("| notes.{} | | | | | INCOMPLETE: the run has no cases |".format(args.platform))
     for row_id, values in sorted(head.items()):
         stored = (baseline["rows"].get(row_id) or {}).get("metrics", {})
         for name, kind in METRICS.items():
             if name not in values:
+                if name in stored:
+                    failed = True
+                    lines.append("| {} | {} | | - | | INCOMPLETE: not measured |".format(row_id, name))
                 continue
             base = stored.get(name)
-            if base is None:
-                lines.append("| {} | {} | n/a | {} | | NEW |".format(row_id, name, values[name]))
-                continue
             if kind == "equal":
                 verdict = "SAME" if values[name] == 0 else "FAIL ({} checks)".format(values[name])
                 failed |= values[name] != 0
                 lines.append("| {} | {} | 0 | {} | | {} |".format(row_id, name, values[name], verdict))
+            elif base is None:
+                lines.append("| {} | {} | n/a | {} | | NEW |".format(row_id, name, values[name]))
             else:
                 verdict, change = stats.verdict_perf(kind, base["median"], [values[name]], base["envelope_pct"])
                 failed |= verdict == "REGRESSION"

@@ -12,13 +12,14 @@
    cached main baseline; nothing compiles.
 3. Waits for all of them, gives the minis back, and prints one merged table.
 
-Rows run side by side, never one after another. A row a mini cannot take
-(every mini busy) is reported as NOT RUN rather than queued behind another.
+Rows run side by side, never one after another. A share no mini could take
+makes the result INCOMPLETE (exit 2), never a pass.
 """
 
 import argparse
 import concurrent.futures
 import json
+import re
 import os
 import shlex
 import subprocess
@@ -44,14 +45,19 @@ def log(message):
 
 def pr_files(number):
     out = subprocess.run(["gh", "api", "--paginate", "repos/{}/pulls/{}/files".format(GH_REPO, number),
-                          "--jq", ".[].filename"], check=True, stdout=subprocess.PIPE, text=True).stdout
+                          "--jq", ".[] | .filename, (.previous_filename // empty)"], check=True, stdout=subprocess.PIPE,
+                         text=True).stdout
     return [line for line in out.splitlines() if line]
 
 
-def mini_shares(plan, minis):
+def mini_shares(plan, minis, area="auto"):
     """Split the mini rows over at most `minis` boxes, one row per box first."""
     rows = []
     for entry in plan["rows"]["kit"]:
+        if area not in ("auto", "render") and entry.get("area") != area:
+            continue
+        if area == "render" and entry.get("area") not in ("export", "playback", "render"):
+            continue
         rows.extend(MINI_ROWS.get(entry["id"], []))
     rows = sorted(set(rows))
     if not rows or minis < 1:
@@ -70,7 +76,7 @@ def run_on_mini(owner, rows, args):
                           stdout=subprocess.PIPE, text=True)
     host = take.stdout.strip().splitlines()[-1] if take.returncode == 0 and take.stdout.strip() else None
     if not host:
-        return {"rows": rows, "host": None, "code": None, "report": "NOT RUN: every mini is busy ({})".format(", ".join(rows))}
+        return {"rows": rows, "host": None, "code": None, "report": "INCOMPLETE: no mini free for {}".format(", ".join(rows))}
     log("{} took {} for {}".format(owner, host, rows))
     try:
         ref = args.tools_ref
@@ -79,13 +85,16 @@ def run_on_mini(owner, rows, args):
             "git fetch --quiet origin {} main".format(shlex.quote(ref)),
             "W=$HOME/work/{}".format(owner),
             "git worktree add --force --detach \"$W\" FETCH_HEAD >/dev/null 2>&1 || git -C \"$W\" checkout --quiet --detach FETCH_HEAD",
-            "python3 \"$W/scripts/proof/kit.py\" auto --pr {} --only-rows {} --repo {} --machine mini-m4 "
+            "python3 \"$W/scripts/proof/kit.py\" {} --pr {} --only-rows {} --repo {} --machine mini-m4 "
             "--have display,screen-capture --reps {} --out \"$W/report\"; echo \"exit=$?\"; cat \"$W/report/report.md\"".format(
-                args.pr, shlex.quote(",".join(rows)), REMOTE_REPO, args.reps),
+                shlex.quote(args.area), args.pr, shlex.quote(",".join(rows)), REMOTE_REPO, args.reps),
         ])
         result = subprocess.run(["ssh", "-o", "BatchMode=yes", host, "bash -lc " + shlex.quote(remote)],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        code = 0 if "exit=0" in result.stdout else 1
+        found = re.search(r"exit=(\d+)", result.stdout)
+        code = int(found.group(1)) if found else 1
+        if code == 2:
+            code = None
         report = result.stdout.split("exit=", 1)[-1].split("\n", 1)[-1] if "exit=" in result.stdout else result.stdout[-2000:]
         return {"rows": rows, "host": host, "code": code, "report": report}
     finally:
@@ -112,7 +121,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     plan = impact.ImpactMap.load().plan(pr_files(args.pr))
-    shares = mini_shares(plan, args.minis)
+    shares = mini_shares(plan, args.minis, args.area)
     log("areas {}; mini shares {}".format(plan["areas"], shares))
     if args.dry_run:
         print(json.dumps({"areas": plan["areas"], "mini_shares": shares, "hosted": not args.no_hosted}, indent=1))
@@ -125,11 +134,13 @@ def main(argv=None):
         for future in futures:
             results.append(future.result())
     failed = any(r["code"] for r in results if r["code"] is not None)
-    print("# {} minis for #{}\n".format("FAIL" if failed else "PASS", args.pr))
+    incomplete = any(r["code"] is None for r in results)
+    verdict = "FAIL" if failed else "INCOMPLETE" if incomplete else "PASS"
+    print("# {} minis for #{}\n".format(verdict, args.pr))
     for r in results:
         print("## {} on {}\n\n{}\n".format(", ".join(r["rows"]), r["host"] or "no mini", r["report"]))
     print("Hosted rows: see the Proof kit workflow run for #{}.".format(args.pr))
-    return 1 if failed else 0
+    return {"FAIL": 1, "INCOMPLETE": 2}.get(verdict, 0)
 
 
 if __name__ == "__main__":

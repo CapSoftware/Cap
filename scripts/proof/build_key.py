@@ -26,7 +26,6 @@ HERE = Path(__file__).resolve().parent
 INPUTS_FILE = HERE / "build-inputs.txt"
 KEY_SCHEMA = "cap-bin-key v2"
 KEY_LENGTH = 20
-# How binaries are built and packaged: hashed from this folder.
 TOOL_FILES = ("build-inputs.txt", "build_key.py", "stage_binaries.py", "build-release.sh")
 
 
@@ -81,6 +80,8 @@ def within(rel, inputs):
 
 
 INCLUDE_RE = re.compile(r'include_(?:bytes|str)!\s*\(\s*"([^"]+)"\s*\)')
+PATH_ATTR_RE = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
+CARGO_BUILD_RE = re.compile(r'^\s*build\s*=\s*"([^"]+)"', re.M)
 MANIFEST_RE = re.compile(
     r'concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"([^"]+)"'
 )
@@ -112,13 +113,18 @@ def references(root, scan_dirs):
                     text = file.read_text(errors="replace")
                     for match in INCLUDE_RE.finditer(text):
                         yield file, (file.parent / match.group(1))
+                    for match in PATH_ATTR_RE.finditer(text):
+                        yield file, (file.parent / match.group(1))
                     for match in MANIFEST_RE.finditer(text):
                         yield file, (manifest_dir(file, root) / match.group(1).lstrip("/"))
                     if name == "build.rs":
                         for match in RERUN_RE.finditer(text):
                             yield file, (manifest_dir(file, root) / match.group(1))
                 elif name == "Cargo.toml":
-                    for match in CARGO_PATH_RE.finditer(file.read_text(errors="replace")):
+                    manifest = file.read_text(errors="replace")
+                    for match in CARGO_PATH_RE.finditer(manifest):
+                        yield file, (file.parent / match.group(1))
+                    for match in CARGO_BUILD_RE.finditer(manifest):
                         yield file, (file.parent / match.group(1))
 
 
