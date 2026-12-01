@@ -559,6 +559,32 @@ enum Message {
     Stop,
 }
 
+/// A source's health from when it started, when audio last arrived and when
+/// it last carried any sound. `cut_off` (the microphone's exact-zeros rule)
+/// is asked only when nothing else decided first.
+fn judge(
+    now: Instant,
+    started: Instant,
+    last_data: Option<Instant>,
+    last_sound: Instant,
+    mic: bool,
+    cut_off: impl FnOnce() -> bool,
+) -> SourceHealth {
+    let stalled = match last_data {
+        Some(at) => now.duration_since(at) > STALL_AFTER,
+        None => now.duration_since(started) > STALL_AFTER,
+    };
+    if stalled {
+        SourceHealth::Error(HealthIssue::NoCallbacks)
+    } else if last_data.is_none() {
+        SourceHealth::Starting
+    } else if mic && (now.duration_since(last_sound) > SILENT_AFTER || cut_off()) {
+        SourceHealth::Silent
+    } else {
+        SourceHealth::Ok
+    }
+}
+
 fn spawn_source(source: Source, shared: Shared, input: SourceInput) -> SourceThread {
     let (stop_tx, stop_rx) = flume::bounded::<()>(1);
     let counters = Arc::new(SourceCounters::default());
@@ -708,21 +734,14 @@ impl SourceWorker {
 
     fn check_health(&mut self) {
         let now = Instant::now();
-        let stalled = match self.last_data {
-            Some(at) => now.duration_since(at) > STALL_AFTER,
-            None => now.duration_since(self.started) > STALL_AFTER,
-        };
-        let next = if stalled {
-            SourceHealth::Error(HealthIssue::NoCallbacks)
-        } else if self.last_data.is_none() {
-            SourceHealth::Starting
-        } else if self.source == Source::Mic
-            && (now.duration_since(self.last_sound) > SILENT_AFTER || self.cut_off(now))
-        {
-            SourceHealth::Silent
-        } else {
-            SourceHealth::Ok
-        };
+        let next = judge(
+            now,
+            self.started,
+            self.last_data,
+            self.last_sound,
+            self.source == Source::Mic,
+            || self.cut_off(now),
+        );
         if self.unavailable
             || self.call_held
             || matches!(self.health, SourceHealth::Error(HealthIssue::Failed(_)))
