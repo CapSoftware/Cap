@@ -95,7 +95,7 @@ fun CapDetailScreen(
             when (val content = model.content) {
                 Content.Loading -> LoadingContent()
                 is Content.Loaded -> LoadedContent(model, player, content.detail, session)
-                Content.Locked,
+                Content.Locked -> PasswordGate(model)
                 Content.Restricted ->
                     AccessContent(
                         model,

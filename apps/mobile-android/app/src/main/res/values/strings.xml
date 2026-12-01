@@ -31,6 +31,12 @@
     <string name="cap_over_share_limit">This Cap is over its free plan limit.</string>
     <string name="cap_over_share_limit_owner">This Cap is over your plan\'s monthly share limit.</string>
     <string name="cap_owner_fallback">Cap user</string>
+    <string name="cap_password_label">Password</string>
+    <string name="cap_password_message">Enter the password the owner shared with you to watch it.</string>
+    <string name="cap_password_title">This Cap is password protected</string>
+    <string name="cap_password_too_many">Too many attempts. Wait a few minutes and try again.</string>
+    <string name="cap_password_watch">Watch Cap</string>
+    <string name="cap_password_wrong">That password didn\'t work.</string>
     <string name="cap_playback_failed">This video can\'t play right now.</string>
     <string name="cap_private">Private</string>
     <string name="cap_public">Public</string>

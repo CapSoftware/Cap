@@ -70,6 +70,12 @@ class CapDetailModel(
     var transcript: Transcript by mutableStateOf(Transcript.Idle)
         private set
 
+    var isUnlocking by mutableStateOf(false)
+        private set
+
+    var unlockError: CapApiError? by mutableStateOf(null)
+        private set
+
     private var hasPlayback = false
     private var transcriptUrl: String? = null
     private var loading: Job? = null
@@ -174,6 +180,24 @@ class CapDetailModel(
             }
     }
 
+    fun unlock(password: String): Job? {
+        val trimmed = password.trim()
+        if (isUnlocking || trimmed.isEmpty()) return null
+        isUnlocking = true
+        unlockError = null
+        return scope.launch {
+            try {
+                api.unlockCap(id, trimmed.take(MAX_PASSWORD))
+                content = Content.Loading
+                performLoad()
+            } catch (failure: CapApiException) {
+                unlockError = failure.error
+            } finally {
+                isUnlocking = false
+            }
+        }
+    }
+
     fun reportPlaybackFailure() {
         playbackFailed = true
     }
@@ -195,5 +219,9 @@ class CapDetailModel(
         attachPlaybackIfNeeded(fresh)
         if (transcript is Transcript.Unavailable) transcript = Transcript.Idle
         loadTranscriptIfNeeded()
+    }
+
+    private companion object {
+        const val MAX_PASSWORD = 512
     }
 }

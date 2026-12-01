@@ -186,6 +186,67 @@ class CapDetailModelTest {
         assertEquals(CapApiError.Server(500).description, session.toasts.current.value?.message)
     }
 
+    private fun locked(unlock: (String) -> Reply): (RecordedRequest) -> Reply = { request ->
+        val granted = request.headers["x-cap-video-access"] == "sealed"
+        when {
+            request.path.endsWith("/unlock") -> unlock(request.body)
+            request.path.endsWith("/access") ->
+                json("""{"status":"${if (granted) "granted" else "password_required"}"}""")
+            request.path.endsWith("/playback") -> json("{}", status = 403)
+            granted -> json(detail(Samples.cap("cap_a", title = "Board update")))
+            else -> json("{}", status = 403)
+        }
+    }
+
+    private val sealed = json("""{"accessToken":"sealed","expiresAt":"2099-01-01T00:00:00.000Z"}""")
+
+    @Test
+    fun theRightPasswordOpensTheCapWithItsAccessToken() = runBlocking {
+        val model =
+            model(handler = locked { body -> if ("letmein" in body) sealed else json("{}", 403) })
+        model.load().join()
+        assertSame(Content.Locked, model.content)
+
+        checkNotNull(model.unlock("  letmein \n")).join()
+
+        assertEquals("Board update", model.detail?.cap?.title)
+        assertNull(model.unlockError)
+        assertFalse(model.isUnlocking)
+        val unlock = checkNotNull(server).requests.single { it.path.endsWith("/unlock") }
+        assertEquals("""{"password":"letmein"}""", unlock.body)
+    }
+
+    @Test
+    fun aWrongPasswordKeepsTheGateAndSaysWhy() = runBlocking {
+        val model = model(handler = locked { json("{}", status = 403) })
+        model.load().join()
+
+        checkNotNull(model.unlock("nope")).join()
+
+        assertSame(Content.Locked, model.content)
+        assertEquals(CapApiError.Forbidden, model.unlockError)
+        assertFalse(model.isUnlocking)
+    }
+
+    @Test
+    fun tooManyAttemptsAreReportedAsSuch() = runBlocking {
+        val model = model(handler = locked { json("{}", status = 400) })
+        model.load().join()
+
+        checkNotNull(model.unlock("nope")).join()
+
+        assertEquals(CapApiError.BadRequest, model.unlockError)
+    }
+
+    @Test
+    fun aBlankPasswordIsNotSent() = runBlocking {
+        val model = model(handler = locked { sealed })
+        model.load().join()
+
+        assertNull(model.unlock("   "))
+        assertEquals(0, requests("POST", "/api/mobile/caps/cap_a/unlock"))
+    }
+
     private fun serving(
         cap: String = Samples.cap("cap_a"),
         viewer: String = "{}",
