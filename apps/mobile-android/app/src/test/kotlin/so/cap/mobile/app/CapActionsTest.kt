@@ -10,6 +10,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
+import so.cap.kit.CapsPage
 import so.cap.kit.SnapshotCache
 import so.cap.mobile.app.ApiServer.Companion.json
 
@@ -66,6 +67,11 @@ class CapActionsTest {
     private fun saved(isPublic: Boolean) = json(Samples.cap("b", isPublic = isPublic))
 
     private fun LibraryModel.cap(id: String) = caps.first { it.id == id }
+
+    private suspend fun savedPage() =
+        cache.read(CapsPage.serializer(), Samples.richie.userId, root.cacheKey)
+
+    private suspend fun savedIds() = savedPage()?.caps?.map { it.id }
 
     private val LibraryModel.ids
         get() = caps.map { it.id }
@@ -445,6 +451,59 @@ class CapActionsTest {
         assertEquals(2, library.total)
         assertEquals("Cap deleted", session.toast)
         assertEquals(1, count(::isDelete))
+    }
+
+    @Test
+    fun aDeletedCapIsGoneFromThePageSavedForTheNextLaunch() = runBlocking {
+        val held = HeldReply(page("a", "b", "c"))
+        val session = session { request ->
+            when {
+                isDelete(request) -> json("""{"success":true}""")
+                isList(request) && count(::isList) > 1 -> held.answer()
+                else -> null
+            }
+        }
+        val library = session.loaded()
+        assertEquals(listOf("a", "b", "c"), savedIds())
+
+        val refresh = library.refresh()
+        held.arrived.await()
+        checkNotNull(session.delete(library.cap("b"))).join()
+        assertEquals(listOf("a", "c"), savedIds())
+
+        held.release.complete(Unit)
+        refresh.join()
+        assertEquals(listOf("a", "c"), library.ids)
+        assertEquals(listOf("a", "c"), savedIds())
+        assertEquals(2, savedPage()?.total)
+    }
+
+    @Test
+    fun aChangeOfWhoCanViewIsSavedForTheNextLaunch() = runBlocking {
+        val held = HeldReply(page("a", "b", "c"))
+        val session = session { request ->
+            when {
+                isSharing(request) && request.body.contains("false") -> saved(isPublic = false)
+                isSharing(request) -> json("{}", status = 500)
+                isList(request) && count(::isList) > 1 -> held.answer()
+                else -> null
+            }
+        }
+        val library = session.loaded()
+
+        val refresh = library.refresh()
+        held.arrived.await()
+        checkNotNull(session.setPublic(library.cap("b"), isPublic = false)).join()
+        assertEquals(false, savedPage()?.caps?.first { it.id == "b" }?.isPublic)
+
+        held.release.complete(Unit)
+        refresh.join()
+        assertEquals(false, library.bIsPublic)
+        assertEquals(false, savedPage()?.caps?.first { it.id == "b" }?.isPublic)
+
+        checkNotNull(session.setPublic(library.cap("b"), isPublic = true)).join()
+        assertEquals(false, library.bIsPublic)
+        assertEquals(false, savedPage()?.caps?.first { it.id == "b" }?.isPublic)
     }
 
     @Test

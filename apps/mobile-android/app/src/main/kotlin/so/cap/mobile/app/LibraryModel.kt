@@ -90,6 +90,7 @@ class LibraryModel(
     private var lastRefresh: TimeMark? = null
     private var poll: Job? = null
     private var paused = false
+    private var snapshot: Pair<CapsPage, Int>? = null
     private var added = emptyList<Pair<Int, Folder>>()
 
     internal val isPolling: Boolean
@@ -104,6 +105,7 @@ class LibraryModel(
             if (status == Status.Idle && caps.isEmpty()) {
                 val cached = cache.read(CapsPage.serializer(), userId, key.cacheKey)
                 if (cached != null && caps.isEmpty()) {
+                    snapshot = cached to edits.stamp
                     apply(cached, edits.stamp)
                     status = Status.Loaded
                 }
@@ -132,7 +134,8 @@ class LibraryModel(
             status = Status.Loaded
             lastRefresh = timeSource.markNow()
             loadMoreError = null
-            cache.write(CapsPage.serializer(), first, userId, key.cacheKey)
+            snapshot = first to asked
+            saveSnapshot()
             schedulePolling()
             if (caps.isEmpty()) loadMore()?.join()
             return true
@@ -191,6 +194,17 @@ class LibraryModel(
         page = first.page
         hasMore = first.hasMore
         total = first.total - (first.caps.size - caps.size)
+    }
+
+    internal suspend fun saveSnapshot() {
+        val (first, asked) = snapshot ?: return
+        val shown = edits.shown(first.caps, asked)
+        cache.write(
+            CapsPage.serializer(),
+            first.copy(caps = shown, total = first.total - (first.caps.size - shown.size)),
+            userId,
+            key.cacheKey,
+        )
     }
 
     internal fun insert(folder: Folder) {

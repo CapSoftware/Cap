@@ -236,7 +236,10 @@ class SessionModel(
                 try {
                     val updated = api.updateSharing(id, isPublic)
                     if (!edits.visibilitySaved(cap.id, token, updated.isPublic)) return@withLock
-                    libraries.values.forEach { library -> library.update(cap.id) { updated } }
+                    libraries.values.forEach { library ->
+                        library.update(cap.id) { updated }
+                        library.saveSnapshot()
+                    }
                     if (updated.isPublic && updated.linkRestricted == true) {
                         toasts.show(
                             "Only your organization's emails can view",
@@ -251,6 +254,7 @@ class SessionModel(
                     val shown = edits.visibilityFailed(cap.id, token) ?: return@withLock
                     libraries.values.forEach { library ->
                         library.update(cap.id) { it.copy(isPublic = shown) }
+                        library.saveSnapshot()
                     }
                     toasts.show(failure.error)
                 }
@@ -265,7 +269,10 @@ class SessionModel(
             try {
                 api.deleteCap(id)
                 edits.deleted(cap.id)
-                libraries.values.forEach { it.remove(cap.id) }
+                libraries.values.forEach {
+                    it.remove(cap.id)
+                    it.saveSnapshot()
+                }
                 toasts.show("Cap deleted", R.drawable.ic_delete)
             } catch (failure: CapApiException) {
                 toasts.show(failure.error)
