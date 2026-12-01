@@ -145,10 +145,13 @@ jobs:
             wanted="macos"
           fi
           build="[]"
+          # By workflow name across the repository's runs: a lookup by file
+          # name only finds workflows that are on the default branch.
           for status in in_progress queued pending waiting requested; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/prebuilt-binaries.yml/runs?status=$status&per_page=50" \
-              --jq ".workflow_runs[] | select(.id < $GITHUB_RUN_ID) | \"\\(.id):\\(.head_sha)\"" || true
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs?status=$status&per_page=100" \
+              --jq ".workflow_runs[] | select(.name == \"$GITHUB_WORKFLOW\" and .id < $GITHUB_RUN_ID) | \"\\(.id):\\(.head_sha)\"" || true
           done | sort -u > "$RUNNER_TEMP/earlier-runs"
+          echo "earlier runs still going: $(wc -l < "$RUNNER_TEMP/earlier-runs")"
           IFS=',' read -ra names <<< "$wanted"
           for name in "${names[@]}"; do
             name="$(echo "$name" | tr -d ' ')"
