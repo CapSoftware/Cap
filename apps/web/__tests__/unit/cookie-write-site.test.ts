@@ -54,7 +54,10 @@ const mocks = vi.hoisted(() => {
 		cookieUser,
 		keyUser,
 		client,
-		getServerSession: vi.fn(async () => ({ user: { id: cookieUser.id } })),
+		getSessionAndUser: vi.fn(async () => ({
+			session: { user: { id: cookieUser.id } },
+			user: cookieUser,
+		})),
 		getSessionUser: vi.fn(async () => cookieUser),
 	};
 });
@@ -73,11 +76,11 @@ vi.mock("@cap/database", () => ({ db: () => mocks.client }));
 
 vi.mock("@cap/database/auth/auth-options", () => ({
 	authOptions: () => ({}),
-	getServerSession: mocks.getServerSession,
 }));
 
 vi.mock("@cap/database/auth/session", () => ({
 	getCurrentUser: mocks.getSessionUser,
+	getSessionUser: mocks.getSessionAndUser,
 }));
 
 import { POST as updateUserName } from "@/app/api/settings/user/name/route";
@@ -114,7 +117,7 @@ const mediaHost = {
 
 beforeEach(() => {
 	mocks.webUrl = "https://cap.so";
-	mocks.getServerSession.mockClear();
+	mocks.getSessionAndUser.mockClear();
 	mocks.getSessionUser.mockClear();
 });
 
@@ -455,7 +458,7 @@ describe("Effect getCurrentUser", () => {
 		],
 	])("returns no user for a %s", async (_label, web) => {
 		expect(await run(web)).toEqual(Option.none());
-		expect(mocks.getServerSession).not.toHaveBeenCalled();
+		expect(mocks.getSessionAndUser).not.toHaveBeenCalled();
 	});
 
 	it.each([
