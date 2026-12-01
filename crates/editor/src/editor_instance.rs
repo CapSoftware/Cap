@@ -153,6 +153,14 @@ impl CursorTimelineMemo {
         timeline
     }
 
+    /// Holds the memo as a build in progress does.
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&self) -> impl Drop + '_ {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// A timeline built from scratch, as every caller built it before.
     pub fn fresh(
         cursor: &CursorEvents,

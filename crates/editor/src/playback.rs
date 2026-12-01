@@ -225,6 +225,88 @@ fn playback_cursor_timeline(
     memo.get(cursor, hover_changes, &project.cursor)
 }
 
+/// What a segment's cursor timeline is built from.
+type CursorTimelineSources = Vec<(
+    Arc<CursorTimelineMemo>,
+    Arc<cap_project::CursorEvents>,
+    Arc<cap_rendering::HoverChanges>,
+)>;
+
+/// Builds every segment's cursor timeline for `config` on its own thread and
+/// sends them back. Building walks the whole recording, so the playback loop
+/// starts it here and keeps presenting frames with the timelines it has.
+fn start_cursor_timeline_build(
+    sources: CursorTimelineSources,
+    config: cap_project::CursorConfiguration,
+    done: std_mpsc::Sender<Vec<Arc<PrecomputedCursorTimeline>>>,
+) {
+    let build = move || {
+        let timelines = sources
+            .iter()
+            .map(|(memo, cursor, hover_changes)| memo.get(cursor, hover_changes, &config))
+            .collect();
+        let _ = done.send(timelines);
+    };
+    if let Err(error) = std::thread::Builder::new()
+        .name("cursor-timelines".to_string())
+        .spawn(build)
+    {
+        warn!("Failed to start the cursor timeline build: {error}");
+    }
+}
+
+/// A value rebuilt away from the thread that uses it. The user asks for the
+/// newest key and carries on with the value it has: one build runs at a time,
+/// and a key replaced before its turn is never built.
+struct BackgroundRebuild<K, T> {
+    wanted: Option<K>,
+    in_flight: Option<(K, std_mpsc::Receiver<T>)>,
+}
+
+impl<K: PartialEq, T> BackgroundRebuild<K, T> {
+    fn new() -> Self {
+        Self {
+            wanted: None,
+            in_flight: None,
+        }
+    }
+
+    /// Asks for `key`, replacing any key still waiting for its turn.
+    fn request(&mut self, key: K) {
+        if self
+            .in_flight
+            .as_ref()
+            .is_some_and(|(building, _)| *building == key)
+        {
+            self.wanted = None;
+        } else {
+            self.wanted = Some(key);
+        }
+    }
+
+    /// The build that finished since the last call, if one did. Starts the
+    /// newest requested key when no build is running. Never waits.
+    fn poll(&mut self, start: impl FnOnce(&K, std_mpsc::Sender<T>)) -> Option<T> {
+        let mut finished = None;
+        if let Some((_, building)) = &self.in_flight {
+            match building.try_recv() {
+                Ok(value) => {
+                    finished = Some(value);
+                    self.in_flight = None;
+                }
+                Err(std_mpsc::TryRecvError::Empty) => return None,
+                Err(std_mpsc::TryRecvError::Disconnected) => self.in_flight = None,
+            }
+        }
+        if let Some(key) = self.wanted.take() {
+            let (done, building) = std_mpsc::channel();
+            start(&key, done);
+            self.in_flight = Some((key, building));
+        }
+        finished
+    }
+}
+
 fn has_playback_audio(audio_segments: &[crate::audio::AudioSegment], has_music: bool) -> bool {
     has_music
         || audio_segments
@@ -1296,6 +1378,21 @@ impl Playback {
 
             let mut cursor_hover_generation = hover_generation();
             let mut cursor_timelines = build_cursor_timelines(&cached_project);
+            // Once playback runs, a cursor change is rebuilt off this thread
+            // and swapped in when it is ready, so frames keep coming.
+            let mut cursor_rebuild = BackgroundRebuild::new();
+            let cursor_timeline_sources = || -> CursorTimelineSources {
+                self.segment_medias
+                    .iter()
+                    .map(|seg| {
+                        (
+                            Arc::clone(&seg.cursor_timelines),
+                            Arc::clone(&seg.cursor),
+                            Arc::clone(&seg.hover_changes),
+                        )
+                    })
+                    .collect()
+            };
             let mut zoom_timelines = build_zoom_timelines(&cached_project);
             let mut outgoing_zoom_timelines = build_outgoing_zoom_timelines(&cached_project);
 
@@ -1652,7 +1749,10 @@ impl Playback {
                         }
                     }
                     if cursor_changed {
-                        cursor_timelines = build_cursor_timelines(&cached_project);
+                        cursor_rebuild.request((
+                            cursor_timeline_settings(&cached_project.cursor),
+                            cursor_hover_generation,
+                        ));
                     }
                     if zoom_changed {
                         zoom_timelines = build_zoom_timelines(&cached_project);
@@ -1661,7 +1761,19 @@ impl Playback {
                 }
                 if hover_generation() != cursor_hover_generation {
                     cursor_hover_generation = hover_generation();
-                    cursor_timelines = build_cursor_timelines(&cached_project);
+                    cursor_rebuild.request((
+                        cursor_timeline_settings(&cached_project.cursor),
+                        cursor_hover_generation,
+                    ));
+                }
+                if let Some(rebuilt) = cursor_rebuild.poll(|_, done| {
+                    start_cursor_timeline_build(
+                        cursor_timeline_sources(),
+                        cached_project.cursor.clone(),
+                        done,
+                    )
+                }) {
+                    cursor_timelines = rebuilt;
                 }
 
                 let requested_speed = if adopted.is_some() {
@@ -2286,8 +2398,7 @@ impl PlaybackHandle {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_second_playback_start_reuses_the_cursor_timeline() {
+    fn trailing_cursor() -> (cap_project::CursorEvents, ProjectConfiguration) {
         let cursor = cap_project::CursorEvents {
             moves: [
                 (0.0, 0.1, 0.2),
@@ -2306,9 +2417,122 @@ mod tests {
             .collect(),
             clicks: Vec::new(),
         };
-        let hover_changes = cap_rendering::HoverChanges::default();
         let mut project = ProjectConfiguration::for_new_project();
         project.cursor.follow = cap_project::CursorFollow::Trailing;
+        (cursor, project)
+    }
+
+    #[test]
+    fn a_cursor_change_during_playback_is_built_off_the_frame_loop() {
+        let (cursor, mut project) = trailing_cursor();
+        project.cursor.tension += 25.0;
+        let memo = Arc::new(CursorTimelineMemo::default());
+        let sources: CursorTimelineSources = vec![(
+            Arc::clone(&memo),
+            Arc::new(cursor.clone()),
+            Arc::new(cap_rendering::HoverChanges::default()),
+        )];
+        let (done, built) = std_mpsc::channel();
+        let (returned, has_returned) = std_mpsc::channel();
+
+        // A build of this segment's timeline is already under way and holds
+        // the memo, as slow as a long recording makes it.
+        let building = memo.hold_for_test();
+        let config = project.cursor.clone();
+        std::thread::spawn(move || {
+            start_cursor_timeline_build(sources, config, done);
+            let _ = returned.send(());
+        });
+        // The frame loop gets control back at once, with nothing built yet.
+        has_returned
+            .recv_timeout(Duration::from_secs(5))
+            .expect("starting the cursor timeline build waited for the build");
+        assert!(matches!(
+            built.try_recv(),
+            Err(std_mpsc::TryRecvError::Empty)
+        ));
+
+        // When the build lands, it is the timeline a fresh build gives.
+        drop(building);
+        let rebuilt = built
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the cursor timeline build finishes");
+        assert_eq!(rebuilt.len(), 1);
+        let fresh = CursorTimelineMemo::fresh(
+            &cursor,
+            &cap_rendering::HoverChanges::default(),
+            &project.cursor,
+        );
+        for step in -20..=400 {
+            let time = step as f32 * 0.005;
+            match (rebuilt[0].interpolate(time), fresh.interpolate(time)) {
+                (Some(actual), Some(expected)) => {
+                    assert_eq!(
+                        actual.position.coord.x.to_bits(),
+                        expected.position.coord.x.to_bits()
+                    );
+                    assert_eq!(
+                        actual.position.coord.y.to_bits(),
+                        expected.position.coord.y.to_bits()
+                    );
+                    assert_eq!(actual.velocity.x.to_bits(), expected.velocity.x.to_bits());
+                    assert_eq!(actual.velocity.y.to_bits(), expected.velocity.y.to_bits());
+                    assert_eq!(actual.cursor_id, expected.cursor_id);
+                }
+                (None, None) => {}
+                _ => panic!("rebuilt cursor presence differed at {time}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_superseded_cursor_change_is_never_built() {
+        let mut rebuild = BackgroundRebuild::<u32, &str>::new();
+        let started = std::cell::RefCell::new(Vec::new());
+        let builds = std::cell::RefCell::new(Vec::new());
+        let start = |key: &u32, done: std_mpsc::Sender<&'static str>| {
+            started.borrow_mut().push(*key);
+            builds.borrow_mut().push(done);
+        };
+
+        // Nothing asked for, nothing built.
+        assert_eq!(rebuild.poll(&start), None);
+
+        // The first change starts building; asking never waits for it.
+        rebuild.request(1);
+        assert_eq!(rebuild.poll(&start), None);
+        // The drag moves on twice while that build runs: neither starts.
+        rebuild.request(2);
+        rebuild.request(3);
+        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(*started.borrow(), [1]);
+
+        // The first build lands and is handed over; only the newest value is
+        // built next. The one in between never is.
+        builds.borrow()[0].send("one").unwrap();
+        assert_eq!(rebuild.poll(&start), Some("one"));
+        assert_eq!(*started.borrow(), [1, 3]);
+        // Asking again for the value being built queues nothing.
+        rebuild.request(4);
+        rebuild.request(3);
+        builds.borrow()[1].send("three").unwrap();
+        assert_eq!(rebuild.poll(&start), Some("three"));
+        assert_eq!(rebuild.poll(&start), None);
+
+        // A build that died is forgotten, and the next request starts.
+        rebuild.request(5);
+        assert_eq!(rebuild.poll(&start), None);
+        builds.borrow_mut().pop();
+        rebuild.request(6);
+        assert_eq!(rebuild.poll(&start), None);
+
+        assert_eq!(*started.borrow(), [1, 3, 5, 6]);
+    }
+
+    #[test]
+    fn a_second_playback_start_reuses_the_cursor_timeline() {
+        let (cursor, mut project) = trailing_cursor();
+        let hover_changes = cap_rendering::HoverChanges::default();
         let memo = CursorTimelineMemo::default();
 
         let first_start = playback_cursor_timeline(&memo, &cursor, &hover_changes, &project);
