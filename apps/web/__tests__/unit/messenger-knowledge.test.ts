@@ -132,10 +132,38 @@ describe("buildMessengerKnowledge", () => {
 		).toBe("");
 	});
 
-	it("stays within its size budget", async () => {
+	it("ranks the page about the topic above pages full of common words", async () => {
 		const { buildMessengerKnowledge } = await import(
 			"@/lib/messenger/knowledge"
 		);
+		const wordyDocs = [
+			doc(
+				"api/rest-api",
+				"REST API",
+				"Requests work with any client. ".repeat(20),
+			),
+			doc(
+				"agents/workflows",
+				"Agent workflows",
+				"Workflows work in the background. ".repeat(20),
+			),
+			...docs,
+		];
+
+		const knowledge = buildMessengerKnowledge(
+			"Does Cap work on Linux? I need help",
+			{ docs: wordyDocs, changelog: [] },
+		);
+
+		expect(knowledge).toContain(
+			"Install Cap (https://cap.so/docs/installation)",
+		);
+		expect(knowledge).not.toContain("https://cap.so/docs/api/rest-api");
+	});
+
+	it("stays within its size budget and keeps the docs when notes overflow", async () => {
+		const { buildMessengerKnowledge, MESSENGER_KNOWLEDGE_MAX_CHARS } =
+			await import("@/lib/messenger/knowledge");
 		const longDocs = Array.from({ length: 5 }, (_, index) =>
 			doc(`linux-${index}`, `Linux ${index}`, "linux ".repeat(2000)),
 		);
@@ -156,8 +184,11 @@ describe("buildMessengerKnowledge", () => {
 			changelog: longChangelog,
 		});
 
-		expect(knowledge.length).toBeLessThanOrEqual(11000);
+		expect(MESSENGER_KNOWLEDGE_MAX_CHARS).toBeLessThanOrEqual(12600);
+		expect(knowledge.length).toBeLessThanOrEqual(MESSENGER_KNOWLEDGE_MAX_CHARS);
 		expect(knowledge).toContain("LATEST DESKTOP RELEASES");
+		expect(knowledge).toContain("DOCS PAGES MATCHING THIS QUESTION");
+		expect(knowledge).toContain("RELEASE NOTES MATCHING THIS QUESTION");
 	});
 });
 
