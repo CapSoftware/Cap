@@ -1,0 +1,106 @@
+package so.cap.mobile.features.settings
+
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import so.cap.kit.CapApiError
+import so.cap.kit.CapApiException
+import so.cap.kit.EmailValidator
+import so.cap.kit.OrganizationSettings
+import so.cap.mobile.R
+import so.cap.mobile.app.SessionModel
+
+class OrganizationSettingsModel(
+    private val session: SessionModel,
+    private val scope: CoroutineScope,
+) {
+    var settings: OrganizationSettings? by mutableStateOf(null)
+        private set
+
+    var loadError: CapApiError? by mutableStateOf(null)
+        private set
+
+    var error: CapApiError? by mutableStateOf(null)
+        private set
+
+    var isSaving: Boolean by mutableStateOf(false)
+        private set
+
+    var isUpdatingIcon: Boolean by mutableStateOf(false)
+        private set
+
+    val name = TextFieldState()
+    val domain = TextFieldState()
+
+    val trimmedName: String
+        get() = name.text.trim().toString()
+
+    val normalizedDomain: String?
+        get() = domain.text.trim().toString().lowercase().ifEmpty { null }
+
+    val domainIsValid: Boolean
+        get() {
+            val value = normalizedDomain ?: return true
+            return value.length <= 255 && EmailValidator.isValid("user@$value")
+        }
+
+    val canSave: Boolean
+        get() {
+            val current = settings ?: return false
+            val changed =
+                trimmedName != current.name || normalizedDomain != current.allowedEmailDomain
+            return changed && domainIsValid && trimmedName.isNotEmpty()
+        }
+
+    private fun apply(loaded: OrganizationSettings) {
+        settings = loaded
+        name.setTextAndPlaceCursorAtEnd(loaded.name)
+        domain.setTextAndPlaceCursorAtEnd(loaded.allowedEmailDomain.orEmpty())
+    }
+
+    suspend fun load() {
+        try {
+            apply(session.api.organizationSettings())
+            loadError = null
+        } catch (failure: CapApiException) {
+            if (settings == null) loadError = failure.error
+        }
+    }
+
+    fun save(done: String): Job? {
+        if (trimmedName.isEmpty() || trimmedName.length > 255 || !domainIsValid) return null
+        isSaving = true
+        error = null
+        return scope.launch {
+            try {
+                apply(session.api.updateOrganizationSettings(trimmedName, normalizedDomain))
+                session.refreshBootstrap().join()
+                session.toasts.show(done, R.drawable.ic_domain)
+            } catch (failure: CapApiException) {
+                error = failure.error
+            } finally {
+                isSaving = false
+            }
+        }
+    }
+
+    fun changeIcon(change: suspend () -> OrganizationSettings, done: String): Job {
+        isUpdatingIcon = true
+        return scope.launch {
+            try {
+                apply(change())
+                session.refreshBootstrap().join()
+                session.toasts.show(done, R.drawable.ic_photo_library)
+            } catch (failure: CapApiException) {
+                session.toasts.show(failure.error)
+            } finally {
+                isUpdatingIcon = false
+            }
+        }
+    }
+}
