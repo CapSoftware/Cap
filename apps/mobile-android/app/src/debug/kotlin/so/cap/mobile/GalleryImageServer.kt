@@ -8,6 +8,7 @@ import android.graphics.Shader
 import androidx.core.graphics.createBitmap
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -47,7 +48,11 @@ class GalleryImageServer : Closeable {
                     } catch (_: SocketException) {
                         return@thread
                     }
-                connection.use(::serve)
+                try {
+                    connection.use(::serve)
+                } catch (_: IOException) {
+                    continue
+                }
             }
         }
     }
