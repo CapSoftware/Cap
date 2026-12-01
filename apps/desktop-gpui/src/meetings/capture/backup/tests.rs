@@ -19,6 +19,7 @@ fn shared(
         engine_busy: Arc::new(AtomicBool::new(false)),
         events,
         mic_zeros: Arc::default(),
+        mic_signal: Arc::default(),
     }
 }
 
@@ -575,4 +576,100 @@ fn words_older_than_the_ring_go_to_the_ledger_for_the_backups_file() {
     let spans = rig.spans.lock().unwrap();
     assert_eq!(spans.fill[0].0, 0);
     assert!(spans.fill[0].1 >= held);
+}
+
+fn level(db: f32) -> f32 {
+    10f32.powf(db / 20.0)
+}
+
+/// A 100 ms frame at 48 kHz at `rms_db`, holding one sample at `peak_db`.
+fn frame_at(rms_db: f32, peak_db: f32) -> Vec<f32> {
+    let mut samples = vec![level(rms_db); 4_800];
+    samples[2_400] = level(peak_db);
+    samples
+}
+
+/// An input with nothing behind it.
+fn floor(count: usize) -> Vec<Vec<f32>> {
+    (0..count)
+        .map(|i| frame_at(if i % 2 == 0 { -80.0 } else { -78.5 }, -68.0))
+        .collect()
+}
+
+/// Hands the note's own microphone 100 ms batches at 48 kHz from
+/// `from_secs`, the way a real batch arrives.
+fn primary_batches(rig: &mut Rig, from_secs: f64, frames: &[Vec<f32>]) {
+    for (i, frame) in frames.iter().enumerate() {
+        let bytes: Vec<u8> = frame.iter().flat_map(|x| x.to_ne_bytes()).collect();
+        rig.pair.on_primary(
+            &bytes,
+            cpal::SampleFormat::F32,
+            1,
+            48_000,
+            from_secs + i as f64 * 0.1,
+        );
+    }
+}
+
+fn signals(rig: &Rig) -> Vec<(u64, bool)> {
+    rig.events
+        .try_iter()
+        .filter_map(|event| match event {
+            CaptureEvent::MicSignal { input, alive } => Some((input, alive)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_own_microphone_is_judged_while_the_track_is_taken_from_the_backup() {
+    let mut rig = rig();
+    let signal = rig.pair.out.shared.mic_signal.clone();
+    let input = signal.next_input(rig.pair.out.shared.origin.instant());
+    rig.pair.pick = Pick::Backup;
+    feed(&mut rig, Pick::Backup, 0, &noise(7, 0.3, 4.0));
+    primary_batches(&mut rig, 0.0, &floor(SIGNAL_FRAMES));
+    assert_eq!(
+        signals(&rig),
+        vec![(input, false)],
+        "a speaking backup counts for nothing"
+    );
+    let judged = signal.judged(input).unwrap();
+    assert_eq!(
+        (judged.frames, judged.loud_frames),
+        (SIGNAL_FRAMES as u32, 0)
+    );
+
+    primary_batches(&mut rig, 3.0, &[frame_at(-30.0, -15.0)]);
+    assert_eq!(signals(&rig), vec![(input, true)]);
+}
+
+#[test]
+fn the_own_microphone_s_exact_zeros_and_the_ramp_after_them_are_not_judged() {
+    let mut rig = rig();
+    let signal = rig.pair.out.shared.mic_signal.clone();
+    let input = signal.next_input(rig.pair.out.shared.origin.instant());
+    rig.pair.pick = Pick::Backup;
+    feed(&mut rig, Pick::Backup, 0, &noise(9, 0.3, 6.0));
+    primary_batches(&mut rig, 0.0, &vec![vec![0.0; 4_800]; SIGNAL_FRAMES * 2]);
+    assert_eq!(signals(&rig), vec![], "never judged");
+    assert_eq!(signal.judged(input), None);
+
+    let mut back = vec![frame_at(-98.0, -76.0)];
+    back.extend(floor(SIGNAL_FRAMES));
+    primary_batches(&mut rig, 6.0, &back);
+    assert_eq!(signals(&rig), vec![(input, false)]);
+    assert_eq!(signal.judged(input).unwrap().frames, SIGNAL_FRAMES as u32);
+}
+
+#[test]
+fn only_the_own_microphone_s_sound_clears_the_lid_line() {
+    let mut rig = rig();
+    rig.pair.pick = Pick::Backup;
+    feed(&mut rig, Pick::Backup, 0, &noise(11, 0.3, 2.0));
+    primary_batches(&mut rig, 0.0, &vec![vec![0.0; 4_800]; 20]);
+    let sound_at = |rig: &Rig| rig.pair.out.counters.sound_at_ms.load(Ordering::Relaxed);
+    assert_eq!(sound_at(&rig), 0, "the backup's sound");
+    primary_batches(&mut rig, 2.0, &[frame_at(-30.0, -15.0)]);
+    assert!(sound_at(&rig) > 0);
 }
