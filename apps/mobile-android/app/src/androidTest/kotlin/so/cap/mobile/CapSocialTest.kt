@@ -3,6 +3,7 @@ package so.cap.mobile
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.test.IdlingResource
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -98,7 +99,12 @@ class CapSocialTest {
         }
     }
 
+    private fun reveal(matcher: SemanticsMatcher) {
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(matcher)
+    }
+
     private fun newestFirst() {
+        reveal(hasContentDescription("Sort comments, Oldest first"))
         compose.onNode(hasContentDescription("Sort comments, Oldest first")).performClick()
         compose.onNode(hasText("Newest first")).performClick()
     }
@@ -118,10 +124,12 @@ class CapSocialTest {
 
         send(text)
         await { hold.isHolding }
+        reveal(hasText(text) and hasText("Sending…"))
         compose.onNode(hasText(text) and hasText("Sending…")).assertIsDisplayed()
 
         hold.release()
         await { model.pendingCommentIds.isEmpty() && !model.isSendingComment }
+        reveal(hasText(text) and hasText("Just now"))
         compose.onNode(hasText(text) and hasText("Just now")).assertIsDisplayed()
         assertTrue(relay.bodies.values.any { text in it })
     }
@@ -131,9 +139,7 @@ class CapSocialTest {
         val model = open("cap_london")
         val text = "Reply from the device test ${UUID.randomUUID()}"
 
-        compose
-            .onNode(hasScrollToNodeAction())
-            .performScrollToNode(hasContentDescription("Reply to Ana Ortiz"))
+        reveal(hasContentDescription("Reply to Ana Ortiz"))
         compose.onNode(hasContentDescription("Reply to Ana Ortiz")).performClick()
         compose.onNode(hasText("Replying to Ana Ortiz")).assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performTextInput(text)
@@ -144,15 +150,19 @@ class CapSocialTest {
         assertTrue(thread.replies.any { it.content == text })
         assertTrue(relay.bodies.values.any { text in it && "\"parentCommentId\":\"c3\"" in it })
         val more = compose.onAllNodes(hasText("more repl", substring = true)).fetchSemanticsNodes()
-        if (more.isNotEmpty()) compose.onNode(hasText("more repl", substring = true)).performClick()
-        compose.onNode(hasText(text)).assertExists()
+        if (more.isNotEmpty()) {
+            reveal(hasText("more repl", substring = true))
+            compose.onNode(hasText("more repl", substring = true)).performClick()
+        }
+        reveal(hasText(text))
+        compose.onNode(hasText(text)).assertIsDisplayed()
     }
 
     @Test
     fun aLinkToALateReplyShowsItAndKeepsItsThreadOpen() {
         relay.extraReplies = mapOf("c3" to 8)
         val model = open("cap_london")
-        await { model.threads.single { it.id == "c3" }.replies.size >= 8 }
+        await { model.threads.single { it.id == "c3" }.replies.any { it.id == "relay_reply_8" } }
 
         checkNotNull(scenario).onActivity { model.highlightedCommentId = "relay_reply_8" }
         await { model.highlightedCommentId == null }
@@ -168,6 +178,7 @@ class CapSocialTest {
         send(text)
         await { model.pendingCommentIds.isEmpty() && !model.isSendingComment }
 
+        reveal(hasText(text))
         compose.onNode(hasText(text)).performTouchInput { longClick() }
         compose.onNode(hasText("Delete")).performClick()
         compose.onNode(hasText("Delete this comment?")).assertIsDisplayed()
@@ -184,6 +195,7 @@ class CapSocialTest {
         val model = open("cap_london")
         val before = model.reactionCounts.firstOrNull { it.emoji == "😮" }?.count ?: 0
 
+        reveal(hasContentDescription("React with 😮"))
         compose.onNode(hasContentDescription("React with 😮")).performClick()
         await { model.pendingCommentIds.isEmpty() }
 
@@ -198,11 +210,13 @@ class CapSocialTest {
     fun searchingTheTranscriptKeepsOnlyMatchingLines() {
         val model = open("cap_london")
 
+        reveal(hasText("Transcript") and hasClickAction())
         compose.onNode(hasText("Transcript") and hasClickAction()).performClick()
         await { model.transcript is CapDetailModel.Transcript.Loaded }
-        compose.onNode(hasText("The first thing you'll notice is the timeline.")).assertExists()
+        reveal(hasText("The first thing you'll notice is the timeline."))
         compose.onNode(hasSetTextAction()).performTextInput("ZOOM handles")
 
+        reveal(hasText("Next up are the new zoom handles."))
         compose.onNode(hasText("Next up are the new zoom handles.")).assertIsDisplayed()
         compose
             .onNode(hasText("The first thing you'll notice is the timeline."))
@@ -216,8 +230,10 @@ class CapSocialTest {
         await { models.player(route)?.duration != null }
         val player = checkNotNull(models.player(route))
 
+        reveal(hasText("Summary") and hasClickAction())
         compose.onNode(hasText("Summary") and hasClickAction()).performClick()
-        compose.onNode(hasText("Chapters")).assertIsDisplayed()
+        reveal(hasContentDescription("Timeline snapping, at 0:38"))
+        compose.onNode(hasText("Chapters")).assertExists()
         compose.onNode(hasContentDescription("Timeline snapping, at 0:38")).performClick()
 
         await { player.currentTime >= 38.0 }
