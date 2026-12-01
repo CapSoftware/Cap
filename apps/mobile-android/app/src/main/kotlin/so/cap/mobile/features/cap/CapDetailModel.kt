@@ -405,7 +405,7 @@ class CapDetailModel(
 
     fun sendComment(): Job? {
         val detail = detail ?: return null
-        val text = draft.trim().take(MAX_COMMENT)
+        val text = draft.trim().clippedToComment()
         if (!commentsEnabled || text.isEmpty() || isSendingComment) return null
         isSendingComment = true
         val parent = replyingTo
@@ -642,3 +642,8 @@ class CapDetailModel(
 }
 
 internal const val MAX_COMMENT = 2000
+
+internal fun String.clippedToComment(): String {
+    if (length <= MAX_COMMENT) return this
+    return take(if (this[MAX_COMMENT - 1].isHighSurrogate()) MAX_COMMENT - 1 else MAX_COMMENT)
+}

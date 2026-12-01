@@ -119,7 +119,7 @@ internal fun CommentComposer(
         ) {
             TextField(
                 value = model.draft,
-                onValueChange = { model.draft = it.take(MAX_COMMENT) },
+                onValueChange = { model.draft = it.clippedToComment() },
                 modifier =
                     Modifier.weight(1f).focusRequester(focus).onFocusChanged { state ->
                         if (state.isFocused && !focused) {

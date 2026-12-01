@@ -223,6 +223,20 @@ class CommentsModelTest {
     }
 
     @Test
+    fun cuttingALongCommentNeverSplitsAnEmoji() = runBlocking {
+        val model = model(handler = serving(post = { json(comment("c_new")) }))
+        model.load().join()
+        model.draft = "x".repeat(1999) + "\uD83D\uDE00"
+
+        checkNotNull(model.sendComment()).join()
+
+        assertEquals(
+            """{"content":"${"x".repeat(1999)}","timestamp":null}""",
+            posts().single().body,
+        )
+    }
+
+    @Test
     fun composingPinsTheMomentOnceAndNeverTheVeryStart() = runBlocking {
         val model = model(handler = serving())
         model.load().join()
