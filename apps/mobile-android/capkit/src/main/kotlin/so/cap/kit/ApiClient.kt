@@ -443,6 +443,24 @@ class CapApi(
         expectSuccess(mobile(HttpMethod.POST, "uploads", id.rawValue, "complete", body = body))
     }
 
+    suspend fun freshUploadTarget(
+        id: CapId,
+        rawFileKey: String,
+        contentType: String,
+    ): UploadTarget? {
+        val body = buildJsonObject {
+            put("rawFileKey", rawFileKey)
+            put("contentType", contentType)
+        }
+        val request = mobile(HttpMethod.POST, "uploads", id.rawValue, "target", body = body)
+        return try {
+            fetch<UploadTargetResponse>(request).upload
+        } catch (error: CapApiException) {
+            if (error.error != CapApiError.NotFound) throw error
+            null
+        }
+    }
+
     suspend fun createRecording(
         fileName: String,
         width: Int,
@@ -584,6 +602,8 @@ internal class SuccessResponse(
 )
 
 @Serializable internal class RecordingTargetsResponse(val uploads: Map<String, UploadTarget>)
+
+@Serializable internal class UploadTargetResponse(val upload: UploadTarget)
 
 class EncodedImage(val data: ByteArray, val contentType: String, val fileName: String) {
     internal val payload: JsonObject

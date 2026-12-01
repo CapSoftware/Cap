@@ -31,6 +31,7 @@ import so.cap.kit.PendingUpload
 import so.cap.kit.UploadError
 import so.cap.kit.UploadException
 import so.cap.kit.UploadTarget
+import so.cap.kit.withLiveTarget
 import so.cap.mobile.CapApplication
 
 class UploadWorker(context: Context, parameters: WorkerParameters) :
@@ -59,7 +60,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
         }
         if (record.state == PendingUpload.State.UPLOADING) {
             showInForeground(record, notifications.uploading(record.title, record.isImage, 0.0))
-            transfer(record)?.let {
+            transfer(id, record)?.let {
                 return it
             }
         }
@@ -79,25 +80,48 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
         return Result.success()
     }
 
-    private suspend fun transfer(record: PendingUpload): Result? {
+    private suspend fun transfer(capId: CapId, record: PendingUpload): Result? {
         val target =
             inputData.getString(TARGET)?.let {
                 CapJson.json.decodeFromString(UploadTarget.serializer(), it)
             } ?: return Result.failure()
-        val prepared =
-            try {
-                services.uploads.prepareRequest(
-                    file = File(record.sourceFile),
-                    fileName = inputData.getString(FILE_NAME).orEmpty(),
-                    contentType = inputData.getString(CONTENT_TYPE).orEmpty(),
-                    size = record.contentLength,
-                    target = target,
-                    workDirectory = services.pendingUploads.directory,
-                )
-            } catch (error: UploadException) {
-                services.pendingUploads.remove(record.capId)
-                return failure(record, error.error.description)
+        val contentType = inputData.getString(CONTENT_TYPE).orEmpty()
+        try {
+            withLiveTarget(
+                target = target,
+                issuedAt = record.createdAt,
+                refresh = {
+                    services.api.freshUploadTarget(capId, record.rawFileKey, contentType)
+                },
+            ) {
+                send(record, it, contentType)
             }
+        } catch (error: UploadException) {
+            val reason = error.error
+            if (reason is UploadError.Transport && reason.error.isRetryable) return Result.retry()
+            services.pendingUploads.remove(record.capId)
+            return failure(record, reason.description)
+        } catch (error: CapApiException) {
+            if (error.error.isRetryable || error.error == CapApiError.MissingSession) {
+                return Result.retry()
+            }
+            services.pendingUploads.remove(record.capId)
+            return failure(record, error.error.description)
+        }
+        services.pendingUploads.markUploaded(record.capId)
+        return null
+    }
+
+    private suspend fun send(record: PendingUpload, target: UploadTarget, contentType: String) {
+        val prepared =
+            services.uploads.prepareRequest(
+                file = File(record.sourceFile),
+                fileName = inputData.getString(FILE_NAME).orEmpty(),
+                contentType = contentType,
+                size = record.contentLength,
+                target = target,
+                workDirectory = services.pendingUploads.directory,
+            )
         prepared.temporaryBody?.let {
             services.pendingUploads.add(record.copy(temporaryBody = it.path))
         }
@@ -108,16 +132,9 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
                 services.uploads.send(prepared) { bytes, _ -> sent.value = bytes }
                 reporting.cancel()
             }
-        } catch (error: UploadException) {
-            val reason = error.error
-            if (reason is UploadError.Transport && reason.error.isRetryable) return Result.retry()
-            services.pendingUploads.remove(record.capId)
-            return failure(record, reason.description)
         } finally {
             prepared.temporaryBody?.delete()
         }
-        services.pendingUploads.markUploaded(record.capId)
-        return null
     }
 
     private suspend fun reportProgress(record: PendingUpload, sent: Long) {

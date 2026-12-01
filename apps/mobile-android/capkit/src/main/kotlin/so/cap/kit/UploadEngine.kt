@@ -3,6 +3,7 @@ package so.cap.kit
 import java.io.File
 import java.io.IOException
 import java.time.Duration
+import java.time.Instant
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -41,6 +42,25 @@ sealed interface UploadError {
 }
 
 class UploadException(val error: UploadError) : Exception(error.description)
+
+private val targetRefreshAfter = Duration.ofMinutes(25)
+
+suspend fun <T> withLiveTarget(
+    target: UploadTarget,
+    issuedAt: Instant,
+    refresh: suspend () -> UploadTarget?,
+    now: Instant = Instant.now(),
+    send: suspend (UploadTarget) -> T,
+): T {
+    val expired = Duration.between(issuedAt, now) >= targetRefreshAfter
+    val first = if (expired) refresh() ?: target else target
+    try {
+        return send(first)
+    } catch (error: UploadException) {
+        if (expired || error.error != UploadError.Rejected(403)) throw error
+        return send(refresh() ?: throw error)
+    }
+}
 
 internal object MultipartBody {
     fun write(
