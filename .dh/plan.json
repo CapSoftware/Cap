@@ -1,0 +1,24 @@
+{
+ "build": [
+  {
+   "label": "instr2",
+   "ref": "5a7f40bef5f2e5c2d2575282b2684000311ec5a3"
+  }
+ ],
+ "drive": [
+  {
+   "build": "instr2",
+   "rows": "rows-pickslow.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "b1"
+  },
+  {
+   "build": "head13d",
+   "rows": "rows-pickslow.txt",
+   "run": "46677841195",
+   "devices": "many",
+   "slot": "h1"
+  }
+ ]
+}
