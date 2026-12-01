@@ -2230,6 +2230,24 @@ impl Meetings {
                             recording.echo.stretches().to_vec(),
                         ));
                         this.point_feed_at(&name, cx);
+                        let Some(ready) = crate::feeds::Feeds::global(cx)
+                            .read(cx)
+                            .input_readiness()
+                            .microphone
+                        else {
+                            return;
+                        };
+                        let doc_id = doc_id.clone();
+                        let judged = judged.clone();
+                        cx.spawn(async move |this, cx| {
+                            if ready.await.is_err() {
+                                this.update(cx, |this, cx| {
+                                    this.lid_move_failed(&doc_id, &name, judged, cx)
+                                })
+                                .ok();
+                            }
+                        })
+                        .detach();
                     }
                     input_kind::LidClosedMove::OnlyBuiltIn => {
                         if let Some(active) = this.active.as_mut() {
@@ -2242,6 +2260,35 @@ impl Meetings {
             .ok();
         })
         .detach();
+    }
+
+    /// The lid-closed move to `to` did not open, so the feed kept the built-in
+    /// microphone: it is named again, so its silence is judged, and the lid
+    /// line says why. A pick made since stands.
+    fn lid_move_failed(
+        &mut self,
+        doc_id: &str,
+        to: &str,
+        built_in: String,
+        cx: &mut Context<Self>,
+    ) {
+        let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        if self.recording.as_ref().is_none_or(|r| r.doc_id != doc_id)
+            || self.settings.recording.microphone != Microphone::Auto
+            || feed.as_deref() != Some(to)
+        {
+            return;
+        }
+        tracing::warn!(to, "the lid-closed move did not open");
+        self.point_feed_at(&built_in, cx);
+        if let Some(recording) = self.recording.as_mut() {
+            recording.mic_own = Some(built_in);
+            recording.mic_moved = None;
+        }
+        if let Some(active) = self.active.as_mut() {
+            active.lid_closed = true;
+        }
+        self.mark_active(cx);
     }
 
     /// Hands the meeting's sender to the microphone feed, on `name` unless a
