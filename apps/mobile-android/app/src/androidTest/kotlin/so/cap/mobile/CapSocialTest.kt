@@ -4,14 +4,17 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -143,6 +146,25 @@ class CapSocialTest {
         val more = compose.onAllNodes(hasText("more repl", substring = true)).fetchSemanticsNodes()
         if (more.isNotEmpty()) compose.onNode(hasText("more repl", substring = true)).performClick()
         compose.onNode(hasText(text)).assertExists()
+    }
+
+    @Test
+    fun deletingYourCommentAsksFirst() {
+        val model = open("cap_london")
+        newestFirst()
+        val text = "Delete me ${UUID.randomUUID()}"
+        send(text)
+        await { model.pendingCommentIds.isEmpty() && !model.isSendingComment }
+
+        compose.onNode(hasText(text)).performTouchInput { longClick() }
+        compose.onNode(hasText("Delete")).performClick()
+        compose.onNode(hasText("Delete this comment?")).assertIsDisplayed()
+        compose.onNode(hasText("Replies to it will be hidden too.")).assertIsDisplayed()
+        compose.onNode(hasText("Delete") and hasClickAction()).performClick()
+        await { model.threads.none { it.root.content == text } }
+
+        compose.onNode(hasText(text)).assertDoesNotExist()
+        assertTrue(relay.requests.any { it.startsWith("DELETE /api/mobile/comments/") })
     }
 
     @Test

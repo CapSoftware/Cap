@@ -359,6 +359,31 @@ class CapDetailModel(
         }
     }
 
+    fun isMine(comment: CapComment): Boolean = comment.author.id == session.credentials.userId
+
+    fun deleteComment(comment: CapComment): Job? {
+        if (detail == null) return null
+        return scope.launch {
+            try {
+                api.deleteComment(comment.id)
+            } catch (failure: CapApiException) {
+                session.toasts.show(failure.error)
+                return@launch
+            }
+            val current = detail ?: return@launch
+            content =
+                Content.Loaded(
+                    current.copy(
+                        comments =
+                            current.comments.filter {
+                                it.id != comment.id && it.parentCommentId != comment.id
+                            }
+                    )
+                )
+            session.toasts.show("Comment deleted", R.drawable.ic_delete)
+        }
+    }
+
     private fun localComment(
         kind: CommentKind,
         text: String,

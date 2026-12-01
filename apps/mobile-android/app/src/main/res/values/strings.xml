@@ -52,6 +52,9 @@
     <string name="comment_anonymous">Anonymous</string>
     <string name="comment_clip_label">Comment</string>
     <string name="comment_copy">Copy text</string>
+    <string name="comment_delete">Delete</string>
+    <string name="comment_delete_message">Replies to it will be hidden too.</string>
+    <string name="comment_delete_title">Delete this comment?</string>
     <string name="comment_play_from">Play from %1$s</string>
     <string name="comment_reply">Reply</string>
     <string name="comment_reply_to">Reply to %1$s</string>

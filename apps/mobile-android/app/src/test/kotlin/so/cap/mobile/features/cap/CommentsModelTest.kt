@@ -258,6 +258,54 @@ class CommentsModelTest {
         assertEquals("c1", model.highlightedCommentId)
     }
 
+    @Test
+    fun deletingACommentTakesItsRepliesWithIt() = runBlocking {
+        val model = model { request ->
+            if (request.method == "DELETE") json("""{"success":true}""")
+            else
+                serving(
+                    listOf(
+                        comment("c1", author = "user_richie"),
+                        comment("c1r", parent = "c1", minute = 1),
+                        comment("c2", minute = 2),
+                    )
+                )(request)
+        }
+        model.load().join()
+
+        checkNotNull(model.deleteComment(model.threads.first().root)).join()
+
+        assertEquals(listOf("c2"), model.detail?.comments?.map { it.id })
+        assertEquals(1, checkNotNull(server).count("DELETE", "/api/mobile/comments/c1"))
+        assertEquals("Comment deleted", session.toasts.current.value?.message)
+    }
+
+    @Test
+    fun aFailedDeleteKeepsTheComment() = runBlocking {
+        val model = model { request ->
+            if (request.method == "DELETE") json("{}", status = 500)
+            else serving(listOf(comment("c1", author = "user_richie")))(request)
+        }
+        model.load().join()
+
+        checkNotNull(model.deleteComment(model.threads.single().root)).join()
+
+        assertEquals(listOf("c1"), model.threads.map { it.id })
+        assertEquals(CapApiError.Server(500).description, session.toasts.current.value?.message)
+    }
+
+    @Test
+    fun onlyYourOwnCommentsAreYoursToDelete() = runBlocking {
+        val model =
+            model(
+                handler =
+                    serving(listOf(comment("mine", author = "user_richie"), comment("theirs")))
+            )
+        model.load().join()
+
+        assertEquals(listOf(true, false), model.threads.map { model.isMine(it.root) })
+    }
+
     companion object {
         fun comment(
             id: String,

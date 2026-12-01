@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -238,6 +239,9 @@ private fun CommentRow(
     val replyLabel = stringResource(R.string.comment_reply)
     val replyToLabel = stringResource(R.string.comment_reply_to, authorName)
     var menu by remember { mutableStateOf(false) }
+    var confirmingDelete by remember { mutableStateOf(false) }
+    val isMine = model.isMine(comment)
+    val deleteLabel = stringResource(R.string.comment_delete)
     val copyLabel = stringResource(R.string.comment_copy)
     val playLabel = timestamp?.let {
         stringResource(R.string.comment_play_from, CapFormat.timestamp(it))
@@ -272,6 +276,14 @@ private fun CommentRow(
                         add(CustomAccessibilityAction(copyLabel) { copy().let { true } })
                         if (playLabel != null) {
                             add(CustomAccessibilityAction(playLabel) { play().let { true } })
+                        }
+                        if (isMine) {
+                            add(
+                                CustomAccessibilityAction(deleteLabel) {
+                                    confirmingDelete = true
+                                    true
+                                }
+                            )
                         }
                     }
                 }
@@ -354,7 +366,47 @@ private fun CommentRow(
                     },
                 )
             }
+            if (isMine) {
+                val destructive = MaterialTheme.colorScheme.error
+                DropdownMenuItem(
+                    text = { Text(deleteLabel, color = destructive) },
+                    leadingIcon = {
+                        Icon(painterResource(R.drawable.ic_delete), null, tint = destructive)
+                    },
+                    onClick = {
+                        menu = false
+                        confirmingDelete = true
+                    },
+                )
+            }
         }
+    }
+    if (confirmingDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmingDelete = false },
+            title = { Text(stringResource(R.string.comment_delete_title)) },
+            text =
+                if (isReply) {
+                    null
+                } else {
+                    { Text(stringResource(R.string.comment_delete_message)) }
+                },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmingDelete = false
+                        model.deleteComment(comment)
+                    }
+                ) {
+                    Text(deleteLabel, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingDelete = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
     }
 }
 
