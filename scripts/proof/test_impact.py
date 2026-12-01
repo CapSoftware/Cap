@@ -16,6 +16,28 @@ import impact  # noqa: E402
 WEEK = json.loads((HERE / "testdata" / "week-prs.json").read_text())
 
 
+def pull_request_paths(workflow_text):
+    """The `paths:` list under `pull_request:` of a workflow file."""
+    lines = workflow_text.splitlines()
+    out, inside, in_paths = [], False, False
+    for line in lines:
+        stripped = line.strip()
+        if line.startswith("  pull_request:"):
+            inside = True
+            continue
+        if inside and line.startswith("  ") and not line.startswith("    "):
+            break
+        if inside and stripped == "paths:":
+            in_paths = True
+            continue
+        if in_paths:
+            if stripped.startswith("- "):
+                out.append(stripped[2:].strip().strip('"').strip("'"))
+            elif stripped:
+                in_paths = False
+    return out
+
+
 def kit_and_box(plan):
     return {r["id"] for r in plan["rows"]["kit"]} | {r["id"] for r in plan["rows"]["box"]}
 
@@ -38,6 +60,27 @@ class MapTest(unittest.TestCase):
             self.assertIn(spec["how"], ("kit", "ci", "box"), row_id)
             if spec["how"] == "kit":
                 self.assertIn(spec["area"], ("export", "playback", "recording", "notes", "render"), row_id)
+
+    def test_ci_rows_only_where_their_workflow_starts(self):
+        """A rule may name a CI row only for paths that row's workflow is
+        filtered to, or the plan would tell reviewers to read a run that never
+        happened."""
+        workflows = HERE.parents[1] / ".github" / "workflows"
+        if not workflows.is_dir():
+            self.skipTest("workflows not checked out")
+        filtered = {"ci.meetings": ["meetings-reliability.yml"], "ci.draw-bench": ["gpui-bench.yml", "gpui-app-bench.yml"]}
+        for row_id, files in filtered.items():
+            patterns = []
+            for name in files:
+                patterns += pull_request_paths((workflows / name).read_text())
+            regexes = [impact.glob_regex(p) for p in patterns]
+            for rule, _ in self.map.rules:
+                if row_id not in rule["rows"]:
+                    continue
+                for path in rule["paths"]:
+                    sample = path.replace("**", "x/y.rs").replace("*", "z")
+                    self.assertTrue(any(r.match(sample) for r in regexes),
+                                    "{} lists {} but {} does not start it".format(path, row_id, files))
 
     def test_globs(self):
         r = impact.glob_regex("apps/desktop-gpui/src/editor*.rs")
@@ -62,6 +105,18 @@ class MapTest(unittest.TestCase):
         self.assertIn("recording", plan["areas"])
         self.assertIn("box.windows-gpu", kit_and_box(plan))
         self.assertNotIn("notes", plan["areas"])
+
+    def test_ui_only_needs_no_timing(self):
+        plan = self.plan(["apps/desktop-gpui/src/ui/menu.rs"])
+        self.assertEqual(plan["timing_areas"], [])
+
+    def test_renames_count_both_paths(self):
+        plan = self.plan(["apps/desktop-gpui/src/meetings/capture.rs", "apps/desktop-gpui/src/meetings/recorder.rs"])
+        self.assertIn("box.notes-devices", kit_and_box(plan))
+
+    def test_audio_changes_reach_playback_and_export(self):
+        plan = self.plan(["crates/audio/src/lib.rs"])
+        self.assertTrue({"export", "playback", "recording"} <= set(plan["areas"]))
 
     def test_ui_only_needs_screenshots_and_tests(self):
         plan = self.plan(["apps/desktop-gpui/src/ui/menu.rs", "apps/desktop-gpui/locales/en.toml"])
@@ -95,8 +150,8 @@ class MapTest(unittest.TestCase):
     def test_week_4572_project_config(self):
         plan = self.plan(WEEK["4572"]["files"])
         self.assertEqual(set(plan["areas"]), {"export", "playback", "render"})
-        # A project-config change cannot change speed: golden outputs only.
-        self.assertEqual(plan["timing_areas"], [])
+        # Project code runs inside the render loop (frame mapping), so speed is checked too.
+        self.assertIn("export", plan["timing_areas"])
 
     def test_rendering_change_keeps_timing(self):
         plan = self.plan(["crates/rendering/src/composite_frame.rs"])

@@ -1,6 +1,7 @@
 """Tests for the proof envelope and compare logic. Run: python3 -m unittest discover -s scripts/proof"""
 
 import copy
+import json
 import random
 import sys
 import tempfile
@@ -102,6 +103,29 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(result["mode"], "stored")
         self.assertNotIn("wall_s", result["failed"])
 
+    def test_a_broken_base_fails_instead_of_passing(self):
+        def run(ctx, bins, rep_dir):
+            if Path(bins).name in ("base", "bins-aa"):
+                raise RuntimeError("base crashed")
+            return {"exit": 0, "wall_s": 10.0}
+        row = rowlib.Row("broken.base", "", [], {"exit": "equal", "wall_s": "lower"}, run)
+        result = proof.compare_row(self.ctx, row, self.base, str(Path(self.tmp.name) / "head"), None, 3, 2, set())
+        self.assertIn("base", result["failed"])
+
+    def test_a_metric_the_head_did_not_measure_fails(self):
+        speed = {"base": 10.0, "base-aa": 10.0, "head": 10.0}
+        row = fake_row(speed)
+        stored = self.stored(row)
+
+        def run(ctx, bins, rep_dir):
+            values = {"exit": 0, "sha": "s-base", "wall_s": 10.0}
+            if Path(bins).name == "head":
+                values.pop("wall_s")
+            return values
+        row.run = run
+        result = proof.compare_row(self.ctx, row, self.base, str(Path(self.tmp.name) / "head"), stored, 4, 2, set())
+        self.assertIn("wall_s", result["failed"])
+
     def test_drifted_machine_remeasures_the_base(self):
         speed = {"base": 10.0, "base-aa": 10.0, "head": 10.0}
         row = fake_row(speed)
@@ -153,6 +177,28 @@ class SequentialTest(unittest.TestCase):
         mean_none, _ = self.simulate(0.0)
         print("+4% (at the envelope): mean reps {:.2f}".format(mean_close))
         self.assertGreater(mean_close, mean_none)
+
+
+class NotesCompareTest(unittest.TestCase):
+    def test_missing_cases_and_failed_checks_fail(self):
+        import notes_rows
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = Path(tmp) / "baseline.json"
+            baseline.write_text(json.dumps({"runs": ["1"], "rows": {
+                "notes.linux.local": {"metrics": {}}, "notes.linux.cloud": {"metrics": {}}}}))
+            run = Path(tmp) / "run"
+            (run / "local").mkdir(parents=True)
+            (run / "local" / "check.txt").write_text("PASS summary written\n")
+            self.assertEqual(notes_rows.main(["compare", "--baseline", str(baseline), "--run", str(run),
+                                              "--platform", "linux"]), 1)
+            (run / "cloud").mkdir()
+            (run / "cloud" / "check.txt").write_text("PASS ok\n")
+            self.assertEqual(notes_rows.main(["compare", "--baseline", str(baseline), "--run", str(run),
+                                              "--platform", "linux"]), 0)
+            (run / "new").mkdir()
+            (run / "new" / "check.txt").write_text("FAIL words lost under 10% 40\n")
+            self.assertEqual(notes_rows.main(["compare", "--baseline", str(baseline), "--run", str(run),
+                                              "--platform", "linux"]), 1)
 
 
 class ScreenFramesTest(unittest.TestCase):

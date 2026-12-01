@@ -177,14 +177,18 @@
 				"apps/desktop-gpui/meetings/**",
 				"apps/desktop-gpui/meeting-platform/**",
 				"apps/desktop-gpui/diarize/**",
-				"apps/desktop-gpui/calendar/**",
-				"apps/desktop-gpui/notes/**",
 				"apps/desktop-gpui/src/transcription.rs",
 				"apps/desktop-gpui/src/transcription/**"
 			],
 			"rows": ["ci.tests", "ci.meetings", "notes.scripted"],
 			"evidence": "#4664 #4679 #4680 #4692 #4699 #4705 #4717 #4720: Notes rows found every Notes defect; export, recording-verify and Windows encoder rows on these diffs only cost reruns (trains 6, 15, 17, 22)",
 			"timing": false
+		},
+		{
+			"paths": ["apps/desktop-gpui/calendar/**", "apps/desktop-gpui/notes/**"],
+			"rows": ["ci.tests", "notes.scripted"],
+			"timing": false,
+			"evidence": "Notes crates the meetings workflow does not watch: the kit starts the scripted meetings for them"
 		},
 		{
 			"paths": [
@@ -211,13 +215,16 @@
 			"timing": false
 		},
 		{
-			"paths": [
-				"apps/desktop-gpui/src/meetings_ui/**",
-				"apps/desktop-gpui/notes-ui/**"
-			],
+			"paths": ["apps/desktop-gpui/src/meetings_ui/**"],
 			"rows": ["ci.tests", "ci.meetings", "notes.scripted", "ui.screenshots"],
 			"evidence": "#4596 #4600 #4640 #4714",
 			"timing": false
+		},
+		{
+			"paths": ["apps/desktop-gpui/notes-ui/**"],
+			"rows": ["ci.tests", "notes.scripted", "ui.screenshots"],
+			"timing": false,
+			"evidence": "Notes UI crate, not watched by the meetings workflow: the kit starts the scripted meetings for it"
 		},
 		{
 			"paths": [
@@ -272,7 +279,7 @@
 				"golden.project"
 			],
 			"evidence": "#4572 #4387: config and motion defaults must leave old projects' frames byte-equal",
-			"timing": false
+			"timing": true
 		},
 		{
 			"paths": [
@@ -287,7 +294,6 @@
 			],
 			"rows": [
 				"ci.tests",
-				"ci.draw-bench",
 				"playback.reference",
 				"playback.zoom",
 				"playback.gpu-mini",
@@ -308,7 +314,6 @@
 				"crates/enc-mediafoundation/**",
 				"crates/media/**",
 				"crates/timestamp/**",
-				"crates/audio/**",
 				"crates/mediafoundation-*/**",
 				"crates/scap-*/**",
 				"crates/camera*/**",
@@ -331,6 +336,21 @@
 			],
 			"evidence": "#4517 #4525 #4545 #4557 #4574 #4581 #4585 #4588 #4606 #4638 #4666 #4670: stop time, frames and recovery found every recording defect this week",
 			"timing": true
+		},
+		{
+			"paths": ["crates/audio/**"],
+			"rows": [
+				"ci.tests",
+				"ci.av-sync",
+				"recording.studio",
+				"recording.instant",
+				"recording.mini",
+				"export.reference",
+				"playback.reference",
+				"golden.frames"
+			],
+			"timing": true,
+			"evidence": "crates/audio also renders editor and export audio (render_audio, LatencyCorrector), not only capture"
 		},
 		{
 			"paths": [
@@ -418,7 +438,6 @@
 			],
 			"rows": [
 				"ci.tests",
-				"ci.meetings",
 				"notes.scripted",
 				"box.notes-devices",
 				"recording.studio"
@@ -427,14 +446,7 @@
 			"timing": false
 		},
 		{
-			"paths": [
-				"apps/desktop-gpui/patches/**",
-				"apps/desktop-gpui/src/onboarding*",
-				"apps/desktop-gpui/src/tray*",
-				"apps/desktop-gpui/src/platform*",
-				"apps/desktop-gpui/glass/**",
-				"apps/desktop-gpui/kernels/**"
-			],
+			"paths": ["apps/desktop-gpui/patches/**"],
 			"rows": [
 				"ci.tests",
 				"ci.draw-bench",
@@ -445,6 +457,24 @@
 			],
 			"evidence": "#4506 #4672",
 			"timing": true
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/src/onboarding*",
+				"apps/desktop-gpui/src/tray*",
+				"apps/desktop-gpui/src/platform*",
+				"apps/desktop-gpui/glass/**",
+				"apps/desktop-gpui/kernels/**"
+			],
+			"rows": [
+				"ci.tests",
+				"playback.reference",
+				"ui.screenshots",
+				"golden.frames",
+				"golden.project"
+			],
+			"timing": true,
+			"evidence": "#4506 #4672"
 		},
 		{
 			"paths": [

@@ -97,16 +97,17 @@ class ImpactMap:
 def changed_files(args):
     if args.pr:
         out = subprocess.run(
-            ["gh", "api", "--paginate", "repos/{}/pulls/{}/files".format(GH_REPO, args.pr), "--jq", ".[].filename"],
+            ["gh", "api", "--paginate", "repos/{}/pulls/{}/files".format(GH_REPO, args.pr),
+             "--jq", ".[] | .filename, (.previous_filename // empty)"],
             check=True, stdout=subprocess.PIPE, text=True).stdout
     elif args.base and args.head:
-        out = subprocess.run(["git", "-C", args.repo, "diff", "--name-only", "{}...{}".format(args.base, args.head)],
+        out = subprocess.run(["git", "-C", args.repo, "diff", "--name-only", "--no-renames", "{}...{}".format(args.base, args.head)],
                              check=True, stdout=subprocess.PIPE, text=True).stdout
     elif args.files:
         out = sys.stdin.read() if args.files == "-" else Path(args.files).read_text()
     else:
         raise SystemExit("give --pr, --base and --head, or --files")
-    return [line.strip() for line in out.splitlines() if line.strip()]
+    return sorted({line.strip() for line in out.splitlines() if line.strip()})
 
 
 def render(plan):

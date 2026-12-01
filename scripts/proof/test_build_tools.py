@@ -82,8 +82,11 @@ class BuildKeyTest(unittest.TestCase):
         write(self.repo, "apps/web/app/logo.png", "img")
         write(self.repo, "apps/desktop-gpui/src/fonts.rs", 'const F: &[u8] = include_bytes!("../../assets/missing.ttf");\n')
         write(self.repo, "crates/a/Cargo.toml", '[dependencies]\nz = { path = "../../../zed-cap/crates/z" }\n')
+        write(self.repo, "scripts/diag.rs", "fn main() {}\n")
+        write(self.repo, "apps/desktop-gpui/build.rs", '#[path = "../../scripts/diag.rs"]\nmod diag;\n')
         problems = build_key.check(self.repo, INPUTS)
-        self.assertEqual(problems, [("apps/desktop-gpui/src/assets.rs", "apps/web/app/logo.png")])
+        self.assertEqual(problems, [("apps/desktop-gpui/build.rs", "scripts/diag.rs"),
+                                    ("apps/desktop-gpui/src/assets.rs", "apps/web/app/logo.png")])
 
     def test_shipped_inputs_list_is_well_formed(self):
         inputs = build_key.read_inputs()
@@ -134,6 +137,20 @@ class StageAndVerifyTest(unittest.TestCase):
             # A link outside the framework is replaced by the real files.
             self.assertFalse((dest / "Libraries").is_symlink())
             self.assertEqual((dest / "Libraries" / "libavcodec.dylib").read_text(), "codec")
+
+    def test_archive_entries_cannot_leave_the_folder(self):
+        def link(name, target, hard=False):
+            member = tarfile.TarInfo(name)
+            member.type = tarfile.LNKTYPE if hard else tarfile.SYMTYPE
+            member.linkname = target
+            return member
+
+        self.assertIsNone(fetch_binaries.unsafe_member(link("Frameworks/X.framework/Current", "Versions/A")))
+        self.assertIsNone(fetch_binaries.unsafe_member(link("bin/Frameworks", "../Frameworks")))
+        self.assertIsNotNone(fetch_binaries.unsafe_member(link("escape", "../../outside")))
+        self.assertIsNotNone(fetch_binaries.unsafe_member(link("bin/abs", "/etc")))
+        self.assertIsNotNone(fetch_binaries.unsafe_member(tarfile.TarInfo("../outside")))
+        self.assertIsNotNone(fetch_binaries.unsafe_member(link("bin/x", "../../y", hard=True)))
 
     def test_missing_binary_fails_staging(self):
         with tempfile.TemporaryDirectory() as tmp:
