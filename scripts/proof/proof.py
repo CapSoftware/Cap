@@ -282,7 +282,7 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
         else:
             rest = interleave(ctx, row, {"head": head_bins}, max(0, reps - control), seed + "-rest")["head"]
             head_vals = head_vals + rest
-        moved = [n for n in perf if n in stored["metrics"] and stats.drifted(
+        moved = [n for n in perf if n in stored["metrics"] and stats.precise(stored["metrics"][n]) and stats.drifted(
             [r[n] for r in base_now if r.get(n) is not None], stored["metrics"][n])]
         for n, m in stored["metrics"].items():
             if m["kind"] == "equal" and m.get("deterministic"):
@@ -345,6 +345,9 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
                 note = "; vs main now {:+.1f}%".format(now_change) if now_change is not None else ""
                 if now_verdict != verdict:
                     verdict = "WATCH"
+            if verdict in ("REGRESSION", "IMPROVED") and base["envelope_pct"] > stats.NOISY_PCT:
+                verdict = "WATCH"
+                note += "; too noisy on this machine to gate"
             if verdict == "REGRESSION":
                 failed.append(name)
             lines.append((name, "{:.4g}".format(base["median"]), "{:.4g}".format(statistics.median(head_values)) if head_values else "-",
