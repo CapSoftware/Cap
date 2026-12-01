@@ -1,0 +1,115 @@
+name: Probe 4387 export cost split (temporary)
+
+on:
+  push:
+    branches:
+      - "probe/pr4387-cost*"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  win-variant:
+    name: win cli ${{ matrix.variant }}
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [h_comp, h_cur, h_both]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Select tree and swap shaders
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -c protocol.version=2 fetch --no-tags --depth 1 "https://github.com/${{ github.repository }}" 217082d96bd05b1c156a164ecfaf620ff0be22f7 588aa0d15e3d540458bfb048f18ca933bec74b56
+          git checkout -f --detach 588aa0d15e3d540458bfb048f18ca933bec74b56
+          case "${{ matrix.variant }}" in
+            h_comp) files="crates/rendering/src/shaders/composite-video-frame.wgsl" ;;
+            h_cur) files="crates/rendering/src/shaders/cursor.wgsl" ;;
+            h_both) files="crates/rendering/src/shaders/composite-video-frame.wgsl crates/rendering/src/shaders/cursor.wgsl" ;;
+          esac
+          for f in $files; do git show 217082d96bd05b1c156a164ecfaf620ff0be22f7:$f > $f; done
+          git status --short
+      - name: Allow long paths
+        run: git config --global core.longpaths true
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-release
+          save-cache: "false"
+      - name: Native dependencies
+        shell: bash
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+        run: node scripts/setup.js
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/out/cap-${{ matrix.variant }}"; mkdir -p "$out"
+          cargo build --locked --release -p cap
+          cp target/release/cap.exe "$out/"
+          cp target/ffmpeg/bin/*.dll "$out/"
+          cp target/native-deps/dxc/*.dll "$out/"
+          cp target/native-deps/onnxruntime/lib/*.dll "$out/" || true
+          cp target/native-deps/vcruntime/*.dll "$out/" || true
+          echo "588aa0d15e+${{ matrix.variant }}" > "$out/head.sha"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cli-win-${{ matrix.variant }}
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+
+  cost-windows:
+    name: windows no-GPU cost split
+    needs: win-variant
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: CapSoftware/cap-performance-fixtures
+          path: performance-fixtures
+          persist-credentials: false
+      - name: Tools
+        shell: bash
+        run: command -v ffprobe || choco install ffmpeg -y --no-progress > /dev/null
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cli-win-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/bins
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cli-win-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/bins
+          run-id: 46657304487
+          github-token: ${{ github.token }}
+      - name: Cost split
+        shell: bash
+        run: |
+          export PATH="/c/ProgramData/chocolatey/bin:$PATH"
+          bash probe-4387/cost.sh
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cost-windows
+          path: |
+            ${{ runner.temp }}/cost/*.tsv
+            ${{ runner.temp }}/cost/*.txt
+            ${{ runner.temp }}/cost/*.log
+          retention-days: 7
