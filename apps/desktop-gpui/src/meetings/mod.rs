@@ -1333,6 +1333,9 @@ impl Meetings {
                     return;
                 }
                 this.switch_mic_to(&doc_id, name.clone(), cx);
+                if matches!(wanted, Microphone::Named(_)) {
+                    this.hide_lid_line(cx);
+                }
                 let on_it = crate::feeds::Feeds::global(cx)
                     .read(cx)
                     .microphone
