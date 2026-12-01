@@ -125,6 +125,15 @@ class ScreenRecordingStopsTest {
         }
     }
 
+    @Test
+    fun aRecordingDiscardedBySignOutIsNotKept() = runBlocking {
+        recorder(::created) { uploads, api, job ->
+            uploads.discardAll()
+            assertFalse(keepScreenRecording(uploads, api, job.id, 4.0))
+            assertNull(uploads.job(job.id))
+        }
+    }
+
     private fun created(request: RecordedRequest): Reply =
         if (request.method == "POST" && request.path == "/api/mobile/recordings") {
             ApiServer.json("""{"id":"cap_rec","shareUrl":"https://cap.so/s/cap_rec"}""")

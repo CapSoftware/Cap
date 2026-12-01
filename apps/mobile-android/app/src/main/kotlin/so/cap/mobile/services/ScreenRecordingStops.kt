@@ -58,6 +58,7 @@ suspend fun keepScreenRecording(
     jobId: String,
     durationSeconds: Double,
 ): Boolean {
+    if (uploads.job(jobId) == null) return false
     if (durationSeconds >= ScreenRecordingStops.MINIMUM_SECONDS) {
         uploads.finish(jobId, durationSeconds)
         return true
