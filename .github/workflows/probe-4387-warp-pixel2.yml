@@ -1,0 +1,65 @@
+name: Probe 4387 WARP pixel test, size and stability (temporary)
+
+on:
+  push:
+    branches: ["probe/pr4387-warpmag*"]
+
+permissions:
+  contents: read
+
+jobs:
+  pixel:
+    name: pixel test x20 with sizes, head (${{ matrix.n }})
+    runs-on: windows-2022
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Allow long paths
+        run: git config --global core.longpaths true
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust
+          save-cache: "false"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Native dependencies
+        shell: bash
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+        run: node scripts/setup.js
+      - name: Add FFmpeg DLLs to PATH
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value "${{ github.workspace }}\\target\\ffmpeg\\bin"
+      - name: CPU
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors | Format-List
+      - name: Pixel test x20 on the head, every mismatch sized
+        shell: bash
+        run: |
+          python probe-4387/warppx_patch.py
+          cargo test --locked -p cap-rendering --test downscale_filter --no-run 2>&1 | tail -2
+          fails=0
+          for i in $(seq 1 20); do
+            cargo test --locked -p cap-rendering --test downscale_filter plain_pipeline_draws_the_same_pixels -- --nocapture > "out-$i.log" 2>&1
+            rc=$?
+            [ $rc != 0 ] && fails=$((fails + 1))
+            echo "ROW rep $i rc $rc | $(grep -m1 'COMPARED' "out-$i.log") | stalls $(grep -c -i -E 'timed out|BufferMap|device lost' "out-$i.log")"
+            grep 'MISMATCH' "out-$i.log" | cut -c1-900
+          done
+          echo "FAILS $fails of 20"
+          # Once with the whole binary in parallel, as CI runs it.
+          cargo test --locked -p cap-rendering --test downscale_filter -- --nocapture > out-all.log 2>&1
+          echo "ALL rc $? | $(grep -m1 'COMPARED' out-all.log) | $(grep -m1 'test result' out-all.log)"
+          grep 'MISMATCH' out-all.log | cut -c1-900
