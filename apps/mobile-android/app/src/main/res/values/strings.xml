@@ -167,6 +167,19 @@
     <string name="notification_ready">Ready to share</string>
     <string name="notification_uploading">Uploading · %1$d%%</string>
     <string name="notification_uploading_photo">Uploading photo · %1$d%%</string>
+    <string name="notifications_anonymous_views">Anonymous views</string>
+    <string name="notifications_anonymous_views_detail">When an anonymous viewer watches one of your Caps.</string>
+    <string name="notifications_comments">Comments</string>
+    <string name="notifications_comments_detail">When someone comments on one of your Caps.</string>
+    <string name="notifications_footer">These apply to push notifications on this device, emails, and alerts on cap.so, and match your notification settings there.</string>
+    <string name="notifications_reactions">Reactions</string>
+    <string name="notifications_reactions_detail">When someone reacts to one of your Caps.</string>
+    <string name="notifications_replies">Replies</string>
+    <string name="notifications_replies_detail">When someone replies to a comment you left.</string>
+    <string name="notifications_title">Notifications</string>
+    <string name="notifications_unavailable">Notifications unavailable</string>
+    <string name="notifications_views">Views</string>
+    <string name="notifications_views_detail">When a signed-in viewer watches one of your Caps.</string>
     <string name="organization_chip_label">Organization, %1$s</string>
     <string name="organization_current">Current</string>
     <string name="organization_custom_domain">Custom domain</string>
@@ -228,6 +241,7 @@
     <string name="settings_active_organization">Active organization</string>
     <string name="settings_app">App</string>
     <string name="settings_cancel">Cancel</string>
+    <string name="settings_notifications">Notifications</string>
     <string name="settings_organization">Organization</string>
     <string name="settings_organization_settings">Organization settings</string>
     <string name="settings_plan">Plan</string>

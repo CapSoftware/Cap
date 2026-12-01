@@ -78,6 +78,7 @@ import so.cap.mobile.designsystem.openInBrowser
 enum class SettingsDestination {
     Profile,
     Organization,
+    Notifications,
 }
 
 @Composable
@@ -114,6 +115,13 @@ fun SettingsScreen(
         }
         OrganizationSection(session) { onOpen(SettingsDestination.Organization) }
         SettingsSection(title = stringResource(R.string.settings_app)) {
+            SettingsRow(
+                icon = R.drawable.ic_notifications,
+                label = stringResource(R.string.settings_notifications),
+                onClick = { onOpen(SettingsDestination.Notifications) },
+            ) {
+                SettingsChevron()
+            }
             SettingsRow(
                 icon = R.drawable.ic_info,
                 label = stringResource(R.string.settings_version),
