@@ -6,12 +6,15 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.builtins.serializer
 import so.cap.kit.Bootstrap
 import so.cap.kit.CapApi
@@ -57,6 +60,7 @@ class SessionModel(
     private val libraries = mutableMapOf<LibraryKey, LibraryModel>()
     private val edits = CapEdits()
     private val deleting = mutableSetOf<String>()
+    private val visibilityWrites = mutableMapOf<String, Mutex>()
 
     val organizationId: String?
         get() = bootstrap?.let { it.activeOrganizationId ?: it.user.activeOrganizationId }
@@ -224,24 +228,30 @@ class SessionModel(
         libraries.values.forEach { library ->
             library.update(cap.id) { it.copy(isPublic = isPublic) }
         }
-        return scope.launch {
-            try {
-                val updated = api.updateSharing(id, isPublic)
-                if (!edits.visibilitySaved(cap.id, token, updated.isPublic)) return@launch
-                libraries.values.forEach { library -> library.update(cap.id) { updated } }
-                if (updated.isPublic && updated.linkRestricted == true) {
-                    toasts.show("Only your organization's emails can view", R.drawable.ic_public)
-                } else if (isPublic) {
-                    toasts.show("Anyone with the link can view", R.drawable.ic_public)
-                } else {
-                    toasts.show("Only you and your team can view", R.drawable.ic_lock)
+        val writes = visibilityWrites.getOrPut(cap.id) { Mutex() }
+        return scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            writes.withLock {
+                try {
+                    val updated = api.updateSharing(id, isPublic)
+                    if (!edits.visibilitySaved(cap.id, token, updated.isPublic)) return@withLock
+                    libraries.values.forEach { library -> library.update(cap.id) { updated } }
+                    if (updated.isPublic && updated.linkRestricted == true) {
+                        toasts.show(
+                            "Only your organization's emails can view",
+                            R.drawable.ic_public,
+                        )
+                    } else if (isPublic) {
+                        toasts.show("Anyone with the link can view", R.drawable.ic_public)
+                    } else {
+                        toasts.show("Only you and your team can view", R.drawable.ic_lock)
+                    }
+                } catch (failure: CapApiException) {
+                    val shown = edits.visibilityFailed(cap.id, token) ?: return@withLock
+                    libraries.values.forEach { library ->
+                        library.update(cap.id) { it.copy(isPublic = shown) }
+                    }
+                    toasts.show(failure.error)
                 }
-            } catch (failure: CapApiException) {
-                val shown = edits.visibilityFailed(cap.id, token) ?: return@launch
-                libraries.values.forEach { library ->
-                    library.update(cap.id) { it.copy(isPublic = shown) }
-                }
-                toasts.show(failure.error)
             }
         }
     }

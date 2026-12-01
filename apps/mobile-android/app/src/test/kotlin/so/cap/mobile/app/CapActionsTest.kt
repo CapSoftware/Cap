@@ -1,5 +1,6 @@
 package so.cap.mobile.app
 
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -200,17 +201,49 @@ class CapActionsTest {
         val older = checkNotNull(session.setPublic(library.cap("b"), isPublic = false))
         first.arrived.await()
         val newer = checkNotNull(session.setPublic(library.cap("b"), isPublic = true))
-        second.arrived.await()
         library.refresh().join()
-        assertEquals(true, library.bIsPublic)
-        second.release.complete(Unit)
-        newer.join()
         assertEquals(true, library.bIsPublic)
 
         first.release.complete(Unit)
         older.join()
         assertEquals(true, library.bIsPublic)
+        assertNull(session.toast)
+
+        second.arrived.await()
+        second.release.complete(Unit)
+        newer.join()
+        assertEquals(true, library.bIsPublic)
         assertEquals("Anyone with the link can view", session.toast)
+    }
+
+    @Test
+    fun changesOfWhoCanViewReachTheServerInTheOrderTheyWereMade() = runBlocking {
+        val first = HeldReply(saved(isPublic = true))
+        val second = HeldReply(saved(isPublic = false))
+        val answered = CopyOnWriteArrayList<String>()
+        val session = session { request ->
+            if (!isSharing(request)) {
+                null
+            } else {
+                val reply = if (request.body.contains("true")) first.answer() else second.answer()
+                answered += request.body
+                reply
+            }
+        }
+        val library = session.loaded()
+
+        val older = checkNotNull(session.setPublic(library.cap("b"), isPublic = true))
+        first.arrived.await()
+        val newer = checkNotNull(session.setPublic(library.cap("b"), isPublic = false))
+        second.release.complete(Unit)
+        library.refresh().join()
+        first.release.complete(Unit)
+        older.join()
+        newer.join()
+
+        assertEquals(listOf("""{"public":true}""", """{"public":false}"""), answered)
+        assertEquals(false, library.bIsPublic)
+        assertEquals("Only you and your team can view", session.toast)
     }
 
     @Test
@@ -256,10 +289,12 @@ class CapActionsTest {
 
         val older = checkNotNull(session.setPublic(library.cap("b"), isPublic = false))
         first.arrived.await()
-        checkNotNull(session.setPublic(library.cap("b"), isPublic = true)).join()
-        checkNotNull(session.setPublic(library.cap("b"), isPublic = false)).join()
+        val middle = checkNotNull(session.setPublic(library.cap("b"), isPublic = true))
+        val newest = checkNotNull(session.setPublic(library.cap("b"), isPublic = false))
         first.release.complete(Unit)
         older.join()
+        middle.join()
+        newest.join()
 
         assertEquals(false, library.bIsPublic)
         assertEquals("Only you and your team can view", session.toast)
@@ -281,15 +316,17 @@ class CapActionsTest {
 
         val older = checkNotNull(session.setPublic(library.cap("b"), isPublic = false))
         first.arrived.await()
-        checkNotNull(session.setPublic(library.cap("b"), isPublic = true)).join()
-        assertEquals(false, library.bIsPublic)
-        assertEquals(refused, session.toast)
+        val newer = checkNotNull(session.setPublic(library.cap("b"), isPublic = true))
+        assertEquals(true, library.bIsPublic)
 
         first.release.complete(Unit)
         older.join()
+        assertEquals(true, library.bIsPublic)
+        assertNull(session.toast)
+
+        newer.join()
         assertEquals(false, library.bIsPublic)
-        assertEquals("From the server", library.cap("b").title)
-        assertEquals("Only you and your team can view", session.toast)
+        assertEquals(refused, session.toast)
     }
 
     @Test
