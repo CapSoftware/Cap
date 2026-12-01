@@ -44,6 +44,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import java.time.Instant
+import java.time.temporal.ChronoUnit
+import so.cap.kit.AnalyticsPoint
+import so.cap.kit.AnalyticsRange
 import so.cap.kit.CapApiError
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CapSummary
@@ -73,6 +76,7 @@ import so.cap.mobile.designsystem.StatLabel
 import so.cap.mobile.designsystem.ToastHost
 import so.cap.mobile.designsystem.TonalButton
 import so.cap.mobile.designsystem.shimmering
+import so.cap.mobile.features.analytics.TrendCard
 
 class GalleryActivity : ComponentActivity() {
     private val imageServer = GalleryImageServer()
@@ -136,6 +140,7 @@ enum class GallerySection(val title: String, val content: @Composable (ToastCent
     Thumbnails("Thumbnails", { ThumbnailSamples() }),
     EmptyStates("Empty state", { EmptyStateSamples() }),
     Skeletons("Skeleton", { SkeletonSamples() }),
+    Charts("Trend chart", { ChartSamples() }),
 }
 
 @Composable
@@ -311,6 +316,20 @@ private fun SkeletonSamples() {
         SkeletonText("A placeholder Cap title", CapType.headline)
         SkeletonText("2 hours ago · 120 views", CapType.subheadline)
     }
+}
+
+@Composable
+private fun ChartSamples() {
+    val start = Instant.parse("2026-11-01T00:00:00Z")
+    fun day(offset: Long, views: Int) =
+        AnalyticsPoint(start.plus(offset, ChronoUnit.DAYS).toString(), views = views)
+    TrendCard(emptyList(), AnalyticsRange.WEEK, Modifier.testTag("chart-empty"))
+    TrendCard(listOf(day(0, 12)), AnalyticsRange.WEEK, Modifier.testTag("chart-one"))
+    TrendCard(
+        (0L until 30L).map { day(it, ((it * 37) % 23 + it).toInt()) },
+        AnalyticsRange.MONTH,
+        Modifier.testTag("chart-many"),
+    )
 }
 
 private fun sampleCap(
