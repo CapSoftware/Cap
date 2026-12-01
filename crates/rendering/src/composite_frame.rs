@@ -183,10 +183,16 @@ mod plain_pipeline_gate_tests {
     #[test]
     fn the_plain_shader_leaves_the_path_kernel_out() {
         let plain = super::plain_composite_shader();
-        for path_code in ["PATH_SHADOW_TAPS", "i < PATH_MOVE_TAPS", "i < PATH_ZOOM_TAPS"] {
+        for path_code in [
+            "PATH_SHADOW_TAPS",
+            "i < PATH_MOVE_TAPS",
+            "i < PATH_ZOOM_TAPS",
+        ] {
             assert!(!plain.contains(path_code), "plain shader keeps {path_code}");
         }
-        assert!(plain.contains("fn path_kernel_on(blur_active: bool) -> bool {\n    return false;"));
+        assert!(
+            plain.contains("fn path_kernel_on(blur_active: bool) -> bool {\n    return false;")
+        );
         let full = include_str!("shaders/composite-video-frame.wgsl");
         assert!(full.contains("i < PATH_MOVE_TAPS"));
     }
