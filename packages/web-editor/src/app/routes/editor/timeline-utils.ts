@@ -18,6 +18,7 @@ import {
 	effectiveToOutput,
 	effectiveToOutputEnd,
 	type HoldSourceSegment,
+	heldTimeBefore,
 	holdWindows,
 } from "./timeline-holds";
 
@@ -506,6 +507,70 @@ export function deleteClipAndRippleAllTracks(
 		end: end - outgoingDuration,
 		removeHoldAtStart: true,
 	});
+	return true;
+}
+
+export function splitClipAtTime<
+	Segment extends { timescale: number; start: number; end: number },
+>(
+	timeline: {
+		segments: Segment[];
+		transitions?: ClipTransition[] | null;
+		textSegments?: HoldSourceSegment[] | null;
+	},
+	outputTime: number,
+	requestedSegmentIndex?: number,
+) {
+	const segments = timeline.segments;
+	const time =
+		outputTime - heldTimeBefore(holdWindows(timeline.textSegments), outputTime);
+	const offsets = clipTimelineOffsets(segments, timeline.transitions ?? []);
+	let currentSegmentIndex = requestedSegmentIndex ?? -1;
+	if (currentSegmentIndex < 0) {
+		for (let index = 0; index < segments.length; index++) {
+			const duration =
+				(segments[index].end - segments[index].start) /
+				segments[index].timescale;
+			if (time >= offsets[index] && time <= offsets[index] + duration) {
+				currentSegmentIndex = index;
+			}
+		}
+	}
+
+	if (currentSegmentIndex === -1) return false;
+	const segment = segments[currentSegmentIndex];
+	const localTime = time - offsets[currentSegmentIndex];
+	const duration = (segment.end - segment.start) / segment.timescale;
+	if (localTime <= 0 || localTime >= duration) return false;
+	const incomingDuration =
+		getClipTransition(segments, timeline.transitions ?? [], currentSegmentIndex)
+			?.duration ?? 0;
+	const outgoingDuration =
+		getClipTransition(
+			segments,
+			timeline.transitions ?? [],
+			currentSegmentIndex + 1,
+		)?.duration ?? 0;
+	if (
+		localTime < incomingDuration * 2 ||
+		duration - localTime < outgoingDuration * 2
+	)
+		return false;
+	const splitAt = segment.start + localTime * segment.timescale;
+	// A playhead on an existing cut can sit a rounding error inside the clip,
+	// which would split off a clip with no length.
+	if (splitAt <= segment.start || splitAt >= segment.end) return false;
+
+	segments.splice(currentSegmentIndex + 1, 0, {
+		...segment,
+		start: splitAt,
+		end: segment.end,
+	});
+	segments[currentSegmentIndex].end = splitAt;
+	timeline.transitions = transitionsAfterClipSplit(
+		timeline.transitions ?? [],
+		currentSegmentIndex,
+	);
 	return true;
 }
 

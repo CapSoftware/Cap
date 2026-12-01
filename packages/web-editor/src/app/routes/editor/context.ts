@@ -78,7 +78,6 @@ import {
 	normalizeClipTransitions,
 	rippleTimelineTrack,
 	timelineShiftAfterClipDurationChange,
-	transitionsAfterClipSplit,
 } from "./clip-transitions";
 import { normalizeColorCorrection } from "./colorCorrection";
 import { defaultImageSegment, type ImageSegment, pickImage } from "./images";
@@ -126,7 +125,10 @@ import {
 	holdWindows,
 	totalHeldDuration,
 } from "./timeline-holds";
-import { deleteClipAndRippleAllTracks } from "./timeline-utils";
+import {
+	deleteClipAndRippleAllTracks,
+	splitClipAtTime,
+} from "./timeline-utils";
 import {
 	getUsedTrackCount,
 	normalizeTrackSegments,
@@ -670,64 +672,7 @@ export const [EditorContextProvider, useBaseEditorContext] =
 						produce((project) => {
 							const timeline = project.timeline;
 							if (!timeline) return;
-							const segments = timeline.segments;
-							time -= heldTimeBefore(holdWindows(timeline.textSegments), time);
-							const offsets = clipTimelineOffsets(
-								segments,
-								timeline.transitions ?? [],
-							);
-							let currentSegmentIndex = requestedSegmentIndex ?? -1;
-							if (currentSegmentIndex < 0) {
-								for (let index = 0; index < segments.length; index++) {
-									const duration =
-										(segments[index].end - segments[index].start) /
-										segments[index].timescale;
-									if (
-										time >= offsets[index] &&
-										time <= offsets[index] + duration
-									) {
-										currentSegmentIndex = index;
-									}
-								}
-							}
-
-							if (currentSegmentIndex === -1) return;
-							const segment = segments[currentSegmentIndex];
-							const localTime = time - offsets[currentSegmentIndex];
-							const duration =
-								(segment.end - segment.start) / segment.timescale;
-							if (localTime <= 0 || localTime >= duration) return;
-							const incomingDuration =
-								getClipTransition(
-									segments,
-									timeline.transitions ?? [],
-									currentSegmentIndex,
-								)?.duration ?? 0;
-							const outgoingDuration =
-								getClipTransition(
-									segments,
-									timeline.transitions ?? [],
-									currentSegmentIndex + 1,
-								)?.duration ?? 0;
-							if (
-								localTime < incomingDuration * 2 ||
-								duration - localTime < outgoingDuration * 2
-							)
-								return;
-							const splitPositionInRecording = localTime * segment.timescale;
-
-							segments.splice(currentSegmentIndex + 1, 0, {
-								...segment,
-								start: segment.start + splitPositionInRecording,
-								end: segment.end,
-							});
-							segments[currentSegmentIndex].end =
-								segment.start + splitPositionInRecording;
-							timeline.transitions = transitionsAfterClipSplit(
-								timeline.transitions ?? [],
-								currentSegmentIndex,
-							);
-							didSplit = true;
+							didSplit = splitClipAtTime(timeline, time, requestedSegmentIndex);
 						}),
 					);
 					if (didSplit) setEditorState("timeline", "selection", null);
