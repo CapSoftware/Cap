@@ -16,7 +16,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -27,8 +26,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
-import so.cap.kit.CapApiException
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapType
@@ -37,25 +34,8 @@ import so.cap.mobile.designsystem.ErrorText
 @Composable
 fun DeleteAccountScreen(session: SessionModel, onSignOut: () -> Unit, onBack: () -> Unit) {
     val confirmation = rememberTextFieldState()
-    var isDeleting by remember { mutableStateOf(false) }
+    val model = remember(session) { AccountDeletionModel(session) }
     var confirming by rememberSaveable { mutableStateOf(false) }
-    var error by rememberSaveable { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-
-    fun delete() {
-        isDeleting = true
-        error = null
-        scope.launch {
-            try {
-                session.api.requestAccountDeletion()
-                onSignOut()
-            } catch (failure: CapApiException) {
-                error = failure.error.description
-            } finally {
-                isDeleting = false
-            }
-        }
-    }
 
     SettingsPage(title = stringResource(R.string.delete_account_title), onBack = onBack) {
         SettingsSection {
@@ -92,16 +72,16 @@ fun DeleteAccountScreen(session: SessionModel, onSignOut: () -> Unit, onBack: ()
                     ),
             )
         }
-        error?.let { ErrorText(it, modifier = Modifier.padding(horizontal = 16.dp)) }
+        model.error?.let { ErrorText(it, modifier = Modifier.padding(horizontal = 16.dp)) }
         SettingsSection {
             SettingsRow(
                 icon = R.drawable.ic_delete,
                 label = stringResource(R.string.delete_account_request),
                 color = MaterialTheme.colorScheme.error,
                 onClick = { confirming = true },
-                enabled = confirmation.text.toString() == CONFIRMATION && !isDeleting,
+                enabled = confirmation.text.toString() == CONFIRMATION && !model.isDeleting,
             ) {
-                if (isDeleting) SettingsSpinner()
+                if (model.isDeleting) SettingsSpinner()
             }
         }
     }
@@ -115,7 +95,7 @@ fun DeleteAccountScreen(session: SessionModel, onSignOut: () -> Unit, onBack: ()
                 TextButton(
                     onClick = {
                         confirming = false
-                        delete()
+                        model.delete(onSignOut)
                     }
                 ) {
                     Text(

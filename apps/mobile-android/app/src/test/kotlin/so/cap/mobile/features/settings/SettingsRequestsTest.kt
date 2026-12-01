@@ -1,0 +1,84 @@
+package so.cap.mobile.features.settings
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import so.cap.kit.CapApi
+import so.cap.kit.SnapshotCache
+import so.cap.mobile.app.ApiServer
+import so.cap.mobile.app.ApiServer.Companion.json
+import so.cap.mobile.app.HeldReply
+import so.cap.mobile.app.ModelClock
+import so.cap.mobile.app.RecordedRequest
+import so.cap.mobile.app.Reply
+import so.cap.mobile.app.Samples
+import so.cap.mobile.app.SessionModel
+
+class SettingsRequestsTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private val clock = ModelClock()
+    private var server: ApiServer? = null
+
+    @After
+    fun stopTheServer() {
+        server?.close()
+    }
+
+    private fun session(handler: (RecordedRequest) -> Reply?): SessionModel {
+        val started = ApiServer { request ->
+            handler(request)
+                ?: when (request.path) {
+                    "/api/mobile/bootstrap" -> json(Samples.bootstrap())
+                    "/api/desktop/plan" -> json(Samples.plan(upgraded = true))
+                    else -> json("{}", status = 404)
+                }
+        }
+        server = started
+        val api = CapApi(started.environment, "Cap-Android/test", credentials = { Samples.richie })
+        return SessionModel(api, SnapshotCache(folder.root), Samples.richie, clock.scope)
+    }
+
+    private fun screen() = CoroutineScope(clock.scope.coroutineContext + Job())
+
+    private suspend fun started(screen: CoroutineScope, request: suspend () -> Job?): Job {
+        val work = CompletableDeferred<Job?>()
+        screen.launch { work.complete(request()) }
+        return checkNotNull(work.await())
+    }
+
+    @Test
+    fun anAccountDeletionTheServerAcceptedSignsOutEvenAfterTheScreenIsGone() = runBlocking {
+        val held = HeldReply(json("""{"success":true}"""))
+        val session = session {
+            if (it.path == "/api/mobile/user/account-deletion") held.answer() else null
+        }
+        session.start()?.join()
+        val model = AccountDeletionModel(session)
+        val signedOut = CompletableDeferred<Unit>()
+        val screen = screen()
+
+        val work = started(screen) { model.delete { signedOut.complete(Unit) } }
+        held.arrived.await()
+        screen.cancel()
+        held.release.complete(Unit)
+        work.join()
+
+        assertTrue(signedOut.isCompleted)
+        assertFalse(model.isDeleting)
+        assertEquals(
+            1,
+            checkNotNull(server).requests.count { it.path == "/api/mobile/user/account-deletion" },
+        )
+    }
+}
