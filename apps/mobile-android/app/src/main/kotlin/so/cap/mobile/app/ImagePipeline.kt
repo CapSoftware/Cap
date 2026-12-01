@@ -35,7 +35,10 @@ class ImageRequestInterceptor(
         } else {
             PRIVATE_HEADERS.forEach(builder::removeHeader)
         }
-        val response = chain.proceed(builder.build())
+        return chain.proceed(builder.build())
+    }
+
+    fun limited(response: Response): Response {
         val body = response.body
         if (body.contentLength() > maxDownloadBytes) {
             response.close()
@@ -71,6 +74,9 @@ fun imageHttpClient(interceptor: ImageRequestInterceptor): OkHttpClient =
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = 8 })
+        // The size limit is applied out here because a network interceptor sees a gzip body
+        // before OkHttp expands it, so a small compressed body could carry a huge image past it.
+        .addInterceptor { chain -> interceptor.limited(chain.proceed(chain.request())) }
         .addNetworkInterceptor(interceptor)
         .build()
 

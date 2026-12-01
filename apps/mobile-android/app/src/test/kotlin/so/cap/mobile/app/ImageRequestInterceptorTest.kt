@@ -1,6 +1,8 @@
 package so.cap.mobile.app
 
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.zip.GZIPOutputStream
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.After
@@ -179,5 +181,34 @@ class ImageRequestInterceptorTest {
 
         assertTrue(image.contentEquals(body))
         assertNull(cap.requests.single().headers["x-cap-video-access"])
+    }
+
+    @Test
+    fun aCompressedBodyThatExpandsOverTheLimitFails() {
+        val compressed = gzip(ByteArray(4096))
+        val cap = http { Reply(headers = mapOf("Content-Encoding" to "gzip"), body = compressed) }
+
+        assertTrue(compressed.size < 64)
+        assertThrows(IOException::class.java) {
+            get(client(cap, maxDownloadBytes = 64), "${cap.origin}/thumbnail")
+        }
+    }
+
+    @Test
+    fun aCompressedBodyIsMeasuredExpanded() {
+        val compressed = gzip(image)
+        val cap = http { Reply(headers = mapOf("Content-Encoding" to "gzip"), body = compressed) }
+
+        val body = get(client(cap, maxDownloadBytes = 64), "${cap.origin}/thumbnail")
+
+        assertTrue(compressed.size > 64)
+        assertTrue(image.contentEquals(body))
+        assertEquals("gzip", cap.requests.single().headers["accept-encoding"])
+    }
+
+    private fun gzip(bytes: ByteArray): ByteArray {
+        val output = ByteArrayOutputStream()
+        GZIPOutputStream(output).use { it.write(bytes) }
+        return output.toByteArray()
     }
 }
