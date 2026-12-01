@@ -14,6 +14,7 @@ import { generalSettingsStore } from "~/store";
 import { showContextMenu } from "../../../../engine/context-menu";
 import { useEditorContext } from "../context";
 import { useTimelineContext, useTrackContext } from "./context";
+import { startHistoryDrag } from "./drag-history";
 import {
 	SegmentContent,
 	SegmentHandle,
@@ -125,8 +126,7 @@ export function ZoomTrack(props: {
 				const baseSegment = newSegmentDetails();
 				if (!baseSegment) return;
 
-				const resumeHistory = projectHistory.pause();
-				createRoot((dispose) => {
+				{
 					let segmentCreated = false;
 					let createdSegmentIndex = -1;
 					const initialMouseX = e.clientX;
@@ -212,21 +212,16 @@ export function ZoomTrack(props: {
 						}
 					};
 
-					const handleMouseUp = () => {
-						setCreatingSegmentViaDrag(false);
-						dispose();
-
-						if (!segmentCreated) {
-							createSegment(initialEndTime);
-						}
-						resumeHistory();
-					};
-
-					createEventListenerMap(window, {
-						mousemove: handleMouseMove,
-						mouseup: handleMouseUp,
+					startHistoryDrag(projectHistory, {
+						move: handleMouseMove,
+						end: () => {
+							setCreatingSegmentViaDrag(false);
+							if (!segmentCreated) {
+								createSegment(initialEndTime);
+							}
+						},
 					});
-				});
+				}
 			}}
 		>
 			<Show

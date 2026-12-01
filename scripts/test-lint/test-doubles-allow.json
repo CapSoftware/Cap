@@ -30,6 +30,5 @@
 	"packages/sdk-recorder/__tests__/multipart-cleanup.test.ts": 4,
 	"packages/sdk-recorder/__tests__/multipart-pool.test.ts": 4,
 	"packages/sdk-recorder/__tests__/recorder-options.test.ts": 4,
-	"packages/sdk-recorder/__tests__/startup-cancellation.test.ts": 4,
-	"packages/web-editor/src/app/routes/editor/Timeline/zoom-track-history.test.tsx": 1
+	"packages/sdk-recorder/__tests__/startup-cancellation.test.ts": 4
 }
