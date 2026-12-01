@@ -78,6 +78,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApiError
 import so.cap.kit.CapDetail
+import so.cap.kit.CapEditState
 import so.cap.kit.CapFormat
 import so.cap.kit.CapSummary
 import so.cap.mobile.R
@@ -102,7 +103,7 @@ fun CapDetailScreen(
     player: CapPlayer?,
     session: SessionModel,
     onBack: () -> Unit,
-    onEdit: (CapSummary) -> Unit,
+    onEdit: (CapEditState) -> Unit,
     onAnalytics: (CapSummary) -> Unit,
 ) {
     LaunchedEffect(model) { model.load() }

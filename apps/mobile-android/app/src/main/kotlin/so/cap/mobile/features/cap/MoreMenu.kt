@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import so.cap.kit.CapDetail
+import so.cap.kit.CapEditState
 import so.cap.kit.CapFormat
 import so.cap.kit.CapSummary
 import so.cap.kit.LinkAccess
@@ -44,7 +45,7 @@ internal fun CapMoreActions(
     detail: CapDetail,
     session: SessionModel,
     onClose: () -> Unit,
-    onEdit: (CapSummary) -> Unit,
+    onEdit: (CapEditState) -> Unit,
     onAnalytics: (CapSummary) -> Unit,
 ) {
     val context = LocalContext.current
@@ -149,8 +150,12 @@ internal fun CapMoreActions(
                 MoreItem(
                     stringResource(R.string.cap_action_edit),
                     R.drawable.ic_content_cut,
-                    enabled = !cap.isProcessing,
-                    onClick = pick { onEdit(cap) },
+                    enabled = !cap.isProcessing && !model.isOpeningEditor,
+                    onClick =
+                        pick {
+                            player?.player?.pause()
+                            model.openEditor(onEdit)
+                        },
                 )
             }
             if (owned) {
