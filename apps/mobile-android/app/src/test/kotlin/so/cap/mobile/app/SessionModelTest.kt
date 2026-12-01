@@ -726,6 +726,37 @@ class SessionModelTest {
     }
 
     @Test
+    fun aFailedPlanIsKeptUntilARetrySucceeds() = runBlocking {
+        var refusesPlan = true
+        val model = model { request ->
+            if (request.path == "/api/desktop/plan" && refusesPlan) Reply(500)
+            else answers(json(Samples.bootstrap()), json(Samples.plan(upgraded = false)))(request)
+        }
+
+        model.refreshPlan().join()
+        assertNull(model.plan)
+        assertEquals(CapApiError.Server(500), model.planError)
+
+        refusesPlan = false
+        model.refreshPlan().join()
+        assertEquals(false, model.plan?.upgraded)
+        assertNull(model.planError)
+    }
+
+    @Test
+    fun anEditedUserReplacesTheSignedInUser() = runBlocking {
+        val model = model(handler = answers(json(Samples.bootstrap())))
+        checkNotNull(model.start()).join()
+        val edited = checkNotNull(model.bootstrap).user.copy(name = "Rich", lastName = null)
+
+        model.updateUser(edited)
+
+        assertEquals(edited, model.bootstrap?.user)
+        assertEquals("Rich", model.bootstrap?.user?.displayName)
+        assertEquals("org_cap", model.organizationId)
+    }
+
+    @Test
     fun signingOutEndsTheSessionAndItsWork() {
         val phase = MutableStateFlow<Phase>(Phase.SignedIn(Samples.richie))
         val scopes = mutableListOf<CoroutineScope>()
