@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -24,7 +25,10 @@ class SessionModel(
     private val cache: SnapshotCache,
     val credentials: CredentialSnapshot,
     private val scope: CoroutineScope,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
 ) {
+    val toasts = ToastCenter(scope)
+
     var bootstrap: Bootstrap? by mutableStateOf(null)
         private set
 
@@ -36,12 +40,21 @@ class SessionModel(
 
     private var started = false
     private var bootstrapRefresh: Job? = null
+    private val libraries = mutableMapOf<LibraryKey, LibraryModel>()
 
     val organizationId: String?
         get() = bootstrap?.let { it.activeOrganizationId ?: it.user.activeOrganizationId }
 
     val isPro: Boolean
         get() = plan?.upgraded ?: false
+
+    val currentLibraryKey: LibraryKey?
+        get() = organizationId?.let { LibraryKey(it, LibraryScope.Personal, folderId = null) }
+
+    fun library(key: LibraryKey): LibraryModel =
+        libraries.getOrPut(key) {
+            LibraryModel(key, api, cache, credentials.userId, toasts, scope, timeSource)
+        }
 
     fun start(): Job? {
         if (started) return null
@@ -82,7 +95,13 @@ class SessionModel(
     }
 
     private fun apply(fresh: Bootstrap) {
+        val organizationChanged =
+            organizationId != (fresh.activeOrganizationId ?: fresh.user.activeOrganizationId)
         bootstrap = fresh
+        if (organizationChanged) {
+            libraries.values.forEach { it.cancel() }
+            libraries.clear()
+        }
     }
 
     private companion object {

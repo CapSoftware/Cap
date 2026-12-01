@@ -28,6 +28,37 @@ object Samples {
             """"rootFolders":[],"spaces":[$spaceList]}"""
     }
 
+    fun cap(
+        id: String,
+        isPublic: Boolean = true,
+        owned: Boolean = true,
+        upload: String? = null,
+        title: String = "Cap $id",
+    ): String =
+        """{"id":"$id","shareUrl":"https://cap.so/s/$id","title":"$title",""" +
+            """"createdAt":"2026-10-29T14:00:00.000Z","updatedAt":"2026-10-29T14:00:00.000Z",""" +
+            """"ownerId":"${if (owned) "user_richie" else "user_sam"}","ownerName":"Owner",""" +
+            """"durationSeconds":61,"thumbnailUrl":null,"thumbnailCacheKey":null,""" +
+            """"folderId":null,"public":$isPublic,"protected":false,"viewCount":3,""" +
+            """"commentCount":1,"reactionCount":0,"upload":$upload,"ownedByCurrentUser":$owned}"""
+
+    fun processing(progress: Int): String =
+        """{"uploaded":0,"total":0,"phase":"processing","processingProgress":$progress,""" +
+            """"processingMessage":"Processing video","processingError":null}"""
+
+    fun folder(id: String, name: String = "Folder $id", videoCount: Int = 2): String =
+        """{"id":"$id","name":"$name","color":"blue","parentId":null,"videoCount":$videoCount}"""
+
+    fun page(
+        caps: List<String>,
+        folders: List<String> = emptyList(),
+        page: Int = 1,
+        total: Int = caps.size,
+        hasMore: Boolean = false,
+    ): String =
+        """{"folders":[${folders.joinToString(",")}],"caps":[${caps.joinToString(",")}],""" +
+            """"page":$page,"limit":30,"total":$total,"collectionTotal":$total,"hasMore":$hasMore}"""
+
     fun plan(upgraded: Boolean): String =
         """{"upgraded":$upgraded,"stripeSubscriptionStatus":null}"""
 }

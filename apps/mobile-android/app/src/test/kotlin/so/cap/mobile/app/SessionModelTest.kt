@@ -269,6 +269,77 @@ class SessionModelTest {
         assertNull(cache.read(Bootstrap.serializer(), Samples.richie.userId, "bootstrap"))
     }
 
+    @Test
+    fun thereIsNoLibraryUntilTheOrganisationIsKnown() = runBlocking {
+        val model = model(handler = answers(json(Samples.bootstrap())))
+        assertNull(model.currentLibraryKey)
+
+        checkNotNull(model.start()).join()
+
+        assertEquals(
+            LibraryKey("org_cap", LibraryScope.Personal, folderId = null),
+            model.currentLibraryKey,
+        )
+    }
+
+    @Test
+    fun aLibraryIsKeptPerKey() = runBlocking {
+        val model = model(handler = answers(json(Samples.bootstrap())))
+        checkNotNull(model.start()).join()
+        val key = checkNotNull(model.currentLibraryKey)
+
+        assertSame(model.library(key), model.library(key))
+        assertNotSame(model.library(key), model.library(key.copy(folderId = "folder_launch")))
+        assertEquals(key, model.library(key).key)
+    }
+
+    @Test
+    fun aBootstrapForTheSameOrganisationKeepsTheLibraries() = runBlocking {
+        val model = model(handler = answers(json(Samples.bootstrap())))
+        checkNotNull(model.start()).join()
+        val key = checkNotNull(model.currentLibraryKey)
+        val library = model.library(key)
+
+        model.refreshBootstrap().join()
+
+        assertSame(library, model.library(key))
+    }
+
+    @Test
+    fun aBootstrapForAnotherOrganisationDropsAndStopsTheLibraries() = runBlocking {
+        var organization = "org_cap"
+        val listArrived = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val model =
+            model(
+                handler = { request ->
+                    when (request.path.substringBefore('?')) {
+                        "/api/mobile/caps" -> {
+                            listArrived.complete(Unit)
+                            runBlocking { release.await() }
+                            json(Samples.page(listOf(Samples.cap("a"))))
+                        }
+                        "/api/desktop/plan" -> json(Samples.plan(upgraded = true))
+                        else -> json(Samples.bootstrap(activeOrganizationId = organization))
+                    }
+                }
+            )
+        checkNotNull(model.start()).join()
+        val key = checkNotNull(model.currentLibraryKey)
+        val library = model.library(key)
+        val load = library.loadIfNeeded()
+        listArrived.await()
+
+        organization = "org_acme"
+        model.refreshBootstrap().join()
+        release.complete(Unit)
+        load.join()
+
+        assertEquals("org_acme", model.currentLibraryKey?.organizationId)
+        assertNotSame(library, model.library(key))
+        assertTrue(library.caps.isEmpty())
+    }
+
     private fun holder(phase: MutableStateFlow<Phase>, scopes: MutableList<CoroutineScope>) =
         SessionHolder(phase, clock.scope) { credentials, scope ->
             scopes += scope
