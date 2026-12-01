@@ -38,6 +38,7 @@ import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.Phase
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
@@ -135,7 +136,14 @@ class MainActivity : ComponentActivity() {
                 CapTheme {
                     PictureInPictureParamsEffect(pictureInPicture)
                     Box(Modifier.fillMaxSize()) {
-                        Root(model, sessions, capModels, services.version, ::signInWith)
+                        Root(
+                            model,
+                            sessions,
+                            capModels,
+                            services.uploadCenter,
+                            services.version,
+                            ::signInWith,
+                        )
                         pictureInPicture.player?.let { PictureInPictureContent(it) }
                     }
                 }
@@ -185,6 +193,7 @@ private fun Root(
     model: AppModel,
     sessions: SessionHolder,
     capModels: CapDetailModels,
+    uploads: UploadCenter,
     version: AppVersion,
     onProvider: (String) -> Unit,
 ) {
@@ -206,6 +215,7 @@ private fun Root(
                         MainShell(
                             session = session,
                             capModels = capModels,
+                            uploads = uploads,
                             shareLink = model.pendingShareLink,
                             onShareLinkOpened = { model.pendingShareLink = null },
                             settings = {

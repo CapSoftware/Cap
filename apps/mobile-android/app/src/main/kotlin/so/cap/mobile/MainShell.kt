@@ -44,6 +44,7 @@ import kotlinx.serialization.Serializable
 import so.cap.kit.ShareTarget
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.ToastHost
 import so.cap.mobile.features.cap.CapDetailModels
@@ -84,6 +85,7 @@ sealed interface Route : NavKey {
 fun MainShell(
     session: SessionModel,
     capModels: CapDetailModels,
+    uploads: UploadCenter,
     shareLink: ShareTarget?,
     onShareLinkOpened: () -> Unit,
     settings: @Composable () -> Unit,
@@ -99,6 +101,8 @@ fun MainShell(
             AppTab.Analytics -> analyticsStack
             AppTab.Settings -> settingsStack
         }
+
+    LaunchedEffect(uploads, session) { uploads.attach(session) }
 
     LaunchedEffect(capModels, capsStack) {
         snapshotFlow { capsStack.filterIsInstance<Route.Cap>() }.collect(capModels::keep)
@@ -169,6 +173,7 @@ fun MainShell(
                         entry<Route.Caps> {
                             HomeScreen(
                                 session = session,
+                                uploads = uploads,
                                 onOpenFolder = { folder, scope ->
                                     if (capsStack.lastOrNull() == Route.Caps) {
                                         capsStack.add(
@@ -187,6 +192,7 @@ fun MainShell(
                         entry<Route.Folder> { route ->
                             FolderScreen(
                                 session = session,
+                                uploads = uploads,
                                 folderId = route.id,
                                 name = route.name,
                                 scope =

@@ -21,11 +21,13 @@ import so.cap.mobile.R
 import so.cap.mobile.app.LibraryKey
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.UploadCenter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FolderScreen(
     session: SessionModel,
+    uploads: UploadCenter,
     folderId: String,
     name: String,
     scope: LibraryScope,
@@ -62,6 +64,7 @@ fun FolderScreen(
             if (organizationId != null) {
                 LibraryContent(
                     session = session,
+                    uploads = uploads,
                     library = session.library(LibraryKey(organizationId, scope, folderId)),
                     onOpenFolder = {},
                     onOpenCap = onOpenCap,

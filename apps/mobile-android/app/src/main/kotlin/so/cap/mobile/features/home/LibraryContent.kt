@@ -42,6 +42,7 @@ import so.cap.mobile.R
 import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
@@ -54,6 +55,7 @@ import so.cap.mobile.designsystem.shimmering
 @Composable
 fun LibraryContent(
     session: SessionModel,
+    uploads: UploadCenter,
     library: LibraryModel,
     onOpenFolder: (Folder) -> Unit,
     onOpenCap: (CapId) -> Unit,
@@ -102,6 +104,16 @@ fun LibraryContent(
             contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
+            uploads.visibleJob?.let { job ->
+                item(key = "upload", contentType = "upload") {
+                    UploadBanner(
+                        job = job,
+                        uploads = uploads,
+                        session = session,
+                        modifier = Modifier.padding(horizontal = CapTheme.spacing),
+                    )
+                }
+            }
             val folders = library.folders
             if (library.key.folderId == null && folders.isNotEmpty()) {
                 item(key = "folders", contentType = "folders") {

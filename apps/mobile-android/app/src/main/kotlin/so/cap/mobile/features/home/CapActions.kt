@@ -98,8 +98,11 @@ fun DeleteCapDialog(cap: CapSummary, onConfirm: () -> Unit, onDismiss: () -> Uni
 
 // Android 13 and later show their own confirmation when an app copies, so the toast is for the
 // versions that show nothing.
-fun copyCapLink(context: Context, cap: CapSummary, toasts: ToastCenter) {
-    val url = SafeUrl.web(cap.shareUrl) ?: return
+fun copyCapLink(context: Context, cap: CapSummary, toasts: ToastCenter) =
+    copyLink(context, cap.shareUrl, toasts)
+
+fun copyLink(context: Context, shareUrl: String, toasts: ToastCenter) {
+    val url = SafeUrl.web(shareUrl) ?: return
     val label = context.getString(R.string.cap_link_clip_label)
     context
         .getSystemService(ClipboardManager::class.java)

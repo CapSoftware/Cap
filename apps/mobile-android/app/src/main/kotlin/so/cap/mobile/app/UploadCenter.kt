@@ -1,0 +1,216 @@
+package so.cap.mobile.app
+
+import android.content.ContentResolver
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.work.Data
+import androidx.work.WorkInfo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import so.cap.kit.CapApiError
+import so.cap.kit.CapApiException
+import so.cap.kit.CapId
+import so.cap.kit.PendingUpload
+import so.cap.kit.UploadRequest
+import so.cap.mobile.R
+import so.cap.mobile.services.UploadWorker
+
+sealed interface UploadPhase {
+    data object Preparing : UploadPhase
+
+    data class Uploading(val fraction: Double) : UploadPhase
+
+    data object Finishing : UploadPhase
+
+    data class Done(val shareUrl: String, val capId: String) : UploadPhase
+
+    data class Failed(val message: String) : UploadPhase
+}
+
+class UploadJob(val fileName: String) {
+    var phase: UploadPhase by mutableStateOf(UploadPhase.Preparing)
+    var capId: String? by mutableStateOf(null)
+    var shareUrl: String? by mutableStateOf(null)
+
+    val isActive: Boolean
+        get() =
+            when (phase) {
+                UploadPhase.Preparing,
+                is UploadPhase.Uploading,
+                UploadPhase.Finishing -> true
+                is UploadPhase.Done,
+                is UploadPhase.Failed -> false
+            }
+
+    val fraction: Double
+        get() =
+            when (val current = phase) {
+                is UploadPhase.Uploading -> current.fraction
+                UploadPhase.Finishing,
+                is UploadPhase.Done -> 1.0
+                UploadPhase.Preparing,
+                is UploadPhase.Failed -> 0.0
+            }
+}
+
+class UploadCenter(private val services: AppServices, private val resolver: ContentResolver) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val tasks = mutableMapOf<UploadJob, Job>()
+    private var session: SessionModel? = null
+
+    val jobs = mutableStateListOf<UploadJob>()
+
+    val visibleJob: UploadJob?
+        get() = jobs.lastOrNull { it.isActive } ?: jobs.lastOrNull()
+
+    fun attach(session: SessionModel) {
+        val userId = session.credentials.userId
+        if (this.session?.credentials?.userId != userId) {
+            tasks.values.forEach { it.cancel() }
+            tasks.clear()
+            jobs.clear()
+            for (record in services.pendingUploads.records.filter { it.userId == userId }) {
+                val job = UploadJob(record.title)
+                job.capId = record.capId
+                job.shareUrl = record.shareUrl
+                job.phase =
+                    if (record.state == PendingUpload.State.UPLOADED) {
+                        UploadPhase.Finishing
+                    } else {
+                        UploadPhase.Uploading(0.0)
+                    }
+                jobs += job
+                follow(job, record.capId)
+            }
+        }
+        this.session = session
+    }
+
+    fun dismiss(job: UploadJob) {
+        if (!job.isActive) jobs.remove(job)
+    }
+
+    fun enqueue(uri: Uri, displayName: String, folderId: String?) {
+        val session = session ?: return
+        val job = UploadJob(displayName)
+        jobs += job
+        tasks[job] = scope.launch { run(job, session, uri, folderId) }
+    }
+
+    private suspend fun run(job: UploadJob, session: SessionModel, uri: Uri, folderId: String?) {
+        var prepared: PreparedUpload? = null
+        var handedOff = false
+        try {
+            val upload =
+                withContext(Dispatchers.IO) {
+                    MediaProbe(resolver, services.pendingUploads.directory).prepare(uri)
+                }
+            prepared = upload
+            if (upload.size <= 0) {
+                throw UploadPreparationException(UploadPreparationException.EMPTY)
+            }
+            val created =
+                services.api.createUpload(
+                    UploadRequest(
+                        organizationId = session.organizationId,
+                        folderId = folderId,
+                        fileName = upload.fileName,
+                        contentType = upload.contentType,
+                        contentLength = upload.size,
+                        durationSeconds = upload.durationSeconds,
+                        width = upload.width,
+                        height = upload.height,
+                        fps = upload.fps,
+                    )
+                )
+            if (CapId.parse(created.id) == null) throw CapApiException(CapApiError.InvalidResponse)
+            val record =
+                PendingUpload(
+                    capId = created.id,
+                    shareUrl = created.shareUrl,
+                    rawFileKey = created.rawFileKey,
+                    contentLength = upload.size,
+                    title = job.fileName,
+                    userId = session.credentials.userId,
+                    isImage = upload.isImage,
+                    sourceFile = upload.file.path,
+                    temporaryBody = null,
+                )
+            services.pendingUploads.add(record)
+            UploadWorker.start(
+                services.workManager,
+                record,
+                upload.fileName,
+                upload.contentType,
+                created.upload,
+            )
+            handedOff = true
+            job.capId = created.id
+            job.shareUrl = created.shareUrl
+            job.phase = UploadPhase.Uploading(0.0)
+            session.refreshLibraries()
+            follow(job, created.id)
+        } catch (error: UploadPreparationException) {
+            job.phase = UploadPhase.Failed(error.message ?: FAILED)
+        } catch (error: CapApiException) {
+            job.phase = UploadPhase.Failed(error.error.description)
+        } finally {
+            tasks.remove(job)
+            if (!handedOff) prepared?.file?.delete()
+        }
+    }
+
+    private fun follow(job: UploadJob, capId: String) {
+        scope.launch {
+            val finished =
+                services.workManager
+                    .getWorkInfosForUniqueWorkFlow(UploadWorker.workName(capId))
+                    .mapNotNull { it.lastOrNull() }
+                    .onEach { if (it.state == WorkInfo.State.RUNNING) progress(job, it.progress) }
+                    .first { it.state.isFinished }
+            when (finished.state) {
+                WorkInfo.State.SUCCEEDED -> done(job, capId)
+                WorkInfo.State.FAILED ->
+                    job.phase =
+                        UploadPhase.Failed(
+                            finished.outputData.getString(UploadWorker.MESSAGE) ?: FAILED
+                        )
+                else -> jobs.remove(job)
+            }
+        }
+    }
+
+    private fun progress(job: UploadJob, progress: Data) {
+        if (!job.isActive) return
+        job.phase =
+            when {
+                progress.getBoolean(UploadWorker.FINISHING, false) -> UploadPhase.Finishing
+                progress.hasKeyWithValueOfType(
+                    UploadWorker.FRACTION,
+                    Double::class.javaObjectType,
+                ) -> UploadPhase.Uploading(progress.getDouble(UploadWorker.FRACTION, 0.0))
+                else -> return
+            }
+    }
+
+    private fun done(job: UploadJob, capId: String) {
+        job.phase = UploadPhase.Done(job.shareUrl.orEmpty(), capId)
+        val session = session ?: return
+        session.toasts.show("Upload complete", icon = R.drawable.ic_upload_file)
+        session.refreshLibraries()
+    }
+
+    private companion object {
+        const val FAILED = "The upload failed. Try again."
+    }
+}

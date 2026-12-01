@@ -212,4 +212,15 @@
     <string name="transcript_processing">The transcript is still being generated.</string>
     <string name="transcript_search">Search transcript</string>
     <string name="transcript_share">Share transcript</string>
+    <string name="upload_copy_link">Copy link</string>
+    <string name="upload_dismiss">Dismiss</string>
+    <string name="upload_done">Uploaded</string>
+    <string name="upload_done_detail">Your Cap is processing and the link is ready to share.</string>
+    <string name="upload_failed">Upload failed</string>
+    <string name="upload_finishing">Finishing upload</string>
+    <string name="upload_finishing_detail">Almost done</string>
+    <string name="upload_preparing">Preparing video</string>
+    <string name="upload_preparing_detail">Getting your video ready</string>
+    <string name="upload_uploading">Uploading %1$s</string>
+    <string name="upload_uploading_detail">%1$d%% · Keeps going if you leave Cap</string>
 </resources>
