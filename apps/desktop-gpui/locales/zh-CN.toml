@@ -4328,6 +4328,8 @@ hide = "隐藏转写"
 listening_hint = "说点什么，就会显示在这里。"
 empty_hint = "有人说话后，转写会显示在这里。"
 mic_auto = "自动选择麦克风"
+mic_next_note = "更改将从下一条笔记开始生效"
+mic_not_switched = "无法打开 {name}。此笔记继续使用当前麦克风。"
 consent = "音频保留在这台电脑上。请告知其他人你正在记笔记。"
 
 [documents.note]
