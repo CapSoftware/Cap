@@ -32,7 +32,7 @@ class SessionModel(
     private val api: CapApi,
     private val cache: SnapshotCache,
     val credentials: CredentialSnapshot,
-    private val scope: CoroutineScope,
+    val scope: CoroutineScope,
     private val timeSource: TimeSource = TimeSource.Monotonic,
 ) {
     val toasts = ToastCenter(scope)

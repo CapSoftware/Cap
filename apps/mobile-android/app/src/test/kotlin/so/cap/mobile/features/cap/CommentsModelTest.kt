@@ -2,6 +2,9 @@ package so.cap.mobile.features.cap
 
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -44,13 +47,14 @@ class CommentsModelTest {
 
     private fun model(
         target: ShareTarget = ShareTarget(checkNotNull(CapId.parse("cap_a"))),
+        page: CoroutineScope = clock.scope,
         handler: (RecordedRequest) -> Reply,
     ): CapDetailModel {
         val started = ApiServer(handler)
         server = started
         val api = CapApi(started.environment, "Cap-Android/test", credentials = { Samples.richie })
         session = SessionModel(api, SnapshotCache(folder.root), Samples.richie, clock.scope)
-        return CapDetailModel(target, api, OkHttpClient(), session, clock.scope)
+        return CapDetailModel(target, api, OkHttpClient(), session, page)
     }
 
     private fun serving(
@@ -413,6 +417,82 @@ class CommentsModelTest {
         held.release.complete(Unit)
         send.join()
         assertEquals(listOf("c_new"), model.threads.map { it.id })
+    }
+
+    private fun leavablePage() = CoroutineScope(clock.scope.coroutineContext + SupervisorJob())
+
+    @Test
+    fun aCommentSentJustBeforeLeavingTheCapStillSends() = runBlocking {
+        val held = HeldReply(json(comment("c_new", content = "Hello", author = "user_richie")))
+        val page = leavablePage()
+        val model = model(page = page, handler = serving(post = { held.answer() }))
+        model.load().join()
+        model.draft = "Hello"
+        val send = checkNotNull(model.sendComment())
+        held.arrived.await()
+
+        page.cancel()
+        held.release.complete(Unit)
+        send.join()
+
+        assertFalse(send.isCancelled)
+        assertEquals(1, posts().size)
+        assertNull(session.toasts.current.value)
+    }
+
+    @Test
+    fun aRefusedCommentSentJustBeforeLeavingTheCapStillSaysSo() = runBlocking {
+        val held = HeldReply(json("{}", status = 500))
+        val page = leavablePage()
+        val model = model(page = page, handler = serving(post = { held.answer() }))
+        model.load().join()
+        model.draft = "Hello"
+        val send = checkNotNull(model.sendComment())
+        held.arrived.await()
+
+        page.cancel()
+        held.release.complete(Unit)
+        send.join()
+
+        assertEquals(CapApiError.Server(500).description, session.toasts.current.value?.message)
+    }
+
+    @Test
+    fun aReactionJustBeforeLeavingTheCapStillSends() = runBlocking {
+        val held = HeldReply(json(comment("r_new", type = "emoji", content = "😂", at = 20.0)))
+        val page = leavablePage()
+        val model = model(page = page, handler = serving(post = { held.answer() }))
+        model.load().join()
+        val react = checkNotNull(model.react("😂", 20.0))
+        held.arrived.await()
+
+        page.cancel()
+        held.release.complete(Unit)
+        react.join()
+
+        assertFalse(react.isCancelled)
+        assertNull(session.toasts.current.value)
+    }
+
+    @Test
+    fun aDeleteJustBeforeLeavingTheCapStillFinishes() = runBlocking {
+        val held = HeldReply(json("""{"success":true}"""))
+        val page = leavablePage()
+        val model =
+            model(page = page) { request ->
+                if (request.method == "DELETE") held.answer()
+                else serving(listOf(comment("c1", author = "user_richie")))(request)
+            }
+        model.load().join()
+        val delete = checkNotNull(model.deleteComment(model.threads.single().root))
+        held.arrived.await()
+
+        page.cancel()
+        held.release.complete(Unit)
+        delete.join()
+
+        assertFalse(delete.isCancelled)
+        assertEquals("Comment deleted", session.toasts.current.value?.message)
     }
 
     @Test

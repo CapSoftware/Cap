@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -419,17 +420,21 @@ class CapDetailModel(
         draft = ""
         replyingTo = null
         composerTimestamp = null
-        return scope.launch {
+        return session.scope.launch {
             try {
                 val created = api.createComment(id, text, timestamp, parent?.id)
-                replaceLocal(placeholder.id, created)
-                highlightedCommentId = created.parentCommentId ?: created.id
+                if (scope.isActive) {
+                    replaceLocal(placeholder.id, created)
+                    highlightedCommentId = created.parentCommentId ?: created.id
+                }
             } catch (failure: CapApiException) {
-                removeLocal(placeholder.id)
-                if (draft.isEmpty() && replyingTo == null) {
-                    draft = text
-                    replyingTo = parent
-                    composerTimestamp = timestamp
+                if (scope.isActive) {
+                    removeLocal(placeholder.id)
+                    if (draft.isEmpty() && replyingTo == null) {
+                        draft = text
+                        replyingTo = parent
+                        composerTimestamp = timestamp
+                    }
                 }
                 session.toasts.show(failure.error)
             } finally {
@@ -446,11 +451,12 @@ class CapDetailModel(
             localComment(CommentKind.EMOJI, emoji, feedbackTimestamp(playbackTime), null)
         content = Content.Loaded(detail.copy(comments = detail.comments + placeholder))
         pendingCommentIds = pendingCommentIds + placeholder.id
-        return scope.launch {
+        return session.scope.launch {
             try {
-                replaceLocal(placeholder.id, api.createReaction(id, emoji, placeholder.timestamp))
+                val created = api.createReaction(id, emoji, placeholder.timestamp)
+                if (scope.isActive) replaceLocal(placeholder.id, created)
             } catch (failure: CapApiException) {
-                removeLocal(placeholder.id)
+                if (scope.isActive) removeLocal(placeholder.id)
                 session.toasts.show(failure.error)
             }
         }
@@ -500,24 +506,26 @@ class CapDetailModel(
 
     fun deleteComment(comment: CapComment): Job? {
         if (detail == null) return null
-        return scope.launch {
+        return session.scope.launch {
             try {
                 api.deleteComment(comment.id)
             } catch (failure: CapApiException) {
                 session.toasts.show(failure.error)
                 return@launch
             }
-            deletedCommentIds = deletedCommentIds + comment.id
-            val current = detail ?: return@launch
-            content =
-                Content.Loaded(
-                    current.copy(
-                        comments =
-                            current.comments.filter {
-                                it.id != comment.id && it.parentCommentId != comment.id
-                            }
+            val current = detail
+            if (scope.isActive && current != null) {
+                deletedCommentIds = deletedCommentIds + comment.id
+                content =
+                    Content.Loaded(
+                        current.copy(
+                            comments =
+                                current.comments.filter {
+                                    it.id != comment.id && it.parentCommentId != comment.id
+                                }
+                        )
                     )
-                )
+            }
             session.toasts.show("Comment deleted", R.drawable.ic_delete)
         }
     }
