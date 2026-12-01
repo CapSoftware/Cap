@@ -45,7 +45,16 @@ class CapManagement(
         model.capUpdated(cap.copy(isPublic = isPublic, linkAccess = linkAccess ?: cap.linkAccess))
         return scope.launch {
             try {
-                model.capUpdated(saving.await() ?: cap)
+                val saved = saving.await()
+                if (saved != null) {
+                    model.capUpdated(saved)
+                } else {
+                    model.detail?.cap?.let {
+                        model.capUpdated(
+                            it.copy(isPublic = cap.isPublic, linkAccess = cap.linkAccess)
+                        )
+                    }
+                }
             } finally {
                 updatingSharing = false
             }

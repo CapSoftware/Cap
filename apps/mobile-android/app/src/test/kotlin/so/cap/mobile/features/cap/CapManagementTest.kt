@@ -114,6 +114,29 @@ class CapManagementTest {
     }
 
     @Test
+    fun aRefusedSharingChangeKeepsARenameThatLandedMeanwhile() = runBlocking {
+        val held = HeldReply(json("{}", status = 500))
+        val model =
+            loaded(Samples.cap("cap_a", title = "Walkthrough")) {
+                when {
+                    it.path.endsWith("/sharing") -> held.answer()
+                    it.path.endsWith("/title") -> json(Samples.cap("cap_a", title = "Renamed"))
+                    else -> null
+                }
+            }
+
+        val change = checkNotNull(model.management.setPublic(false))
+        held.arrived.await()
+        checkNotNull(model.management.rename("Renamed")).join()
+        assertEquals("Renamed", model.cap.title)
+
+        held.release.complete(Unit)
+        change.join()
+        assertEquals("Renamed", model.cap.title)
+        assertTrue(model.cap.isPublic)
+    }
+
+    @Test
     fun aRefusedChangeIsUndoneAndSaysWhy() = runBlocking {
         val model = loaded { if (it.path.endsWith("/sharing")) json("{}", status = 500) else null }
 
