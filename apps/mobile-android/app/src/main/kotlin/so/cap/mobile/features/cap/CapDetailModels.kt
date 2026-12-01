@@ -18,12 +18,14 @@ import so.cap.kit.CapApi
 import so.cap.kit.CapId
 import so.cap.kit.ShareTarget
 import so.cap.mobile.Route
+import so.cap.mobile.app.PlaybackPreferences
 import so.cap.mobile.app.SessionModel
 
 class CapDetailModels(
     private val application: Application,
     private val api: CapApi,
     private val media: OkHttpClient,
+    private val preferences: PlaybackPreferences,
 ) : ViewModel() {
     private class Entry(val model: CapDetailModel, val scope: CoroutineScope) {
         var player: CapPlayer? by mutableStateOf(null)
@@ -47,11 +49,14 @@ class CapDetailModels(
         entries[route] = entry
         scope.launch {
             val url = snapshotFlow { model.mediaUrl }.filterNotNull().first()
+            val speed = preferences.speed()
             entry.player =
                 CapPlayer(
                     application,
                     media,
                     url,
+                    speed,
+                    preferences,
                     knownDuration = model.detail?.cap?.durationSeconds,
                     pendingStart = target.startTime,
                     onFailed = model::reportPlaybackFailure,

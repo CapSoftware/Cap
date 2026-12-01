@@ -82,6 +82,7 @@
     <string name="player_position">Playback position</string>
     <string name="player_position_value">%1$s of %2$s</string>
     <string name="player_replay">Replay</string>
+    <string name="player_speed_label">Playback speed %1$s</string>
     <string name="recorder_close">Close</string>
     <string name="settings_cancel">Cancel</string>
     <string name="settings_sign_out">Sign out</string>

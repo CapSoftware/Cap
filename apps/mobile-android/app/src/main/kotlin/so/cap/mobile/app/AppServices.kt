@@ -21,6 +21,7 @@ class AppServices(
     context: Context,
     val environment: CapEnvironment,
     val imageCache: DiskCache,
+    val playback: PlaybackPreferences,
 ) {
     val version: AppVersion =
         context.packageManager.getPackageInfo(context.packageName, 0).let {

@@ -56,6 +56,7 @@ dependencies {
     implementation(libs.androidx.navigation3.ui)
     implementation(libs.coil.compose.core)
     implementation(libs.coil.network.okhttp)
+    implementation(libs.datastore.preferences.core)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.media3.datasource.okhttp)
     implementation(libs.media3.exoplayer)

@@ -25,12 +25,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import so.cap.mobile.app.PlaybackPreferences
 
 @OptIn(UnstableApi::class)
 class CapPlayer(
     context: Context,
     client: OkHttpClient,
     url: String,
+    speed: Float,
+    private val preferences: PlaybackPreferences,
     knownDuration: Double?,
     private var pendingStart: Double?,
     private val onFailed: () -> Unit,
@@ -66,6 +69,9 @@ class CapPlayer(
         private set
 
     var videoAspect by mutableFloatStateOf(16f / 9f)
+        private set
+
+    var rate by mutableFloatStateOf(speed)
         private set
 
     var scrubTime: Double? by mutableStateOf(null)
@@ -119,6 +125,7 @@ class CapPlayer(
                 }
             }
         )
+        player.setPlaybackSpeed(speed)
         player.setMediaItem(MediaItem.fromUri(url))
         player.prepare()
     }
@@ -155,6 +162,13 @@ class CapPlayer(
 
     fun skip(seconds: Double) {
         seek(currentTime + seconds, play = isPlaying)
+        controls.show()
+    }
+
+    fun changeRate(value: Float) {
+        rate = value
+        player.setPlaybackSpeed(value)
+        scope.launch { preferences.setSpeed(value) }
         controls.show()
     }
 

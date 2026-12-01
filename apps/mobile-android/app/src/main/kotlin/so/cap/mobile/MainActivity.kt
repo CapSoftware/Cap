@@ -76,7 +76,9 @@ class MainActivity : ComponentActivity() {
 
     private val capModels: CapDetailModels by viewModels {
         viewModelFactory {
-            initializer { CapDetailModels(application, services.api, services.media) }
+            initializer {
+                CapDetailModels(application, services.api, services.media, services.playback)
+            }
         }
     }
 

@@ -17,14 +17,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -44,18 +50,26 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import so.cap.kit.CapViewer
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.monospacedDigit
 
 class ControlsState(private val scope: CoroutineScope) {
     var visible by mutableStateOf(true)
@@ -237,8 +251,69 @@ private fun PlayerControls(player: CapPlayer) {
                 }
             }
         }
+        Row(
+            Modifier.align(Alignment.TopEnd).padding(horizontal = 8.dp).padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SpeedMenu(player, enabled = visible)
+        }
     }
 }
+
+@Composable
+private fun SpeedMenu(player: CapPlayer, enabled: Boolean) {
+    var open by remember { mutableStateOf(false) }
+    val name = speedName(player.rate)
+    val label = stringResource(R.string.player_speed_label, name)
+    Box {
+        TextButton(
+            onClick = { open = true },
+            enabled = enabled,
+            modifier =
+                Modifier.defaultMinSize(40.dp, 40.dp).semantics { contentDescription = label },
+            colors =
+                ButtonDefaults.textButtonColors(
+                    contentColor = Color.White,
+                    disabledContentColor = Color.White,
+                ),
+        ) {
+            Text(
+                name,
+                modifier = Modifier.clearAndSetSemantics {},
+                style =
+                    CapType.subheadline.copy(fontWeight = FontWeight.SemiBold).monospacedDigit(),
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (speed in CapViewer.PLAYBACK_SPEEDS) {
+                val selected = speed == player.rate
+                DropdownMenuItem(
+                    text = { Text(speedName(speed)) },
+                    onClick = {
+                        open = false
+                        player.changeRate(speed)
+                    },
+                    modifier = Modifier.semantics { this.selected = selected },
+                    trailingIcon =
+                        if (selected) {
+                            {
+                                Icon(
+                                    painterResource(R.drawable.ic_check),
+                                    contentDescription = null,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                )
+            }
+        }
+    }
+}
+
+internal fun speedName(rate: Float, locale: Locale = Locale.getDefault()): String =
+    DecimalFormat("0.##", DecimalFormatSymbols(locale)).format(rate.toDouble()) + "×"
 
 @Composable
 private fun ControlButton(
