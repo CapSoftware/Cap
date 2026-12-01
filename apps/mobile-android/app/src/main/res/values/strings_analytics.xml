@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="analytics_cap_title">Cap analytics</string>
+    <string name="analytics_caps">Caps</string>
+    <string name="analytics_comments">Comments</string>
     <string name="analytics_filter">Filter</string>
     <string name="analytics_loading">Loading analytics</string>
     <string name="analytics_pro_message">See who watched, where they watched from and how your Caps perform over time with Cap Pro.</string>
     <string name="analytics_pro_title">Analytics is a Cap Pro feature</string>
+    <string name="analytics_reactions">Reactions</string>
     <string name="analytics_unavailable">Analytics unavailable</string>
+    <string name="analytics_views">Views</string>
     <string name="analytics_whole_organization">Whole organization</string>
 </resources>

@@ -1,10 +1,14 @@
 package so.cap.mobile.features.analytics
 
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,6 +38,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -244,5 +249,68 @@ private fun AnalyticsContent(
     showsCaps: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(20.dp)) {}
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        val colors = CapTheme.colors
+        val tiles = buildList {
+            add(
+                Tile(
+                    R.string.analytics_views,
+                    data.counts.views,
+                    R.drawable.ic_visibility,
+                    colors.blue,
+                )
+            )
+            add(
+                Tile(
+                    R.string.analytics_comments,
+                    data.counts.comments,
+                    R.drawable.ic_chat_bubble,
+                    colors.success,
+                )
+            )
+            add(
+                Tile(
+                    R.string.analytics_reactions,
+                    data.counts.reactions,
+                    R.drawable.ic_mood,
+                    colors.warning,
+                )
+            )
+            if (showsCaps) {
+                add(
+                    Tile(
+                        R.string.analytics_caps,
+                        data.counts.caps,
+                        R.drawable.ic_smart_display,
+                        colors.purple,
+                    )
+                )
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            tiles.chunked(if (showsCaps) 2 else 3).forEach { row ->
+                Row(
+                    modifier = Modifier.height(IntrinsicSize.Max),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    row.forEach { tile ->
+                        MetricTile(
+                            title = stringResource(tile.title),
+                            value = tile.value,
+                            icon = tile.icon,
+                            tint = tile.tint,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
+
+private class Tile(
+    @StringRes val title: Int,
+    val value: Int,
+    @DrawableRes val icon: Int,
+    val tint: Color,
+)

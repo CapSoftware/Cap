@@ -14,6 +14,7 @@ data class CapColors(
     val success: Color,
     val warning: Color,
     val caution: Color,
+    val purple: Color,
 )
 
 internal val LightCapColors =
@@ -23,6 +24,7 @@ internal val LightCapColors =
         success = Color(0xFF34C759),
         warning = Color(0xFFFF9500),
         caution = Color(0xFFFFCC00),
+        purple = Color(0xFFAF52DE),
     )
 
 internal val DarkCapColors =
@@ -32,6 +34,7 @@ internal val DarkCapColors =
         success = Color(0xFF30D158),
         warning = Color(0xFFFF9F0A),
         caution = Color(0xFFFFD60A),
+        purple = Color(0xFFBF5AF2),
     )
 
 internal val LocalCapColors = staticCompositionLocalOf { LightCapColors }
