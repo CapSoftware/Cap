@@ -4,64 +4,604 @@ use wgpu::{include_wgsl, util::DeviceExt};
 
 pub struct CompositeVideoFramePipeline {
     pub bind_group_layout: wgpu::BindGroupLayout,
-    pub render_pipeline: wgpu::RenderPipeline,
+    plain_pipeline: Option<wgpu::RenderPipeline>,
+    full_pipeline: std::sync::OnceLock<wgpu::RenderPipeline>,
+    full_pipeline_build: std::sync::Mutex<Option<FullPipelineBuild>>,
     sampler: wgpu::Sampler,
     no_enhancement: wgpu::TextureView,
 }
 
-static PIPELINE_CACHE_DATA: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+/// How the full pipeline gets built next to the plain one.
+enum FullPipelineBuild {
+    /// Compiling on the `composite-pipeline` thread.
+    Background(std::thread::JoinHandle<wgpu::RenderPipeline>),
+    /// Compiled by the first draw that needs it, for exports whose project
+    /// leaves no layer filter anything to do.
+    OnFirstUse(Box<dyn FnOnce() -> wgpu::RenderPipeline + Send>),
+}
 
-fn get_cache_path() -> Option<std::path::PathBuf> {
-    dirs::data_local_dir().map(|p| p.join("Cap").join("shader_cache.bin"))
+fn shader_cache_path(
+    data_dir: &std::path::Path,
+    adapter: &wgpu::AdapterInfo,
+) -> Option<std::path::PathBuf> {
+    let key = wgpu::util::pipeline_cache_key(adapter)?;
+    Some(data_dir.join("Cap").join(format!("{key}.bin")))
+}
+
+fn shader_cache_dir() -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    {
+        let override_dir = TEST_SHADER_CACHE_DIR.with(|dir| dir.borrow().clone());
+        if override_dir.is_some() {
+            return override_dir;
+        }
+    }
+    dirs::data_local_dir()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SHADER_CACHE_DIR: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn cache_adapter(device: &wgpu::Device) -> Option<wgpu::AdapterInfo> {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe {
+            device.as_hal::<wgpu_hal::api::Vulkan, _, _>(|hal_device| {
+                let hal_device = hal_device?;
+                let properties = hal_device
+                    .shared_instance()
+                    .raw_instance()
+                    .get_physical_device_properties(hal_device.raw_physical_device());
+                Some(wgpu::AdapterInfo {
+                    name: String::new(),
+                    vendor: properties.vendor_id,
+                    device: properties.device_id,
+                    device_type: wgpu::DeviceType::Other,
+                    driver: String::new(),
+                    driver_info: String::new(),
+                    backend: wgpu::Backend::Vulkan,
+                })
+            })
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = device;
+        None
+    }
+}
+
+fn cache_path_for(device: &wgpu::Device) -> Option<std::path::PathBuf> {
+    shader_cache_path(shader_cache_dir()?.as_path(), &cache_adapter(device)?)
 }
 
 fn load_pipeline_cache(device: &wgpu::Device) -> Option<wgpu::PipelineCache> {
     if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
         return None;
     }
-
-    if let Some(cached_data) = PIPELINE_CACHE_DATA.get() {
-        return Some(unsafe {
-            device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-                label: Some("Cap Pipeline Cache"),
-                data: Some(cached_data),
-                fallback: true,
-            })
-        });
+    let path = cache_path_for(device);
+    let bytes = path.as_ref().and_then(|path| std::fs::read(path).ok());
+    match create_pipeline_cache(device, bytes.as_deref()) {
+        Ok(cache) => Some(cache),
+        Err(error) if bytes.is_some() => {
+            if let Some(path) = &path {
+                let _ = std::fs::remove_file(path);
+            }
+            tracing::warn!(%error, "shader cache rejected for this adapter; starting a new one");
+            create_pipeline_cache(device, None).ok()
+        }
+        Err(_) => None,
     }
-
-    let cache_path = get_cache_path()?;
-    if cache_path.exists()
-        && let Ok(data) = std::fs::read(&cache_path)
-    {
-        let _ = PIPELINE_CACHE_DATA.set(data.clone());
-        return Some(unsafe {
-            device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-                label: Some("Cap Pipeline Cache"),
-                data: Some(&data),
-                fallback: true,
-            })
-        });
-    }
-
-    Some(unsafe {
-        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-            label: Some("Cap Pipeline Cache"),
-            data: None,
-            fallback: true,
-        })
-    })
 }
 
-fn save_pipeline_cache(cache: &wgpu::PipelineCache) {
-    if let Some(data) = cache.get_data() {
-        let _ = PIPELINE_CACHE_DATA.set(data.clone());
-        if let Some(cache_path) = get_cache_path() {
-            if let Some(parent) = cache_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(cache_path, &data);
+fn create_pipeline_cache(
+    device: &wgpu::Device,
+    data: Option<&[u8]>,
+) -> Result<wgpu::PipelineCache, String> {
+    device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let cache = unsafe {
+        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+            label: Some("Cap Pipeline Cache"),
+            data,
+            fallback: true,
+        })
+    };
+    if let Some(error) = validation_error(device) {
+        return Err(error);
+    }
+    Ok(cache)
+}
+
+fn validation_error(device: &wgpu::Device) -> Option<String> {
+    let mut future = std::pin::pin!(device.pop_error_scope());
+    let waker = std::task::Waker::noop();
+    let mut context = std::task::Context::from_waker(waker);
+    match future.as_mut().poll(&mut context) {
+        std::task::Poll::Ready(error) => error.map(|error| error.to_string()),
+        std::task::Poll::Pending => Some(String::from("shader cache validation did not resolve")),
+    }
+}
+
+fn save_pipeline_cache(path: Option<&std::path::Path>, cache: &wgpu::PipelineCache) {
+    static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _saving = SAVING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(path) = path else {
+        return;
+    };
+    let Some(data) = cache.get_data() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let temporary = path.with_extension("tmp");
+    if std::fs::write(&temporary, data).is_err() {
+        return;
+    }
+    if std::fs::rename(&temporary, path).is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+}
+
+#[cfg(test)]
+mod plain_pipeline_gate_tests {
+    use super::{
+        CompositeVideoFrameUniforms, editor_plain_pipeline_enabled, plain_pipeline_enabled,
+    };
+
+    /// Fails to compile when a uniform is added, until someone decides whether
+    /// it can give a layer filter work: then uses_layer_filters(), the
+    /// shader's plain stand-ins and crate::export_may_need_layer_filters()
+    /// must agree with that decision.
+    #[test]
+    fn every_uniform_has_a_layer_filter_decision() {
+        let CompositeVideoFrameUniforms {
+            // Read by uses_layer_filters(): they give the shrink ratio.
+            crop_bounds: _,
+            frame_size: _,
+            target_size: _,
+            // Read: zoom blur keeps the full pipeline.
+            motion_blur_params: _,
+            // Read: preserved alpha turns both filters off.
+            preserve_source_alpha: _,
+            // Read: Enhance quality's upscale mix and detail flag.
+            enhance_params: _,
+            // Not read: no layer filter looks at these.
+            target_bounds: _,
+            output_size: _,
+            motion_blur_vector: _,
+            motion_blur_zoom_center: _,
+            rounding_px: _,
+            rounding_type: _,
+            mirror_x: _,
+            shadow: _,
+            shadow_size: _,
+            shadow_opacity: _,
+            shadow_blur: _,
+            opacity: _,
+            border_enabled: _,
+            border_width: _,
+            _padding1: _,
+            border_color: _,
+            corner_radii: _,
+            color_adjust_a: _,
+            color_adjust_b: _,
+            grain_params: _,
+            // Only read when enhance_params.x is above zero.
+            enhance_region: _,
+        } = CompositeVideoFrameUniforms::default();
+    }
+
+    fn adapter(
+        backend: wgpu::Backend,
+        device_type: wgpu::DeviceType,
+        vendor: u32,
+        name: &str,
+    ) -> wgpu::AdapterInfo {
+        wgpu::AdapterInfo {
+            name: name.to_string(),
+            vendor,
+            device: 0,
+            device_type,
+            driver: String::new(),
+            driver_info: String::new(),
+            backend,
         }
+    }
+
+    #[test]
+    fn only_software_adapters_get_the_plain_pipeline_in_the_editor() {
+        use wgpu::{Backend::*, DeviceType::*};
+        let cases = [
+            (Dx12, Cpu, 0x1414, "Microsoft Basic Render Driver", true),
+            (
+                Vulkan,
+                Cpu,
+                0x10005,
+                "llvmpipe (LLVM 20.1.2, 256 bits)",
+                true,
+            ),
+            (Vulkan, Cpu, 0x1ae0, "SwiftShader Device", false),
+            (Gl, Cpu, 0x10005, "llvmpipe (LLVM 20.1.2, 256 bits)", false),
+            (Dx12, DiscreteGpu, 0x10de, "NVIDIA Tesla T4", false),
+            (
+                Dx12,
+                DiscreteGpu,
+                0x1002,
+                "AMD Radeon PRO V710 MxGPU",
+                false,
+            ),
+            (
+                Dx12,
+                IntegratedGpu,
+                0x8086,
+                "Intel(R) UHD Graphics 770",
+                false,
+            ),
+            (Dx12, VirtualGpu, 0x1414, "Microsoft Hyper-V Video", false),
+            (Metal, IntegratedGpu, 0, "Apple M4", false),
+            (
+                Vulkan,
+                DiscreteGpu,
+                0x10de,
+                "NVIDIA GeForce RTX 4090",
+                false,
+            ),
+        ];
+        for (backend, device_type, vendor, name, expected) in cases {
+            assert_eq!(
+                editor_plain_pipeline_enabled(&adapter(backend, device_type, vendor, name)),
+                expected,
+                "{name} on {backend:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn direct3d_metal_and_lavapipe_get_the_plain_pipeline() {
+        use wgpu::{Backend::*, DeviceType::*};
+        let cases = [
+            (Dx12, Cpu, 0x1414, "Microsoft Basic Render Driver", true),
+            (
+                Vulkan,
+                Cpu,
+                0x10005,
+                "llvmpipe (LLVM 20.1.2, 256 bits)",
+                true,
+            ),
+            (Dx12, DiscreteGpu, 0x10de, "NVIDIA Tesla T4", true),
+            (Metal, IntegratedGpu, 0, "Apple M4", true),
+            (
+                Metal,
+                IntegratedGpu,
+                0x8086,
+                "Intel(R) Iris(TM) Plus Graphics",
+                true,
+            ),
+            (Vulkan, Cpu, 0x1ae0, "SwiftShader Device", false),
+            (
+                Dx12,
+                IntegratedGpu,
+                0x8086,
+                "Intel(R) UHD Graphics 770",
+                true,
+            ),
+            (Dx12, DiscreteGpu, 0x1002, "AMD Radeon PRO V710 MxGPU", true),
+            (Dx12, VirtualGpu, 0x1414, "Microsoft Hyper-V Video", true),
+            (
+                Vulkan,
+                DiscreteGpu,
+                0x10de,
+                "NVIDIA GeForce RTX 4090",
+                false,
+            ),
+            (Vulkan, DiscreteGpu, 0x1002, "AMD Radeon RX 7900 XTX", false),
+            (Vulkan, IntegratedGpu, 0x8086, "Intel(R) Arc", false),
+            (Gl, DiscreteGpu, 0x10de, "NVIDIA GeForce RTX 4090", false),
+            (Dx12, Other, 0x5143, "Qualcomm Adreno X1-85", true),
+        ];
+        for (backend, device_type, vendor, name, expected) in cases {
+            assert_eq!(
+                plain_pipeline_enabled(&adapter(backend, device_type, vendor, name)),
+                expected,
+                "{name} on {backend:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod shader_cache_tests {
+    use super::*;
+
+    fn adapter(backend: wgpu::Backend, vendor: u32, device: u32) -> wgpu::AdapterInfo {
+        wgpu::AdapterInfo {
+            name: String::new(),
+            vendor,
+            device,
+            device_type: wgpu::DeviceType::Other,
+            driver: String::new(),
+            driver_info: String::new(),
+            backend,
+        }
+    }
+
+    #[test]
+    fn shader_cache_file_follows_the_adapter() {
+        let dir = std::path::Path::new("cap-data");
+        let intel = adapter(wgpu::Backend::Vulkan, 0x8086, 0x5917);
+        let nvidia = adapter(wgpu::Backend::Vulkan, 0x10de, 0x1d10);
+        let intel_path = shader_cache_path(dir, &intel).expect("vulkan cache path");
+        let nvidia_path = shader_cache_path(dir, &nvidia).expect("vulkan cache path");
+        assert_ne!(intel_path, nvidia_path);
+        assert_eq!(
+            intel_path,
+            dir.join("Cap").join(format!(
+                "{}.bin",
+                wgpu::util::pipeline_cache_key(&intel).unwrap()
+            ))
+        );
+        assert_eq!(shader_cache_path(dir, &intel), Some(intel_path.clone()));
+        assert_ne!(
+            intel_path.file_name().and_then(|name| name.to_str()),
+            Some("shader_cache.bin")
+        );
+        assert!(shader_cache_path(dir, &adapter(wgpu::Backend::Metal, 0x8086, 0x5917)).is_none());
+        assert!(shader_cache_path(dir, &adapter(wgpu::Backend::Dx12, 0x8086, 0x5917)).is_none());
+    }
+
+    struct CacheDir(tempfile::TempDir);
+
+    impl CacheDir {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("temp dir");
+            TEST_SHADER_CACHE_DIR.with(|slot| *slot.borrow_mut() = Some(dir.path().to_path_buf()));
+            Self(dir)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            self.0.path()
+        }
+    }
+
+    impl Drop for CacheDir {
+        fn drop(&mut self) {
+            TEST_SHADER_CACHE_DIR.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+
+    struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn foreign_header() -> Vec<u8> {
+        let mut bytes = vec![0u8; 64];
+        bytes[..8].copy_from_slice(b"WGPUPLCH");
+        bytes[8..12].copy_from_slice(&1u32.to_be_bytes());
+        bytes[12..16].copy_from_slice(&8u32.to_be_bytes());
+        bytes[16] = 1;
+        let adapter_key = [255, 255, 255, 0, 0, 0, 1, 0, 0, 0, 2, 255, 255, 255, 255];
+        bytes[17..32].copy_from_slice(&adapter_key);
+        bytes[56..64].copy_from_slice(&0x0FED_CBA9_8765_4321u64.to_be_bytes());
+        bytes
+    }
+
+    fn pipeline_device() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+        let instance = crate::create_wgpu_instance_sync();
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .ok()?;
+        if !adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
+            eprintln!("adapter {:?} has no pipeline cache", adapter.get_info());
+            return None;
+        }
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("shader-cache-test"),
+            required_features: wgpu::Features::PIPELINE_CACHE,
+            ..Default::default()
+        }))
+        .expect("device");
+        Some((adapter, device, queue))
+    }
+
+    fn assert_saved_cache(path: &std::path::Path, rejected: &[u8]) {
+        let stored = std::fs::read(path).expect("shader cache file after recovery");
+        assert!(!stored.is_empty(), "shader cache file is empty");
+        assert_ne!(stored.as_slice(), rejected);
+    }
+
+    fn reload_saved_cache(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        path: &std::path::Path,
+        rejected: &[u8],
+        logs: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    ) {
+        assert_saved_cache(path, rejected);
+        let mark = logs.lock().unwrap().len();
+        let pipeline = CompositeVideoFramePipeline::new(device);
+        assert_eq!(draw_red(device, queue, &pipeline), vec![255, 0, 0, 255]);
+        let text = {
+            let bytes = logs.lock().unwrap();
+            String::from_utf8_lossy(&bytes[mark..]).into_owned()
+        };
+        assert!(!text.contains("uncaptured wgpu error"), "{text}");
+        assert!(
+            !text.contains("shader cache rejected"),
+            "saved cache was rejected on reload: {text}"
+        );
+        assert_saved_cache(path, rejected);
+    }
+
+    fn draw_red(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipeline: &CompositeVideoFramePipeline,
+    ) -> Vec<u8> {
+        const SIZE: u32 = 8;
+        let frame = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: SIZE,
+                height: SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let red = [255, 0, 0, 255].repeat((SIZE * SIZE) as usize);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &frame,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &red,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(SIZE * 4),
+                rows_per_image: Some(SIZE),
+            },
+            frame.size(),
+        );
+        let side = SIZE as f32;
+        let uniforms = CompositeVideoFrameUniforms {
+            output_size: [side, side],
+            frame_size: [side, side],
+            crop_bounds: [0.0, 0.0, side, side],
+            target_bounds: [0.0, 0.0, side, side],
+            target_size: [side, side],
+            ..Default::default()
+        };
+        let view = frame.create_view(&Default::default());
+        let uniforms_buffer = uniforms.to_buffer(device);
+        let bind_group = pipeline.bind_group(device, &uniforms_buffer, &view);
+        let output = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: SIZE,
+                height: SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let padded = (SIZE * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (padded * SIZE) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let out_view = output.create_view(&Default::default());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &out_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(pipeline.render_pipeline());
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &output,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(SIZE),
+                },
+            },
+            output.size(),
+        );
+        queue.submit([encoder.finish()]);
+        device.poll(wgpu::PollType::Wait).expect("poll");
+        readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::PollType::Wait).expect("map");
+        let mapped = readback.slice(..).get_mapped_range();
+        let center = ((4 * padded) + 16) as usize;
+        mapped[center..center + 4].to_vec()
+    }
+
+    #[test]
+    fn foreign_or_corrupt_shader_cache_still_draws() {
+        let Some((adapter, device, queue)) = pipeline_device() else {
+            eprintln!("no pipeline-cache adapter; skipping");
+            return;
+        };
+        let cache_dir = CacheDir::new();
+        let path = cache_path_for(&device).expect("per-adapter cache path");
+        let expected = shader_cache_path(cache_dir.path(), &adapter.get_info())
+            .expect("path from adapter info");
+        assert_eq!(path, expected);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let writer = logs.clone();
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || LogWriter(writer.clone()))
+                .finish(),
+        );
+        crate::log_uncaptured_errors(&device, "shader-cache-test");
+
+        let foreign = foreign_header();
+        std::fs::write(&path, &foreign).unwrap();
+        let pipeline = CompositeVideoFramePipeline::new(&device);
+        assert_eq!(draw_red(&device, &queue, &pipeline), vec![255, 0, 0, 255]);
+        reload_saved_cache(&device, &queue, &path, &foreign, &logs);
+
+        let corrupt = b"not-a-cache";
+        std::fs::write(&path, corrupt).unwrap();
+        let pipeline = CompositeVideoFramePipeline::new(&device);
+        assert_eq!(draw_red(&device, &queue, &pipeline), vec![255, 0, 0, 255]);
+        reload_saved_cache(&device, &queue, &path, corrupt, &logs);
+
+        let text = String::from_utf8(logs.lock().unwrap().clone()).unwrap_or_default();
+        assert!(!text.contains("uncaptured wgpu error"), "{text}");
     }
 }
 
@@ -278,8 +818,91 @@ impl CompositeVideoFrameUniforms {
         )
     }
 
+    /// Whether the shader's shrink ring, Enhance quality's detail filter or
+    /// its upscaled texture can change this draw. Mirrors the shader's own
+    /// tests in shrink_ring(), detail_amount() and sample_texture(), written
+    /// so NaN counts as in use, and keeps the full pipeline from a 2.19x
+    /// shrink up so the GPU's rounding of the ratio can't cross 2.2.
+    ///
+    /// Zoom blur draws keep the full pipeline too: its taps are dithered by a
+    /// sin() hash that amplifies the last bit, and the two compiles of that
+    /// same maths left some pixels one level apart on WARP and NVIDIA.
+    pub fn uses_layer_filters(&self) -> bool {
+        let plain_sample = self.enhance_params[0] <= 0.0 && self.enhance_params[1] < 0.5;
+        let no_zoom_blur = self.motion_blur_params[0] < 1.5 || self.motion_blur_params[1] < 0.001;
+        if !plain_sample || !no_zoom_blur {
+            return true;
+        }
+        if self.preserve_source_alpha > 0.5 {
+            return false;
+        }
+        let ratio = |axis: usize| {
+            let crop_uv = self.crop_bounds[axis + 2] / self.frame_size[axis]
+                - self.crop_bounds[axis] / self.frame_size[axis];
+            self.frame_size[axis] * crop_uv / self.target_size[axis]
+        };
+        let below_ring = ratio(0) <= 2.19 && ratio(1) <= 2.19;
+        !below_ring
+    }
+
     pub fn write_to_buffer(&self, queue: &wgpu::Queue, buffer: &wgpu::Buffer) {
         queue.write_buffer(buffer, 0, bytemuck::bytes_of(self));
+    }
+}
+
+/// Adapters that export with the plain pipeline: every adapter on Direct3D 12
+/// and Metal, and lavapipe. Hardware adapters on Vulkan, which include the
+/// render farm's, and GL keep the single full pipeline.
+pub fn plain_pipeline_enabled(adapter: &wgpu::AdapterInfo) -> bool {
+    match (adapter.backend, adapter.device_type) {
+        (wgpu::Backend::Dx12 | wgpu::Backend::Metal, _) => true,
+        (wgpu::Backend::Vulkan, wgpu::DeviceType::Cpu) => adapter.name.contains("llvmpipe"),
+        _ => false,
+    }
+}
+
+/// Adapters whose editor preview also draws with the plain pipeline: the
+/// software renderers [`plain_pipeline_enabled`] accepts, where every draw's
+/// shader runs on the CPU. GPUs keep the single full pipeline in the editor,
+/// where a second pipeline cost memory and lengthened the worst playback frame
+/// on Apple GPUs.
+pub fn editor_plain_pipeline_enabled(adapter: &wgpu::AdapterInfo) -> bool {
+    adapter.device_type == wgpu::DeviceType::Cpu && plain_pipeline_enabled(adapter)
+}
+
+/// A layer's composite uniforms on the GPU and the pipeline their last write
+/// needs, so the layer always draws with the one that matches its buffer.
+pub struct CompositeUniformsBuffer {
+    buffer: wgpu::Buffer,
+    layer_filters: bool,
+}
+
+impl CompositeUniformsBuffer {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let uniforms = CompositeVideoFrameUniforms::default();
+        Self {
+            buffer: uniforms.to_buffer(device),
+            layer_filters: uniforms.uses_layer_filters(),
+        }
+    }
+
+    pub fn write(&mut self, queue: &wgpu::Queue, uniforms: &CompositeVideoFrameUniforms) {
+        uniforms.write_to_buffer(queue, &self.buffer);
+        self.layer_filters = uniforms.uses_layer_filters();
+    }
+
+    pub fn buffer(&self) -> &wgpu::Buffer {
+        &self.buffer
+    }
+
+    pub fn pipeline<'a>(
+        &self,
+        pipeline: &'a CompositeVideoFramePipeline,
+    ) -> &'a wgpu::RenderPipeline {
+        match &pipeline.plain_pipeline {
+            Some(plain) if !self.layer_filters => plain,
+            _ => pipeline.render_pipeline(),
+        }
     }
 }
 
@@ -290,12 +913,143 @@ impl CompositeVideoFrameUniforms {
 //     pub sampler: wgpu::Sampler,
 // }
 
+/// composite-video-frame.wgsl with each region between `// layer filters:
+/// begin <name>` and `// layer filters: end <name>` replaced by the section of
+/// composite-video-frame-plain.wgsl headed `// stand-in: <name>`.
+fn plain_composite_shader() -> String {
+    let mut shader = include_str!("shaders/composite-video-frame.wgsl").to_string();
+    let stand_ins = include_str!("shaders/composite-video-frame-plain.wgsl");
+    for section in stand_ins.split("// stand-in: ").skip(1) {
+        let (name, stand_in) = section.split_once('\n').expect("stand-in name line");
+        let name = name.trim();
+        let begin = format!("// layer filters: begin {name}");
+        let end = format!("// layer filters: end {name}");
+        let start = shader.find(&begin).expect("layer filter region begins");
+        let stop = start
+            + shader[start..]
+                .find(&end)
+                .expect("layer filter region ends")
+            + end.len();
+        shader.replace_range(start..stop, stand_in.trim());
+    }
+    shader
+}
+
+fn create_composite_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    cache: Option<&wgpu::PipelineCache>,
+    label: &'static str,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[],
+                zero_initialize_workgroup_memory: false,
+            },
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[],
+                zero_initialize_workgroup_memory: false,
+            },
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(wgpu::Face::Back),
+            polygon_mode: wgpu::PolygonMode::Fill,
+            unclipped_depth: false,
+            conservative: false,
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState {
+            count: 1,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview: None,
+        cache,
+    })
+}
+
 impl CompositeVideoFramePipeline {
+    /// One pipeline with every layer filter, for the editor, previews and
+    /// thumbnails.
     pub fn new(device: &wgpu::Device) -> Self {
+        Self::build(device, false, true)
+    }
+
+    /// For exports: adds a pipeline compiled without the layer filters, which
+    /// draws the same pixels for less work when none applies, as in most
+    /// frames of most exports, on the adapters [`plain_pipeline_enabled`]
+    /// accepts. Any other adapter gets exactly [`Self::new`]. The editor uses
+    /// [`Self::new_for_editor`].
+    ///
+    /// `may_need_layer_filters` false, from [`crate::export_may_need_layer_filters`],
+    /// leaves the full pipeline uncompiled until a draw needs it, which then
+    /// waits for its compile.
+    pub fn new_for_export(
+        device: &wgpu::Device,
+        adapter: &wgpu::AdapterInfo,
+        may_need_layer_filters: bool,
+    ) -> Self {
+        let plain = plain_pipeline_enabled(adapter);
+        tracing::info!(
+            adapter = %adapter.name,
+            vendor = adapter.vendor,
+            backend = ?adapter.backend,
+            device_type = ?adapter.device_type,
+            plain,
+            may_need_layer_filters,
+            "export composite pipelines: {}",
+            match (plain, may_need_layer_filters) {
+                (false, _) => "full only (plain pipeline not enabled on this adapter)",
+                (true, true) => "plain, full compiling in the background",
+                (true, false) => "plain, full compiled on first use (project uses no layer filter)",
+            }
+        );
+        Self::build(device, plain, may_need_layer_filters)
+    }
+
+    /// For the editor's preview: on the adapters [`editor_plain_pipeline_enabled`]
+    /// accepts, adds the plain pipeline and compiles the full one in the
+    /// background, as an export that may need it does. Any other adapter gets
+    /// exactly [`Self::new`].
+    pub fn new_for_editor(device: &wgpu::Device, adapter: &wgpu::AdapterInfo) -> Self {
+        let plain = editor_plain_pipeline_enabled(adapter);
+        tracing::info!(
+            adapter = %adapter.name,
+            backend = ?adapter.backend,
+            device_type = ?adapter.device_type,
+            plain,
+            "editor composite pipelines: {}",
+            if plain {
+                "plain, full compiling in the background (software adapter)"
+            } else {
+                "full only"
+            }
+        );
+        Self::build(device, plain, true)
+    }
+
+    fn build(device: &wgpu::Device, plain: bool, full_in_background: bool) -> Self {
         let pipeline_cache = load_pipeline_cache(device);
         let bind_group_layout = Self::bind_group_layout(device);
-        let shader_desc = include_wgsl!("shaders/composite-video-frame.wgsl");
-        let shader = device.create_shader_module(shader_desc);
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Composite Render Pipeline Layout"),
@@ -303,52 +1057,70 @@ impl CompositeVideoFramePipeline {
             push_constant_ranges: &[],
         });
 
-        let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Composite Render Pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[],
-                    zero_initialize_workgroup_memory: false,
-                },
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[],
-                    zero_initialize_workgroup_memory: false,
-                },
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: 1,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview: None,
-            cache: pipeline_cache.as_ref(),
+        let plain_pipeline = plain.then(|| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("composite-video-frame.wgsl (plain stand-ins)"),
+                source: wgpu::ShaderSource::Wgsl(plain_composite_shader().into()),
+            });
+            create_composite_pipeline(
+                device,
+                &pipeline_layout,
+                &shader,
+                pipeline_cache.as_ref(),
+                "Composite Render Pipeline (plain sample)",
+            )
         });
+        // With the plain pipeline, the usual case, the full one compiles off
+        // the startup path: on a software adapter its compile is a noticeable
+        // part of a short export. The first draw that needs it waits for the
+        // rest of that compile, or compiles it when the project can't need it
+        // and the background compile would only take CPU from the export.
+        let cache_path = pipeline_cache.as_ref().and_then(|_| cache_path_for(device));
+        let build_full = {
+            let device = device.clone();
+            let cache_path = cache_path.clone();
+            let layout = pipeline_layout.clone();
+            let cache = pipeline_cache.clone();
+            move || {
+                let shader = device
+                    .create_shader_module(include_wgsl!("shaders/composite-video-frame.wgsl"));
+                let pipeline = create_composite_pipeline(
+                    &device,
+                    &layout,
+                    &shader,
+                    cache.as_ref(),
+                    "Composite Render Pipeline",
+                );
+                if let Some(cache) = &cache {
+                    save_pipeline_cache(cache_path.as_deref(), cache);
+                }
+                pipeline
+            }
+        };
+        let full_pipeline = std::sync::OnceLock::new();
+        let full_pipeline_build = if plain_pipeline.is_some() && !full_in_background {
+            Some(FullPipelineBuild::OnFirstUse(Box::new(build_full)))
+        } else if plain_pipeline.is_some() {
+            match std::thread::Builder::new()
+                .name("composite-pipeline".into())
+                .spawn(build_full.clone())
+            {
+                Ok(build) => Some(FullPipelineBuild::Background(build)),
+                Err(error) => {
+                    tracing::warn!(%error, "compiling the composite pipeline on this thread");
+                    let _ = full_pipeline.set(build_full());
+                    None
+                }
+            }
+        } else {
+            let _ = full_pipeline.set(build_full());
+            None
+        };
 
-        if let Some(cache) = &pipeline_cache {
-            save_pipeline_cache(cache);
+        if plain_pipeline.is_some()
+            && let Some(cache) = &pipeline_cache
+        {
+            save_pipeline_cache(cache_path.as_deref(), cache);
         }
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -380,9 +1152,42 @@ impl CompositeVideoFramePipeline {
 
         Self {
             bind_group_layout,
-            render_pipeline,
+            plain_pipeline,
+            full_pipeline,
+            full_pipeline_build: std::sync::Mutex::new(full_pipeline_build),
             sampler,
             no_enhancement,
+        }
+    }
+
+    /// The full pipeline, which renders every layer filter.
+    pub fn render_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.full_pipeline.get_or_init(|| {
+            let build = self
+                .full_pipeline_build
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+                .expect("composite pipeline build runs once");
+            match build {
+                FullPipelineBuild::Background(build) => build
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                FullPipelineBuild::OnFirstUse(build) => {
+                    tracing::info!("compiling the full composite pipeline for its first draw");
+                    build()
+                }
+            }
+        })
+    }
+
+    /// The pipeline to draw a layer with these uniforms: the full one when a
+    /// layer filter can change its pixels or there is no plain pipeline,
+    /// otherwise the plain one, which renders the same pixels for less work.
+    pub fn pipeline_for(&self, uniforms: &CompositeVideoFrameUniforms) -> &wgpu::RenderPipeline {
+        match &self.plain_pipeline {
+            Some(plain) if !uniforms.uses_layer_filters() => plain,
+            _ => self.render_pipeline(),
         }
     }
 
@@ -497,5 +1302,18 @@ impl CompositeVideoFramePipeline {
                 view_formats: &[],
             }),
         )
+    }
+}
+
+impl Drop for CompositeVideoFramePipeline {
+    fn drop(&mut self) {
+        let build = self
+            .full_pipeline_build
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(FullPipelineBuild::Background(build)) = build {
+            let _ = build.join();
+        }
     }
 }

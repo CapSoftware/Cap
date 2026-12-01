@@ -203,6 +203,11 @@ impl WindowsFrameScaler {
         }
     }
 
+    fn replace_device(&mut self, d3d_device: ID3D11Device) {
+        self.d3d_device = d3d_device;
+        self.state = None;
+    }
+
     fn scale_frame(&mut self, frame: &scap_direct3d::Frame) -> Option<ScreenFrame> {
         let src_width = frame.width();
         let src_height = frame.height();
@@ -369,6 +374,216 @@ pub fn window_capture_size(window: &WindowId) -> Option<PhysicalSize> {
     even_capture_size(size.Width, size.Height)
 }
 
+// Windows Graphics Capture refuses any refresh that lands sooner than
+// MinUpdateInterval after the last frame it delivered. Set to exactly one
+// frame interval, a refresh arriving a hair early is refused and the next one
+// is a whole refresh later: 30 fps on a 60 Hz display recorded about 26 fps
+// with frames 50 ms apart. The interval sits half a refresh away from every
+// refresh it could clash with: when the display rate is a whole multiple of
+// the frame rate, Windows keeps every k-th refresh itself; otherwise it offers
+// every refresh and the cadence gate keeps the one nearest each frame slot,
+// before any copy.
+fn wgc_min_update_interval(fps: u32, refresh_hz: f64) -> Duration {
+    let fps = f64::from(fps.max(1));
+    if !refresh_hz.is_finite() || refresh_hz < fps * 0.98 {
+        return Duration::from_secs_f64(0.5 / fps);
+    }
+    let ratio = refresh_hz / fps;
+    let whole = ratio.round();
+    let refreshes = if (ratio - whole).abs() <= 0.02 * whole {
+        whole - 0.5
+    } else {
+        0.5
+    };
+    Duration::from_secs_f64(refreshes / refresh_hz)
+}
+
+/// Why a capture keeps the update interval and cadence gate it had before
+/// they followed the display refresh. Everything not measured yet stays on
+/// that path; an unanswered query counts as not measured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeptPacing {
+    NoMinUpdateInterval,
+    RemoteSession,
+    HdrDisplay,
+    MixedDpi,
+    AdapterNotMeasured,
+    DisplayOnOtherAdapter,
+    RefreshNotMeasured,
+    Unknown,
+}
+
+/// The fastest refresh an interval that lets Windows deliver more than the
+/// frame rate has been measured on. Above it, such an interval would put
+/// several times the frame rate through the frame pool, which has not been
+/// measured; one that delivers at most the frame rate is the same load as
+/// before at any refresh.
+const HIGHEST_MEASURED_REFRESH_HZ: f64 = 64.0;
+
+/// Most frames a second Windows delivers with `interval` on a steady
+/// display: one per refresh, never two closer than the interval.
+fn deliveries_per_second(interval: Duration, refresh_hz: f64) -> f64 {
+    let refreshes = (interval.as_secs_f64() * refresh_hz - 1e-9).ceil().max(1.0);
+    refresh_hz / refreshes
+}
+
+fn refresh_measured(fps: u32, refresh_hz: f64, interval: Duration) -> Result<(), KeptPacing> {
+    if !refresh_hz.is_finite() || refresh_hz <= 0.0 {
+        return Err(KeptPacing::RefreshNotMeasured);
+    }
+    if refresh_hz > HIGHEST_MEASURED_REFRESH_HZ
+        && deliveries_per_second(interval, refresh_hz) > f64::from(fps.max(1))
+    {
+        return Err(KeptPacing::RefreshNotMeasured);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct PacingFacts {
+    min_update_interval: Option<bool>,
+    remote_session: Option<bool>,
+    adapter: scap_direct3d::AdapterFacts,
+    uniform_dpi: Option<bool>,
+}
+
+const NVIDIA_VENDOR_ID: u32 = 0x10DE;
+const MICROSOFT_VENDOR_ID: u32 = 0x1414;
+
+fn refresh_pacing(facts: &PacingFacts) -> Result<(), KeptPacing> {
+    match facts.min_update_interval {
+        Some(true) => {}
+        Some(false) => return Err(KeptPacing::NoMinUpdateInterval),
+        None => return Err(KeptPacing::Unknown),
+    }
+    match facts.remote_session {
+        Some(false) => {}
+        Some(true) => return Err(KeptPacing::RemoteSession),
+        None => return Err(KeptPacing::Unknown),
+    }
+    match facts.adapter.hdr {
+        Some(false) => {}
+        Some(true) => return Err(KeptPacing::HdrDisplay),
+        None => return Err(KeptPacing::Unknown),
+    }
+    match facts.uniform_dpi {
+        Some(true) => {}
+        Some(false) => return Err(KeptPacing::MixedDpi),
+        None => return Err(KeptPacing::Unknown),
+    }
+    match (
+        facts.adapter.software,
+        facts.adapter.vendor_id,
+        facts.adapter.drives_monitor,
+    ) {
+        (Some(true), _, _) => Ok(()),
+        (Some(false), Some(MICROSOFT_VENDOR_ID), _) => Ok(()),
+        (Some(false), Some(NVIDIA_VENDOR_ID), Some(true)) => Ok(()),
+        (Some(false), Some(NVIDIA_VENDOR_ID), Some(false)) => {
+            Err(KeptPacing::DisplayOnOtherAdapter)
+        }
+        (Some(false), Some(_), _) => Err(KeptPacing::AdapterNotMeasured),
+        _ => Err(KeptPacing::Unknown),
+    }
+}
+
+fn pacing_facts(display_id: &DisplayId, window: bool, d3d_device: &ID3D11Device) -> PacingFacts {
+    let remote_session = Some(unsafe {
+        ::windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            ::windows::Win32::UI::WindowsAndMessaging::SM_REMOTESESSION,
+        ) != 0
+    });
+    let adapter = if window {
+        // A window can sit on or move to any display, so every one is asked.
+        every_display(
+            &Display::list()
+                .iter()
+                .map(|display| {
+                    scap_direct3d::adapter_facts(d3d_device, display.raw_handle().inner())
+                })
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        Display::from_id(display_id)
+            .map(|display| scap_direct3d::adapter_facts(d3d_device, display.raw_handle().inner()))
+            .unwrap_or_default()
+    };
+    PacingFacts {
+        min_update_interval: scap_direct3d::Settings::can_min_update_interval().ok(),
+        remote_session,
+        adapter,
+        uniform_dpi: uniform_display_scale(),
+    }
+}
+
+/// What holds for a capture that may be on any of `displays`: HDR on one, or
+/// one the capture adapter does not drive, counts for all of them, and an
+/// unanswered query on any, or no displays at all, is unknown.
+fn every_display(displays: &[scap_direct3d::AdapterFacts]) -> scap_direct3d::AdapterFacts {
+    fn none_fail(values: impl Iterator<Item = Option<bool>>, failing: bool) -> Option<bool> {
+        let mut unknown = false;
+        for value in values {
+            match value {
+                Some(value) if value == failing => return Some(failing),
+                Some(_) => {}
+                None => unknown = true,
+            }
+        }
+        (!unknown).then_some(!failing)
+    }
+    let Some(first) = displays.first() else {
+        return scap_direct3d::AdapterFacts::default();
+    };
+    scap_direct3d::AdapterFacts {
+        vendor_id: first
+            .vendor_id
+            .filter(|_| displays.iter().all(|d| d.vendor_id == first.vendor_id)),
+        software: first
+            .software
+            .filter(|_| displays.iter().all(|d| d.software == first.software)),
+        drives_monitor: none_fail(displays.iter().map(|d| d.drives_monitor), false),
+        hdr: none_fail(displays.iter().map(|d| d.hdr), true),
+    }
+}
+
+fn uniform_display_scale() -> Option<bool> {
+    let scales = Display::list()
+        .iter()
+        .map(|display| {
+            let physical = display.physical_size()?.width();
+            let logical = display.logical_size()?.width();
+            (logical > 0.0).then(|| physical / logical)
+        })
+        .collect::<Option<Vec<f64>>>()?;
+    let first = *scales.first()?;
+    Some(scales.iter().all(|scale| (scale - first).abs() < 0.01))
+}
+
+// A window can move to a display with another refresh rate, where an interval
+// matched to the first display would refuse refreshes it needs. Half the
+// fastest display's refresh offers every refresh on any of them; the cadence
+// gate keeps the requested rate.
+fn wgc_window_update_interval(fps: u32, fastest_refresh_hz: f64) -> Duration {
+    let fps = f64::from(fps.max(1));
+    if !fastest_refresh_hz.is_finite() || fastest_refresh_hz < fps * 0.98 {
+        return Duration::from_secs_f64(0.5 / fps);
+    }
+    Duration::from_secs_f64(0.5 / fastest_refresh_hz)
+}
+
+/// The fastest attached display's refresh, or 0 (unknown) when any display
+/// does not report one, since that display could be the fastest.
+fn fastest_display_refresh() -> f64 {
+    let rates = Display::list()
+        .iter()
+        .map(|display| display.refresh_rate())
+        .collect::<Vec<_>>();
+    if rates.iter().any(|hz| !hz.is_finite() || *hz <= 0.0) {
+        return 0.0;
+    }
+    rates.into_iter().fold(0.0, f64::max)
+}
+
 fn even_capture_size(width: i32, height: i32) -> Option<PhysicalSize> {
     let width = (width.max(0) as u32) & !1;
     let height = (height.max(0) as u32) & !1;
@@ -431,9 +646,44 @@ impl ScreenCaptureConfig<Direct3DCapture> {
             settings.is_cursor_capture_enabled = Some(self.config.show_cursor);
         }
 
+        let window = self.config.window.is_some();
+        let refresh_hz = if window {
+            fastest_display_refresh()
+        } else {
+            Display::from_id(&self.config.display)
+                .map(|display| display.refresh_rate())
+                .unwrap_or(0.0)
+        };
+        let paced_interval = if window {
+            wgc_window_update_interval(self.config.fps, refresh_hz)
+        } else {
+            wgc_min_update_interval(self.config.fps, refresh_hz)
+        };
+        let pacing = refresh_pacing(&pacing_facts(
+            &self.config.display,
+            window,
+            &self.d3d_device,
+        ))
+        .and_then(|()| refresh_measured(self.config.fps, refresh_hz, paced_interval));
+        match pacing {
+            Ok(()) => info!(
+                fps = self.config.fps,
+                refresh_hz, "Windows capture pacing follows the display refresh"
+            ),
+            Err(reason) => info!(
+                fps = self.config.fps,
+                refresh_hz,
+                ?reason,
+                "Windows capture pacing keeps the frame-interval update interval"
+            ),
+        }
+
         if let Ok(true) = scap_direct3d::Settings::can_min_update_interval() {
-            settings.min_update_interval =
-                Some(Duration::from_secs_f64(1.0 / self.config.fps as f64));
+            settings.min_update_interval = Some(if pacing.is_ok() {
+                paced_interval
+            } else {
+                Duration::from_secs_f64(1.0 / self.config.fps as f64)
+            });
         }
 
         settings.fps = Some(self.config.fps);
@@ -447,6 +697,7 @@ impl ScreenCaptureConfig<Direct3DCapture> {
                 window_id: self.config.window.clone(),
                 settings,
                 d3d_device: self.d3d_device.clone(),
+                refresh_pacing: pacing.is_ok(),
             },
             self.system_audio.then_some(SystemAudioSourceConfig),
         ))
@@ -465,6 +716,7 @@ pub struct VideoSourceConfig {
     window_id: Option<WindowId>,
     settings: scap_direct3d::Settings,
     pub d3d_device: ID3D11Device,
+    refresh_pacing: bool,
 }
 pub struct VideoSource {
     video_info: VideoInfo,
@@ -546,6 +798,7 @@ struct CreateCapturerParams<'a> {
     /// Nominal frame interval in QPC hundred-nanosecond units; `None`
     /// disables rate capping.
     cadence_interval_hns: Option<i64>,
+    refresh_pacing: bool,
     expected_width: u32,
     expected_height: u32,
     frame_scaler: Arc<Mutex<WindowsFrameScaler>>,
@@ -575,14 +828,37 @@ fn create_d3d_capturer(
             .map_err(|e| anyhow!("Failed to create GraphicsCaptureItem: {}", e))?,
     };
 
-    scap_direct3d::Capturer::new(
+    scap_direct3d::Capturer::new_with_admission(
         capture_item,
         params.settings.clone(),
+        {
+            // WGC delivers a frame per screen update (up to the monitor
+            // refresh rate on systems without MinUpdateInterval support), so
+            // cap delivery at the nominal rate before the frame is copied,
+            // converted or queued.
+            let video_decimated_counter = params.video_decimated_counter.clone();
+            let mut cadence_gate = params
+                .cadence_interval_hns
+                .filter(|_| params.refresh_pacing)
+                .map(FrameCadenceGate::nearest_deadline);
+            move |capture_time: windows::Foundation::TimeSpan| {
+                let admitted = cadence_gate
+                    .as_mut()
+                    .is_none_or(|gate| gate.admit(capture_time.Duration));
+                if !admitted {
+                    video_decimated_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                }
+                admitted
+            }
+        },
         {
             let video_frame_counter = params.video_frame_counter.clone();
             let video_drop_counter = params.video_drop_counter.clone();
             let video_decimated_counter = params.video_decimated_counter.clone();
-            let mut cadence_gate = params.cadence_interval_hns.map(FrameCadenceGate::new);
+            let mut cadence_gate = params
+                .cadence_interval_hns
+                .filter(|_| !params.refresh_pacing)
+                .map(FrameCadenceGate::new);
             let mut tx = params.video_tx.clone();
             let expected_width = params.expected_width;
             let expected_height = params.expected_height;
@@ -598,10 +874,6 @@ fn create_d3d_capturer(
                     return Err(windows::core::Error::new(windows::Win32::Foundation::E_INVALIDARG, "Empty screen frame"));
                 }
 
-                // WGC delivers a frame per screen update — up to the monitor
-                // refresh rate on systems without MinUpdateInterval support —
-                // so cap delivery at the nominal rate before any conversion
-                // or channel work.
                 if let Some(gate) = cadence_gate.as_mut()
                     && !gate.admit(capture_time.Duration)
                 {
@@ -731,6 +1003,7 @@ impl output_pipeline::VideoSource for VideoSource {
             window_id,
             settings,
             d3d_device,
+            refresh_pacing,
         }: Self::Config,
         video_tx: mpsc::Sender<Self::Frame>,
         ctx: &mut output_pipeline::SetupCtx,
@@ -799,6 +1072,7 @@ impl output_pipeline::VideoSource for VideoSource {
                             video_drop_counter: &video_drop_counter,
                             video_decimated_counter: &video_decimated_counter,
                             cadence_interval_hns,
+                            refresh_pacing,
                             expected_width,
                             expected_height,
                             frame_scaler: frame_scaler.clone(),
@@ -922,6 +1196,10 @@ impl output_pipeline::VideoSource for VideoSource {
                                 Ok(new_device) => {
                                     info!("Recreated D3D device after device-lost");
                                     d3d_device = new_device;
+                                    frame_scaler
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .replace_device(d3d_device.clone());
                                 }
                                 Err(e) => {
                                     error!(error = %e, "Failed to recreate D3D device");
@@ -1625,6 +1903,474 @@ impl output_pipeline::AudioSource for SystemAudioSource {
 }
 
 #[cfg(test)]
+mod update_interval_tests {
+    use super::*;
+
+    const EARLY_OR_LATE: f64 = 0.000_2;
+
+    fn refreshes_taken(interval: f64, refresh: f64, jitter: f64) -> f64 {
+        ((interval - jitter) / refresh).floor() + 1.0
+    }
+
+    #[test]
+    fn windows_keeps_whole_multiples_itself_and_offers_every_refresh_otherwise() {
+        for (reported, actual) in [
+            (50.0, 50.0),
+            (59.0, 59.94),
+            (60.0, 59.94),
+            (60.0, 60.0),
+            (75.0, 75.0),
+            (120.0, 120.0),
+            (144.0, 144.0),
+            (165.0, 165.0),
+            (240.0, 240.0),
+        ] {
+            let refresh = 1.0 / actual;
+            for fps in [15u32, 24, 25, 30, 48, 50, 60, 90, 100, 120, 144, 165, 240] {
+                if f64::from(fps) > reported {
+                    continue;
+                }
+                let interval = wgc_min_update_interval(fps, reported).as_secs_f64();
+                let ratio = actual / f64::from(fps);
+                let expected = if (ratio - ratio.round()).abs() <= 0.03 * ratio.round() {
+                    ratio.round()
+                } else {
+                    1.0
+                };
+                for jitter in [EARLY_OR_LATE, -EARLY_OR_LATE] {
+                    let taken = refreshes_taken(interval, refresh, jitter);
+                    assert_eq!(
+                        taken, expected,
+                        "{fps} fps on {actual} Hz (reported {reported}): takes every {taken} refreshes"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_frame_interval_skips_a_refresh_at_30_fps_on_60_hz() {
+        let refresh = 1.0 / 60.0;
+        assert_eq!(refreshes_taken(1.0 / 30.0, refresh, EARLY_OR_LATE), 2.0);
+        assert_eq!(refreshes_taken(1.0 / 30.0, refresh, -EARLY_OR_LATE), 3.0);
+    }
+
+    #[test]
+    fn never_longer_than_a_frame_whatever_the_display_reports() {
+        for reported in [
+            0.0, 1.0, 24.0, 30.0, 59.0, 59.94, 60.0, 64.0, 120.0, 144.0, 240.0, 1000.0,
+        ] {
+            for fps in [1u32, 15, 24, 25, 30, 48, 50, 60, 90, 120, 144, 240] {
+                let interval = wgc_min_update_interval(fps, reported).as_secs_f64();
+                assert!(
+                    interval < 1.0 / f64::from(fps),
+                    "{fps} fps with a reported {reported} Hz: {interval} s is not shorter than a frame"
+                );
+            }
+        }
+    }
+
+    fn answers() -> [Option<bool>; 3] {
+        [None, Some(true), Some(false)]
+    }
+
+    #[test]
+    fn only_measured_setups_follow_the_display_refresh() {
+        let mut enabled = 0;
+        for min_update_interval in answers() {
+            for remote_session in answers() {
+                for hdr in answers() {
+                    for uniform_dpi in answers() {
+                        for software in answers() {
+                            for drives_monitor in answers() {
+                                for vendor_id in
+                                    [None, Some(0x10DE), Some(0x1002), Some(0x8086), Some(0x1414)]
+                                {
+                                    let facts = PacingFacts {
+                                        min_update_interval,
+                                        remote_session,
+                                        adapter: scap_direct3d::AdapterFacts {
+                                            vendor_id,
+                                            software,
+                                            drives_monitor,
+                                            hdr,
+                                        },
+                                        uniform_dpi,
+                                    };
+                                    let measured = min_update_interval == Some(true)
+                                        && remote_session == Some(false)
+                                        && hdr == Some(false)
+                                        && uniform_dpi == Some(true)
+                                        && (software == Some(true)
+                                            || (software == Some(false)
+                                                && vendor_id == Some(0x1414))
+                                            || (software == Some(false)
+                                                && vendor_id == Some(0x10DE)
+                                                && drives_monitor == Some(true)));
+                                    assert_eq!(
+                                        refresh_pacing(&facts).is_ok(),
+                                        measured,
+                                        "{facts:?}"
+                                    );
+                                    enabled += usize::from(measured);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(enabled, 3 * 5 + 3 + 1);
+    }
+
+    #[test]
+    fn kept_pacing_names_the_reason() {
+        let measured = PacingFacts {
+            min_update_interval: Some(true),
+            remote_session: Some(false),
+            adapter: scap_direct3d::AdapterFacts {
+                vendor_id: Some(0x10DE),
+                software: Some(false),
+                drives_monitor: Some(true),
+                hdr: Some(false),
+            },
+            uniform_dpi: Some(true),
+        };
+        assert_eq!(refresh_pacing(&measured), Ok(()));
+        let with = |change: fn(&mut PacingFacts)| {
+            let mut facts = measured;
+            change(&mut facts);
+            refresh_pacing(&facts)
+        };
+        assert_eq!(
+            with(|f| f.min_update_interval = Some(false)),
+            Err(KeptPacing::NoMinUpdateInterval)
+        );
+        assert_eq!(
+            with(|f| f.remote_session = Some(true)),
+            Err(KeptPacing::RemoteSession)
+        );
+        assert_eq!(
+            with(|f| f.adapter.hdr = Some(true)),
+            Err(KeptPacing::HdrDisplay)
+        );
+        assert_eq!(
+            with(|f| f.uniform_dpi = Some(false)),
+            Err(KeptPacing::MixedDpi)
+        );
+        assert_eq!(
+            with(|f| f.adapter.vendor_id = Some(0x8086)),
+            Err(KeptPacing::AdapterNotMeasured)
+        );
+        assert_eq!(
+            with(|f| f.adapter.vendor_id = Some(0x1002)),
+            Err(KeptPacing::AdapterNotMeasured)
+        );
+        assert_eq!(
+            with(|f| f.adapter.drives_monitor = Some(false)),
+            Err(KeptPacing::DisplayOnOtherAdapter)
+        );
+        assert_eq!(
+            with(|f| f.adapter.vendor_id = None),
+            Err(KeptPacing::Unknown)
+        );
+        assert_eq!(with(|f| f.uniform_dpi = None), Err(KeptPacing::Unknown));
+    }
+
+    #[test]
+    fn a_window_offers_every_refresh_on_any_display() {
+        let displays = [50.0, 59.94, 60.0, 75.0, 120.0, 144.0, 165.0, 240.0];
+        for fastest in displays {
+            for fps in [15u32, 24, 25, 30, 48, 50, 60, 90, 120] {
+                if f64::from(fps) > fastest {
+                    continue;
+                }
+                let interval = wgc_window_update_interval(fps, fastest).as_secs_f64();
+                assert!(interval < 1.0 / f64::from(fps));
+                for actual in displays.iter().filter(|hz| **hz <= fastest) {
+                    let taken = refreshes_taken(interval, 1.0 / actual, EARLY_OR_LATE);
+                    assert_eq!(
+                        taken, 1.0,
+                        "{fps} fps window on a {actual} Hz display (fastest {fastest} Hz)"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            wgc_window_update_interval(30, 0.0),
+            Duration::from_secs_f64(0.5 / 30.0)
+        );
+    }
+
+    /// Frames Windows delivers in `seconds` from a steady display refreshing at
+    /// `refresh_hz`, each refresh a little early or late, when no two
+    /// deliveries may be closer than `interval`.
+    fn delivered(interval: f64, refresh_hz: f64, seconds: f64) -> usize {
+        let mut last: Option<f64> = None;
+        let mut count = 0;
+        for n in 0..(seconds * refresh_hz) as u64 {
+            let jitter = if n % 3 == 1 {
+                EARLY_OR_LATE
+            } else {
+                -EARLY_OR_LATE
+            };
+            let t = n as f64 / refresh_hz + jitter;
+            if last.is_none_or(|last| t - last >= interval) {
+                last = Some(t);
+                count += 1;
+            }
+        }
+        count
+    }
+
+    fn paced(fps: u32, refresh_hz: f64, window: bool) -> Duration {
+        if window {
+            wgc_window_update_interval(fps, refresh_hz)
+        } else {
+            wgc_min_update_interval(fps, refresh_hz)
+        }
+    }
+
+    #[test]
+    fn above_the_measured_refresh_only_frame_rate_deliveries_follow_it() {
+        let mut refreshes: Vec<f64> = (1..=360).map(f64::from).collect();
+        refreshes.extend([59.94, 119.88, 143.86, 164.84, 239.76]);
+        for refresh_hz in refreshes {
+            for fps in [
+                1u32, 10, 15, 24, 25, 30, 48, 50, 55, 60, 72, 90, 100, 120, 144, 165, 240,
+            ] {
+                for window in [false, true] {
+                    let interval = paced(fps, refresh_hz, window);
+                    match refresh_measured(fps, refresh_hz, interval) {
+                        Ok(()) if refresh_hz > HIGHEST_MEASURED_REFRESH_HZ => {
+                            let seconds = 10.0;
+                            let count = delivered(interval.as_secs_f64(), refresh_hz, seconds);
+                            assert!(
+                                count as f64 <= f64::from(fps) * seconds + 1.0,
+                                "{fps} fps (window {window}) on {refresh_hz} Hz delivers {count} in {seconds} s"
+                            );
+                        }
+                        Ok(()) => {}
+                        Err(reason) => {
+                            assert_eq!(reason, KeptPacing::RefreshNotMeasured);
+                            assert!(
+                                refresh_hz > HIGHEST_MEASURED_REFRESH_HZ,
+                                "{fps} fps (window {window}) on a measured {refresh_hz} Hz is gated"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        let gated = |fps, refresh_hz, window| {
+            refresh_measured(fps, refresh_hz, paced(fps, refresh_hz, window)).is_err()
+        };
+        assert!(!gated(30, 60.0, false) && !gated(30, 60.0, true));
+        assert!(!gated(30, 64.0, false) && !gated(60, 64.0, true));
+        assert!(gated(30, 144.0, false), "every refresh on 144 Hz");
+        assert!(gated(30, 144.0, true), "a window on a 144 Hz display");
+        assert!(gated(60, 240.0, true));
+        assert!(
+            !gated(48, 144.0, false),
+            "every third refresh is 48 a second"
+        );
+        assert!(!gated(60, 120.0, false) && !gated(60, 240.0, false));
+        for unknown in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(gated(30, unknown, false) && gated(30, unknown, true));
+        }
+    }
+
+    #[test]
+    fn a_window_follows_the_display_refresh_only_when_every_display_would() {
+        let enabled = |adapter| {
+            refresh_pacing(&PacingFacts {
+                min_update_interval: Some(true),
+                remote_session: Some(false),
+                adapter,
+                uniform_dpi: Some(true),
+            })
+        };
+        for vendor_id in [None, Some(0x10DE), Some(0x1002), Some(0x8086), Some(0x1414)] {
+            for software in answers() {
+                let mut displays = Vec::new();
+                for hdr in answers() {
+                    for drives_monitor in answers() {
+                        displays.push(scap_direct3d::AdapterFacts {
+                            vendor_id,
+                            software,
+                            drives_monitor,
+                            hdr,
+                        });
+                    }
+                }
+                for a in &displays {
+                    assert_eq!(every_display(&[*a]), *a);
+                    for b in &displays {
+                        assert_eq!(
+                            enabled(every_display(&[*a, *b])).is_ok(),
+                            enabled(*a).is_ok() && enabled(*b).is_ok(),
+                            "{a:?} beside {b:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        let sdr = scap_direct3d::AdapterFacts {
+            vendor_id: Some(0x10DE),
+            software: Some(false),
+            drives_monitor: Some(true),
+            hdr: Some(false),
+        };
+        let hdr = scap_direct3d::AdapterFacts {
+            hdr: Some(true),
+            ..sdr
+        };
+        let other_adapter = scap_direct3d::AdapterFacts {
+            drives_monitor: Some(false),
+            ..sdr
+        };
+        let unanswered = scap_direct3d::AdapterFacts { hdr: None, ..sdr };
+        assert_eq!(enabled(every_display(&[sdr, sdr])), Ok(()));
+        assert_eq!(
+            enabled(every_display(&[sdr, hdr])),
+            Err(KeptPacing::HdrDisplay)
+        );
+        assert_eq!(
+            enabled(every_display(&[sdr, other_adapter])),
+            Err(KeptPacing::DisplayOnOtherAdapter)
+        );
+        assert_eq!(
+            enabled(every_display(&[sdr, unanswered])),
+            Err(KeptPacing::Unknown)
+        );
+        assert_eq!(enabled(every_display(&[])), Err(KeptPacing::Unknown));
+    }
+
+    /// Present times from a variable-refresh display under a game: the next
+    /// frame arrives anywhere between the display's fastest refresh and
+    /// `slowest_hz`, drifting, or in bursts.
+    fn variable_refresh(seed: u64, pattern: u32, slowest_hz: f64, fastest_hz: f64) -> Vec<f64> {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut uniform = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (shortest, longest) = (1.0 / fastest_hz, 1.0 / slowest_hz);
+        let mut rate = fastest_hz;
+        let mut t = 0.0;
+        let mut presents = Vec::new();
+        while t < 20.0 {
+            t += match pattern {
+                0 => shortest + (longest - shortest) * uniform(),
+                1 => {
+                    rate = (rate + 16.0 * uniform() - 8.0).clamp(slowest_hz, fastest_hz);
+                    1.0 / rate
+                }
+                _ => {
+                    if uniform() < 0.7 {
+                        shortest
+                    } else {
+                        shortest + (3.0 * longest - shortest) * uniform()
+                    }
+                }
+            };
+            presents.push(t);
+        }
+        presents
+    }
+
+    fn admitted(presents: &[f64], interval: f64, mut gate: FrameCadenceGate) -> usize {
+        let mut last: Option<f64> = None;
+        let mut count = 0;
+        for &t in presents {
+            if last.is_some_and(|last| t - last < interval) {
+                continue;
+            }
+            last = Some(t);
+            if gate.admit(1_000_000_000 + (t * 1e7).round() as i64) {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn variable_refresh_never_admits_fewer_than_main_or_more_than_the_frame_rate() {
+        for (fps, refresh_hz) in [
+            (24u32, 60.0),
+            (25, 50.0),
+            (30, 60.0),
+            (60, 60.0),
+            (30, 64.0),
+            (60, 64.0),
+            (30, 90.0),
+            (45, 90.0),
+            (50, 100.0),
+            (30, 120.0),
+            (40, 120.0),
+            (60, 120.0),
+            (30, 144.0),
+            (48, 144.0),
+            (72, 144.0),
+            (30, 240.0),
+            (60, 240.0),
+            (80, 240.0),
+        ] {
+            let nominal = (1e7 / f64::from(fps)).round() as i64;
+            for window in [false, true] {
+                let paced_interval = paced(fps, refresh_hz, window);
+                let (interval, gate): (f64, fn(i64) -> FrameCadenceGate) =
+                    match refresh_measured(fps, refresh_hz, paced_interval) {
+                        Ok(()) => (
+                            paced_interval.as_secs_f64(),
+                            FrameCadenceGate::nearest_deadline,
+                        ),
+                        Err(_) => (1.0 / f64::from(fps), FrameCadenceGate::new),
+                    };
+                for slowest_hz in [20.0, 30.0, 48.0] {
+                    for pattern in 0..3 {
+                        for seed in 0..20 {
+                            let presents = variable_refresh(seed, pattern, slowest_hz, refresh_hz);
+                            let span = presents.last().unwrap() - presents[0];
+                            let main = admitted(
+                                &presents,
+                                1.0 / f64::from(fps),
+                                FrameCadenceGate::new(nominal),
+                            );
+                            let head = admitted(&presents, interval, gate(nominal));
+                            let case = format!(
+                                "{fps} fps (window {window}) on {refresh_hz} Hz VRR down to {slowest_hz} Hz, pattern {pattern}, seed {seed}"
+                            );
+                            assert!(head >= main, "{case}: head {head} < main {main}");
+                            assert!(
+                                head as f64 <= f64::from(fps) * span + 2.0,
+                                "{case}: head {head} in {span:.2} s"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_refresh_rate_keeps_half_a_frame() {
+        assert_eq!(
+            wgc_min_update_interval(30, 0.0),
+            Duration::from_secs_f64(0.5 / 30.0)
+        );
+        assert_eq!(
+            wgc_min_update_interval(0, f64::NAN),
+            Duration::from_millis(500)
+        );
+    }
+}
+
+#[cfg(test)]
 mod first_screen_frame_tests {
     use super::*;
 
@@ -1711,5 +2457,97 @@ mod capture_target_tests {
     fn a_window_target_captures_the_window_rather_than_a_crop_of_the_display() {
         let window: WindowId = "1234".parse().unwrap();
         assert!(crop_for_target(Some(&window), Some(bounds())).is_none());
+    }
+}
+
+#[cfg(test)]
+mod frame_scaler_tests {
+    use super::*;
+    use ::windows::{
+        Win32::{
+            Foundation::HMODULE,
+            Graphics::{
+                Direct3D::D3D_DRIVER_TYPE_WARP,
+                Direct3D11::{
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+                },
+            },
+        },
+        core::{IUnknown, Interface},
+    };
+
+    fn warp_device() -> ID3D11Device {
+        let mut device = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )
+        }
+        .expect("create WARP device");
+        device.expect("WARP device")
+    }
+
+    #[test]
+    fn scaled_frames_are_created_on_the_recreated_device() {
+        let recreated = warp_device();
+        let scaler = Arc::new(Mutex::new(WindowsFrameScaler::new(
+            64,
+            36,
+            Direct3DCapture::PIXEL_FORMAT,
+            warp_device(),
+        )));
+        scaler.lock().unwrap().replace_device(recreated.clone());
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let item = Display::primary()
+            .raw_handle()
+            .try_as_capture_item()
+            .expect("display capture item");
+        let mut capturer = scap_direct3d::Capturer::new(
+            item,
+            scap_direct3d::Settings {
+                is_border_required: Some(false),
+                is_cursor_capture_enabled: Some(false),
+                pixel_format: Direct3DCapture::PIXEL_FORMAT,
+                ..Default::default()
+            },
+            {
+                let scaler = scaler.clone();
+                move |frame| {
+                    let scaled = scaler.lock().unwrap().scale_frame(&frame).map(|scaled| {
+                        let device = unsafe { scaled.texture().GetDevice() };
+                        (scaled.width(), scaled.height(), device)
+                    });
+                    let _ = tx.try_send(scaled);
+                    Ok(())
+                }
+            },
+            || Ok(()),
+            Some(recreated.clone()),
+        )
+        .expect("create capturer");
+        capturer.start().expect("start capture");
+        let scaled = rx.recv_timeout(Duration::from_secs(10));
+        capturer.stop().expect("stop capture");
+
+        let (width, height, device) = scaled
+            .expect("a captured frame")
+            .expect("the frame is scaled after the device is recreated");
+        assert_eq!((width, height), (64, 36));
+        assert_eq!(
+            device
+                .expect("scaled texture device")
+                .cast::<IUnknown>()
+                .unwrap(),
+            recreated.cast::<IUnknown>().unwrap()
+        );
     }
 }
