@@ -3,11 +3,14 @@ package so.cap.mobile.app
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import java.io.File
 import java.io.IOException
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -248,5 +251,85 @@ class AppModelTest {
 
         assertEquals(Phase.SignedIn(credentials), model.phase.value)
         assertEquals(credentials, files.store().load())
+    }
+
+    private fun signedIn(handler: (RecordedRequest) -> Reply): Pair<AppModel, SessionFiles> {
+        val files = SessionFiles(folder.root)
+        files.store().save(credentials)
+        return model(files.vault(), serve(handler)) to files
+    }
+
+    @Test
+    fun signingOutRevokesTheSessionAndForgetsIt() = runBlocking {
+        val (model, files) = signedIn { json("""{"success":true}""") }
+
+        checkNotNull(model.signOut()).join()
+
+        val request = checkNotNull(server).requests.single()
+        assertEquals("POST", request.method)
+        assertEquals("/api/mobile/session/revoke", request.path)
+        assertEquals("Bearer ${session.apiKey}", request.headers["authorization"])
+        assertNull((model.phase.value as Phase.SignedOut).notice)
+        assertNull(files.store().load())
+        assertFalse(model.isSigningOut)
+        assertEquals(1, removals)
+    }
+
+    @Test
+    fun signingOutDoesNotDependOnTheServer() = runBlocking {
+        val (model, files) = signedIn { json("{}", status = 500) }
+
+        checkNotNull(model.signOut()).join()
+
+        assertTrue(model.phase.value is Phase.SignedOut)
+        assertNull(files.store().load())
+    }
+
+    @Test
+    fun signingOutOfASessionTheServerAlreadyRejectedShowsNoNotice() = runBlocking {
+        val (model, files) = signedIn { json("{}", status = 401) }
+
+        checkNotNull(model.signOut()).join()
+
+        assertNull((model.phase.value as Phase.SignedOut).notice)
+        assertNull(files.store().load())
+    }
+
+    @Test
+    fun aRevokeTheServerNeverAnswersIsGivenFourSeconds() = runBlocking {
+        val arrived = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val (model, files) =
+            signedIn {
+                arrived.complete(Unit)
+                runBlocking { release.await() }
+                json("""{"success":true}""")
+            }
+
+        val signingOut = checkNotNull(model.signOut())
+        arrived.await()
+        assertTrue(model.isSigningOut)
+        assertNull(model.signOut())
+        clock.advance(3999.milliseconds)
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
+        assertEquals(credentials, files.store().load())
+
+        clock.advance(1.milliseconds)
+        signingOut.join()
+        release.complete(Unit)
+
+        assertTrue(model.phase.value is Phase.SignedOut)
+        assertNull(files.store().load())
+        assertFalse(model.isSigningOut)
+    }
+
+    @Test
+    fun signingOutWhileSignedOutDoesNothing() {
+        val model = model(SessionFiles(folder.root).vault(), serve { json("{}") })
+
+        assertNull(model.signOut())
+
+        assertTrue(checkNotNull(server).requests.isEmpty())
+        assertEquals(0, removals)
     }
 }

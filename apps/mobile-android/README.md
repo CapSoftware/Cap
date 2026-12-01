@@ -1,11 +1,11 @@
 # Cap for Android
 
-Native Android app for Cap, written in Kotlin and Jetpack Compose. So far it holds `capkit`, the client core the screens will be built on, and an app with the design system and the tab shell, whose pages are still placeholders. [PLAN.md](PLAN.md) holds the audit of the iOS app and the plan for the rest.
+Native Android app for Cap, written in Kotlin and Jetpack Compose. So far it holds `capkit`, the client core the screens will be built on, and an app with the design system, sign-in and the tab shell, whose pages are still placeholders apart from a first Settings page. [PLAN.md](PLAN.md) holds the audit of the iOS app and the plan for the rest.
 
 ## Layout
 
 - `capkit/` is a plain Kotlin module on the JVM with no Android imports, the counterpart of the Foundation-only CapKit Swift package. It holds the server environment and its URL rules, the share-link, deep-link and sign-in callback parsers, the JSON models with their lenient decoding, the error model, the API client with every mobile endpoint, and the text formatting helpers. It has no UI and stores nothing.
-- `app/` is the Android application, `so.cap.mobile`. With no saved session it opens on the sign-in screen, under `features/auth/`. With one it opens on the tab shell: Caps, Analytics and Settings pages, which are placeholders for now, and a Record action that opens a placeholder full-screen page. `designsystem/` holds the theme and the shared components, and `app/src/debug` adds a gallery activity that shows every one of them.
+- `app/` is the Android application, `so.cap.mobile`. With no saved session it opens on the sign-in screen, under `features/auth/`: an emailed code, or Apple or Google through the browser, which returns to the app at `cap://auth`. With one it opens on the tab shell: Caps and Analytics pages, which are placeholders for now, a Settings page under `features/settings/` that so far holds the version and Sign out, and a Record action that opens a placeholder full-screen page. `designsystem/` holds the theme and the shared components, and `app/src/debug` adds a gallery activity that shows every one of them.
 - `gradle/libs.versions.toml` is the one place versions are pinned. The Gradle wrapper is checked in with its distribution checksum.
 
 The directory has no `package.json`, so it is not a Bun workspace member and has no Turbo task. Gradle is the only build tool here.

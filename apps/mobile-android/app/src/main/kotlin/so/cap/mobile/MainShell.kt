@@ -58,7 +58,7 @@ sealed interface Route : NavKey {
 }
 
 @Composable
-fun MainShell() {
+fun MainShell(settings: @Composable () -> Unit) {
     val scope = rememberCoroutineScope()
     val toasts = remember(scope) { ToastCenter(scope) }
     var tab by rememberSaveable { mutableStateOf(AppTab.Caps) }
@@ -111,7 +111,7 @@ fun MainShell() {
                     entryProvider {
                         entry<Route.Caps> { PlaceholderPage(R.string.tab_caps) }
                         entry<Route.Analytics> { PlaceholderPage(R.string.tab_analytics) }
-                        entry<Route.Settings> { PlaceholderPage(R.string.tab_settings) }
+                        entry<Route.Settings> { settings() }
                     },
             )
         }
