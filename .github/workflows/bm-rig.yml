@@ -1,0 +1,231 @@
+name: BM backup microphone rows (scratch)
+# Scratch rig, never merged: Notes backup microphone rows on hosted Linux and Windows.
+# The rig scripts come from ci/bm-rig-scripts at run time, so a drive job can be re-run with new
+# scripts on the same build.
+on:
+  push:
+    branches: ["ci/bm-rig-head", "ci/bm-rig-base"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+
+jobs:
+  build-linux:
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-unknown-linux-gnu
+          prefix-key: v1-rust-meetings
+          workspaces: apps/desktop-gpui -> target
+          save-cache: "false"
+      - run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: x86_64-unknown-linux-gnu
+      - run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - run: cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --release --bin cap-gpui
+      - name: Stage
+        run: |
+          mkdir -p "$RUNNER_TEMP/stage"
+          cp apps/desktop-gpui/target/release/cap-gpui "$RUNNER_TEMP/stage/"
+          git rev-parse HEAD > "$RUNNER_TEMP/stage/sha.txt"
+          if git grep -q backup_microphone -- apps/desktop-gpui/meetings/src/settings.rs; then echo h; else echo b; fi > "$RUNNER_TEMP/stage/arm.txt"
+          cat "$RUNNER_TEMP/stage/sha.txt" "$RUNNER_TEMP/stage/arm.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bm-linux-app
+          path: ${{ runner.temp }}/stage
+          retention-days: 3
+
+  drive-linux:
+    needs: build-linux
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        only:
+          - "both1 stall backup_stall recover recover2"
+          - "fail_open fail_open_z fail_open2 fail_open3 fail_open_z2 fail_open_z3"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-desktop-deps
+      - name: Harness tools
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends xvfb x11-utils xdotool wmctrl dbus \
+            pulseaudio pulseaudio-utils libasound2-plugins alsa-utils ffmpeg openbox > /dev/null
+      - run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: x86_64-unknown-linux-gnu
+      - uses: actions/download-artifact@v4
+        with:
+          name: bm-linux-app
+          path: ${{ runner.temp }}/app
+      - name: Rig scripts
+        run: |
+          git init -q "$RUNNER_TEMP/bmrig" && cd "$RUNNER_TEMP/bmrig"
+          git fetch -q --depth 1 https://github.com/CapSoftware/Cap ci/bm-rig-scripts && git checkout -q FETCH_HEAD
+          git log -1 --format='scripts %H'
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/meeting-models
+          key: meeting-models-v1-${{ hashFiles('scripts/ci/meetings/models.sh') }}
+      - run: bash scripts/ci/meetings/models.sh "$RUNNER_TEMP/meeting-models" > /dev/null
+      - name: Cases
+        run: |
+          cat "$RUNNER_TEMP/app/sha.txt" "$RUNNER_TEMP/app/arm.txt"
+          chmod +x "$RUNNER_TEMP/app/cap-gpui"
+          env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 \
+            LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib" \
+            ORT_DYLIB_PATH="$GITHUB_WORKSPACE/target/native-deps/onnxruntime/lib/libonnxruntime.so" \
+            CAP_MEETINGS_MODELS="$RUNNER_TEMP/meeting-models" \
+            dbus-run-session -- bash "$RUNNER_TEMP/bmrig/run_linux.sh" \
+            "$RUNNER_TEMP/app/cap-gpui" "$RUNNER_TEMP/bm" "$(cat "$RUNNER_TEMP/app/arm.txt")" ${{ matrix.only }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bm-linux-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/bm
+            !${{ runner.temp }}/bm/*/home
+            !${{ runner.temp }}/bm/speech.raw
+          retention-days: 7
+
+  build-windows:
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-meetings
+          workspaces: apps/desktop-gpui -> target
+          save-cache: "false"
+      - shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+      - name: Build
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --release --bin cap-gpui
+      - name: Stage
+        shell: bash
+        run: |
+          stage="$RUNNER_TEMP/stage"
+          mkdir -p "$stage/gpui-windows-shaders"
+          cp apps/desktop-gpui/target/release/cap-gpui.exe "$stage/"
+          cp ../zed-cap/crates/gpui_windows/src/*.hlsl "$stage/gpui-windows-shaders/"
+          printf '%s' "$GITHUB_WORKSPACE" > "$stage/build-workspace.txt"
+          printf '%s' "$(cd ../zed-cap && pwd -W)" > "$stage/build-zed.txt"
+          git rev-parse HEAD > "$stage/sha.txt"
+          if git grep -q backup_microphone -- apps/desktop-gpui/meetings/src/settings.rs; then echo h; else echo b; fi > "$stage/arm.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bm-win-app
+          path: ${{ runner.temp }}/stage
+          retention-days: 3
+
+  drive-windows:
+    needs: build-windows
+    runs-on: windows-2022
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        only:
+          - "both1 stall backup_stall recover recover2"
+          - "fail_open fail_open_z fail_open2 fail_open3 fail_open_z2 fail_open_z3"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: bm-win-app
+          path: ${{ runner.temp }}/app
+      - name: Put the build's source files back at its paths
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          $app = "$env:RUNNER_TEMP\app"
+          $workspace = (Get-Content "$app\build-workspace.txt" -Raw).Trim()
+          if ($workspace -ne $env:GITHUB_WORKSPACE) {
+            New-Item -ItemType Directory -Force (Split-Path $workspace) | Out-Null
+            cmd /c mklink /J "$workspace" "$env:GITHUB_WORKSPACE"
+            if ($LASTEXITCODE -ne 0) { throw "mklink failed" }
+          }
+          $shaders = Join-Path (Get-Content "$app\build-zed.txt" -Raw).Trim() "crates\gpui_windows\src"
+          New-Item -ItemType Directory -Force $shaders | Out-Null
+          Copy-Item "$app\gpui-windows-shaders\*.hlsl" $shaders
+      - shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+      - name: Rig scripts
+        shell: bash
+        run: |
+          git init -q "$RUNNER_TEMP/bmrig" && cd "$RUNNER_TEMP/bmrig"
+          git fetch -q --depth 1 https://github.com/CapSoftware/Cap ci/bm-rig-scripts && git checkout -q FETCH_HEAD
+          git log -1 --format='scripts %H'
+      - name: Virtual sound cards
+        shell: pwsh
+        run: |
+          scripts/ci/meetings/setup_audio.ps1
+          & "$env:RUNNER_TEMP\bmrig\add_cable.ps1" -Inf "$env:RUNNER_TEMP\vbcable\pack\vbMmeCable64_win7.inf" -Count 2
+      - name: Room output
+        shell: powershell
+        run: '& "$env:RUNNER_TEMP\bmrig\set_room.ps1"'
+      - name: Python tools
+        shell: pwsh
+        run: |
+          python -m pip install -q imageio-ffmpeg numpy sounddevice
+          $ff = python -c "import imageio_ffmpeg;print(imageio_ffmpeg.get_ffmpeg_exe())"
+          "FFMPEG=$ff" | Add-Content $env:GITHUB_ENV
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/meeting-models
+          key: meeting-models-v1-${{ hashFiles('scripts/ci/meetings/models.sh') }}
+      - shell: bash
+        run: bash scripts/ci/meetings/models.sh "$RUNNER_TEMP/meeting-models" > /dev/null
+      - name: Cases
+        shell: pwsh
+        run: |
+          Get-Content "$env:RUNNER_TEMP\app\sha.txt", "$env:RUNNER_TEMP\app\arm.txt"
+          $arm = (Get-Content "$env:RUNNER_TEMP\app\arm.txt" -Raw).Trim()
+          $bin = "$env:RUNNER_TEMP\app\cap-gpui.exe"
+          Copy-Item "$env:GITHUB_WORKSPACE\target\release\*.dll" "$env:RUNNER_TEMP\app\"
+          $env:CAP_MEETINGS_MODELS = "$env:RUNNER_TEMP\meeting-models"
+          & "$env:RUNNER_TEMP\bmrig\run_windows.ps1" -Bin $bin -Work "$env:RUNNER_TEMP\bm" -Arm $arm -Only "${{ matrix.only }}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bm-windows-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/bm
+            !${{ runner.temp }}/bm/speech.wav
+          retention-days: 7
