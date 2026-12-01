@@ -1317,3 +1317,32 @@ fn speaker_count_is_the_voices_heard() {
     t.apply(LogLine::SpeakerNames { names });
     assert_eq!(t.speaker_count(), 2);
 }
+
+/// Words the backup microphone heard come from across the room: a short
+/// piece of the call it heard is removed even when it lands later than a
+/// near microphone's would. The same line from the note's own microphone is
+/// judged as before.
+#[test]
+fn short_echoes_the_backup_heard_late_are_removed_and_nothing_else_changes() {
+    let mut t = Transcript::new();
+    t.upsert(timed(
+        "far",
+        Source::System,
+        80_000,
+        "He has come over the ocean for rest, and change of scene.",
+        250,
+    ));
+    let late = |id: &str, via: Option<&str>| Utterance {
+        via: via.map(str::to_string),
+        ..timed(id, Source::Mic, 83_550, "of scene.", 250)
+    };
+    t.upsert(late("backup", Some("backup")));
+    t.upsert(late("own", None));
+    let heard = EchoConfig {
+        short_echoes: true,
+        ..EchoConfig::default()
+    };
+    let removed = t.suppress_echo(&heard);
+    assert_eq!(removed, vec!["backup"]);
+    assert!(t.get("own").is_some());
+}
