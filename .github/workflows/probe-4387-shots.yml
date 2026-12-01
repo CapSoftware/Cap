@@ -15,10 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         settings:
-          - name: Linux X11
-            slug: linux
-            target: x86_64-unknown-linux-gnu
-            runner: blacksmith-8vcpu-ubuntu-2404
           - name: Windows
             slug: windows
             target: x86_64-pc-windows-msvc
@@ -35,7 +31,7 @@ jobs:
         shell: bash
         run: |
           cp -R probe-4387 "$RUNNER_TEMP/probe"
-          for pair in $(cat "$RUNNER_TEMP/probe/variants.txt"); do git fetch -q origin "${pair#*=}"; done
+          for pair in $(tr -d '\r' < "$RUNNER_TEMP/probe/variants.txt"); do git fetch -q origin "${pair#*=}"; done
 
       - name: Install Linux desktop dependencies
         if: ${{ runner.os == 'Linux' }}
@@ -59,7 +55,7 @@ jobs:
       - name: Check out the first variant
         shell: bash
         run: |
-          first=$(head -1 "$RUNNER_TEMP/probe/variants.txt")
+          first=$(head -1 "$RUNNER_TEMP/probe/variants.txt" | tr -d '\r')
           git checkout -q --force "${first#*=}"
 
       - name: Run setup
@@ -76,7 +72,7 @@ jobs:
         shell: bash
         run: |
           set -eo pipefail
-          for pair in $(cat "$RUNNER_TEMP/probe/variants.txt"); do
+          for pair in $(tr -d '\r' < "$RUNNER_TEMP/probe/variants.txt"); do
             v=${pair%%=*} sha=${pair#*=}
             git checkout -q --force "$sha"
             node scripts/sync-desktop-versions.mjs
