@@ -1,0 +1,70 @@
+package so.cap.mobile.services
+
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import so.cap.kit.CapApi
+import so.cap.kit.CapApiException
+import so.cap.kit.CapId
+import so.cap.kit.RecordingUploads
+
+enum class ScreenRecordingStop {
+    APP,
+    SYSTEM,
+    LOCKED,
+    LIMIT,
+    FAILED,
+}
+
+class ScreenRecordingStops(
+    scope: CoroutineScope,
+    limit: Duration?,
+    private val onStop: (ScreenRecordingStop) -> Unit,
+) {
+    var reason: ScreenRecordingStop? = null
+        private set
+
+    private var limitTimer: Job? = limit?.let {
+        scope.launch {
+            delay(it)
+            stop(ScreenRecordingStop.LIMIT)
+        }
+    }
+
+    fun lift() {
+        limitTimer?.cancel()
+        limitTimer = null
+    }
+
+    fun stop(reason: ScreenRecordingStop) {
+        if (this.reason != null) return
+        this.reason = reason
+        lift()
+        onStop(reason)
+    }
+
+    companion object {
+        val FREE_LIMIT = 300.seconds
+        const val MINIMUM_SECONDS = 1.0
+    }
+}
+
+suspend fun keepScreenRecording(
+    uploads: RecordingUploads,
+    api: CapApi,
+    jobId: String,
+    durationSeconds: Double,
+): Boolean {
+    if (durationSeconds >= ScreenRecordingStops.MINIMUM_SECONDS) {
+        uploads.finish(jobId, durationSeconds)
+        return true
+    }
+    val capId = uploads.discard(jobId)?.let(CapId::parse) ?: return false
+    try {
+        api.deleteCap(capId)
+    } catch (_: CapApiException) {}
+    return false
+}
