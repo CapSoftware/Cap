@@ -936,6 +936,7 @@ impl EditorWindow {
             .child(
                 div()
                     .id("transport-markers-tooltip")
+                    .debug_selector(|| "transport-markers".into())
                     .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
                     .tooltip(move |_, cx| {
                         ui::Tooltip::new(&theme, tr::editor::markers::mode_tooltip()).view(cx)

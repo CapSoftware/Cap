@@ -84,6 +84,10 @@ jobs:
             bin="$GITHUB_WORKSPACE/apps/desktop-gpui/target/${{ matrix.settings.target }}/debug/cap-gpui"
             [ "$RUNNER_OS" = Windows ] && bin="$bin.exe"
             cp "$bin" "$RUNNER_TEMP/bins/$v/"
+            if [ "$RUNNER_OS" = Windows ]; then
+              # The installer ships DXC beside Cap.exe; without it DX12 falls back to FXC.
+              cp target/native-deps/dxc/dxcompiler.dll target/native-deps/dxc/dxil.dll "$RUNNER_TEMP/bins/$v/"
+            fi
             echo "$sha" > "$RUNNER_TEMP/bins/$v/sha.txt"
           done
 

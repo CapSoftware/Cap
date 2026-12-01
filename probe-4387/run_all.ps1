@@ -44,7 +44,7 @@ foreach ($v in $Variants) {
     }
     $env:CAP_GPUI_APP_DATA_DIR = $prof; $env:CAP_GPUI_TAURI_STORE = "$prof\store"
     $env:CAP_GPUI_RECORDINGS_DIR = "$prof\recordings"; $env:CAP_GPUI_LOG_DIR = "$prof\logs"
-    $env:CAP_GPUI_NO_TRAY = '1'; $env:CAP_GPUI_AUTO_NO_MIC = '1'; $env:RUST_LOG = 'warn,cap_gpui=info'
+    $env:CAP_GPUI_NO_TRAY = '1'; $env:CAP_GPUI_AUTO_NO_MIC = '1'; $env:RUST_LOG = 'warn,cap_gpui=info,cap_rendering=info,cap_editor=info'
     $p = Start-Process -PassThru -FilePath $app -RedirectStandardOutput "$Out\$v\logs\$name.out" -RedirectStandardError "$Out\$v\logs\$name.err"
     Start-Sleep -Seconds ([int]$wait + 14)
     Shot "$Out\$v\shots\$name.png"
