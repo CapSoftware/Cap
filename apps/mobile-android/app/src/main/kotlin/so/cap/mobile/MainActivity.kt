@@ -19,7 +19,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.net.toUri
+import androidx.lifecycle.DEFAULT_ARGS_KEY
 import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.MutableCreationExtras
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.CoroutineScope
@@ -49,7 +51,9 @@ class MainActivity : ComponentActivity() {
                     scope,
                     services.unauthorized,
                     services::removeLocalData,
-                    createSavedStateHandle(),
+                    MutableCreationExtras(this)
+                        .apply { set(DEFAULT_ARGS_KEY, Bundle.EMPTY) }
+                        .createSavedStateHandle(),
                 )
             }
         }

@@ -84,10 +84,11 @@ class SignInTest {
         app.services.vault.clear()
     }
 
-    private fun launch(session: String? = null) {
+    private fun launch(session: String? = null, configure: Intent.() -> Unit = {}) {
         val intent =
             Intent(app, MainActivity::class.java).putExtra(LaunchArguments.API_BASE_URL, fixture)
         if (session != null) intent.putExtra(LaunchArguments.DEBUG_SESSION, session)
+        intent.configure()
         scenario = ActivityScenario.launch(intent)
         compose.waitForIdle()
         scenario.onActivity {
@@ -300,6 +301,20 @@ class SignInTest {
 
         tab("Caps").assertIsSelected()
         assertEquals(richie, app.services.vault.credentials)
+    }
+
+    @Test
+    fun aLaunchIntentCannotClaimAProviderSignInIsPending() {
+        launch {
+            action = Intent.ACTION_VIEW
+            data = callback.toUri()
+            putExtra("pendingProvider", "google")
+            putExtra("pendingProviderSince", System.currentTimeMillis())
+        }
+
+        compose.onNode(hasText("Sign in to Cap", substring = true)).assertIsDisplayed()
+        assertNull(signIn?.activity)
+        assertNull(app.services.vault.credentials)
     }
 
     private fun deliver(url: String) {
