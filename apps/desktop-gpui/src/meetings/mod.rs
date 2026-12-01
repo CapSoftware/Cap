@@ -113,7 +113,8 @@ pub const MIC_FOLLOWS_SETTING: bool = cfg!(target_os = "macos");
 /// open first.
 const MIC_OPEN_LOOKS: u32 = 100;
 /// An input a closed lid moved to that has sent too little to judge by now
-/// counts as showing no real signal.
+/// counts as showing no real signal. An input that sends is judged about
+/// 3.7 s in (its settle, then the frames judged), which leaves room.
 const LID_TRIAL_LONGEST: Duration = Duration::from_millis(4_500);
 /// A lid-closed lookup that takes longer than this (an input the audio
 /// system holds up, for 30 s on some Macs) no longer keeps the note waiting

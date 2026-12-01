@@ -146,6 +146,13 @@ impl MicSignal {
     }
 }
 
+/// How long after an input is told about its audio is left out. The feed can
+/// still deliver the input before for a moment after the new one is told
+/// about, and that audio must not be judged as the new input's. With the
+/// frames judged and the zero and ramp frames an input opens with, a verdict
+/// comes about 3.7 s after the input is told about.
+const LID_TRIAL_SETTLE: Duration = Duration::from_millis(500);
+
 /// The capture's side of [`MicSignal`]: 100 ms frames of the input it was
 /// last told about. A frame of nothing but exact zeros (an input opening, a
 /// dropout) carries no level, and the frame after it is the ramp back in:
@@ -153,7 +160,8 @@ impl MicSignal {
 #[derive(Debug, Default)]
 struct SignalFrames {
     input: u64,
-    /// When that input was told about, in seconds on the capture's clock.
+    /// When that input's audio starts to count, in seconds on the capture's
+    /// clock: [`LID_TRIAL_SETTLE`] after it was told about.
     since_secs: f64,
     sum_sq: f64,
     peak: f32,
@@ -182,7 +190,7 @@ impl SignalFrames {
         }
         if input != self.input {
             let since_secs = signal.since(input).map_or(f64::INFINITY, |since| {
-                since.saturating_duration_since(origin).as_secs_f64()
+                (since.saturating_duration_since(origin) + LID_TRIAL_SETTLE).as_secs_f64()
             });
             *self = Self {
                 input,
@@ -3921,8 +3929,8 @@ mod tests {
         samples
     }
 
-    /// Feeds `frames` to a fresh input from its start; the verdict and
-    /// what was judged.
+    /// Feeds `frames` to a fresh input from the end of its settle; the
+    /// verdict and what was judged.
     fn judge(frames: &[Vec<f32>]) -> (Option<bool>, SignalJudged) {
         let signal = MicSignal::default();
         let mut worker = SignalFrames::default();
@@ -3930,8 +3938,8 @@ mod tests {
         let input = signal.next_input(origin);
         let mut verdict = None;
         for (i, samples) in frames.iter().enumerate() {
-            if let Some((_, alive)) = worker.push(&signal, origin, 48_000, i as f64 * 0.1, samples)
-            {
+            let at = LID_TRIAL_SETTLE.as_secs_f64() + i as f64 * 0.1;
+            if let Some((_, alive)) = worker.push(&signal, origin, 48_000, at, samples) {
                 verdict = verdict.or(Some(alive));
             }
         }
@@ -3969,7 +3977,7 @@ mod tests {
         }
         let mut verdict = None;
         for i in 0..SIGNAL_FRAMES {
-            verdict = push(&mut frames, 10.0 + i as f64 * 0.1, -80.0).or(verdict);
+            verdict = push(&mut frames, 10.5 + i as f64 * 0.1, -80.0).or(verdict);
         }
         assert_eq!(verdict, Some((kt, false)), "a flat floor for 3 s");
         assert_eq!(
@@ -3986,8 +3994,53 @@ mod tests {
         let usb = signal.next_input(origin + Duration::from_secs(14));
         assert_eq!(push(&mut frames, 13.9, -20.0), None, "captured before");
         assert_eq!(signal.judged(kt).map(|j| j.alive), Some(true));
-        assert_eq!(push(&mut frames, 14.0, -20.0), Some((usb, true)));
+        assert_eq!(push(&mut frames, 14.5, -20.0), Some((usb, true)));
         assert_eq!(signal.judged(kt), None, "only the input now judged");
+    }
+
+    #[test]
+    fn the_input_before_still_arriving_as_the_next_is_told_about_is_not_judged() {
+        let signal = MicSignal::default();
+        let origin = Instant::now();
+        let told = origin + Duration::from_secs(10);
+        let push = |frames: &mut SignalFrames, at: f64, db: f32| {
+            frames.push(&signal, origin, 48_000, at, &[level(db); 4_800])
+        };
+
+        let mut frames = SignalFrames::default();
+        let kt = signal.next_input(told);
+        for i in 0..5 {
+            assert_eq!(
+                push(&mut frames, 10.0 + f64::from(i) * 0.1, -20.0),
+                None,
+                "the input before, inside the settle"
+            );
+        }
+        assert_eq!(signal.judged(kt), None, "nothing of it counted");
+        let mut verdict = None;
+        for i in 0..SIGNAL_FRAMES {
+            verdict = push(&mut frames, 10.5 + i as f64 * 0.1, -80.0).or(verdict);
+        }
+        assert_eq!(verdict, Some((kt, false)), "a flat floor after the settle");
+        assert_eq!(
+            signal.judged(kt),
+            Some(SignalJudged {
+                input: kt,
+                frames: SIGNAL_FRAMES as u32,
+                loud_frames: 0,
+                alive: false
+            })
+        );
+
+        let mut frames = SignalFrames::default();
+        let usb = signal.next_input(told);
+        assert_eq!(push(&mut frames, 10.4, -20.0), None, "inside the settle");
+        assert_eq!(
+            push(&mut frames, 10.5, -20.0),
+            Some((usb, true)),
+            "the same audio after the settle"
+        );
+        assert_eq!(signal.judged(usb).map(|j| j.loud_frames), Some(1));
     }
 
     #[test]
