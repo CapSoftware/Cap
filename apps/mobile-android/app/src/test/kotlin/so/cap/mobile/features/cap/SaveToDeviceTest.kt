@@ -1,6 +1,11 @@
 package so.cap.mobile.features.cap
 
 import java.io.IOException
+import java.util.concurrent.LinkedBlockingQueue
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -48,6 +53,34 @@ class SaveToDeviceTest {
         assertEquals("Board update.mov", videoDisplayName("Board update.MOV"))
         assertEquals("cap_london.mp4", videoDisplayName("cap_london"))
         assertEquals("Cap.mp4", videoDisplayName(" .mp4"))
+    }
+
+    private class QueuedDispatcher : CoroutineDispatcher() {
+        val tasks = LinkedBlockingQueue<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            tasks.put(block)
+        }
+    }
+
+    @Test
+    fun aDownloadCancelledAfterItsBodyIsWrittenLeavesNoFile() {
+        val url = serving()
+        val caller = QueuedDispatcher()
+        val download =
+            CoroutineScope(caller).launch {
+                OkHttpClient().downloadVideo(url, "cap_london.mp4", folder.root)
+            }
+        caller.tasks.take().run()
+        val written = caller.tasks.take()
+
+        download.cancel()
+        written.run()
+        while (caller.tasks.isNotEmpty()) caller.tasks.take().run()
+
+        assertTrue(download.isCancelled)
+        assertTrue(download.isCompleted)
+        assertTrue(folder.root.listFiles().orEmpty().isEmpty())
     }
 
     @Test

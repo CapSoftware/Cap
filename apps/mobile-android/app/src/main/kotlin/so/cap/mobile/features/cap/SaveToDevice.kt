@@ -52,20 +52,21 @@ internal suspend fun OkHttpClient.downloadVideo(
     url: String,
     fileName: String,
     directory: File,
-): File =
-    runInterruptible(Dispatchers.IO) {
-        val file = File(directory, "${UUID.randomUUID()}.${videoExtension(fileName)}")
-        newCall(Request.Builder().url(url).build()).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            try {
+): File {
+    val file = File(directory, "${UUID.randomUUID()}.${videoExtension(fileName)}")
+    try {
+        runInterruptible(Dispatchers.IO) {
+            newCall(Request.Builder().url(url).build()).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
                 file.outputStream().use { response.body.byteStream().copyTo(it) }
-            } catch (failure: IOException) {
-                file.delete()
-                throw failure
             }
         }
-        file
+        return file
+    } catch (failure: Throwable) {
+        file.delete()
+        throw failure
     }
+}
 
 internal fun videoExtension(fileName: String): String =
     fileName.substringAfterLast('.', "").lowercase().takeIf { it in VIDEO_EXTENSIONS } ?: "mp4"
