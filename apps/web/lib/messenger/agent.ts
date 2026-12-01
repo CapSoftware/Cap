@@ -122,13 +122,12 @@ Critical rules:
 		.filter((line) => line.length > 0)
 		.join("\n\n");
 
-// Short follow-ups ("how do I get it?") carry little to search on, so only
-// then does the previous user message join the search. A question with its
-// own topic is searched alone, so an earlier topic can't crowd it out.
-const FOLLOW_UP_MAX_TERMS = 1;
-
+// Follow-ups with no topic of their own ("how do I get it?") borrow the
+// previous user message for the search. Any question with a topic word, even
+// one ("does it work on Linux?"), is searched alone so an earlier topic can't
+// crowd it out.
 const buildKnowledgeQuery = (query: string, history: ConversationMessage[]) => {
-	if (tokenizeChatQuery(query).length > FOLLOW_UP_MAX_TERMS) return query;
+	if (tokenizeChatQuery(query).length > 0) return query;
 	const userMessages = history
 		.filter((message) => message.role === "user")
 		.map((message) => message.content.trim())

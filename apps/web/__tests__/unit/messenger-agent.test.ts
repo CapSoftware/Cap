@@ -429,6 +429,31 @@ describe("generateMessengerAgentReply", () => {
 		expect(prompt).not.toContain("https://cap.so/docs/installation");
 	});
 
+	it("searches a one-word topic without the previous user message", async () => {
+		const model = new MockLanguageModelV4({
+			doGenerate: [textResult("Yeah, we support Linux!")],
+		});
+		getAiProviderChainMock.mockReturnValue([makeSelection(model)]);
+
+		const { generateMessengerAgentReply } = await import(
+			"@/lib/messenger/agent"
+		);
+
+		await generateMessengerAgentReply({
+			...baseArgs,
+			query: "Does Cap work on Linux?",
+			history: [
+				{ role: "user" as const, content: "How do I use the REST API?" },
+				{ role: "agent" as const, content: "Here's how the API works." },
+				{ role: "user" as const, content: "Does Cap work on Linux?" },
+			],
+		});
+
+		const prompt = JSON.stringify(model.doGenerateCalls[0]?.prompt);
+		expect(prompt).toContain("https://cap.so/docs/installation");
+		expect(prompt).not.toContain("https://cap.so/docs/api/rest-api");
+	});
+
 	it("omits temperature for anthropic like the previous implementation", async () => {
 		const model = new MockLanguageModelV4({
 			doGenerate: [textResult("Hello!")],
