@@ -643,11 +643,12 @@ async fn run_preview(
             if !is_current(&requests, request) {
                 continue 'requests;
             }
-            let cursor_timeline = cursor_cache.get(
+            let cursor_timeline = cursor_cache.get_from(
                 timeline_segment.recording_clip,
                 &cursor,
                 &cap_rendering::HoverChanges::default(),
                 &project,
+                None,
             );
             control.check()?;
             let zoom = cached_zoom(
