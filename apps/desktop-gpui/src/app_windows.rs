@@ -8814,8 +8814,6 @@ mod tests {
         });
     }
 
-    /// Putting the main window away with its inputs releases them when idle
-    /// and leaves them to a screen recording.
     #[cfg(target_os = "linux")]
     #[gpui::test]
     fn parking_the_main_window_releases_its_inputs_only_when_idle(cx: &mut gpui::TestAppContext) {
