@@ -52,6 +52,10 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var createsFolders = false
 
+    @Volatile var commentHold: Hold? = null
+
+    @Volatile var refusesComments = false
+
     @Volatile
     var capTitles: List<String> = emptyList()
         private set
@@ -128,6 +132,10 @@ class FixtureRelay(private val fixture: String) : Closeable {
             return Reply(500, "application/json", "{}".toByteArray())
         }
         if (method == "POST" && target == "/api/mobile/folders") folderHold?.await()
+        if (method == "POST" && target.endsWith("/comments")) {
+            commentHold?.await()
+            if (refusesComments) return Reply(500, "application/json", "{}".toByteArray())
+        }
         if (createsFolders && method == "POST" && target == "/api/mobile/folders") {
             val asked = JSONObject(String(body))
             val folder =
@@ -186,6 +194,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
     override fun close() {
         refusal?.release()
         folderHold?.release()
+        commentHold?.release()
         socket.close()
     }
 }

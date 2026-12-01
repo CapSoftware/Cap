@@ -1,0 +1,137 @@
+package so.cap.mobile
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.test.IdlingResource
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.util.UUID
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import so.cap.mobile.app.SessionHolder
+import so.cap.mobile.features.cap.CapDetailModel
+import so.cap.mobile.features.cap.CapDetailModels
+
+@RunWith(AndroidJUnit4::class)
+class CapSocialTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private val app = ApplicationProvider.getApplicationContext<CapApplication>()
+    private val relay =
+        FixtureRelay(
+            InstrumentationRegistry.getArguments().getString("capFixtureUrl")
+                ?: "http://localhost:4310"
+        )
+    private val richie = "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie"
+
+    private var scenario: ActivityScenario<MainActivity>? = null
+    private lateinit var models: CapDetailModels
+    private lateinit var sessions: SessionHolder
+
+    @Before
+    fun forgetEverything() {
+        app.services.vault.clear()
+        runBlocking { app.services.cache.removeAll() }
+    }
+
+    @After
+    fun closeTheApp() {
+        scenario?.close()
+        relay.close()
+        app.services.vault.clear()
+        runBlocking { app.services.cache.removeAll() }
+    }
+
+    private fun open(id: String): CapDetailModel {
+        scenario =
+            ActivityScenario.launch<MainActivity>(
+                    Intent(Intent.ACTION_VIEW, Uri.parse("cap://s/$id"))
+                        .setClass(app, MainActivity::class.java)
+                        .putExtra(LaunchArguments.API_BASE_URL, relay.origin)
+                        .putExtra(LaunchArguments.DEBUG_SESSION, richie)
+                )
+                .onActivity {
+                    models = ViewModelProvider(it)[CapDetailModels::class.java]
+                    sessions = ViewModelProvider(it)[SessionHolder::class.java]
+                }
+        await { sessions.session != null }
+        lateinit var model: CapDetailModel
+        checkNotNull(scenario).onActivity {
+            model = models.model(Route.Cap(id), checkNotNull(sessions.session))
+        }
+        await { model.detail != null }
+        return model
+    }
+
+    private fun await(signal: () -> Boolean) {
+        val resource =
+            object : IdlingResource {
+                override val isIdleNow: Boolean
+                    get() = signal()
+            }
+        compose.registerIdlingResource(resource)
+        try {
+            compose.waitForIdle()
+        } finally {
+            compose.unregisterIdlingResource(resource)
+        }
+    }
+
+    private fun newestFirst() {
+        compose.onNode(hasContentDescription("Sort comments, Oldest first")).performClick()
+        compose.onNode(hasText("Newest first")).performClick()
+    }
+
+    private fun send(text: String) {
+        compose.onNode(hasSetTextAction()).performTextInput(text)
+        compose.onNode(hasContentDescription("Send comment")).performClick()
+    }
+
+    @Test
+    fun aPostedCommentShowsAsSendingUntilTheServerHasIt() {
+        val hold = FixtureRelay.Hold()
+        relay.commentHold = hold
+        val model = open("cap_london")
+        newestFirst()
+        val text = "Posted from the device test ${UUID.randomUUID()}"
+
+        send(text)
+        await { hold.isHolding }
+        compose.onNode(hasText(text) and hasText("Sending…")).assertIsDisplayed()
+
+        hold.release()
+        await { model.pendingCommentIds.isEmpty() && !model.isSendingComment }
+        compose.onNode(hasText(text) and hasText("Just now")).assertIsDisplayed()
+        assertTrue(relay.bodies.values.any { text in it })
+    }
+
+    @Test
+    fun aFailedSendPutsTheDraftBack() {
+        relay.refusesComments = true
+        val model = open("cap_london")
+        val text = "Never sent ${UUID.randomUUID()}"
+
+        send(text)
+        await { !model.isSendingComment }
+
+        assertEquals(text, model.draft)
+        assertTrue(model.pendingCommentIds.isEmpty())
+        compose.onNode(hasSetTextAction() and hasText(text)).assertIsDisplayed()
+    }
+}

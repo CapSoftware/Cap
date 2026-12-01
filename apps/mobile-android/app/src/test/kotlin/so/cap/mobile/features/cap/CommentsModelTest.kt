@@ -4,16 +4,20 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import so.cap.kit.CapApi
+import so.cap.kit.CapApiError
 import so.cap.kit.CapId
 import so.cap.kit.ShareTarget
 import so.cap.kit.SnapshotCache
 import so.cap.mobile.app.ApiServer
 import so.cap.mobile.app.ApiServer.Companion.json
+import so.cap.mobile.app.HeldReply
 import so.cap.mobile.app.ModelClock
 import so.cap.mobile.app.RecordedRequest
 import so.cap.mobile.app.Reply
@@ -47,10 +51,12 @@ class CommentsModelTest {
     }
 
     private fun serving(
-        comments: List<String>,
+        comments: List<String> = emptyList(),
         viewer: String = "{}",
+        post: (RecordedRequest) -> Reply = { json("{}", status = 500) },
     ): (RecordedRequest) -> Reply = { request ->
         when {
+            request.method == "POST" -> post(request)
             request.path.endsWith("/playback") -> json("{}", status = 404)
             else ->
                 json(
@@ -100,6 +106,93 @@ class CommentsModelTest {
             )
         closed.load().join()
         assertTrue(closed.sections.isEmpty())
+    }
+
+    private fun posts() = checkNotNull(server).requests.filter { it.method == "POST" }
+
+    @Test
+    fun aSentCommentShowsAsSendingUntilTheServerHasIt() = runBlocking {
+        val held =
+            HeldReply(json(comment("c_new", content = "Hello", at = 12.5, author = "user_richie")))
+        val model = model(handler = serving(post = { held.answer() }))
+        model.load().join()
+        model.draft = "  Hello \n"
+        model.composerTimestamp = 12.5
+
+        val send = checkNotNull(model.sendComment())
+        held.arrived.await()
+        val local = model.threads.single().root
+        assertTrue(local.id.startsWith("local-"))
+        assertEquals("Hello", local.content)
+        assertEquals("user_richie", local.author.id)
+        assertEquals(setOf(local.id), model.pendingCommentIds)
+        assertTrue(model.isSendingComment)
+        assertEquals("", model.draft)
+        assertNull(model.composerTimestamp)
+        assertNull(model.sendComment())
+
+        held.release.complete(Unit)
+        send.join()
+        assertEquals(listOf("c_new"), model.threads.map { it.id })
+        assertTrue(model.pendingCommentIds.isEmpty())
+        assertFalse(model.isSendingComment)
+        assertEquals("/api/mobile/caps/cap_a/comments", posts().single().path)
+        assertEquals("""{"content":"Hello","timestamp":12.5}""", posts().single().body)
+    }
+
+    @Test
+    fun aFailedSendPutsTheDraftAndItsMomentBack() = runBlocking {
+        val model = model(handler = serving())
+        model.load().join()
+        model.draft = "Hello"
+        model.composerTimestamp = 12.5
+
+        checkNotNull(model.sendComment()).join()
+
+        assertEquals("Hello", model.draft)
+        assertEquals(12.5, checkNotNull(model.composerTimestamp), 0.0)
+        assertTrue(model.threads.isEmpty())
+        assertTrue(model.pendingCommentIds.isEmpty())
+        assertEquals(CapApiError.Server(500).description, session.toasts.current.value?.message)
+    }
+
+    @Test
+    fun aBlankDraftIsNotSentAndALongOneIsCut() = runBlocking {
+        val model = model(handler = serving(post = { json(comment("c_new")) }))
+        model.load().join()
+        model.draft = " \n "
+        assertNull(model.sendComment())
+
+        model.draft = "x".repeat(2100)
+        checkNotNull(model.sendComment()).join()
+        assertEquals(
+            """{"content":"${"x".repeat(2000)}","timestamp":null}""",
+            posts().single().body,
+        )
+    }
+
+    @Test
+    fun composingPinsTheMomentOnceAndNeverTheVeryStart() = runBlocking {
+        val model = model(handler = serving())
+        model.load().join()
+
+        model.beginComposing(0.3)
+        assertNull(model.composerTimestamp)
+        model.beginComposing(10.0)
+        assertEquals(10.0, checkNotNull(model.composerTimestamp), 0.0)
+        model.beginComposing(20.0)
+        assertEquals(10.0, checkNotNull(model.composerTimestamp), 0.0)
+        assertNull(model.feedbackTimestamp(0.5))
+    }
+
+    @Test
+    fun aScreenshotIsNeverPinnedToAMoment() = runBlocking {
+        val model = model(handler = serving(viewer = """{"isScreenshot":true}"""))
+        model.load().join()
+
+        model.beginComposing(10.0)
+
+        assertNull(model.composerTimestamp)
     }
 
     companion object {

@@ -6,6 +6,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.IOException
+import java.time.Instant
+import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,9 +20,12 @@ import so.cap.kit.CapAccessStatus
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
+import so.cap.kit.CapComment
 import so.cap.kit.CapDetail
 import so.cap.kit.CapId
 import so.cap.kit.CapViewer
+import so.cap.kit.CommentAuthor
+import so.cap.kit.CommentKind
 import so.cap.kit.CommentThread
 import so.cap.kit.CommentThreads
 import so.cap.kit.PlaybackKind
@@ -106,6 +111,16 @@ class CapDetailModel(
 
     val threadedCommentCount: Int by derivedStateOf { threads.sumOf { 1 + it.replies.size } }
 
+    var draft by mutableStateOf("")
+
+    var composerTimestamp: Double? by mutableStateOf(null)
+
+    var isSendingComment by mutableStateOf(false)
+        private set
+
+    var pendingCommentIds by mutableStateOf(emptySet<String>())
+        private set
+
     internal var poll: Job? = null
         private set
 
@@ -125,6 +140,9 @@ class CapDetailModel(
 
     val commentsEnabled: Boolean
         get() = !viewer.settings.disableComments
+
+    val isScreenshot: Boolean
+        get() = viewer.isScreenshot
 
     val sections: List<Section>
         get() = buildList { if (commentsEnabled) add(Section.Comments) }
@@ -290,6 +308,72 @@ class CapDetailModel(
             }
     }
 
+    fun feedbackTimestamp(playbackTime: Double): Double? = playbackTime.takeIf {
+        !viewer.isScreenshot && it > MIN_FEEDBACK_TIME
+    }
+
+    fun beginComposing(playbackTime: Double) {
+        if (composerTimestamp == null) composerTimestamp = feedbackTimestamp(playbackTime)
+    }
+
+    fun sendComment(): Job? {
+        val detail = detail ?: return null
+        val text = draft.trim().take(MAX_COMMENT)
+        if (!commentsEnabled || text.isEmpty() || isSendingComment) return null
+        isSendingComment = true
+        val timestamp = composerTimestamp
+        val placeholder = localComment(CommentKind.TEXT, text, timestamp)
+        content = Content.Loaded(detail.copy(comments = detail.comments + placeholder))
+        pendingCommentIds = pendingCommentIds + placeholder.id
+        draft = ""
+        composerTimestamp = null
+        return scope.launch {
+            try {
+                replaceLocal(placeholder.id, api.createComment(id, text, timestamp))
+            } catch (failure: CapApiException) {
+                removeLocal(placeholder.id)
+                draft = text
+                composerTimestamp = timestamp
+                session.toasts.show(failure.error)
+            } finally {
+                isSendingComment = false
+            }
+        }
+    }
+
+    private fun localComment(kind: CommentKind, text: String, timestamp: Double?): CapComment {
+        val user = session.bootstrap?.user
+        val now = Instant.now()
+        return CapComment(
+            id = "local-${UUID.randomUUID()}",
+            videoId = id.rawValue,
+            type = kind,
+            content = text,
+            timestamp = timestamp,
+            parentCommentId = null,
+            createdAt = now,
+            updatedAt = now,
+            author = CommentAuthor(session.credentials.userId, user?.displayName, user?.imageUrl),
+        )
+    }
+
+    private fun replaceLocal(localId: String, comment: CapComment) {
+        pendingCommentIds = pendingCommentIds - localId
+        val detail = detail ?: return
+        val index = detail.comments.indexOfFirst { it.id == localId }
+        val comments =
+            if (index < 0) detail.comments + comment
+            else detail.comments.toMutableList().also { it[index] = comment }
+        content = Content.Loaded(detail.copy(comments = comments))
+    }
+
+    private fun removeLocal(localId: String) {
+        pendingCommentIds = pendingCommentIds - localId
+        val detail = detail ?: return
+        content =
+            Content.Loaded(detail.copy(comments = detail.comments.filter { it.id != localId }))
+    }
+
     fun unlock(password: String): Job? {
         val trimmed = password.trim()
         if (isUnlocking || trimmed.isEmpty()) return null
@@ -357,6 +441,7 @@ class CapDetailModel(
 
     private companion object {
         const val MAX_PASSWORD = 512
+        const val MIN_FEEDBACK_TIME = 0.5
         const val POLL_ATTEMPTS = 34
         val POLL_FIRST = 6.seconds
         val POLL_LONGEST = 30.seconds
@@ -366,3 +451,5 @@ class CapDetailModel(
         }
     }
 }
+
+internal const val MAX_COMMENT = 2000

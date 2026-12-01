@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -202,6 +203,7 @@ private fun CommentRow(
             if (nowPlaying) accent.copy(alpha = 0.07f) else Color.Transparent,
             tween(250),
         )
+    val isPending = comment.id in model.pendingCommentIds
     var menu by remember { mutableStateOf(false) }
     val copyLabel = stringResource(R.string.comment_copy)
     val playLabel = timestamp?.let {
@@ -209,12 +211,13 @@ private fun CommentRow(
     }
     val copy = { copyPlainText(context, R.string.comment_clip_label, comment.content) }
     val play = { if (timestamp != null) player?.seek(timestamp) }
-    Box {
+    Box(Modifier.alpha(if (isPending) PENDING_ALPHA else 1f)) {
         Row(
             Modifier.fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(tint)
-                .pointerInput(comment.id) {
+                .pointerInput(comment.id, isPending) {
+                    if (isPending) return@pointerInput
                     detectTapGestures(
                         onLongPress = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -223,6 +226,7 @@ private fun CommentRow(
                     )
                 }
                 .semantics(mergeDescendants = true) {
+                    if (isPending) return@semantics
                     customActions = buildList {
                         add(CustomAccessibilityAction(copyLabel) { copy().let { true } })
                         if (playLabel != null) {
@@ -253,7 +257,8 @@ private fun CommentRow(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            CapFormat.relative(comment.createdAt),
+                            if (isPending) stringResource(R.string.comment_sending)
+                            else CapFormat.relative(comment.createdAt),
                             color = secondary,
                             style = CapType.caption,
                             maxLines = 1,
@@ -365,5 +370,6 @@ internal fun copyPlainText(context: Context, @StringRes label: Int, text: String
 private const val COMMENTS_EMPTY_KEY = "comments-empty"
 private const val COMMENTS_HEADER_KEY = "comments-header"
 private const val NOW_PLAYING_SECONDS = 4.0
+private const val PENDING_ALPHA = 0.55f
 private const val MAX_LINKS = 50
 private const val MAX_LINKIFIED_LENGTH = 20_000

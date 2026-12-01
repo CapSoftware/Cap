@@ -4,10 +4,12 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -193,72 +196,91 @@ private fun LoadedContent(
     val owned = detail.cap.isOwned(session.credentials.userId)
     val scope = rememberCoroutineScope()
     var isRefreshing by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize()) {
-        PlayerStage(
-            model,
-            player,
-            detail,
-            Modifier.padding(horizontal = CapTheme.spacing).padding(top = 4.dp),
-        )
-        val showsTimeline =
-            player != null &&
-                !model.playbackFailed &&
-                !detail.viewer.isScreenshot &&
-                !detail.viewer.overShareLimit &&
-                (player.duration ?: 0.0) > 0
-        val chapters = if (detail.viewer.settings.disableChapters) emptyList() else detail.chapters
-        if (
-            player != null &&
-                player.isFullscreen &&
-                !player.isPictureInPicture &&
-                !model.playbackFailed
-        ) {
-            FullscreenPlayer(player, detail.cap.title, chapters, model.captions)
-        }
-        if (player != null && showsTimeline) {
-            PlayerTimeline(
-                player = player,
-                chapters = chapters,
-                modifier = Modifier.padding(horizontal = CapTheme.spacing).padding(top = 8.dp),
-            )
-        }
-        PullToRefreshBox(
-            isRefreshing = isRefreshing,
-            onRefresh = {
-                scope.launch {
-                    isRefreshing = true
-                    try {
-                        model.refresh().join()
-                    } finally {
-                        isRefreshing = false
-                    }
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 14.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+    val current = model.currentSection
+    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
+        val video = (maxWidth - CapTheme.spacing * 2) * VIDEO_HEIGHT_RATIO
+        val room = if (maxWidth < SMALL_PHONE_WIDTH) 200.dp else 150.dp
+        val showsVideo = player?.isPictureInPicture == true || maxHeight >= video + room
+        Column(Modifier.fillMaxSize()) {
+            AnimatedVisibility(showsVideo) {
+                PlayerStage(
+                    model,
+                    player,
+                    detail,
+                    Modifier.padding(horizontal = CapTheme.spacing).padding(top = 4.dp),
+                )
+            }
+            val showsTimeline =
+                showsVideo &&
+                    player != null &&
+                    !model.playbackFailed &&
+                    !detail.viewer.isScreenshot &&
+                    !detail.viewer.overShareLimit &&
+                    (player.duration ?: 0.0) > 0
+            val chapters =
+                if (detail.viewer.settings.disableChapters) emptyList() else detail.chapters
+            if (
+                player != null &&
+                    player.isFullscreen &&
+                    !player.isPictureInPicture &&
+                    !model.playbackFailed
             ) {
-                item(key = HEADER_KEY) {
-                    Box(Modifier.padding(horizontal = CapTheme.spacing)) {
-                        CapHeader(detail, owned)
+                FullscreenPlayer(player, detail.cap.title, chapters, model.captions)
+            }
+            if (player != null && showsTimeline) {
+                PlayerTimeline(
+                    player = player,
+                    chapters = chapters,
+                    modifier = Modifier.padding(horizontal = CapTheme.spacing).padding(top = 8.dp),
+                )
+            }
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    scope.launch {
+                        isRefreshing = true
+                        try {
+                            model.refresh().join()
+                        } finally {
+                            isRefreshing = false
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 14.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    item(key = HEADER_KEY) {
+                        Box(Modifier.padding(horizontal = CapTheme.spacing)) {
+                            CapHeader(detail, owned)
+                        }
+                    }
+                    val sections = model.sections
+                    if (sections.size > 1 && current != null) {
+                        stickyHeader(key = SECTIONS_KEY) { SectionPicker(model, sections, current) }
+                    }
+                    when (current) {
+                        Section.Comments -> commentsSection(model, player)
+                        null -> {}
                     }
                 }
-                val sections = model.sections
-                val current = model.currentSection
-                if (sections.size > 1 && current != null) {
-                    stickyHeader(key = SECTIONS_KEY) { SectionPicker(model, sections, current) }
-                }
-                when (current) {
-                    Section.Comments -> commentsSection(model, player)
-                    null -> {}
-                }
+            }
+            if (current == Section.Comments && model.commentsEnabled) {
+                CommentComposer(
+                    model,
+                    player,
+                    ownerName = if (owned) null else detail.cap.ownerName,
+                )
             }
         }
     }
 }
+
+private const val VIDEO_HEIGHT_RATIO = 9f / 16f
+private val SMALL_PHONE_WIDTH = 390.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
