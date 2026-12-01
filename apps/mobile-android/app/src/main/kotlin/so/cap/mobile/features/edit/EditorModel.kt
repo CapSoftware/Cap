@@ -4,8 +4,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiException
@@ -44,6 +46,29 @@ class EditorModel(
 
     var isPlaying by mutableStateOf(false)
         private set
+
+    var selectedClip: Int? by mutableStateOf(null)
+
+    var isScrubbing by mutableStateOf(false)
+        private set
+
+    private var settling: Job? = null
+
+    val displayedTimeline: EditTimeline
+        get() = timeline
+
+    val activeClip: Int?
+        get() {
+            selectedClip
+                ?.takeIf { it in timeline.clips.indices }
+                ?.let {
+                    return it
+                }
+            return if (timeline.clips.size == 1) 0 else null
+        }
+
+    val playheadSource: Double
+        get() = displayedTimeline.sourceTime(outputTime)
 
     var preview: EditorPreview? = null
         set(value) {
@@ -99,6 +124,7 @@ class EditorModel(
     }
 
     fun played(output: Double) {
+        if (isScrubbing) return
         outputTime = output.coerceIn(0.0, timeline.outputDuration)
     }
 
@@ -123,7 +149,41 @@ class EditorModel(
         preview?.seek(outputTime, exact = true)
     }
 
+    fun seekSource(time: Double) = seek(timeline.outputTime(time))
+
+    fun select(index: Int?) {
+        selectedClip = if (selectedClip == index) null else index
+    }
+
+    fun beginScrub() {
+        isScrubbing = true
+        if (!isPlaying) return
+        preview?.pause()
+        isPlaying = false
+    }
+
+    fun scrubSource(time: Double) {
+        outputTime = timeline.outputTime(time).coerceIn(0.0, timeline.outputDuration)
+        preview?.seek(outputTime, exact = false)
+        settle { preview?.seek(outputTime, exact = true) }
+    }
+
+    fun endScrub() {
+        isScrubbing = false
+        settling?.cancel()
+        preview?.seek(outputTime, exact = true)
+    }
+
+    private fun settle(seek: () -> Unit) {
+        settling?.cancel()
+        settling = scope.launch {
+            delay(SETTLE_DELAY)
+            seek()
+        }
+    }
+
     fun close() {
+        settling?.cancel()
         loading?.cancel()
         preview?.pause()
         isPlaying = false
@@ -133,5 +193,6 @@ class EditorModel(
         const val OPEN_FAILED = "Cap couldn't open this video for editing. Try again."
         const val PREVIEW_FAILED = "Cap couldn't load the preview for this edit. Try again."
         private const val END_SLACK = 0.05
+        private val SETTLE_DELAY = 120.milliseconds
     }
 }

@@ -88,10 +88,13 @@
     <string name="composer_send">Send comment</string>
     <string name="composer_send_reply">Send reply</string>
     <string name="composer_unpin">Don\'t pin to a time</string>
+    <string name="editor_clip_label">Clip %1$d, %2$s</string>
     <string name="editor_length_label">Edited length %1$s</string>
     <string name="editor_open_failed">Couldn\'t open the editor</string>
+    <string name="editor_playhead">Playhead</string>
     <string name="editor_pro_message">Trim, split and cut your Caps with Cap Pro.</string>
     <string name="editor_pro_title">Editing is part of Cap Pro</string>
+    <string name="editor_timeline">Timeline</string>
     <string name="editor_title">Edit</string>
     <string name="error_text_label">Error: %1$s</string>
     <plurals name="folder_cap_count">

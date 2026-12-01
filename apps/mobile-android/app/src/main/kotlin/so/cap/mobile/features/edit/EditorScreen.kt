@@ -4,12 +4,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,7 +31,6 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
 import so.cap.kit.CapFormat
-import so.cap.kit.TrimTrack
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -117,16 +114,6 @@ private fun EditorContent(model: EditorModel, preview: EditorPreview?) {
                     contentDescription = label
                 },
         )
-        BoxWithConstraints(
-            Modifier.fillMaxWidth().padding(horizontal = CapTheme.spacing).height(41.dp)
-        ) {
-            FilmStrip(
-                filmstrip = preview?.filmstrip,
-                track = TrimTrack(model.timeline.sourceDuration, maxWidth.value.toDouble()),
-                aspect = preview?.videoAspect ?: (9f / 16f),
-                inset = 0.dp,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+        EditorTimeline(model, preview, Modifier.padding(horizontal = 15.dp))
     }
 }
