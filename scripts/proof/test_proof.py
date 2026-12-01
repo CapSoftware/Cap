@@ -47,99 +47,89 @@ class StatsTest(unittest.TestCase):
         self.assertTrue(stats.drifted([13.0, 13.2], base))
 
 
-def fake_row(speed):
-    """A row whose wall time is speed[bins] with a little noise, and a fixed checksum."""
-    rng = random.Random(1)
+METRICS = {"exit": "equal", "sha": "equal", "wall_s": "lower"}
+ROW = rowlib.Row("fake.row", "", [], METRICS, None)
 
-    def run(ctx, bins, rep_dir):
-        name = Path(bins).name
-        # proof.py's own A/A copy of the base ("bins-aa") runs at the base's speed.
-        wall = speed.get(name, speed["base"])
-        return {"exit": 0, "sha": "s-" + ("base" if name == "bins-aa" else name.split("-")[0]),
-                "wall_s": wall * rng.uniform(0.99, 1.01)}
-    return rowlib.Row("fake.row", "fake", [], {"exit": "equal", "sha": "equal", "wall_s": "lower"}, run)
+
+def reps(wall, sha="s-base", n=4, spread=0.01):
+    """Measured reps as a row returns them: wall times spread evenly around `wall`."""
+    steps = [-spread, -spread / 3, spread / 3, spread][:n] if n <= 4 else [spread * (2 * i / (n - 1) - 1) for i in range(n)]
+    return [{"exit": 0, "sha": sha, "wall_s": wall * (1 + s)} for s in steps]
+
+
+def stored_baseline(wall=10.0):
+    return {"metrics": stats.summarize_row(METRICS, reps(wall), reps(wall))}
 
 
 class CompareTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.ctx = proof.Context({}, self.tmp.name)
-        self.base = str(Path(self.tmp.name) / "base")
-        self.base_aa = str(Path(self.tmp.name) / "base-aa")
-        for name in ("base", "base-aa", "base2", "head"):
-            (Path(self.tmp.name) / name).mkdir()
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def stored(self, row):
-        res = proof.interleave(self.ctx, row, {"A": self.base, "B": self.base_aa}, 4, "s")
-        return {"metrics": stats.summarize_row(row.metrics, res["A"], res["B"])}
-
     def test_same_head_passes_on_the_stored_baseline(self):
-        row = fake_row({"base": 10.0, "base-aa": 10.0, "head": 10.0})
-        result = proof.compare_row(self.ctx, row, self.base, str(Path(self.tmp.name) / "head"), self.stored(row), 4, 2, set())
-        self.assertEqual(result["mode"], "stored")
-        self.assertEqual(result["failed"], ["sha"])  # head's checksum is "s-head"
+        stored = stored_baseline()
+        lines, failed, errors = proof.judge(ROW, stored["metrics"], reps(10.0), reps(10.0, n=2), reps(10.0, n=2), set())
+        self.assertEqual(failed, [])
+        self.assertEqual(errors, [])
+        self.assertEqual({line[4] for line in lines}, {"SAME"})
+
+    def test_a_changed_checksum_fails_unless_expected(self):
+        stored = stored_baseline()
+        head = reps(10.0, sha="s-head")
+        self.assertEqual(proof.judge(ROW, stored["metrics"], head, [], reps(10.0), set())[1], ["sha"])
+        self.assertEqual(proof.judge(ROW, stored["metrics"], head, [], reps(10.0), {"fake.row.sha"})[1], [])
 
     def test_slow_head_fails(self):
-        head = str(Path(self.tmp.name) / "base2")
-        row = fake_row({"base": 10.0, "base-aa": 10.0, "base2": 13.0})
-        result = proof.compare_row(self.ctx, row, self.base, head, self.stored(row), 4, 2, {"fake.row.sha"})
-        self.assertEqual(result["mode"], "stored")
-        self.assertEqual(result["failed"], ["wall_s"])
+        stored = stored_baseline()
+        failed = proof.judge(ROW, stored["metrics"], reps(13.0), reps(10.0, n=2), reps(10.0, n=2), set())[1]
+        self.assertEqual(failed, ["wall_s"])
 
     def test_a_busier_machine_within_the_envelope_is_not_a_regression(self):
         # Stored main at 10.0; today main and head both run about 9% slower:
         # inside the envelope for main (no drift), outside it for the head
         # against the stored value. The control reps say it is the machine.
-        speed = {"base": 10.0, "base-aa": 10.0, "head": 10.0}
-        row = fake_row(speed)
-        stored = self.stored(row)
+        stored = stored_baseline()
         stored["metrics"]["wall_s"]["envelope_pct"] = 9.5
-        speed["base"] = 10.85
-        speed["head"] = 11.0
-        result = proof.compare_row(self.ctx, row, self.base, str(Path(self.tmp.name) / "head"), stored, 4, 2, {"fake.row.sha"})
-        self.assertEqual(result["mode"], "stored")
-        self.assertNotIn("wall_s", result["failed"])
+        control = reps(10.85, n=2)
+        self.assertEqual(proof.drift_moved(ROW, stored, control), [])
+        lines, failed, _ = proof.judge(ROW, stored["metrics"], reps(11.0), control, control, set())
+        self.assertNotIn("wall_s", failed)
+        self.assertEqual(next(line[4] for line in lines if line[0] == "wall_s"), "WATCH")
 
     def test_a_broken_base_fails_instead_of_passing(self):
-        def run(ctx, bins, rep_dir):
-            if Path(bins).name in ("base", "bins-aa"):
-                raise RuntimeError("base crashed")
-            return {"exit": 0, "wall_s": 10.0}
-        row = rowlib.Row("broken.base", "", [], {"exit": "equal", "wall_s": "lower"}, run)
-        result = proof.compare_row(self.ctx, row, self.base, str(Path(self.tmp.name) / "head"), None, 3, 2, set())
-        self.assertIn("base", result["failed"])
+        broken = [{"error": "base crashed"}] * 3
+        summary = proof.fresh_summary(ROW, broken, broken, reps(10.0, n=3), None)
+        lines, failed, errors = proof.judge(ROW, summary, reps(10.0, n=3), [], broken + broken, set())
+        self.assertIn("base", failed)
+        self.assertIn("main: base crashed", errors)
 
     def test_a_metric_the_head_did_not_measure_fails(self):
-        speed = {"base": 10.0, "base-aa": 10.0, "head": 10.0}
-        row = fake_row(speed)
-        stored = self.stored(row)
+        stored = stored_baseline()
+        head = [{k: v for k, v in r.items() if k != "wall_s"} for r in reps(10.0)]
+        lines, failed, _ = proof.judge(ROW, stored["metrics"], head, [], reps(10.0), set())
+        self.assertIn("wall_s", failed)
+        self.assertTrue(next(line[4] for line in lines if line[0] == "wall_s").startswith("INCOMPLETE"))
 
-        def run(ctx, bins, rep_dir):
-            values = {"exit": 0, "sha": "s-base", "wall_s": 10.0}
-            if Path(bins).name == "head":
-                values.pop("wall_s")
-            return values
-        row.run = run
-        result = proof.compare_row(self.ctx, row, self.base, str(Path(self.tmp.name) / "head"), stored, 4, 2, set())
-        self.assertIn("wall_s", result["failed"])
+    def test_drifted_machine_is_detected_and_judged_on_fresh_reps(self):
+        stored = stored_baseline()
+        self.assertEqual(proof.drift_moved(ROW, stored, reps(14.0, n=2)), ["wall_s"])
+        self.assertEqual(proof.drift_moved(ROW, stored, reps(10.0, n=2, sha="other")), ["sha"])
+        summary = proof.fresh_summary(ROW, reps(14.0), [], reps(14.0), stored)
+        self.assertEqual(proof.judge(ROW, summary, reps(14.0), [], reps(14.0), set())[1], [])
 
-    def test_drifted_machine_remeasures_the_base(self):
-        speed = {"base": 10.0, "base-aa": 10.0, "head": 10.0}
-        row = fake_row(speed)
-        stored = self.stored(row)
-        speed["base"] = speed["head"] = 14.0  # the machine got slower for both
-        result = proof.compare_row(self.ctx, row, self.base, str(Path(self.tmp.name) / "head"), stored, 4, 2, {"fake.row.sha"})
-        self.assertTrue(result["mode"].startswith("drifted"))
-        self.assertEqual(result["failed"], [])
+    def test_no_baseline_widens_the_envelope_to_the_measured_spread(self):
+        base, aa, head = reps(10.0, n=5, spread=0.04), reps(10.0, n=5, spread=0.04), reps(10.1, n=5, spread=0.04)
+        summary = proof.fresh_summary(ROW, base, aa, head, None)
+        self.assertGreaterEqual(summary["wall_s"]["envelope_pct"], 8.0)
+        self.assertEqual(proof.judge(ROW, summary, head, [], base + aa, set())[1], [])
 
-    def test_no_baseline_measures_both(self):
-        row = fake_row({"base": 10.0, "head": 10.0})
-        result = proof.compare_row(self.ctx, row, self.base, str(Path(self.tmp.name) / "head"), None, 5, 2, {"fake.row.sha"})
-        self.assertEqual(result["mode"], "no baseline")
-        self.assertEqual(result["failed"], [])
+    def test_golden_needs_identical_outputs(self):
+        stored = stored_baseline()
+        self.assertEqual(proof.judge_golden(ROW, stored, reps(99.0, n=1), set())[1], [])
+        self.assertEqual(proof.judge_golden(ROW, stored, reps(10.0, n=1, sha="x"), set())[1], ["sha"])
+
+    def test_a_frame_row_without_a_frame_check_is_incomplete(self):
+        row = rowlib.Row("export.x", "", [], {"frames_sha": "equal", "wall_s": "lower"}, None,
+                         require_any=("frames_sha",))
+        summary = stats.summarize_row(row.metrics, [{"frames_sha": "a", "wall_s": 1.0}], [{"frames_sha": "b", "wall_s": 1.0}])
+        failed = proof.judge(row, summary, [{"frames_sha": "c", "wall_s": 1.0}] * 3, [], [], set())[1]
+        self.assertIn("frames", failed)
 
 
 class SequentialTest(unittest.TestCase):
@@ -199,6 +189,21 @@ class NotesCompareTest(unittest.TestCase):
             (run / "new" / "check.txt").write_text("FAIL words lost under 10% 40\n")
             self.assertEqual(notes_rows.main(["compare", "--baseline", str(baseline), "--run", str(run),
                                               "--platform", "linux"]), 1)
+
+    def test_a_platform_without_main_runs_is_incomplete(self):
+        import notes_rows
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = Path(tmp) / "baseline.json"
+            baseline.write_text(json.dumps({"runs": ["1"], "rows": {"notes.linux.local": {"metrics": {}}}}))
+            run = Path(tmp) / "run" / "local"
+            run.mkdir(parents=True)
+            (run / "check.txt").write_text("PASS ok\n")
+            self.assertEqual(notes_rows.main(["compare", "--baseline", str(baseline), "--run", str(run.parent),
+                                              "--platform", "windows"]), 1)
+            (Path(tmp) / "runs").mkdir()
+            self.assertEqual(notes_rows.main(["baseline", "--runs", str(Path(tmp) / "runs"),
+                                              "--out", str(Path(tmp) / "out.json")]), 1)
+            self.assertFalse((Path(tmp) / "out.json").exists())
 
 
 class ScreenFramesTest(unittest.TestCase):
