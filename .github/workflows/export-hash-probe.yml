@@ -16,6 +16,8 @@ permissions:
 
 env:
   CAP_PROOF_DISPLAY_TAG: nodisplay
+  # Every export is hashed here: the proof is 10 identical hashes per fixture.
+  CAP_PROOF_HASH_EVERY_REP: "1"
 
 jobs:
   probe:
