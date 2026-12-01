@@ -242,6 +242,32 @@ describe("FCM access token", () => {
 		).toBe(second);
 		expect(google.tokenRequests).toHaveLength(2);
 	});
+
+	it("asks Google once for callers that arrive together", async () => {
+		const tokens = await Promise.all([
+			accessToken(config, transport),
+			accessToken(config, transport),
+			accessToken(config, transport),
+		]);
+		expect(tokens).toEqual(["ya29.test-1", "ya29.test-1", "ya29.test-1"]);
+		expect(google.tokenRequests).toHaveLength(1);
+	});
+
+	it("asks again after a refused request instead of keeping its failure", async () => {
+		google.tokenReply = { status: 500, body: "{}" };
+		const refused = await Promise.allSettled([
+			accessToken(config, transport),
+			accessToken(config, transport),
+		]);
+		expect(refused.map((result) => result.status)).toEqual([
+			"rejected",
+			"rejected",
+		]);
+		expect(google.tokenRequests).toHaveLength(1);
+		google.tokenReply = null;
+		expect(await accessToken(config, transport)).toBe("ya29.test-2");
+		expect(google.tokenRequests).toHaveLength(2);
+	});
 });
 
 describe("sendFcmPushes", () => {

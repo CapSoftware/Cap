@@ -71,18 +71,16 @@ let cachedAccessToken: {
 	clientEmail: string;
 } | null = null;
 
-export const accessToken = async (
+let pendingAccessToken: {
+	promise: Promise<string>;
+	clientEmail: string;
+} | null = null;
+
+const requestAccessToken = async (
 	config: FcmConfig,
-	transport: FcmTransport = google,
-	now = Date.now(),
+	transport: FcmTransport,
+	now: number,
 ) => {
-	if (
-		cachedAccessToken &&
-		cachedAccessToken.clientEmail === config.clientEmail &&
-		now < cachedAccessToken.expiresAt - ACCESS_TOKEN_REFRESH_MARGIN_MS
-	) {
-		return cachedAccessToken.value;
-	}
 	const response = await fetch(transport.tokenUrl, {
 		method: "POST",
 		body: new URLSearchParams({
@@ -111,8 +109,36 @@ export const accessToken = async (
 	return granted.access_token;
 };
 
+export const accessToken = async (
+	config: FcmConfig,
+	transport: FcmTransport = google,
+	now = Date.now(),
+) => {
+	if (
+		cachedAccessToken &&
+		cachedAccessToken.clientEmail === config.clientEmail &&
+		now < cachedAccessToken.expiresAt - ACCESS_TOKEN_REFRESH_MARGIN_MS
+	) {
+		return cachedAccessToken.value;
+	}
+	if (pendingAccessToken?.clientEmail === config.clientEmail) {
+		return pendingAccessToken.promise;
+	}
+	const pending = {
+		promise: requestAccessToken(config, transport, now),
+		clientEmail: config.clientEmail,
+	};
+	pendingAccessToken = pending;
+	try {
+		return await pending.promise;
+	} finally {
+		if (pendingAccessToken === pending) pendingAccessToken = null;
+	}
+};
+
 export const resetAccessTokenCache = () => {
 	cachedAccessToken = null;
+	pendingAccessToken = null;
 };
 
 export const fcmPayload = (installationId: string, message: PushMessage) =>
