@@ -29,7 +29,7 @@ jobs:
           - name: base
             ref: cap-v0.6.3
           - name: head
-            ref: a9d1730cd2395e1b9d259286a5ba7d6b456ede17
+            ref: d5fb6ced678de2d48e2008d61c490e4b4d49646b
           - name: pre4506
             ref: e60daf4209717437f2d9c8dab58c47648a6c5d7d
           - name: v062
@@ -46,6 +46,8 @@ jobs:
             ref: bc38b8ccf10534ffc5f08350a083c0b151a8d3ed
           - name: ship35c
             ref: a9d1730cd2395e1b9d259286a5ba7d6b456ede17
+          - name: shipA
+            ref: d5fb6ced678de2d48e2008d61c490e4b4d49646b
           - name: ship9eff
             ref: 9eff8a80c1ff24cf22e5feedd956465a862bda5e
           - name: shipab
