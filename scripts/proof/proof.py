@@ -206,8 +206,39 @@ def baseline_table(baseline):
     return "\n".join(lines)
 
 
-def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect):
+def golden_ready(row, stored):
+    """Every exact metric of the row has one deterministic stored value."""
+    exact = [n for n, k in row.metrics.items() if k == "equal"]
+    if not exact or stored is None:
+        return False
+    return all(n in stored["metrics"] and stored["metrics"][n].get("deterministic") for n in exact)
+
+
+def compare_golden(ctx, row, head_bins, stored, expect):
+    """One head rep, exact outputs only. Bit-identical outputs show no
+    behaviour change on the row with no reps and no noise."""
+    head = interleave(ctx, row, {"head": head_bins}, 1, "golden-" + row.id)["head"]
+    lines, failed = [], []
+    for name, kind in row.metrics.items():
+        if kind != "equal":
+            continue
+        values = [r[name] for r in head if r.get(name) is not None]
+        verdict = stats.verdict_exact(stored["metrics"][name], values)
+        if verdict == "CHANGED" and "{}.{}".format(row.id, name) in expect:
+            verdict = "CHANGED (expected)"
+        if verdict != "SAME" and not verdict.startswith("CHANGED (expected"):
+            failed.append(name)
+        lines.append((name, str(stored["metrics"][name]["value"]), fmt(values), "exact", verdict))
+    errors = [r["error"] for r in head if r.get("error")]
+    if errors:
+        failed.append("error")
+    return {"mode": "golden", "failed": failed, "errors": errors, "lines": lines, "head": head}
+
+
+def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, golden=False):
     """Returns (row result dict, list of table lines)."""
+    if golden and golden_ready(row, stored):
+        return compare_golden(ctx, row, head_bins, stored, expect)
     seed = "compare-" + row.id
     perf = [n for n, k in row.metrics.items() if k != "equal"]
     mode = "stored"
@@ -292,12 +323,15 @@ def cmd_compare(args):
     if baseline is not None and not usable:
         log("stored baseline is from another machine ({}); measuring the base beside the head".format(baseline.get("fingerprint")))
     expect = set(e for e in (args.expect_change or "").split(",") if e)
+    timing_rows = set(r for r in (args.timing_rows or "").split(",") if r)
     started = time.time()
     report = {"machine": args.machine, "fingerprint": fingerprint(), "baseline": (baseline or {}).get("sha"),
               "rows": {}, "skipped": skipped}
     for row in chosen:
         stored = baseline["rows"].get(row.id) if usable else None
-        report["rows"][row.id] = compare_row(ctx, row, args.base_bins, args.head_bins, stored, args.reps, args.control, expect)
+        golden = args.golden and not (row.id in timing_rows)
+        report["rows"][row.id] = compare_row(ctx, row, args.base_bins, args.head_bins, stored, args.reps, args.control,
+                                             expect, golden=golden)
     report["minutes"] = round((time.time() - started) / 60, 1)
     report["verdict"] = "FAIL" if any(r["failed"] for r in report["rows"].values()) else "PASS"
     table = compare_table(report)
@@ -346,6 +380,9 @@ def main(argv=None):
             p.add_argument("--baseline", default=None)
             p.add_argument("--control", type=int, default=2, help="base reps that check the machine against the baseline (at least 1)")
             p.add_argument("--expect-change", default="")
+            p.add_argument("--golden", action="store_true",
+                           help="rows with deterministic stored outputs: one head rep, exact outputs only")
+            p.add_argument("--timing-rows", default="", help="rows that still need timing statistics under --golden")
             p.add_argument("--out", default=str(Path.home() / "cap-proof" / "report"))
     args = parser.parse_args(argv)
     return {"rows": cmd_rows, "baseline": cmd_baseline, "compare": cmd_compare}[args.command](args)
