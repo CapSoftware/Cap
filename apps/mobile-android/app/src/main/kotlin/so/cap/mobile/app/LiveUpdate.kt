@@ -1,0 +1,106 @@
+package so.cap.mobile.app
+
+import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+enum class LiveKind {
+    Video,
+    Image,
+    Loom,
+    Recording,
+}
+
+enum class LivePhase {
+    Preparing,
+    Uploading,
+    Importing,
+    Finishing,
+    Done,
+    Failed,
+}
+
+class LiveState(
+    val phase: LivePhase,
+    fraction: Double = 0.0,
+    val message: String? = null,
+    val capId: String? = null,
+) {
+    val fraction = fraction.coerceIn(0.0, 1.0)
+
+    val percent: Int
+        get() = (fraction * 100).roundToInt()
+
+    val isActive: Boolean
+        get() = phase != LivePhase.Done && phase != LivePhase.Failed
+}
+
+object LiveCopy {
+    fun verb(kind: LiveKind): String =
+        when (kind) {
+            LiveKind.Video -> "Uploading"
+            LiveKind.Image -> "Uploading photo"
+            LiveKind.Loom -> "Importing from Loom"
+            LiveKind.Recording -> "Uploading recording"
+        }
+
+    fun status(kind: LiveKind, state: LiveState, stale: Boolean): String =
+        when (state.phase) {
+            LivePhase.Preparing -> "Getting ready"
+            LivePhase.Uploading,
+            LivePhase.Importing ->
+                if (stale) "${verb(kind)} in the background"
+                else "${verb(kind)} · ${state.percent}%"
+            LivePhase.Finishing -> "Finishing up"
+            LivePhase.Done -> "Ready to share"
+            LivePhase.Failed -> state.message ?: "Upload failed"
+        }
+}
+
+class LiveUpdate(
+    private val scope: CoroutineScope,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
+    private val show: suspend (state: LiveState, stale: Boolean) -> Unit,
+) {
+    private var lastFraction = 0.0
+    private var lastShown: TimeMark? = null
+    private var staleness: Job? = null
+
+    suspend fun update(state: LiveState, force: Boolean = false) {
+        val previous = lastShown
+        if (
+            !force &&
+                state.phase == LivePhase.Uploading &&
+                previous != null &&
+                state.fraction - lastFraction < MIN_STEP &&
+                previous.elapsedNow() < MIN_INTERVAL
+        ) {
+            return
+        }
+        lastFraction = state.fraction
+        lastShown = timeSource.markNow()
+        staleness?.cancel()
+        show(state, false)
+        if (state.phase == LivePhase.Uploading || state.phase == LivePhase.Importing) {
+            staleness = scope.launch {
+                delay(STALE_AFTER)
+                show(state, true)
+            }
+        }
+    }
+
+    fun stop() {
+        staleness?.cancel()
+    }
+
+    companion object {
+        const val MIN_STEP = 0.02
+        val MIN_INTERVAL = 2.seconds
+        val STALE_AFTER = 45.seconds
+    }
+}
