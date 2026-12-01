@@ -45,7 +45,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
-import androidx.navigation3.ui.NavDisplay
 import kotlinx.serialization.Serializable
 import so.cap.kit.CapEditState
 import so.cap.kit.CapId
@@ -67,8 +66,11 @@ import so.cap.mobile.features.edit.EditorScreen
 import so.cap.mobile.features.home.AddAction
 import so.cap.mobile.features.home.FolderScreen
 import so.cap.mobile.features.home.HomeScreen
+import so.cap.mobile.features.home.LibraryDisplay
 import so.cap.mobile.features.home.LoomImportSheet
 import so.cap.mobile.features.home.OpenLinkSheet
+import so.cap.mobile.features.home.isLargeWindow
+import so.cap.mobile.features.home.openFromLibrary
 import so.cap.mobile.features.record.RecordScreen
 import so.cap.mobile.features.settings.DeleteAccountScreen
 import so.cap.mobile.features.settings.NotificationSettingsScreen
@@ -230,6 +232,8 @@ fun MainShell(
 
     BackHandler(enabled = tab != AppTab.Caps && backStack.size == 1) { tab = AppTab.Caps }
 
+    val twoPane = tab == AppTab.Caps && isLargeWindow()
+
     Box(Modifier.fillMaxSize()) {
         Scaffold(
             modifier = if (recorderOpen) Modifier.clearAndSetSemantics {} else Modifier,
@@ -262,8 +266,9 @@ fun MainShell(
                 }
             },
         ) { padding ->
-            NavDisplay(
+            LibraryDisplay(
                 backStack = backStack,
+                twoPane = twoPane,
                 modifier = Modifier.padding(padding).consumeWindowInsets(padding),
                 onBack = { backStack.removeLastOrNull() },
                 entryProvider =
@@ -273,11 +278,11 @@ fun MainShell(
                                 session = session,
                                 uploads = uploads,
                                 onOpenFolder = { folder, scope ->
-                                    if (capsStack.lastOrNull() == Route.Caps) {
-                                        capsStack.add(
-                                            Route.Folder(folder.id, folder.name, scope.spaceId)
-                                        )
-                                    }
+                                    capsStack.openFromLibrary(
+                                        Route.Caps,
+                                        Route.Folder(folder.id, folder.name, scope.spaceId),
+                                        twoPane,
+                                    )
                                 },
                                 onOpenCap = { id ->
                                     if (capsStack.lastOrNull() == Route.Caps) {
@@ -296,7 +301,7 @@ fun MainShell(
                                 scope =
                                     route.spaceId?.let(LibraryScope::Space)
                                         ?: LibraryScope.Personal,
-                                onBack = { capsStack.removeLastOrNull() },
+                                onBack = { capsStack.remove(route) },
                                 onOpenCap = { id ->
                                     if (capsStack.lastOrNull() == route) {
                                         capsStack.add(Route.Cap(id.rawValue))

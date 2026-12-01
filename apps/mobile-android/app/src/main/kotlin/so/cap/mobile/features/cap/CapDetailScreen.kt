@@ -92,6 +92,7 @@ import so.cap.mobile.designsystem.openInBrowser
 import so.cap.mobile.designsystem.shimmering
 import so.cap.mobile.features.cap.CapDetailModel.Content
 import so.cap.mobile.features.cap.CapDetailModel.Section
+import so.cap.mobile.features.home.LocalCapSelection
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -104,16 +105,19 @@ fun CapDetailScreen(
     onAnalytics: (CapSummary) -> Unit,
 ) {
     LaunchedEffect(model) { model.load() }
+    val isPaneRoot = LocalCapSelection.current?.selected == model.id.rawValue
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column {
             TopAppBar(
                 title = {},
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            painterResource(R.drawable.ic_arrow_back),
-                            contentDescription = stringResource(R.string.navigate_back),
-                        )
+                    if (!isPaneRoot) {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                painterResource(R.drawable.ic_arrow_back),
+                                contentDescription = stringResource(R.string.navigate_back),
+                            )
+                        }
                     }
                 },
                 actions = {

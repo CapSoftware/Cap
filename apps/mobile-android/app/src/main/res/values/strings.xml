@@ -144,6 +144,8 @@
     <string name="image_picker_change">Change %1$s</string>
     <string name="image_picker_choose">Choose photo</string>
     <string name="image_picker_remove">Remove photo</string>
+    <string name="library_pick_message">Choose a Cap from your library to watch it here.</string>
+    <string name="library_pick_title">Pick a Cap</string>
     <string name="link_error">That doesn\'t look like a Cap link.</string>
     <string name="link_footer">Paste a Cap share link to watch it here.</string>
     <string name="link_open">Open</string>

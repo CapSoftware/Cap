@@ -70,6 +70,7 @@ fun LibraryContent(
     val caps = library.caps
     val rows = remember(caps) { caps.mapNotNull { cap -> CapId.parse(cap.id)?.let { it to cap } } }
     val status = library.status
+    val selection = LocalCapSelection.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var isRefreshing by remember { mutableStateOf(false) }
@@ -109,7 +110,7 @@ fun LibraryContent(
             modifier = Modifier.fillMaxSize(),
             state = listState,
             contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
+            verticalArrangement = Arrangement.spacedBy(if (selection == null) 22.dp else 8.dp),
         ) {
             uploads.visibleJob?.let { job ->
                 item(key = "upload", contentType = "upload") {
@@ -175,21 +176,33 @@ fun LibraryContent(
                 }
             }
             items(rows, key = { (id) -> "cap:$id" }, contentType = { "cap" }) { (id, cap) ->
-                CapCard(
-                    cap = cap,
-                    userId = session.credentials.userId,
-                    onClick = { onOpenCap(id) },
-                    onAction = { action ->
-                        when (action) {
-                            CapAction.CopyLink -> copyCapLink(context, cap, session.toasts)
-                            CapAction.Share -> shareCap(context, cap)
-                            CapAction.MakePrivate -> session.setPublic(cap, isPublic = false)
-                            CapAction.MakePublic -> session.setPublic(cap, isPublic = true)
-                            CapAction.Delete -> pendingDeleteId = cap.id
-                        }
-                    },
-                    modifier = Modifier.padding(horizontal = CapTheme.spacing),
-                )
+                val onAction: (CapAction) -> Unit = { action ->
+                    when (action) {
+                        CapAction.CopyLink -> copyCapLink(context, cap, session.toasts)
+                        CapAction.Share -> shareCap(context, cap)
+                        CapAction.MakePrivate -> session.setPublic(cap, isPublic = false)
+                        CapAction.MakePublic -> session.setPublic(cap, isPublic = true)
+                        CapAction.Delete -> pendingDeleteId = cap.id
+                    }
+                }
+                if (selection == null) {
+                    CapCard(
+                        cap = cap,
+                        userId = session.credentials.userId,
+                        onClick = { onOpenCap(id) },
+                        onAction = onAction,
+                        modifier = Modifier.padding(horizontal = CapTheme.spacing),
+                    )
+                } else {
+                    CapRow(
+                        cap = cap,
+                        userId = session.credentials.userId,
+                        isSelected = selection.selected == cap.id,
+                        onClick = { selection.select(cap.id) },
+                        onAction = onAction,
+                        modifier = Modifier.padding(horizontal = CapTheme.spacing - 8.dp),
+                    )
+                }
                 LaunchedEffect(cap.id) { library.loadMoreIfNeeded(cap) }
             }
             if (library.isLoadingMore) {
