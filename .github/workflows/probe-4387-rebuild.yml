@@ -1,0 +1,86 @@
+name: Probe 4387 cursor rebuild off the playback thread (temporary)
+
+on:
+  push:
+    branches: ["probe/pr4387-rebuild*"]
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: editor tests, builds, clippy (macOS)
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: aarch64-apple-darwin
+          components: clippy
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust
+          save-cache: "false"
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: aarch64-apple-darwin
+      - name: Tests and non-test builds
+        shell: bash
+        run: |
+          set -o pipefail
+          rc=0
+          cargo test -p cap-editor --lib -- cursor_timeline_memo the_preview_takes a_second_playback_start a_cursor_change_during_playback a_superseded_cursor_change preview_cursor_cache 2>&1 | tee t.log || rc=1
+          grep -E "^test |test result" t.log
+          grep -B2 -A28 -E "^error(\[E[0-9]+\])?" t.log | head -120 || true
+          cargo check -p cap-editor 2>&1 | tee check-editor.log | tail -3 || rc=1
+          grep -B2 -A28 -E "^error(\[E[0-9]+\])?" check-editor.log | head -120 || true
+          cargo check --workspace --locked 2>&1 | tee check-ws.log | tail -3 || rc=1
+          grep -B2 -A28 -E "^error(\[E[0-9]+\])?" check-ws.log | head -80 || true
+          cargo check -p cap-export --all-targets 2>&1 | tee check-export.log | tail -3 || rc=1
+          echo "RC_GREEN=$rc"
+          exit $rc
+      - name: Clippy (pinned toolchain)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo clippy --version
+          cargo clippy -p cap-editor -p cap-export --all-features --locked -- -D warnings 2>&1 | tail -30
+      - name: Red checks
+        shell: bash
+        run: |
+          rc=0
+          # 1. A second start must rebuild when playback builds a fresh timeline, as before the memo.
+          python3 - <<'PY'
+          p = "crates/editor/src/playback.rs"
+          s = open(p).read()
+          old = "memo.get(cursor, hover_changes, &project.cursor)"
+          assert s.count(old) == 1
+          open(p, "w").write(s.replace(old, "CursorTimelineMemo::fresh(cursor, hover_changes, &project.cursor)"))
+          PY
+          cargo test -p cap-editor --lib -- a_second_playback_start 2>&1 | tee red1.log || true
+          grep -E "^test |test result|second start rebuilt" red1.log
+          if grep -q "test result: FAILED" red1.log; then echo "RED1_OK"; else echo "RED1_MISSING"; rc=1; fi
+          git checkout -q -- crates/editor/src/playback.rs
+          # 2. Starting a rebuild must wait when the build runs on the calling thread, as on 571e978983.
+          python3 - <<'PY'
+          import re
+          p = "crates/editor/src/playback.rs"
+          s = open(p).read()
+          new, n = re.subn(r"if let Err\(error\) = std::thread::Builder::new\(\)\s*\.name\(\"cursor-timelines\"\.to_string\(\)\)\s*\.spawn\(build\)\s*\{\s*warn!\(\"Failed to start the cursor timeline build: \{error\}\"\);\s*\}", "build();", s)
+          assert n == 1, n
+          open(p, "w").write(new)
+          PY
+          cargo test -p cap-editor --lib -- a_cursor_change_during_playback 2>&1 | tee red2.log || true
+          grep -E "^test |test result|waited for the build" red2.log
+          if grep -q "test result: FAILED" red2.log; then echo "RED2_OK"; else echo "RED2_MISSING"; rc=1; fi
+          git checkout -q -- crates/editor/src/playback.rs
+          echo "RC_RED=$rc"
+          exit $rc
