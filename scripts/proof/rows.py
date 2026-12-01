@@ -93,6 +93,8 @@ def export_row(fixture_name):
         # Hashing slows the export, so only each arm's first rep hashes, and
         # that rep's timings are not used.
         hashing = getattr(ctx, "current_rep", 0) == 0 or os.environ.get("CAP_PROOF_HASH_EVERY_REP") == "1"
+        if os.environ.get("CAP_PROOF_NO_HASH") == "1":
+            hashing = False  # export exactly as a user does (the hook's no-op path)
         env = ctx.env(rep_dir, {"CAP_EXPORT_FRAME_HASHES": str(hashes)} if hashing else {})
         with open(rep_dir / "export.log", "w") as log:
             code, wall, cpu = measure.run_with_usage(
@@ -110,6 +112,7 @@ def export_row(fixture_name):
             # (hardware encoders differ run to run), so only its frame count
             # is exact; its picture is compared with main's by PSNR.
             result["frames"], result["encoded_sha"] = frame_checksums(ctx.ffmpeg, out)
+            result["file_sha"] = hashlib.sha256(out.read_bytes()).hexdigest()[:16]
         if ctx.keep_outputs and out.exists():
             result["_output"] = str(out)
         elif not ctx.keep and out.exists():
@@ -130,6 +133,10 @@ EXPORT_METRICS = {
     "wall_s": "lower",
     "cpu_s": "lower",
 }
+if os.environ.get("CAP_PROOF_ENCODED_EXACT") == "1":
+    # For A/B proofs of the encode path itself: the encoded file's bytes and
+    # its decoded frames must match too.
+    EXPORT_METRICS = dict(EXPORT_METRICS, encoded_sha="equal", file_sha="equal")
 PSNR_FLOOR_DB = 40.0
 
 # ---------------------------------------------------------------- playback
