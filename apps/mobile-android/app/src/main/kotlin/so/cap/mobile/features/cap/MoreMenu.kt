@@ -71,6 +71,7 @@ internal fun CapMoreActions(
         MoreDialog.Password ->
             PasswordSheet(
                 isProtected = cap.isProtected,
+                isSaving = management.savingPassword,
                 onSave = { management.setPassword(it)?.await() == true },
                 onDismiss = { dialog = null },
             )

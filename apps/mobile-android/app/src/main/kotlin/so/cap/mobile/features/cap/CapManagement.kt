@@ -36,6 +36,9 @@ class CapManagement(
     var isGone by mutableStateOf(false)
         private set
 
+    var savingPassword by mutableStateOf(false)
+        private set
+
     fun setPublic(isPublic: Boolean): Job? = updateSharing(isPublic, linkAccess = null)
 
     fun setLinkAccess(linkAccess: LinkAccess): Job? =
@@ -87,7 +90,8 @@ class CapManagement(
     }
 
     fun setPassword(password: String?): Deferred<Boolean>? {
-        if (model.detail == null) return null
+        if (model.detail == null || savingPassword) return null
+        savingPassword = true
         return scope.async {
             try {
                 val updated = api.updatePassword(model.id, password)
@@ -102,6 +106,8 @@ class CapManagement(
             } catch (failure: CapApiException) {
                 session.toasts.show(failure.error)
                 false
+            } finally {
+                savingPassword = false
             }
         }
     }

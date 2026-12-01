@@ -417,6 +417,22 @@ class CapManagementTest {
     }
 
     @Test
+    fun aPasswordBeingSavedIsSavedOnceAndShowsAsSaving() = runBlocking {
+        val held = HeldReply(json(isProtected(Samples.cap("cap_a"))))
+        val model = loaded { if (it.path.endsWith("/password")) held.answer() else null }
+
+        val saving = checkNotNull(model.management.setPassword("letmein"))
+        held.arrived.await()
+        assertTrue(model.management.savingPassword)
+        assertNull(model.management.setPassword("letmein"))
+
+        held.release.complete(Unit)
+        assertTrue(saving.await())
+        assertFalse(model.management.savingPassword)
+        assertEquals(1, sent("PATCH", "/api/mobile/caps/cap_a/password").size)
+    }
+
+    @Test
     fun aRefusedPasswordKeepsTheSheetOpenAndSaysWhy() = runBlocking {
         val model = loaded {
             if (it.path.endsWith("/password")) json("{}", status = 400) else null
