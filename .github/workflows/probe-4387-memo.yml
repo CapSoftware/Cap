@@ -1,0 +1,63 @@
+name: Probe 4387 cursor timeline memo (temporary)
+
+on:
+  push:
+    branches: ["probe/pr4387-memo*"]
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: editor tests (macOS)
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+          components: clippy
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust
+          save-cache: "false"
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: aarch64-apple-darwin
+      - name: Tests
+        shell: bash
+        run: |
+          set -o pipefail
+          rc=0
+          cargo test -p cap-editor --lib -- cursor_timeline_memo the_preview_takes a_second_playback_start preview_cursor_cache 2>&1 | tee t.log || rc=1
+          grep -E "^test |test result" t.log
+          cargo check -p cap-export --all-targets 2>&1 | tail -4 || rc=1
+          echo "RC_GREEN=$rc"
+          # The second-start test must fail when playback builds a fresh timeline, as before.
+          python3 - <<'PY'
+          import re
+          p = "crates/editor/src/playback.rs"
+          s = open(p).read()
+          old = "memo.get(cursor, hover_changes, &project.cursor)"
+          assert s.count(old) == 1
+          open(p, "w").write(s.replace(old, "CursorTimelineMemo::fresh(cursor, hover_changes, &project.cursor)"))
+          PY
+          cargo test -p cap-editor --lib -- a_second_playback_start 2>&1 | tee red.log || true
+          grep -E "^test |test result|second start rebuilt" red.log
+          if grep -q "test result: FAILED" red.log; then echo "RED_OK"; else echo "RED_MISSING"; rc=1; fi
+          git checkout -q -- crates/editor/src/playback.rs
+          echo "RC=$rc"
+          exit $rc
+      - name: Clippy
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo clippy -p cap-editor -p cap-export --all-targets --all-features --locked -- -D warnings 2>&1 | tail -30
