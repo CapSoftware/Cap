@@ -167,6 +167,28 @@ class FixtureRelay(private val fixture: String) : Closeable {
                     .put("videoCount", 0)
             return Reply(200, "application/json", folder.toString().toByteArray())
         }
+        if (method == "POST" && target == "/api/mobile/user/blocks") return success()
+        if (method == "POST" && target.matches(Regex("/api/mobile/caps/[A-Za-z0-9_-]+/report"))) {
+            return success()
+        }
+        if (method == "PATCH" && target.endsWith("/password")) {
+            val id = target.removePrefix("/api/mobile/caps/").removeSuffix("/password")
+            val detail =
+                Request.Builder()
+                    .url("$fixture/api/mobile/caps/$id")
+                    .header("authorization", headers["authorization"].orEmpty())
+                    .build()
+            val cap =
+                client.newCall(detail).execute().use {
+                    JSONObject(it.body.string()).getJSONObject("cap")
+                }
+            cap.put("protected", !JSONObject(String(body)).isNull("password"))
+            return Reply(
+                200,
+                "application/json",
+                cap.toString().replace(fixture, origin).toByteArray(),
+            )
+        }
         val forwarded =
             Request.Builder()
                 .url(fixture + target)
@@ -226,6 +248,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
         }
         return json.toString()
     }
+
+    private fun success() = Reply(200, "application/json", """{"success":true}""".toByteArray())
 
     private fun paged(list: String, target: String): String {
         val json = JSONObject(list)
