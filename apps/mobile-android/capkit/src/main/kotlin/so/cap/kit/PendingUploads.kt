@@ -51,6 +51,10 @@ class PendingUploads(val directory: File) {
 
     fun add(record: PendingUpload) = save { it[record.capId] = record }
 
+    fun attachTemporaryBody(capId: String, body: File) = save { records ->
+        records[capId]?.let { records[capId] = it.copy(temporaryBody = body.path) }
+    }
+
     fun markUploaded(capId: String): PendingUpload? {
         var uploaded: PendingUpload? = null
         save { records ->

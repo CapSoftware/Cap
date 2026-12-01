@@ -125,6 +125,32 @@ class BackgroundUploadTest {
     }
 
     @Test
+    fun aBodyPreparedAfterSignOutDoesNotBringTheUploadBack() {
+        val directory = makeDirectory()
+        val uploads = PendingUploads(directory)
+        val body = staged(directory, "clip.multipart")
+        uploads.add(record("cap_f", staged(directory, "clip.mov")))
+        uploads.removeAll()
+
+        uploads.attachTemporaryBody("cap_f", body)
+
+        assertTrue(uploads.records.isEmpty())
+        assertTrue(PendingUploads(directory).records.isEmpty())
+    }
+
+    @Test
+    fun aPreparedBodyIsRecordedAgainstItsUpload() {
+        val directory = makeDirectory()
+        val uploads = PendingUploads(directory)
+        val body = staged(directory, "clip.multipart")
+        uploads.add(record("cap_g", staged(directory, "clip.mov")))
+
+        uploads.attachTemporaryBody("cap_g", body)
+
+        assertEquals(body.path, PendingUploads(directory).records.single().temporaryBody)
+    }
+
+    @Test
     fun anUploadedRecordIsKeptForCompletionWithoutItsFiles() {
         val directory = makeDirectory()
         val uploads = PendingUploads(directory)

@@ -123,7 +123,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
                 workDirectory = services.pendingUploads.directory,
             )
         prepared.temporaryBody?.let {
-            services.pendingUploads.add(record.copy(temporaryBody = it.path))
+            services.pendingUploads.attachTemporaryBody(record.capId, it)
         }
         val sent = MutableStateFlow(0L)
         try {
