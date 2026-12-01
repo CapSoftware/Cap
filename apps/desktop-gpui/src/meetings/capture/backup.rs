@@ -470,6 +470,11 @@ struct Pair {
     /// Words found again in the backup for the stretch before a switch,
     /// waiting for room in the transcriber's queue.
     fill: VecDeque<SegmentJob>,
+    /// Whether a switch also finds again the words of the stretch before it
+    /// (after the note's own microphone went silent or was cut off). Off in
+    /// the app: the backup's words reach the transcript from the switch on,
+    /// through the track like any microphone's.
+    find_again: bool,
     faults: Vec<Fault>,
 }
 
@@ -541,6 +546,7 @@ impl Pair {
             spans,
             fill_pending: Arc::default(),
             fill: VecDeque::new(),
+            find_again: false,
             faults: faults(),
         }
     }
@@ -815,7 +821,11 @@ impl Pair {
     /// sent on their own.
     fn to_backup(&mut self) {
         let written = self.out.aligner.written();
-        let from = self.fill_from(written);
+        let from = if self.find_again {
+            self.fill_from(written)
+        } else {
+            written
+        };
         self.taken_at = self.primary.aligner.written();
         let offset = self.out.shared.offset;
         // What the ring no longer holds is only in the backup's file.

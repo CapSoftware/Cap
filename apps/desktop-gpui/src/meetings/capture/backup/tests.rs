@@ -36,13 +36,14 @@ fn rig() -> Rig {
     let (events_tx, events) = flume::unbounded();
     let (missed_tx, missed) = flume::unbounded();
     let spans = BackupSpans::default();
-    let pair = Pair::new(
+    let mut pair = Pair::new(
         shared(segments_tx, events_tx, missed_tx),
         Arc::new(SourceCounters::default()),
         None,
         Arc::default(),
         spans.clone(),
     );
+    pair.find_again = true;
     Rig {
         pair,
         segments,
@@ -750,4 +751,54 @@ fn the_own_microphone_on_a_noise_floor_never_takes_the_track_back() {
     rig.pair.backup.last_data = Some(now + RETURN_AFTER);
     rig.pair.tick(now + RETURN_AFTER);
     assert_eq!(rig.pair.pick, Pick::Primary);
+}
+
+#[test]
+fn without_finding_again_the_backup_covers_from_the_switch_on() {
+    let mut rig = rig();
+    rig.pair.find_again = false;
+    let said = utterance(21);
+    feed(&mut rig, Pick::Primary, 0, &said);
+    let zeros = vec![0.0f32; 6 * SECOND as usize];
+    feed(&mut rig, Pick::Primary, said.len() as u64, &zeros);
+    assert_eq!(jobs(&rig).len(), 1, "the own words");
+    let mut heard = said.clone();
+    heard.extend(utterance(33));
+    heard.extend(noise(34, 0.001, 2.0));
+    feed(&mut rig, Pick::Backup, 0, &heard);
+    let switch_at = rig.pair.out.aligner.written();
+    let now = Instant::now();
+    rig.pair.primary.zeros_from.set(true);
+    rig.pair.primary.health(now);
+    rig.pair.primary.last_nonzero = before(now, ZEROS_AFTER);
+    rig.pair.tick(now);
+    assert_eq!(rig.pair.pick, Pick::Backup);
+    assert!(
+        jobs(&rig).is_empty(),
+        "nothing found again before the switch"
+    );
+    assert!(
+        rig.missed.try_iter().next().is_none(),
+        "no stretch for a repair"
+    );
+    let spans = rig.spans.lock().unwrap();
+    assert!(spans.fill.is_empty());
+    assert_eq!(spans.via, vec![(switch_at, u64::MAX)]);
+}
+
+#[test]
+fn without_finding_again_a_stall_still_joins_with_no_hole() {
+    let mut rig = rig();
+    rig.pair.find_again = false;
+    feed(&mut rig, Pick::Primary, 0, &noise(1, 0.01, 1.0));
+    let stalled_at = rig.pair.out.aligner.written();
+    feed(&mut rig, Pick::Backup, 0, &noise(2, 0.01, 5.0));
+    let later = Instant::now() + STALL_AFTER + Duration::from_millis(100);
+    rig.pair.backup.last_data = Some(later);
+    rig.pair.backup.last_sound = later;
+    rig.pair.tick(later);
+    assert_eq!(rig.pair.pick, Pick::Backup);
+    assert!(rig.pair.out.aligner.written() > stalled_at);
+    assert_eq!(rig.pair.out.aligner.stats().padded_samples, 0);
+    assert!(rig.spans.lock().unwrap().fill.is_empty());
 }
