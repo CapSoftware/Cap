@@ -220,7 +220,6 @@ class RecordingUploads(
                     )
                 val capId =
                     CapId.parse(created.id) ?: throw CapApiException(CapApiError.InvalidResponse)
-                release(job.id, "create")
                 val stored =
                     synchronized(lock) {
                         val current = saved[job.id]
@@ -231,6 +230,7 @@ class RecordingUploads(
                         }
                         current != null
                     }
+                release(job.id, "create")
                 if (!stored) {
                     try {
                         api.deleteCap(capId)
