@@ -1,0 +1,58 @@
+name: Export hook A/B (variable unset)
+
+# One-off proof for #4733 (scratch branch, not for main): with
+# CAP_EXPORT_FRAME_HASHES unset, the head's exports must equal main's: the
+# same encoded bytes, the same decoded frames, the same time. main, a second
+# copy of main (the A/A noise) and the head are interleaved, 8 reps each.
+
+on:
+  push:
+    branches:
+      - "prebuilt/main-ab"
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CAP_PROOF_DISPLAY_TAG: nodisplay
+  CAP_PROOF_NO_HASH: "1"
+  CAP_PROOF_ENCODED_EXACT: "1"
+  HEAD_SHA: 1a6288c7e65ae08913338007683dc0c6ba329276
+
+jobs:
+  ab:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: CapSoftware/cap-performance-fixtures
+          path: .proof-fixtures
+          persist-credentials: false
+      - name: FFmpeg
+        run: command -v ffmpeg || brew install ffmpeg
+      - name: Fetch main and the head
+        id: bins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet --depth=1 origin "$HEAD_SHA"
+          base="$(python3 scripts/proof/fetch_binaries.py "$GITHUB_SHA" --target macos --repo . --dest "$RUNNER_TEMP/cap-bin" --wait --wait-min 60 | tail -1)"
+          head="$(python3 scripts/proof/fetch_binaries.py "$HEAD_SHA" --target macos --repo . --dest "$RUNNER_TEMP/cap-bin" --wait --wait-min 60 | tail -1)"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+      - name: A/B with the variable unset
+        run: |
+          set -uo pipefail
+          python3 scripts/proof/proof.py compare --base-bins "${{ steps.bins.outputs.base }}" --head-bins "${{ steps.bins.outputs.head }}" \
+            --fixtures .proof-fixtures --machine probe --rows export.reference,export.zoom,export.edited \
+            --reps 8 --control 0 --work "$RUNNER_TEMP/work" --out "$RUNNER_TEMP/report"
+          code=$?
+          cat "$RUNNER_TEMP/report/report.md" >> "$GITHUB_STEP_SUMMARY"
+          exit $code
