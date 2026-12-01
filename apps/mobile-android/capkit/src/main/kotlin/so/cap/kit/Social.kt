@@ -1,5 +1,7 @@
 package so.cap.kit
 
+import java.util.Locale
+
 object Reactions {
     val emojis = listOf("😂", "😍", "😮", "🙌", "👍", "👎")
 }
@@ -96,5 +98,52 @@ object TimelineMarkers {
                 reactionCount = items.size - text.size,
             )
         }
+    }
+}
+
+object TranscriptExport {
+    private const val PARAGRAPH_GAP_SECONDS = 2
+    private const val PARAGRAPH_CUES = 6
+
+    fun plainText(cues: List<TranscriptCue>): String {
+        val paragraphs = mutableListOf<MutableList<String>>()
+        var previousEnd: Double? = null
+        for (cue in cues) {
+            val text = cue.text.trim()
+            if (text.isEmpty()) continue
+            val last = paragraphs.lastOrNull()
+            if (
+                last != null &&
+                    previousEnd != null &&
+                    cue.start - previousEnd < PARAGRAPH_GAP_SECONDS &&
+                    last.size < PARAGRAPH_CUES
+            ) {
+                last += text
+            } else {
+                paragraphs += mutableListOf(text)
+            }
+            previousEnd = cue.end
+        }
+        return paragraphs.joinToString("\n\n") { it.joinToString(" ") }
+    }
+
+    fun timestamped(cues: List<TranscriptCue>): String =
+        cues.joinToString("\n") { "[${CapFormat.timestamp(it.start)}] ${it.text}" }
+
+    fun vtt(cues: List<TranscriptCue>): String {
+        fun stamp(seconds: Double): String {
+            val millis = Math.round(maxOf(0.0, seconds) * 1000)
+            return String.format(
+                Locale.ROOT,
+                "%02d:%02d:%02d.%03d",
+                millis / 3_600_000,
+                (millis / 60_000) % 60,
+                (millis / 1000) % 60,
+                millis % 1000,
+            )
+        }
+        val body =
+            cues.joinToString("\n\n") { "${stamp(it.start)} --> ${stamp(it.end)}\n${it.text}" }
+        return "WEBVTT\n\n$body\n"
     }
 }

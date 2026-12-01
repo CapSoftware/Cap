@@ -186,6 +186,9 @@
     <string name="thumbnail_protected">Protected</string>
     <string name="toast_dismiss">Dismiss</string>
     <string name="transcript_clear">Clear search</string>
+    <string name="transcript_copied">Transcript copied</string>
+    <string name="transcript_copy">Copy text</string>
+    <string name="transcript_copy_timestamps">Copy with timestamps</string>
     <string name="transcript_empty">The transcript is empty.</string>
     <string name="transcript_error">This Cap couldn\'t be transcribed.</string>
     <string name="transcript_failed">The transcript couldn\'t be loaded.</string>
@@ -195,7 +198,9 @@
     <string name="transcript_no_results">No Results for “%1$s”</string>
     <string name="transcript_no_results_hint">Check the spelling or try a new search.</string>
     <string name="transcript_none">No transcript</string>
+    <string name="transcript_options">Transcript options</string>
     <string name="transcript_play_from">play from %1$s</string>
     <string name="transcript_processing">The transcript is still being generated.</string>
     <string name="transcript_search">Search transcript</string>
+    <string name="transcript_share">Share transcript</string>
 </resources>

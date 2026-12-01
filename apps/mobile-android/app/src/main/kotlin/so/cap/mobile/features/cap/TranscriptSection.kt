@@ -1,5 +1,9 @@
 package so.cap.mobile.features.cap
 
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +19,8 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -24,12 +30,15 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -40,7 +49,9 @@ import java.text.Normalizer
 import java.util.Locale
 import so.cap.kit.CapFormat
 import so.cap.kit.TranscriptCue
+import so.cap.kit.TranscriptExport
 import so.cap.mobile.R
+import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
@@ -50,6 +61,7 @@ import so.cap.mobile.features.cap.CapDetailModel.Transcript
 internal fun LazyListScope.transcriptSection(
     model: CapDetailModel,
     player: CapPlayer?,
+    toasts: ToastCenter,
     query: String,
     onQuery: (String) -> Unit,
 ) {
@@ -83,6 +95,8 @@ internal fun LazyListScope.transcriptSection(
             item(key = TRANSCRIPT_SEARCH_KEY) {
                 TranscriptSearch(
                     model,
+                    cues,
+                    toasts,
                     query,
                     onQuery,
                     Modifier.padding(horizontal = CapTheme.spacing),
@@ -126,13 +140,19 @@ private fun String.folded(): String =
 @Composable
 private fun TranscriptSearch(
     model: CapDetailModel,
+    cues: List<TranscriptCue>,
+    toasts: ToastCenter,
     query: String,
     onQuery: (String) -> Unit,
     modifier: Modifier,
 ) {
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
     val label = stringResource(R.string.transcript_search)
-    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         TextField(
             value = query,
             onValueChange = onQuery,
@@ -173,6 +193,57 @@ private fun TranscriptSearch(
                     disabledIndicatorColor = Color.Transparent,
                 ),
         )
+        TranscriptOptions(model.detail?.cap?.title, cues, toasts)
+    }
+}
+
+@Composable
+private fun TranscriptOptions(title: String?, cues: List<TranscriptCue>, toasts: ToastCenter) {
+    val context = LocalContext.current
+    var isOpen by remember { mutableStateOf(false) }
+    val subject = title ?: stringResource(R.string.cap_section_transcript)
+    Box {
+        IconButton(onClick = { isOpen = true }) {
+            Icon(
+                painterResource(R.drawable.ic_more_horiz),
+                contentDescription = stringResource(R.string.transcript_options),
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        DropdownMenu(expanded = isOpen, onDismissRequest = { isOpen = false }) {
+            @Composable
+            fun option(label: Int, @DrawableRes icon: Int, action: () -> Unit) =
+                DropdownMenuItem(
+                    text = { Text(stringResource(label)) },
+                    onClick = {
+                        isOpen = false
+                        action()
+                    },
+                    leadingIcon = { Icon(painterResource(icon), contentDescription = null) },
+                )
+            option(R.string.transcript_copy, R.drawable.ic_content_copy) {
+                copyTranscript(context, TranscriptExport.plainText(cues), toasts)
+            }
+            option(R.string.transcript_copy_timestamps, R.drawable.ic_schedule) {
+                copyTranscript(context, TranscriptExport.timestamped(cues), toasts)
+            }
+            option(R.string.transcript_share, R.drawable.ic_share) {
+                val send =
+                    Intent(Intent.ACTION_SEND)
+                        .setType("text/plain")
+                        .putExtra(Intent.EXTRA_TEXT, TranscriptExport.plainText(cues))
+                        .putExtra(Intent.EXTRA_SUBJECT, subject)
+                        .putExtra(Intent.EXTRA_TITLE, subject)
+                context.startActivity(Intent.createChooser(send, null))
+            }
+        }
+    }
+}
+
+private fun copyTranscript(context: Context, text: String, toasts: ToastCenter) {
+    copyPlainText(context, R.string.cap_section_transcript, text)
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        toasts.show(context.getString(R.string.transcript_copied), R.drawable.ic_content_copy)
     }
 }
 

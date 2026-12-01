@@ -332,7 +332,7 @@ private fun LoadedContent(
                     when (current) {
                         Section.Comments -> commentsSection(model, player)
                         Section.Transcript ->
-                            transcriptSection(model, player, transcriptQuery) {
+                            transcriptSection(model, player, session.toasts, transcriptQuery) {
                                 transcriptQuery = it
                             }
                         null -> {}
