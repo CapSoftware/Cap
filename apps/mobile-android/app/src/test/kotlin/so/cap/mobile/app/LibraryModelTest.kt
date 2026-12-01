@@ -885,6 +885,26 @@ class LibraryModelTest {
     }
 
     @Test
+    fun aListThatArrivesAfterThePauseDoesNotStartPolling() = runBlocking {
+        val held = Held(processingPage("a"))
+        val model = model { request ->
+            if (isStatuses(request)) json(Samples.statuses("a" to Samples.processing(40)))
+            else held.answer()
+        }
+        val load = model.loadIfNeeded()
+        held.arrived.await()
+
+        model.pausePolling()
+        held.release.complete(Unit)
+        load.join()
+        assertEquals(listOf("a"), model.ids)
+        assertEquals(false, model.isPolling)
+
+        clock.advance(1.minutes)
+        assertEquals(0, statusRequests())
+    }
+
+    @Test
     fun aCancelledLibraryStopsPolling() = runBlocking {
         val model = model { processingPage("a") }
         model.loadIfNeeded().join()

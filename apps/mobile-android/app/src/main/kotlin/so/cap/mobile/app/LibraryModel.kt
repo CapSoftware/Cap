@@ -89,6 +89,7 @@ class LibraryModel(
     private var page = 1
     private var lastRefresh: TimeMark? = null
     private var poll: Job? = null
+    private var paused = false
     private var added = emptyList<Pair<Int, Folder>>()
 
     internal val isPolling: Boolean
@@ -97,19 +98,23 @@ class LibraryModel(
     val isEmpty: Boolean
         get() = caps.isEmpty() && folders.isEmpty()
 
-    fun loadIfNeeded(): Job = scope.launch {
-        if (status == Status.Idle && caps.isEmpty()) {
-            val cached = cache.read(CapsPage.serializer(), userId, key.cacheKey)
-            if (cached != null && caps.isEmpty()) {
-                apply(cached, edits.stamp)
-                status = Status.Loaded
+    fun loadIfNeeded(): Job {
+        paused = false
+        return scope.launch {
+            if (status == Status.Idle && caps.isEmpty()) {
+                val cached = cache.read(CapsPage.serializer(), userId, key.cacheKey)
+                if (cached != null && caps.isEmpty()) {
+                    apply(cached, edits.stamp)
+                    status = Status.Loaded
+                }
             }
+            val refreshedRecently = lastRefresh?.let { it.elapsedNow() < REFRESH_AFTER } ?: false
+            if (!refreshedRecently) load() else schedulePolling()
         }
-        val refreshedRecently = lastRefresh?.let { it.elapsedNow() < REFRESH_AFTER } ?: false
-        if (!refreshedRecently) load() else schedulePolling()
     }
 
     fun pausePolling() {
+        paused = true
         poll?.cancel()
     }
 
@@ -203,7 +208,7 @@ class LibraryModel(
 
     private fun schedulePolling() {
         poll?.cancel()
-        if (processingIds().isEmpty()) return
+        if (paused || processingIds().isEmpty()) return
         poll =
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 pollWithBackoff(POLL_FIRST, POLL_LONGEST, ::pollOnce)
