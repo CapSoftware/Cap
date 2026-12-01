@@ -57,6 +57,7 @@ class RecordingUploads(
 
     init {
         root.mkdirs()
+        saved += loadJobs()
     }
 
     fun directory(jobId: String): File = File(root, jobId).apply { mkdirs() }
@@ -119,6 +120,57 @@ class RecordingUploads(
         get() = synchronized(lock) { saved.values.sortedBy { it.createdAt } }
 
     fun job(id: String): RecordingJob? = synchronized(lock) { saved[id] }
+
+    suspend fun resumeAll() {
+        val empty = mutableListOf<String>()
+        val ids =
+            synchronized(lock) {
+                for ((id, loaded) in saved.toMap()) {
+                    if (loaded.isFinished) continue
+                    var job = loaded
+                    if (job.phase == RecordingJob.Phase.RECORDING && !isActive(id)) {
+                        val duration = job.recordedDuration
+                        if (duration == null) {
+                            empty += id
+                            continue
+                        }
+                        job =
+                            job.copy(
+                                phase = RecordingJob.Phase.UPLOADING,
+                                durationSeconds = duration,
+                            )
+                    }
+                    if (job.phase == RecordingJob.Phase.COMPLETING && "$id|complete" !in busy) {
+                        job = job.copy(phase = RecordingJob.Phase.UPLOADING)
+                    }
+                    val running = inFlight[id].orEmpty()
+                    val segments =
+                        job.segments.map {
+                            if (
+                                it.state == RecordedSegment.State.UPLOADING &&
+                                    it.subpath !in running
+                            ) {
+                                it.copy(state = RecordedSegment.State.PENDING)
+                            } else {
+                                it
+                            }
+                        }
+                    saved[id] = job.copy(segments = segments)
+                    failures[id] = 0
+                }
+                saved.values.filter { !it.isFinished && it.id !in empty }.map { it.id }
+            }
+        for (id in empty) {
+            val capId = discard(id)?.let(CapId::parse) ?: continue
+            try {
+                api.deleteCap(capId)
+            } catch (_: CapApiException) {}
+        }
+        for (id in ids) {
+            persistNow(id)
+            pump(id)
+        }
+    }
 
     private fun pump(jobId: String) {
         val job = job(jobId)?.takeUnless { it.isFinished } ?: return
@@ -466,13 +518,50 @@ class RecordingUploads(
         }
     }
 
-    internal companion object {
-        const val MAX_CONCURRENT_UPLOADS = 3
-        const val MAX_SEGMENT_ATTEMPTS = 20
-        const val JOB_FILE = "job.json"
-        val TARGET_LIFETIME: Duration = Duration.ofMinutes(25)
+    private fun loadJobs(): Map<String, RecordingJob> {
+        val at = now()
+        val found = mutableMapOf<String, RecordingJob>()
+        for (item in root.listFiles().orEmpty()) {
+            val job = read(File(item, JOB_FILE))?.takeIf { it.id == item.name }
+            if (job != null) {
+                found[job.id] = job
+            } else if (isAbandoned(item, at)) {
+                item.deleteRecursively()
+            }
+        }
+        return found
+    }
 
-        fun retryDelay(failures: Int): kotlin.time.Duration =
+    private fun read(file: File): RecordingJob? =
+        try {
+            CapJson.json.decodeFromString<RecordingJob>(file.readText())
+        } catch (_: IOException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+
+    private fun isAbandoned(item: File, at: Instant): Boolean {
+        val latest = (item.listFiles().orEmpty().asList() + item).maxOf { it.lastModified() }
+        return Duration.between(Instant.ofEpochMilli(latest), at) > ABANDONED_AFTER
+    }
+
+    companion object {
+        internal const val MAX_CONCURRENT_UPLOADS = 3
+        internal const val MAX_SEGMENT_ATTEMPTS = 20
+        internal const val JOB_FILE = "job.json"
+        internal val TARGET_LIFETIME: Duration = Duration.ofMinutes(25)
+        internal val ABANDONED_AFTER: Duration = Duration.ofSeconds(30)
+
+        private val active = mutableSetOf<String>()
+
+        fun markActive(jobId: String, isActive: Boolean) {
+            synchronized(active) { if (isActive) active += jobId else active -= jobId }
+        }
+
+        private fun isActive(jobId: String): Boolean = synchronized(active) { jobId in active }
+
+        internal fun retryDelay(failures: Int): kotlin.time.Duration =
             minOf(30.0, 0.5 * 2.0.pow(minOf(failures, 7) - 1)).seconds
     }
 }

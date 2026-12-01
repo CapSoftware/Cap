@@ -95,6 +95,13 @@ data class RecordingJob(
     val isFinished: Boolean
         get() = phase == Phase.COMPLETED || phase == Phase.FAILED
 
+    val recordedDuration: Double?
+        get() =
+            segments
+                .filter { it.track == RecordingTrack.VIDEO && !it.isInitialization }
+                .sumOf { it.duration }
+                .takeIf { it > 0 }
+
     val isReadyToComplete: Boolean
         get() =
             phase == Phase.UPLOADING &&
