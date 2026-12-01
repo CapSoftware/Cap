@@ -1417,8 +1417,7 @@ impl Worker {
             .remove(&(source_index(source), start_sample))
             .map(|p| p.ids)
             .unwrap_or_default();
-        let mut lines = self.utterances(source, start_sample, words, true);
-        self.mark_backup(source, &mut lines);
+        let lines = self.utterances(source, start_sample, words, true);
         self.caption_answered(source, start_sample, lines.is_empty());
         let kept: HashSet<&str> = lines.iter().map(|u| u.id.as_str()).collect();
         let stale: Vec<String> = shown
@@ -1523,27 +1522,23 @@ impl Worker {
         }
     }
 
-    /// Lines with words the backup microphone heard say so.
-    fn mark_backup(&self, source: Source, lines: &mut [Utterance]) {
-        if source != Source::Mic {
+    /// A line with words the backup microphone heard says so.
+    fn mark_backup(&self, line: &mut Utterance) {
+        if line.source != Source::Mic {
             return;
         }
         let Ok(spans) = self.backup_spans.lock() else {
             return;
         };
-        if spans.is_empty() {
-            return;
-        }
-        for line in lines {
-            let start = timeline::ms_to_samples(line.start_ms);
-            let end = timeline::ms_to_samples(line.end_ms.max(line.start_ms));
-            if spans.iter().any(|(from, to)| start < *to && end >= *from) {
-                line.via = Some(BACKUP_VIA.into());
-            }
+        let start = timeline::ms_to_samples(line.start_ms);
+        let end = timeline::ms_to_samples(line.end_ms.max(line.start_ms));
+        if spans.iter().any(|(from, to)| start < *to && end >= *from) {
+            line.via = Some(BACKUP_VIA.into());
         }
     }
 
-    fn emit_final(&mut self, utterance: Utterance) {
+    fn emit_final(&mut self, mut utterance: Utterance) {
+        self.mark_backup(&mut utterance);
         self.append(&[LogLine::Upsert {
             utterance: utterance.clone(),
         }]);

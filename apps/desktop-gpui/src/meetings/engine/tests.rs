@@ -174,6 +174,8 @@ struct Opts {
     /// The segment closes right after its first live caption; with `true`
     /// the local model hears no words in it after that caption.
     close_after_caption: Option<(SegmentJob, bool)>,
+    /// Where the microphone track was taken from the backup microphone.
+    backup_spans: Vec<(u64, u64)>,
 }
 
 impl Default for Opts {
@@ -195,6 +197,7 @@ impl Default for Opts {
             words_at_start: false,
             slow_cloud_live: None,
             close_after_caption: None,
+            backup_spans: Vec::new(),
         }
     }
 }
@@ -217,6 +220,7 @@ fn run_opts(opts: Opts) -> Ran {
         words_at_start,
         slow_cloud_live,
         close_after_caption,
+        backup_spans,
     } = opts;
     let dictionary = dictionary.as_slice();
     let dir = tempfile::tempdir().unwrap();
@@ -268,6 +272,7 @@ fn run_opts(opts: Opts) -> Ran {
         commands_rx,
         Arc::new(AtomicBool::new(false)),
     );
+    worker.backup_spans = Arc::new(std::sync::Mutex::new(backup_spans));
     worker.policy = RetryPolicy {
         first: Duration::from_millis(1),
         max: Duration::from_millis(2),
@@ -1594,4 +1599,57 @@ fn a_long_tail_is_read_in_fixed_pieces_and_finds_the_same_speech() {
     assert_eq!(got, want);
     let reads = reads.lock().unwrap();
     assert!(reads.iter().all(|len| *len <= SWEEP_READ_SAMPLES), "{reads:?}");
+}
+
+#[test]
+fn lines_from_the_backup_microphone_say_so_and_no_others() {
+    for mode in [EngineMode::Local(local_model()), cloud_mode()] {
+        let cloud = matches!(mode, EngineMode::Cloud { .. });
+        let plain = run_opts(Opts {
+            mode: mode.clone(),
+            fallback: true,
+            cloud: cloud.then_some(Answer::Words(CLOUD)),
+            segments: vec![job()],
+            ..Opts::default()
+        });
+        assert!(!plain.transcript.utterances().is_empty());
+        assert!(
+            plain
+                .transcript
+                .utterances()
+                .iter()
+                .all(|u| u.via.is_none())
+        );
+        let marked = run_opts(Opts {
+            mode,
+            fallback: true,
+            cloud: cloud.then_some(Answer::Words(CLOUD)),
+            segments: vec![job()],
+            backup_spans: vec![(START, u64::MAX)],
+            ..Opts::default()
+        });
+        assert!(!marked.transcript.utterances().is_empty());
+        assert!(
+            marked
+                .transcript
+                .utterances()
+                .iter()
+                .all(|u| u.via.as_deref() == Some(BACKUP_VIA)),
+            "cloud={cloud}"
+        );
+        // A span that ended before the line leaves it unmarked.
+        let before = run_opts(Opts {
+            mode: EngineMode::Local(local_model()),
+            segments: vec![job()],
+            backup_spans: vec![(0, START / 2)],
+            ..Opts::default()
+        });
+        assert!(
+            before
+                .transcript
+                .utterances()
+                .iter()
+                .all(|u| u.via.is_none())
+        );
+    }
 }
