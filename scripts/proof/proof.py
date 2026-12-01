@@ -84,6 +84,8 @@ class Context:
         self.work = Path(work)
         self.keep = keep
         self.ffmpeg = shutil.which("ffmpeg")
+        self.sequential = False
+        self.max_reps = 8
         self.gpu_counter = measure.gpu_busy_pct() is not None
 
     def env(self, rep_dir, extra=None):
@@ -156,6 +158,8 @@ def prepare(args):
     work = Path(args.work)
     work.mkdir(parents=True, exist_ok=True)
     ctx = Context(fixtures.prepare(args.fixtures, work), work, keep=args.keep)
+    ctx.sequential = getattr(args, "sequential", False)
+    ctx.max_reps = max(getattr(args, "max_reps", 8), args.reps)
     caps = available(ctx, [c for c in (args.have or "").split(",") if c])
     names = [n for n in (args.rows or "").split(",") if n] or list(rowlib.ROWS)
     chosen, skipped = select_rows(names, caps)
@@ -206,8 +210,39 @@ def baseline_table(baseline):
     return "\n".join(lines)
 
 
-def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect):
+def golden_ready(row, stored):
+    """Every exact metric of the row has one deterministic stored value."""
+    exact = [n for n, k in row.metrics.items() if k == "equal"]
+    if not exact or stored is None:
+        return False
+    return all(n in stored["metrics"] and stored["metrics"][n].get("deterministic") for n in exact)
+
+
+def compare_golden(ctx, row, head_bins, stored, expect):
+    """One head rep, exact outputs only. Bit-identical outputs show no
+    behaviour change on the row with no reps and no noise."""
+    head = interleave(ctx, row, {"head": head_bins}, 1, "golden-" + row.id)["head"]
+    lines, failed = [], []
+    for name, kind in row.metrics.items():
+        if kind != "equal":
+            continue
+        values = [r[name] for r in head if r.get(name) is not None]
+        verdict = stats.verdict_exact(stored["metrics"][name], values)
+        if verdict == "CHANGED" and "{}.{}".format(row.id, name) in expect:
+            verdict = "CHANGED (expected)"
+        if verdict != "SAME" and not verdict.startswith("CHANGED (expected"):
+            failed.append(name)
+        lines.append((name, str(stored["metrics"][name]["value"]), fmt(values), "exact", verdict))
+    errors = [r["error"] for r in head if r.get("error")]
+    if errors:
+        failed.append("error")
+    return {"mode": "golden", "failed": failed, "errors": errors, "lines": lines, "head": head}
+
+
+def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, golden=False):
     """Returns (row result dict, list of table lines)."""
+    if golden and golden_ready(row, stored):
+        return compare_golden(ctx, row, head_bins, stored, expect)
     seed = "compare-" + row.id
     perf = [n for n, k in row.metrics.items() if k != "equal"]
     mode = "stored"
@@ -217,8 +252,26 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect):
         control = max(1, control)
         first = interleave(ctx, row, {"base": base_bins, "head": head_bins}, control, seed)
         base_now, head_vals = first["base"], first["head"]
-        rest = interleave(ctx, row, {"head": head_bins}, max(0, reps - control), seed + "-rest")["head"]
-        head_vals = head_vals + rest
+        if ctx.sequential:
+            # One head rep at a time; stop when every timing metric is clear.
+            rep = 0
+            while len(head_vals) < ctx.max_reps:
+                decided = True
+                for n in perf:
+                    if n not in stored["metrics"]:
+                        continue
+                    m = stored["metrics"][n]
+                    values = [r[n] for r in head_vals if r.get(n) is not None]
+                    if stats.sequential_decision(row.metrics[n], m["median"], values, m["envelope_pct"],
+                                                 max_reps=ctx.max_reps)[0] is None:
+                        decided = False
+                if decided and len(head_vals) >= 3:
+                    break
+                head_vals = head_vals + interleave(ctx, row, {"head": head_bins}, 1, "{}-seq{}".format(seed, rep))["head"]
+                rep += 1
+        else:
+            rest = interleave(ctx, row, {"head": head_bins}, max(0, reps - control), seed + "-rest")["head"]
+            head_vals = head_vals + rest
         moved = [n for n in perf if n in stored["metrics"] and stats.drifted(
             [r[n] for r in base_now if r.get(n) is not None], stored["metrics"][n])]
         for n, m in stored["metrics"].items():
@@ -281,7 +334,7 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect):
 
 
 def fmt(values):
-    distinct = sorted({repr(v) for v in values})
+    distinct = sorted({str(v) for v in values})
     return distinct[0] if len(distinct) == 1 else "/".join(distinct[:3])
 
 
@@ -292,12 +345,15 @@ def cmd_compare(args):
     if baseline is not None and not usable:
         log("stored baseline is from another machine ({}); measuring the base beside the head".format(baseline.get("fingerprint")))
     expect = set(e for e in (args.expect_change or "").split(",") if e)
+    timing_rows = set(r for r in (args.timing_rows or "").split(",") if r)
     started = time.time()
     report = {"machine": args.machine, "fingerprint": fingerprint(), "baseline": (baseline or {}).get("sha"),
               "rows": {}, "skipped": skipped}
     for row in chosen:
         stored = baseline["rows"].get(row.id) if usable else None
-        report["rows"][row.id] = compare_row(ctx, row, args.base_bins, args.head_bins, stored, args.reps, args.control, expect)
+        golden = args.golden and not (row.id in timing_rows)
+        report["rows"][row.id] = compare_row(ctx, row, args.base_bins, args.head_bins, stored, args.reps, args.control,
+                                             expect, golden=golden)
     report["minutes"] = round((time.time() - started) / 60, 1)
     report["verdict"] = "FAIL" if any(r["failed"] for r in report["rows"].values()) else "PASS"
     table = compare_table(report)
@@ -346,6 +402,12 @@ def main(argv=None):
             p.add_argument("--baseline", default=None)
             p.add_argument("--control", type=int, default=2, help="base reps that check the machine against the baseline (at least 1)")
             p.add_argument("--expect-change", default="")
+            p.add_argument("--golden", action="store_true",
+                           help="rows with deterministic stored outputs: one head rep, exact outputs only")
+            p.add_argument("--timing-rows", default="", help="rows that still need timing statistics under --golden")
+            p.add_argument("--sequential", action="store_true",
+                           help="stop head reps as soon as the evidence is clear (stats.sequential_decision)")
+            p.add_argument("--max-reps", type=int, default=8)
             p.add_argument("--out", default=str(Path.home() / "cap-proof" / "report"))
     args = parser.parse_args(argv)
     return {"rows": cmd_rows, "baseline": cmd_baseline, "compare": cmd_compare}[args.command](args)

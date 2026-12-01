@@ -236,6 +236,87 @@ RECORDING_METRICS = {
     "stop_ms": "lower",
 }
 
+# ---------------------------------------------------------------- golden outputs
+#
+# Deterministic outputs of main, stored once per inputs key. A head whose
+# outputs are bit-identical has shown no behaviour change on that row, with
+# no reps and no noise; only timing needs statistics.
+
+GOLDEN_TIMES = (0.5, 2.0, 4.5, 7.25, 10.0, 14.0)
+GOLDEN_FIXTURES = ("reference", "zoom", "edited")
+GOLDEN_SETTINGS = json.dumps({"fps": 60, "resolution_base": {"x": 1920, "y": 1080}, "compression_bpp": 0.3})
+
+
+def golden_frames_row():
+    def run(ctx, bins, rep_dir):
+        import base64
+        cap = binary(bins, "cap")
+        digests, result, failures = [], {}, 0
+        for name in GOLDEN_FIXTURES:
+            project = fixtures.fresh_copy(ctx.fixtures[name], rep_dir / (name + ".cap"))
+            per_fixture = []
+            for t in GOLDEN_TIMES:
+                out = subprocess.run([cap, "export-preview", str(project), "--frame-time", str(t),
+                                      "--settings-json", GOLDEN_SETTINGS],
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                     env=ctx.env(rep_dir), timeout=120)
+                try:
+                    data = json.loads(out.stdout.strip().splitlines()[-1])
+                    image = base64.b64decode(data["jpeg_base64"])
+                    per_fixture.append(hashlib.sha256(image).hexdigest()[:16])
+                except (ValueError, KeyError, IndexError):
+                    failures += 1
+                    per_fixture.append("error")
+            result["frames_" + name] = hashlib.sha256("|".join(per_fixture).encode()).hexdigest()[:16]
+            digests.extend(per_fixture)
+            if not ctx.keep:
+                shutil.rmtree(project, ignore_errors=True)
+        result["frames_all"] = hashlib.sha256("|".join(digests).encode()).hexdigest()[:16]
+        result["render_errors"] = failures
+        return result
+    return run
+
+
+GOLDEN_FRAME_METRICS = dict({"frames_all": "equal", "render_errors": "equal"},
+                            **{"frames_" + n: "equal" for n in GOLDEN_FIXTURES})
+
+PATH_KEYS = {"path", "projectPath", "project_path", "recordingsDir", "prettyName", "modified", "created"}
+
+
+def normalized(value, root):
+    """JSON with machine-specific paths and times removed."""
+    if isinstance(value, dict):
+        return {k: normalized(v, root) for k, v in sorted(value.items()) if k not in PATH_KEYS}
+    if isinstance(value, list):
+        return [normalized(v, root) for v in value]
+    if isinstance(value, str):
+        return value.replace(str(root), "<project>")
+    return value
+
+
+def golden_project_row():
+    def run(ctx, bins, rep_dir):
+        cap = binary(bins, "cap")
+        result = {}
+        for name in GOLDEN_FIXTURES:
+            project = fixtures.fresh_copy(ctx.fixtures[name], rep_dir / (name + ".cap"))
+            parts = []
+            for args in (["project", "inspect"], ["project", "config", "get"], ["project", "validate"]):
+                out = subprocess.run([cap] + args + [str(project), "--format", "json"], stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, text=True, env=ctx.env(rep_dir), timeout=60)
+                try:
+                    parts.append(json.dumps(normalized(json.loads(out.stdout), project), sort_keys=True))
+                except ValueError:
+                    parts.append("exit {}".format(out.returncode))
+            result["project_" + name] = hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
+            if not ctx.keep:
+                shutil.rmtree(project, ignore_errors=True)
+        return result
+    return run
+
+
+GOLDEN_PROJECT_METRICS = {"project_" + n: "equal" for n in GOLDEN_FIXTURES}
+
 ROWS = {}
 
 
@@ -253,6 +334,10 @@ register(Row("playback.reference", "12 s editor playback of the reference projec
              ["display"], PLAYBACK_METRICS, playback_row("reference"), fixture="reference"))
 register(Row("playback.zoom", "12 s editor playback inside zoom segments",
              ["display"], PLAYBACK_METRICS, playback_row("zoom"), fixture="zoom"))
+register(Row("golden.frames", "rendered export frames (cap export-preview) at fixed times on every fixture, compared bit for bit",
+             [], GOLDEN_FRAME_METRICS, golden_frames_row(), timeout=300))
+register(Row("golden.project", "each fixture's project as the app reads it (inspect + editor configuration), compared exactly",
+             [], GOLDEN_PROJECT_METRICS, golden_project_row()))
 register(Row("recording.studio", "10 s Studio recording of the main display through the CLI: start, stop, frames",
              ["display", "screen-capture"], RECORDING_METRICS, recording_row("studio")))
 register(Row("recording.instant", "10 s Instant recording through the CLI: start, stop, frames",
