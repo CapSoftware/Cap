@@ -125,6 +125,7 @@ export function ZoomTrack(props: {
 				const baseSegment = newSegmentDetails();
 				if (!baseSegment) return;
 
+				const resumeHistory = projectHistory.pause();
 				createRoot((dispose) => {
 					let segmentCreated = false;
 					let createdSegmentIndex = -1;
@@ -218,6 +219,7 @@ export function ZoomTrack(props: {
 						if (!segmentCreated) {
 							createSegment(initialEndTime);
 						}
+						resumeHistory();
 					};
 
 					createEventListenerMap(window, {
