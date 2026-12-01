@@ -112,7 +112,7 @@ fn the_backup_is_picked_only_while_the_own_microphone_fails_and_it_is_well() {
         (error.clone(), error.clone(), Pick::Primary),
     ] {
         assert_eq!(
-            choose(Pick::Primary, &primary, &backup, &mut since, now),
+            choose(Pick::Primary, &primary, true, &backup, &mut since, now),
             picked,
             "{primary:?} with a backup {backup:?}"
         );
@@ -125,13 +125,14 @@ fn the_own_microphone_comes_back_after_three_seconds_well() {
     let mut since = None;
     let ok = SourceHealth::Ok;
     assert_eq!(
-        choose(Pick::Backup, &ok, &ok, &mut since, now),
+        choose(Pick::Backup, &ok, true, &ok, &mut since, now),
         Pick::Backup
     );
     assert_eq!(
         choose(
             Pick::Backup,
             &ok,
+            true,
             &ok,
             &mut since,
             now + Duration::from_millis(2_900)
@@ -143,6 +144,7 @@ fn the_own_microphone_comes_back_after_three_seconds_well() {
         choose(
             Pick::Backup,
             &SourceHealth::Silent,
+            true,
             &ok,
             &mut since,
             now + Duration::from_secs(3)
@@ -153,6 +155,7 @@ fn the_own_microphone_comes_back_after_three_seconds_well() {
         choose(
             Pick::Backup,
             &ok,
+            true,
             &ok,
             &mut since,
             now + Duration::from_secs(4)
@@ -163,17 +166,34 @@ fn the_own_microphone_comes_back_after_three_seconds_well() {
         choose(
             Pick::Backup,
             &ok,
+            true,
             &ok,
             &mut since,
             now + Duration::from_secs(7)
         ),
         Pick::Primary
     );
+    // Well by its rules but with no sound since it failed (moved onto an
+    // input that sends only zeros): not taken back.
+    let mut since = None;
+    for later in [0, 4, 8] {
+        assert_eq!(
+            choose(
+                Pick::Backup,
+                &ok,
+                false,
+                &ok,
+                &mut since,
+                now + Duration::from_secs(later)
+            ),
+            Pick::Backup
+        );
+    }
     // A backup that fails hands the track back at once.
     let mut since = None;
     let error = SourceHealth::Error(HealthIssue::NoCallbacks);
     assert_eq!(
-        choose(Pick::Backup, &error, &error, &mut since, now),
+        choose(Pick::Backup, &error, true, &error, &mut since, now),
         Pick::Primary
     );
 }
@@ -210,6 +230,7 @@ fn a_stalled_own_microphone_is_filled_from_the_backup_with_no_gap() {
     let stalled = Instant::now() + STALL_AFTER + Duration::from_millis(100);
     rig.pair.primary.last_data = Some(Instant::now());
     rig.pair.backup.last_data = Some(stalled);
+    rig.pair.backup.last_sound = stalled;
     rig.pair.tick(stalled);
     assert_eq!(rig.pair.pick, Pick::Backup);
     let written = rig.pair.out.aligner.written();
@@ -278,6 +299,7 @@ fn the_own_microphone_takes_the_track_back_and_the_span_closes() {
     feed(&mut rig, Pick::Backup, 0, &noise(2, 0.01, 5.0));
     let later = Instant::now() + STALL_AFTER + Duration::from_millis(100);
     rig.pair.backup.last_data = Some(later);
+    rig.pair.backup.last_sound = later;
     rig.pair.tick(later);
     assert_eq!(rig.pair.pick, Pick::Backup);
     let back_at = rig.pair.out.aligner.written();
@@ -403,4 +425,68 @@ fn the_ring_holds_more_than_the_silence_rule_waits_with_room_to_spare() {
         RING_SAMPLES as u64
             >= timeline::ms_to_samples(SILENT_AFTER.as_millis() as u64) + 60 * SECOND
     );
+}
+
+#[test]
+fn a_second_takeover_never_finds_the_first_ones_words_again() {
+    let mut rig = rig();
+    let said = utterance(61);
+    feed(&mut rig, Pick::Primary, 0, &said);
+    feed(
+        &mut rig,
+        Pick::Primary,
+        said.len() as u64,
+        &vec![0.0; 2 * SECOND as usize],
+    );
+    // The backup heard the same, then more.
+    let mut heard = said.clone();
+    heard.extend(utterance(62));
+    feed(
+        &mut rig,
+        Pick::Backup,
+        0,
+        &heard[..said.len() + 2 * SECOND as usize],
+    );
+    let now = Instant::now();
+    rig.pair.primary.last_sound = now - SILENT_AFTER - Duration::from_millis(100);
+    rig.pair.tick(now);
+    assert_eq!(rig.pair.pick, Pick::Backup);
+    let tail = &heard[said.len() + 2 * SECOND as usize..];
+    feed(
+        &mut rig,
+        Pick::Backup,
+        (said.len() + 2 * SECOND as usize) as u64,
+        tail,
+    );
+    let first: Vec<u64> = jobs(&rig).iter().map(|j| j.start_sample).collect();
+    // The backup fails: the track goes back, then the backup is well again.
+    rig.pair.backup.last_data = Some(now - STALL_AFTER - Duration::from_millis(100));
+    rig.pair.tick(now);
+    assert_eq!(rig.pair.pick, Pick::Primary);
+    let back_at = rig.pair.returned_at;
+    rig.pair.backup.last_data = Some(now);
+    rig.pair.tick(now);
+    assert_eq!(rig.pair.pick, Pick::Backup);
+    let again = jobs(&rig);
+    assert!(
+        again.iter().all(|j| j.start_sample >= back_at),
+        "{first:?} then {:?}",
+        again.iter().map(|j| j.start_sample).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_backup_sending_only_zeros_never_takes_over() {
+    let mut rig = rig();
+    feed(&mut rig, Pick::Primary, 0, &noise(71, 0.01, 2.0));
+    feed(&mut rig, Pick::Backup, 0, &vec![0.0; 6 * SECOND as usize]);
+    let stalled = Instant::now() + STALL_AFTER + Duration::from_millis(100);
+    rig.pair.backup.last_data = Some(stalled);
+    rig.pair.backup.last_sound = Instant::now() - ZEROS_AFTER - Duration::from_millis(100);
+    rig.pair.tick(stalled);
+    assert_eq!(rig.pair.pick, Pick::Primary, "nothing to fill with");
+    // It sounds again: it covers.
+    rig.pair.backup.last_sound = stalled;
+    rig.pair.tick(stalled);
+    assert_eq!(rig.pair.pick, Pick::Backup);
 }

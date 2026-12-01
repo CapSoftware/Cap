@@ -10,12 +10,11 @@ use std::collections::VecDeque;
 
 use super::*;
 
-/// The backup's file is `backup<suffix>.ogg` beside the note's tracks.
 pub(super) const STEM: &str = "backup";
 /// The backup's last stretch kept in memory: more than the two minutes the
 /// silence rule waits, so the words of all of it can be found again.
 const RING_SAMPLES: usize = RATE as usize * 180;
-/// A switch fades the incoming microphone in over 10 ms: no click.
+/// No click at a switch.
 const RAMP_SAMPLES: usize = RATE as usize / 100;
 /// The note's own microphone is taken back once it has been well this
 /// long, as long as its health line lingers.
@@ -32,11 +31,13 @@ enum Pick {
 
 /// Which microphone the note's track is taken from next: the backup only
 /// while the note's own one is failing and the backup is well; back once
-/// the own one has been well for [`RETURN_AFTER`]. When both fail, the own
-/// one, as with no backup.
+/// the own one has been well for [`RETURN_AFTER`] and has carried sound since
+/// it failed (one moved onto an input that sends only zeros has not come
+/// back). When both fail, the own one, as with no backup.
 fn choose(
     pick: Pick,
     primary: &SourceHealth,
+    primary_heard: bool,
     backup: &SourceHealth,
     ok_since: &mut Option<Instant>,
     now: Instant,
@@ -57,7 +58,7 @@ fn choose(
             Pick::Primary
         }
         Pick::Backup => {
-            if *primary != SourceHealth::Ok {
+            if *primary != SourceHealth::Ok || !primary_heard {
                 *ok_since = None;
                 return Pick::Backup;
             }
@@ -88,7 +89,6 @@ struct Lane {
     zeros_from: Arc<MicZeros>,
     zeros: (u64, bool),
     last_nonzero: Instant,
-    /// It could not be opened at all.
     failed: Option<HealthIssue>,
 }
 
@@ -195,7 +195,6 @@ impl Lane {
     }
 }
 
-/// The backup's last [`RING_SAMPLES`], by timeline position.
 #[derive(Default)]
 struct Ring {
     start: u64,
@@ -235,7 +234,6 @@ impl Ring {
         }
     }
 
-    /// What it holds of `from..to`, and where that starts.
     fn read(&self, from: u64, to: u64) -> (u64, Vec<f32>) {
         let from = from.max(self.start);
         let to = to.min(self.end());
@@ -406,6 +404,10 @@ struct Pair {
     ring: Ring,
     pick: Pick,
     ok_since: Option<Instant>,
+    taken_at: u64,
+    /// Where the track stood when it last came back from the backup: words
+    /// before it were already taken, so a later takeover never looks there.
+    returned_at: u64,
     ramp: usize,
     backup_health: SourceHealth,
     spans: BackupSpans,
@@ -474,6 +476,8 @@ impl Pair {
             ring: Ring::default(),
             pick: Pick::Primary,
             ok_since: None,
+            taken_at: 0,
+            returned_at: 0,
             ramp: 0,
             backup_health: SourceHealth::Off,
             spans,
@@ -672,7 +676,16 @@ impl Pair {
             self.out.set_health(primary.clone());
         }
         let backup = self.backup.health(now);
-        let next = choose(self.pick, &primary, &backup, &mut self.ok_since, now);
+        // A backup sending only zeros has nothing to fill with.
+        let usable = if backup == SourceHealth::Ok
+            && now.duration_since(self.backup.last_sound) > ZEROS_AFTER
+        {
+            SourceHealth::Silent
+        } else {
+            backup.clone()
+        };
+        let heard = self.primary.sound_end > self.taken_at;
+        let next = choose(self.pick, &primary, heard, &usable, &mut self.ok_since, now);
         let changed = next != self.pick || backup != self.backup_health;
         self.backup_health = backup;
         match (self.pick, next) {
@@ -695,7 +708,9 @@ impl Pair {
         let from = match self.primary.sound_end {
             0 => 0,
             end => (end + AFTER_LAST_SOUND).min(written),
-        };
+        }
+        .max(self.returned_at.min(written));
+        self.taken_at = self.primary.aligner.written();
         let offset = self.out.shared.offset;
         if let Ok(mut spans) = self.spans.lock() {
             spans.push((offset + from, u64::MAX));
@@ -730,6 +745,7 @@ impl Pair {
             at_ms = timeline::samples_to_ms(offset + written),
             "the note's microphone track is taken from the note's own microphone again"
         );
+        self.returned_at = written;
         self.pick = Pick::Primary;
         self.ramp = RAMP_SAMPLES;
         self.tell(written);
