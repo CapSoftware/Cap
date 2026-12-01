@@ -1819,7 +1819,7 @@ fn a_backup_stretch_over_silence_gives_no_line_and_closes() {
 fn backup_words_still_on_their_way_at_stop_are_waited_for() {
     let ran = run_opts(Opts {
         mode: EngineMode::Local(local_model()),
-        late_fill: Some((job(), Duration::from_millis(300))),
+        late_fill: Some((job(), FILL_STALL / 3)),
         ..Opts::default()
     });
     assert_eq!(ran.saved().len(), 1, "the late segment made the transcript");
