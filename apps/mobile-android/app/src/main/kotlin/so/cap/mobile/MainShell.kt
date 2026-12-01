@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -56,6 +57,7 @@ import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.ToastHost
+import so.cap.mobile.features.analytics.AnalyticsScope
 import so.cap.mobile.features.analytics.AnalyticsScreen
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.CapDetailScreen
@@ -132,10 +134,11 @@ fun MainShell(
     LaunchedEffect(uploads, session) { uploads.attach(session) }
 
     LaunchedEffect(capModels, capsStack) {
-        snapshotFlow { capsStack.filterIsInstance<Route.Cap>() }.collect(capModels::keep)
+        snapshotFlow { (capsStack + analyticsStack).filterIsInstance<Route.Cap>() }
+            .collect(capModels::keep)
     }
     LaunchedEffect(capModels, capsStack) {
-        snapshotFlow { capsStack.filterIsInstance<Route.Edit>().map { it.id } }
+        snapshotFlow { (capsStack + analyticsStack).filterIsInstance<Route.Edit>().map { it.id } }
             .collect(capModels::keepEditors)
     }
 
@@ -296,10 +299,10 @@ fun MainShell(
                                 model = model,
                                 player = capModels.player(route),
                                 session = session,
-                                onBack = { capsStack.removeLastOrNull() },
+                                onBack = { backStack.removeLastOrNull() },
                                 onEdit = { state ->
-                                    if (capsStack.lastOrNull() == route) {
-                                        capsStack.add(
+                                    if (backStack.lastOrNull() == route) {
+                                        backStack.add(
                                             Route.Edit(
                                                 route.id,
                                                 model.detail?.cap?.title.orEmpty(),
@@ -310,7 +313,7 @@ fun MainShell(
                                     }
                                 },
                                 onAnalytics = { cap ->
-                                    capsStack.add(Route.CapAnalytics(cap.id, cap.title))
+                                    backStack.add(Route.CapAnalytics(cap.id, cap.title))
                                 },
                             )
                         }
@@ -326,9 +329,9 @@ fun MainShell(
                                 model = capModels.editor(id, route.title, state),
                                 preview = capModels.editorPreview(id),
                                 onFinished = { outcome ->
-                                    capsStack.remove(route)
+                                    backStack.remove(route)
                                     val cap =
-                                        capsStack.filterIsInstance<Route.Cap>().lastOrNull {
+                                        backStack.filterIsInstance<Route.Cap>().lastOrNull {
                                             it.id == route.id
                                         }
                                     when (outcome) {
@@ -352,14 +355,39 @@ fun MainShell(
                             )
                         }
                         entry<Route.CapAnalytics> { route ->
-                            BackPlaceholder(
-                                title = stringResource(R.string.cap_action_analytics),
-                                body = route.title,
-                                onBack = { capsStack.removeLastOrNull() },
-                            )
+                            val stack = backStack
+                            val model =
+                                remember(route) {
+                                    CapId.parse(route.id)?.let {
+                                        session.analytics(AnalyticsScope.Cap(it, route.title))
+                                    }
+                                }
+                            if (model == null) {
+                                BackPlaceholder(
+                                    title = stringResource(R.string.cap_action_analytics),
+                                    body = route.title,
+                                    onBack = { stack.removeLastOrNull() },
+                                )
+                            } else {
+                                AnalyticsScreen(
+                                    model = model,
+                                    session = session,
+                                    onBack = { stack.removeLastOrNull() },
+                                    onOpenCap = {},
+                                )
+                            }
                         }
                         entry<Route.Analytics> {
-                            AnalyticsScreen(session.analytics, session, onBack = null)
+                            AnalyticsScreen(
+                                model = session.analytics,
+                                session = session,
+                                onBack = null,
+                                onOpenCap = { id ->
+                                    if (analyticsStack.lastOrNull() == Route.Analytics) {
+                                        analyticsStack.add(Route.Cap(id))
+                                    }
+                                },
+                            )
                         }
                         entry<Route.Settings> {
                             SettingsScreen(

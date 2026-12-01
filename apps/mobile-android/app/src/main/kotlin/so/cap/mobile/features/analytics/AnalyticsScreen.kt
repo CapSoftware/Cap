@@ -3,6 +3,7 @@ package so.cap.mobile.features.analytics
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -36,18 +39,26 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.text.NumberFormat
 import kotlinx.coroutines.launch
+import so.cap.kit.AnalyticsBreakdown
 import so.cap.kit.AnalyticsData
 import so.cap.kit.AnalyticsRange
 import so.cap.kit.Space
@@ -59,12 +70,19 @@ import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
 import so.cap.mobile.designsystem.InkButton
 import so.cap.mobile.designsystem.SkeletonBlock
+import so.cap.mobile.designsystem.capCardBackground
+import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.shimmering
 import so.cap.mobile.features.analytics.AnalyticsModel.State
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AnalyticsScreen(model: AnalyticsModel, session: SessionModel, onBack: (() -> Unit)?) {
+fun AnalyticsScreen(
+    model: AnalyticsModel,
+    session: SessionModel,
+    onBack: (() -> Unit)?,
+    onOpenCap: (String) -> Unit,
+) {
     val organizationId = session.organizationId
     LaunchedEffect(model, organizationId) { model.organizationChanged(organizationId) }
     LaunchedEffect(model, model.key) { model.load() }
@@ -161,6 +179,7 @@ fun AnalyticsScreen(model: AnalyticsModel, session: SessionModel, onBack: (() ->
                                 data = state.data,
                                 range = model.range,
                                 showsCaps = isOrganization,
+                                onOpenCap = onOpenCap,
                                 modifier = Modifier.alpha(alpha),
                             )
                         }
@@ -247,6 +266,7 @@ private fun AnalyticsContent(
     data: AnalyticsData,
     range: AnalyticsRange,
     showsCaps: Boolean,
+    onOpenCap: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -328,6 +348,74 @@ private fun AnalyticsContent(
                     BreakdownTab(R.string.analytics_devices, breakdowns.devices),
                 ),
         )
+        val topCaps = breakdowns.topCaps.filter { it.capId != null }
+        if (showsCaps && topCaps.isNotEmpty()) TopCapsCard(topCaps, onOpenCap)
+    }
+}
+
+@Composable
+private fun TopCapsCard(caps: List<AnalyticsBreakdown>, onOpenCap: (String) -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().capCardBackground().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.analytics_top_caps),
+            modifier = Modifier.padding(bottom = 8.dp).semantics { heading() },
+            style = CapType.headline,
+        )
+        caps.take(10).forEachIndexed { index, cap ->
+            val id = cap.capId ?: return@forEachIndexed
+            val views = NumberFormat.getIntegerInstance().format(cap.views)
+            val name = cap.name.ifEmpty { stringResource(R.string.cap_untitled) }
+            val description =
+                pluralStringResource(R.plurals.analytics_top_cap, cap.views, index + 1, name, views)
+            Row(
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .clickable { onOpenCap(id) }
+                        .padding(vertical = 8.dp)
+                        .clearAndSetSemantics {
+                            contentDescription = description
+                            role = Role.Button
+                        },
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${index + 1}",
+                    modifier = Modifier.width(20.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style =
+                        CapType.subheadline.copy(fontWeight = FontWeight.Bold).monospacedDigit(),
+                )
+                Text(
+                    text = name,
+                    modifier = Modifier.weight(1f),
+                    style = CapType.subheadline,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    painterResource(R.drawable.ic_visibility),
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = views,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style =
+                        CapType.footnote.copy(fontWeight = FontWeight.SemiBold).monospacedDigit(),
+                )
+                Icon(
+                    painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.outline,
+                )
+            }
+        }
     }
 }
 

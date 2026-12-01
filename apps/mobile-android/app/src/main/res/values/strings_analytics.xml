@@ -20,6 +20,11 @@
     <string name="analytics_pro_title">Analytics is a Cap Pro feature</string>
     <string name="analytics_reactions">Reactions</string>
     <string name="analytics_technology">Technology</string>
+    <string name="analytics_top_caps">Top Caps</string>
+    <plurals name="analytics_top_cap">
+        <item quantity="one">%1$d. %2$s, %3$s view</item>
+        <item quantity="other">%1$d. %2$s, %3$s views</item>
+    </plurals>
     <string name="analytics_unavailable">Analytics unavailable</string>
     <string name="analytics_unknown">Unknown</string>
     <string name="analytics_views">Views</string>
