@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # build-release.sh <target triple>: the release CLI, muxer and desktop app,
-# exactly as the prebuilt binaries are made. Part of the build inputs
-# (build-inputs.txt), so changing how binaries are built changes their key;
-# the workflow around it can change without a rebuild.
+# exactly as the prebuilt binaries are made, for the Cap checkout in the
+# current directory (the script itself may come from another checkout). Part
+# of the build inputs (build-inputs.txt), so changing how binaries are built
+# changes their key; the workflow around it can change without a rebuild.
 set -euo pipefail
 target=${1:?usage: build-release.sh <target triple>}
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-cd "$repo_root"
+[[ -f apps/cli/Cargo.toml && -d apps/desktop-gpui ]] || { echo "run from a Cap checkout" >&2; exit 64; }
 
 # The release profile the desktop release builds with, minus the line tables
 # only Sentry symbolication reads.

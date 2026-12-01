@@ -91,7 +91,9 @@ def verdict_perf(kind, base, head_values, envelope_pct):
         return "REGRESSION", change
     if not worse and better_reps * 2 > len(head_values):
         return "IMPROVED", change
-    return "SAME", change
+    # The median sits outside the envelope but the reps disagree: not a
+    # failure, but it is said out loud rather than shown as SAME.
+    return "WATCH", change
 
 
 def verdict_exact(base_summary, head_values):
