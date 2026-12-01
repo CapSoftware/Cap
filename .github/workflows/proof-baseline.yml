@@ -26,9 +26,6 @@ on:
       - ".github/workflows/proof-baseline.yml"
   workflow_dispatch:
     inputs:
-      ref:
-        description: "Commit, tag or branch to measure (default: main)"
-        default: ""
       rows:
         description: "Comma-separated rows (default: every row the machine can run)"
         default: ""
@@ -41,7 +38,7 @@ on:
         default: false
 
 concurrency:
-  group: proof-baseline-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || github.ref }}-${{ inputs.ref }}
+  group: proof-baseline-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -70,7 +67,7 @@ jobs:
       - name: Checkout the commit to measure
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref || github.event.workflow_run.head_sha || github.event.pull_request.head.sha || 'main' }}
+          ref: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           path: src
 

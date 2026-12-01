@@ -10,9 +10,9 @@ python3 scripts/proof/kit.py auto --pr 1234 --machine mini-m4
 
 | Piece | What it does |
 |---|---|
-| `build-inputs.txt`, `build_key.py` | Key a commit by the git object ids of everything that can change the binaries. Commits with the same key share one build and one baseline. |
+| `build-inputs.txt`, `build_key.py` | Key a commit by the git object ids of its source paths plus the version of the build tools in use. Commits with the same key share one build and one baseline. |
 | `.github/workflows/prebuilt-binaries.yml` | Builds the release app and CLI once per key on main pushes and pull requests (macOS arm64; Windows and Linux on the `prebuilt-all-targets` label or dispatch). Push any commit to `prebuilt/<name>` to build it. |
-| `fetch_binaries.py REV` | Downloads and verifies the build for any commit; `--build-if-missing` dispatches one. |
+| `fetch_binaries.py REV` | Downloads and verifies the build for any commit; `--build-if-missing` pushes the commit with the tools on top to `prebuilt/auto/<sha>` and waits for that build (same key as the commit). |
 | `rows.py`, `proof.py` | The standard rows (export, playback, recording) and `baseline` / `compare`. |
 | `.github/workflows/proof-baseline.yml` | Stores main's rows and their same-binary noise envelope per key and machine, after each main build and nightly. |
 | `notes_rows.py` | Reads the scripted-meeting runs (`meetings-reliability.yml`) as Notes rows. |
