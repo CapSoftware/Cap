@@ -2,6 +2,7 @@ package so.cap.mobile
 
 import android.app.Activity
 import android.content.res.Configuration
+import android.os.Build
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.view.inspector.WindowInspector
@@ -23,7 +24,10 @@ import androidx.core.view.WindowInsetsCompat
 // in a window that has lost focus to a sheet or a dialog does not count: the system has hidden its
 // keyboard. While no window of the app has focus one is about to take it, and the keyboard can
 // follow, so that is busy too: measured on API 37, a sheet's window is there for 0.26 to 0.53 s
-// before it has focus.
+// before it has focus. Before API 30 the keyboard's insets are worked out from a window's own
+// frame, so a dialog that floats above the keyboard and pans never reports it: measured on API 29,
+// the rename dialog's field has focus with the keyboard up and only the activity's window shows it.
+// There a keyboard shown by any window of the app counts for the field.
 internal class KeyboardSettled(activity: Activity) : IdlingResource {
     private val ime = WindowInsetsCompat.Type.ime()
     private val canShow =
@@ -73,6 +77,10 @@ internal class KeyboardSettled(activity: Activity) : IdlingResource {
                 ViewCompat.getRootWindowInsets(it)?.isVisible(ime) == true
             }
             val editing = focused.findFocus()?.onCheckIsTextEditor() == true
-            return if (editing) focused in showing else showing.isEmpty()
+            return when {
+                !editing -> showing.isEmpty()
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> focused in showing
+                else -> showing.isNotEmpty()
+            }
         }
 }
