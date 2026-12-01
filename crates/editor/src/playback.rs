@@ -4,7 +4,6 @@ use cap_project::{
 use cap_rendering::{
     DecodedFrame, DecodedSegmentFrames, PrecomputedCursorTimeline, ProjectUniforms,
     RecordingSegmentDecoders, RenderVideoConstants, ZoomTransformTimeline,
-    spring_mass_damper::SpringMassDamperSimulationConfig,
 };
 use cap_utils::operation_diagnostics::{Field, Operation};
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -26,7 +25,7 @@ use crate::{
     InputSounds, PreviewSpeed, PreviewSpeedHandle,
     audio_output::{AudioOutput, PlaySpec},
     editor,
-    editor_instance::{SegmentMedia, cursor_timeline_settings},
+    editor_instance::{CursorTimelineMemo, SegmentMedia, cursor_timeline_settings},
     segments::get_audio_segments,
     telemetry::{
         PlaybackFrameSource, PlaybackSkipReason, PlaybackTelemetry, PlaybackTelemetryEvent,
@@ -213,6 +212,17 @@ fn precision_sleep_sync(deadline: Instant) {
 
 fn valid_playback_duration(duration: f64) -> Option<f64> {
     (duration.is_finite() && duration > 0.0).then_some(duration)
+}
+
+/// A segment's cursor timeline for playback: the one its memo already holds
+/// for these settings, so starting playback does not walk the recording again.
+fn playback_cursor_timeline(
+    memo: &CursorTimelineMemo,
+    cursor: &cap_project::CursorEvents,
+    hover_changes: &cap_rendering::HoverChanges,
+    project: &ProjectConfiguration,
+) -> Arc<PrecomputedCursorTimeline> {
+    memo.get(cursor, hover_changes, &project.cursor)
 }
 
 fn has_playback_audio(audio_segments: &[crate::audio::AudioSegment], has_music: bool) -> bool {
@@ -1217,23 +1227,15 @@ impl Playback {
 
             let build_cursor_timelines =
                 |project: &ProjectConfiguration| -> Vec<Arc<PrecomputedCursorTimeline>> {
-                    let cursor_smoothing =
-                        (!project.cursor.raw).then_some(SpringMassDamperSimulationConfig {
-                            tension: project.cursor.tension,
-                            mass: project.cursor.mass,
-                            friction: project.cursor.friction,
-                        });
-                    let click_spring = project.cursor.click_spring_config();
                     self.segment_medias
                         .iter()
                         .map(|seg| {
-                            Arc::new(PrecomputedCursorTimeline::new_with_anchors(
+                            playback_cursor_timeline(
+                                &seg.cursor_timelines,
                                 &seg.cursor,
-                                cursor_smoothing,
-                                Some(click_spring),
-                                cap_rendering::CursorAnchors::from_config(&project.cursor),
-                                &seg.hover_changes.times_ms(),
-                            ))
+                                &seg.hover_changes,
+                                project,
+                            )
                         })
                         .collect()
                 };
@@ -2283,6 +2285,44 @@ impl PlaybackHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_playback_start_reuses_the_cursor_timeline() {
+        let cursor = cap_project::CursorEvents {
+            moves: [
+                (0.0, 0.1, 0.2),
+                (100.0, 0.3, 0.4),
+                (300.0, 0.8, 0.6),
+                (1600.0, 0.2, 0.8),
+            ]
+            .into_iter()
+            .map(|(time_ms, x, y)| cap_project::CursorMoveEvent {
+                active_modifiers: Vec::new(),
+                cursor_id: "arrow".to_string(),
+                time_ms,
+                x,
+                y,
+            })
+            .collect(),
+            clicks: Vec::new(),
+        };
+        let hover_changes = cap_rendering::HoverChanges::default();
+        let mut project = ProjectConfiguration::for_new_project();
+        project.cursor.follow = cap_project::CursorFollow::Trailing;
+        let memo = CursorTimelineMemo::default();
+
+        let first_start = playback_cursor_timeline(&memo, &cursor, &hover_changes, &project);
+        let second_start = playback_cursor_timeline(&memo, &cursor, &hover_changes, &project);
+        assert!(
+            Arc::ptr_eq(&first_start, &second_start),
+            "the second start rebuilt the cursor timeline"
+        );
+
+        // A cursor settings change during playback still gets its own.
+        project.cursor.friction += 5.0;
+        let retuned = playback_cursor_timeline(&memo, &cursor, &hover_changes, &project);
+        assert!(!Arc::ptr_eq(&first_start, &retuned));
+    }
 
     #[test]
     fn precision_sleep_returns_at_its_deadline() {
