@@ -8,7 +8,13 @@ import android.os.Process
 import kotlin.concurrent.thread
 import kotlin.math.max
 
-class MicrophoneCapture(private val onAudio: (pcm: ByteArray, timeUs: Long) -> Unit) {
+class MicrophoneCapture
+internal constructor(
+    private val onAudio: (pcm: ByteArray, timeUs: Long) -> Unit,
+    private val source: (rate: Int, mask: Int, bufferBytes: Int) -> AudioRecord?,
+) {
+    constructor(onAudio: (pcm: ByteArray, timeUs: Long) -> Unit) : this(onAudio, ::microphone)
+
     private var record: AudioRecord? = null
     private var reader: Thread? = null
     @Volatile private var running = false
@@ -47,16 +53,10 @@ class MicrophoneCapture(private val onAudio: (pcm: ByteArray, timeUs: Long) -> U
             if (minimum <= 0) continue
             val candidate =
                 try {
-                    AudioRecord(
-                        MediaRecorder.AudioSource.MIC,
-                        rate,
-                        mask,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        max(minimum, rate / 2),
-                    )
-                } catch (_: SecurityException) {
-                    return null
+                    source(rate, mask, max(minimum, rate / 2)) ?: return null
                 } catch (_: IllegalArgumentException) {
+                    continue
+                } catch (_: UnsupportedOperationException) {
                     continue
                 }
             if (candidate.state == AudioRecord.STATE_INITIALIZED) return candidate
@@ -100,6 +100,19 @@ class MicrophoneCapture(private val onAudio: (pcm: ByteArray, timeUs: Long) -> U
             )
     }
 }
+
+private fun microphone(rate: Int, mask: Int, bufferBytes: Int): AudioRecord? =
+    try {
+        AudioRecord(
+            MediaRecorder.AudioSource.MIC,
+            rate,
+            mask,
+            AudioFormat.ENCODING_PCM_16BIT,
+            bufferBytes,
+        )
+    } catch (_: SecurityException) {
+        null
+    }
 
 internal fun audioTimeNs(frame: Long, anchorFrame: Long, anchorNs: Long, sampleRate: Int): Long =
     anchorNs + (frame - anchorFrame) * 1_000_000_000 / sampleRate

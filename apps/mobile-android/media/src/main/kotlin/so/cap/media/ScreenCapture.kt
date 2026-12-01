@@ -3,6 +3,10 @@ package so.cap.media
 import android.content.Context
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
 import android.media.projection.MediaProjection
 import android.os.Handler
 import android.os.Looper
@@ -117,6 +121,37 @@ class ScreenCapture(
         renderer.stopEncoding {
             renderer.release()
             stopped()
+        }
+    }
+
+    companion object {
+        fun appAudio(
+            projection: MediaProjection,
+            onAudio: (pcm: ByteArray, timeUs: Long) -> Unit,
+        ): MicrophoneCapture {
+            val configuration =
+                AudioPlaybackCaptureConfiguration.Builder(projection)
+                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                    .build()
+            return MicrophoneCapture(onAudio) { rate, mask, bufferBytes ->
+                try {
+                    AudioRecord.Builder()
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(rate)
+                                .setChannelMask(mask)
+                                .build()
+                        )
+                        .setBufferSizeInBytes(bufferBytes)
+                        .setAudioPlaybackCaptureConfig(configuration)
+                        .build()
+                } catch (_: SecurityException) {
+                    null
+                }
+            }
         }
     }
 }
