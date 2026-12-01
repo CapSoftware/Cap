@@ -59,6 +59,7 @@ class CapDetailModels(
                     application,
                     media,
                     url,
+                    model.mediaKind,
                     speed,
                     captions,
                     preferences,

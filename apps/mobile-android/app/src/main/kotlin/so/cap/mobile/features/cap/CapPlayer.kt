@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -26,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import so.cap.kit.PlaybackKind
 import so.cap.mobile.app.PlaybackPreferences
 
 @OptIn(UnstableApi::class)
@@ -33,6 +35,7 @@ class CapPlayer(
     context: Context,
     client: OkHttpClient,
     url: String,
+    kind: PlaybackKind,
     speed: Float,
     captions: Boolean,
     private val preferences: PlaybackPreferences,
@@ -140,6 +143,7 @@ class CapPlayer(
         player.setMediaItem(
             MediaItem.Builder()
                 .setUri(url)
+                .setMimeType(kind.mimeType)
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).build())
                 .build()
         )
@@ -248,3 +252,10 @@ class CapPlayer(
         const val MAX_ASPECT = 3f
     }
 }
+
+internal val PlaybackKind.mimeType: String?
+    get() =
+        when (this) {
+            PlaybackKind.MP4 -> null
+            PlaybackKind.HLS -> MimeTypes.APPLICATION_M3U8
+        }

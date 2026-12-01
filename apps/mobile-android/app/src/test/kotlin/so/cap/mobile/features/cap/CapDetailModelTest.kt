@@ -1,5 +1,6 @@
 package so.cap.mobile.features.cap
 
+import androidx.media3.common.MimeTypes
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -17,6 +18,7 @@ import org.junit.rules.TemporaryFolder
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
 import so.cap.kit.CapId
+import so.cap.kit.PlaybackKind
 import so.cap.kit.ShareTarget
 import so.cap.kit.SnapshotCache
 import so.cap.mobile.R
@@ -342,6 +344,7 @@ class CapDetailModelTest {
         cap: String = Samples.cap("cap_a"),
         viewer: String = "{}",
         playbackUrl: (String) -> String? = { "${it}/media/demo.mp4" },
+        kind: String = "mp4",
         transcriptionStatus: String? = null,
         transcript: (() -> Reply)? = null,
     ): (RecordedRequest) -> Reply = { request ->
@@ -350,7 +353,7 @@ class CapDetailModelTest {
             request.path.endsWith("/playback") ->
                 playbackUrl(base)?.let { url ->
                     val vtt = transcript?.let { "\"$base/media/demo.vtt\"" } ?: "null"
-                    json("""{"kind":"mp4","url":"${url}","transcriptUrl":$vtt}""")
+                    json("""{"kind":"$kind","url":"${url}","transcriptUrl":$vtt}""")
                 } ?: json("{}", status = 403)
             request.path == "/media/demo.vtt" -> checkNotNull(transcript)()
             else -> json(detail(cap, viewer, transcriptionStatus))
@@ -436,6 +439,30 @@ class CapDetailModelTest {
 
         assertEquals("${checkNotNull(server).environment.baseUrl}/media/demo.mp4", model.mediaUrl)
         assertFalse(model.playbackFailed)
+    }
+
+    @Test
+    fun aSegmentedCapAttachesAsHls() = runBlocking {
+        val playlist = { base: String ->
+            "${base}/api/playlist?videoId=cap_a&videoType=segments-master"
+        }
+        val model = model(handler = serving(playbackUrl = playlist, kind = "hls"))
+
+        model.load().join()
+
+        assertEquals(playlist(checkNotNull(server).environment.baseUrl), model.mediaUrl)
+        assertEquals(PlaybackKind.HLS, model.mediaKind)
+        assertEquals(MimeTypes.APPLICATION_M3U8, model.mediaKind.mimeType)
+    }
+
+    @Test
+    fun aProgressiveVideoKeepsItsMimeTypeFromTheFile() = runBlocking {
+        val model = model(handler = serving())
+
+        model.load().join()
+
+        assertEquals(PlaybackKind.MP4, model.mediaKind)
+        assertNull(model.mediaKind.mimeType)
     }
 
     @Test

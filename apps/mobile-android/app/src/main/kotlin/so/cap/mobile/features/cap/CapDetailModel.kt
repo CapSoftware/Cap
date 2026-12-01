@@ -19,6 +19,7 @@ import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.CapDetail
 import so.cap.kit.CapId
+import so.cap.kit.PlaybackKind
 import so.cap.kit.SafeUrl
 import so.cap.kit.ShareTarget
 import so.cap.kit.TranscriptCue
@@ -64,6 +65,9 @@ class CapDetailModel(
         private set
 
     var mediaUrl: String? by mutableStateOf(null)
+        private set
+
+    var mediaKind by mutableStateOf(PlaybackKind.MP4)
         private set
 
     var playbackFailed by mutableStateOf(false)
@@ -186,7 +190,12 @@ class CapDetailModel(
             hasPlayback = true
             transcriptUrl = playback.transcriptUrl
             val url = SafeUrl.media(playback.url, api.environment)
-            if (url == null) playbackFailed = true else mediaUrl = url
+            if (url == null) {
+                playbackFailed = true
+            } else {
+                mediaKind = playback.kind
+                mediaUrl = url
+            }
         } catch (_: CapApiException) {
             playbackFailed = !detail.cap.isProcessing
         }
