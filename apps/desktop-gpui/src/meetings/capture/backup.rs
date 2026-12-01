@@ -544,6 +544,12 @@ impl Pair {
                     let start_secs = batch
                         .timestamp
                         .signed_duration_since_secs(self.out.shared.origin);
+                    if self.backup.last_data.is_none() {
+                        tracing::info!(
+                            at_secs = start_secs,
+                            "the backup microphone's first sample"
+                        );
+                    }
                     let zeroed = self.fault(true);
                     if zeroed != Some(false)
                         && let Some(at) = self.backup.ingest(
