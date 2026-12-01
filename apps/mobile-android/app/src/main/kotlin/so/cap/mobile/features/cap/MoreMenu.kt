@@ -87,6 +87,15 @@ internal fun CapMoreActions(
                 },
                 onDismiss = { dialog = null },
             )
+        MoreDialog.Block ->
+            BlockDialog(
+                ownerName = cap.ownerName,
+                onBlock = {
+                    dialog = null
+                    scope.launch { if (management.blockOwner()?.await() == true) onClose() }
+                },
+                onDismiss = { dialog = null },
+            )
         null -> {}
     }
     if (webUrl != null) {
@@ -196,6 +205,14 @@ internal fun CapMoreActions(
                     R.drawable.ic_flag,
                     onClick = pick { dialog = MoreDialog.Report },
                 )
+                if (cap.ownerId != null) {
+                    MoreItem(
+                        stringResource(R.string.cap_action_block_owner),
+                        R.drawable.ic_back_hand,
+                        destructive = true,
+                        onClick = pick { dialog = MoreDialog.Block },
+                    )
+                }
             }
         }
     }
@@ -206,6 +223,7 @@ private enum class MoreDialog {
     Password,
     Delete,
     Report,
+    Block,
 }
 
 @Composable

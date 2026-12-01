@@ -301,6 +301,14 @@ class SessionModel(
         }
     }
 
+    fun ownerBlocked(capId: String) {
+        edits.deleted(capId)
+        libraries.values.forEach { library ->
+            library.remove(capId)
+            library.refresh()
+        }
+    }
+
     private fun scopeKey(organizationId: String) = "scope-$organizationId"
 
     private companion object {

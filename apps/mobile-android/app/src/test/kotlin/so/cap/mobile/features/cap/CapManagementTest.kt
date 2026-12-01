@@ -317,4 +317,46 @@ class CapManagementTest {
 
         assertEquals(CapApiError.RateLimited.description, toast)
     }
+
+    @Test
+    fun blockingTheOwnerSendsTheirIdAndHidesTheCap() = runBlocking {
+        val model =
+            loaded(Samples.cap("cap_a", owned = false)) {
+                when {
+                    it.path == "/api/mobile/user/blocks" -> json("""{"success":true}""")
+                    it.path.startsWith("/api/mobile/caps?") ->
+                        json(Samples.page(listOf(Samples.cap("cap_a", owned = false))))
+                    it.path == "/api/mobile/bootstrap" -> json(Samples.bootstrap())
+                    it.path == "/api/desktop/plan" -> json(Samples.plan(upgraded = true))
+                    else -> null
+                }
+            }
+        session.start()?.join()
+        val library = session.library(checkNotNull(session.currentLibraryKey))
+        library.loadIfNeeded().join()
+        assertEquals(listOf("cap_a"), library.caps.map { it.id })
+
+        val blocked = checkNotNull(model.management.blockOwner()).await()
+
+        assertTrue(blocked)
+        assertEquals(
+            """{"userId":"user_sam"}""",
+            sent("POST", "/api/mobile/user/blocks").single().body,
+        )
+        assertEquals("User blocked", toast)
+        assertEquals(emptyList<String>(), library.caps.map { it.id })
+    }
+
+    @Test
+    fun aRefusedBlockKeepsThePageOpen() = runBlocking {
+        val model =
+            loaded(Samples.cap("cap_a", owned = false)) {
+                if (it.path == "/api/mobile/user/blocks") json("{}", status = 500) else null
+            }
+
+        val blocked = checkNotNull(model.management.blockOwner()).await()
+
+        assertFalse(blocked)
+        assertEquals(CapApiError.Server(500).description, toast)
+    }
 }

@@ -89,6 +89,21 @@ class CapManagement(
         }
     }
 
+    fun blockOwner(): Deferred<Boolean>? {
+        val ownerId = model.detail?.cap?.ownerId ?: return null
+        return scope.async {
+            try {
+                api.blockUser(ownerId)
+                session.ownerBlocked(model.id.rawValue)
+                session.toasts.show("User blocked", R.drawable.ic_back_hand)
+                true
+            } catch (failure: CapApiException) {
+                session.toasts.show(failure.error)
+                false
+            }
+        }
+    }
+
     private companion object {
         const val MAX_TITLE = 255
     }
