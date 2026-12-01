@@ -2332,7 +2332,7 @@ pub struct EditorWindow {
     audio_picker_request: Option<AudioImportRequest>,
     /// How many wallpapers the last frame sent to the renderer stood a
     /// thumbnail in for; each one that lands republishes.
-    preview_placeholder: Cell<usize>,
+    preview_placeholder: Cell<crate::asset_library::PreviewPlaceholder>,
     _asset_watch: gpui::Task<()>,
     /// A transient line over the player: the one place an action that cannot
     /// apply says so (the editor has no toast host of its own).
@@ -3065,7 +3065,7 @@ impl EditorWindow {
             audio_picker_generation: 0,
             audio_import_pending: None,
             audio_picker_request: None,
-            preview_placeholder: Cell::new(0),
+            preview_placeholder: Cell::new(Default::default()),
             _asset_watch: asset_watch,
             notice: None,
             notice_seq: 0,
@@ -4233,7 +4233,7 @@ impl EditorWindow {
         // A restored Enhance toggle reaches the renderer before its first
         // frame, not only once something publishes the project.
         let enhancement = self.preview_screen_enhancement();
-        let mut placeholder = 0;
+        let mut placeholder = Default::default();
         instance.project_config.0.send_modify(|config| {
             config.screen_enhancement = enhancement;
             placeholder = crate::asset_library::apply_preview_placeholder(config);
@@ -4245,9 +4245,10 @@ impl EditorWindow {
     /// An asset download moved, landed or failed, or the catalogue grew.
     fn assets_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Each time one of the wallpapers the preview stood a thumbnail in
-        // for lands, whether or not the others have.
+        // for lands, whether or not the others have, or the catalogue learns
+        // of one it did not list, so its download can start.
         let stood_in = self.preview_placeholder.get();
-        if stood_in > 0 && crate::asset_library::missing_wallpaper_count(&self.project) < stood_in {
+        if stood_in.should_republish(crate::asset_library::preview_placeholder_now(&self.project)) {
             self.publish_project();
         }
         let wallpapers_shown = self.sidebar.tab == crate::editor_sidebar::SidebarTab::Background

@@ -943,22 +943,48 @@ fn background_sources_mut(
     )
 }
 
-/// How many wallpapers a render of `project` would miss right now.
-pub fn missing_wallpaper_count(project: &ProjectConfiguration) -> usize {
-    library().missing_project_wallpapers(project).len()
+/// The wallpapers a preview stood a thumbnail in for: how many were
+/// missing, and how many of those the catalogue did not list yet, so had no
+/// download to start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreviewPlaceholder {
+    pub missing: usize,
+    pub unlisted: usize,
+}
+
+impl PreviewPlaceholder {
+    pub fn of(missing: &[Result<&'static str, String>]) -> Self {
+        Self {
+            missing: missing.len(),
+            unlisted: missing
+                .iter()
+                .filter(|wallpaper| wallpaper.is_err())
+                .count(),
+        }
+    }
+
+    /// The preview is worth sending again: a wallpaper landed, or the
+    /// catalogue now lists one it did not, whose download can start.
+    pub fn should_republish(self, now: Self) -> bool {
+        self.missing > 0 && (now.missing < self.missing || now.unlisted < self.unlisted)
+    }
+}
+
+/// The wallpapers a render of `project` would miss right now.
+pub fn preview_placeholder_now(project: &ProjectConfiguration) -> PreviewPlaceholder {
+    PreviewPlaceholder::of(&library().missing_project_wallpapers(project))
 }
 
 /// What the editor preview renders instead of `config` while its wallpaper
 /// is still on the way: the bundled thumbnail, which sharpens into the real
 /// picture when the download lands. Starts the download if nothing has.
 /// Only ever applied to the copy sent to a preview renderer, never to a
-/// saved or exported project. Returns how many wallpapers were missing,
-/// so a caller can republish as each one lands.
-pub fn apply_preview_placeholder(config: &mut ProjectConfiguration) -> usize {
+/// saved or exported project. Returns what was missing, so a caller can
+/// republish as each one lands or the catalogue learns of it.
+pub fn apply_preview_placeholder(config: &mut ProjectConfiguration) -> PreviewPlaceholder {
     let library = library();
-    // Counted the way `missing_wallpaper_count` counts, once per wallpaper
-    // however many sections use it.
-    let missing = library.missing_project_wallpapers(config).len();
+    // Counted once per wallpaper however many sections use it.
+    let missing = PreviewPlaceholder::of(&library.missing_project_wallpapers(config));
     for source in background_sources_mut(config) {
         let Some(Ok(id)) = library.missing_wallpaper(source) else {
             continue;

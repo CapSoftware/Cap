@@ -966,7 +966,7 @@ pub struct ScreenshotEditorWindow {
     wallpapers: HashMap<&'static str, Arc<RenderImage>>,
     wallpaper_task: Option<gpui::Task<()>>,
     /// How many wallpapers the preview stood a thumbnail in for.
-    preview_placeholder: usize,
+    preview_placeholder: asset_library::PreviewPlaceholder,
     _asset_watch: gpui::Task<()>,
     /// The Image tab's `h-48` preview, decoded off-thread and keyed by path.
     bg_image: Option<(String, Arc<RenderImage>)>,
@@ -1054,7 +1054,7 @@ impl ScreenshotEditorWindow {
             wallpaper_theme: 0,
             wallpapers: HashMap::new(),
             wallpaper_task: None,
-            preview_placeholder: 0,
+            preview_placeholder: Default::default(),
             _asset_watch: asset_library::watch(window, cx, Self::assets_changed),
             bg_image: None,
             bg_image_task: None,
@@ -1142,7 +1142,7 @@ impl ScreenshotEditorWindow {
         // the stored path, so show the thumbnail now and fetch the file.
         let mut preview = self.project.clone();
         let stood_in = asset_library::apply_preview_placeholder(&mut preview);
-        if stood_in > 0 {
+        if stood_in.missing > 0 {
             self.preview_placeholder = stood_in;
             self.revision += 1;
             let _ = config_tx.send(ConfigUpdate {
@@ -1528,10 +1528,12 @@ impl ScreenshotEditorWindow {
     /// An asset download moved, landed or failed, or the catalogue grew.
     fn assets_changed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         // Each time one of the wallpapers the preview stood a thumbnail in
-        // for lands. Straight to the renderer: the gate only admits changes
+        // for lands, or the catalogue learns of one it did not list, so its
+        // download can start. Straight to the renderer: the gate only admits changes
         // to the project, and the project did not change.
-        if self.preview_placeholder > 0
-            && asset_library::missing_wallpaper_count(&self.project) < self.preview_placeholder
+        if self
+            .preview_placeholder
+            .should_republish(asset_library::preview_placeholder_now(&self.project))
             && let Some(config_tx) = &self.config_tx
         {
             let mut config = self.project.clone();

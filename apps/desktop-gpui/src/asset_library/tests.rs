@@ -12,7 +12,7 @@ use std::time::Duration;
 use sha2::Digest as _;
 
 use super::catalog::{Catalog, FileRef, Item};
-use super::{Begin, FetchError, ItemStatus, Kind, Library, Restore};
+use super::{Begin, FetchError, ItemStatus, Kind, Library, PreviewPlaceholder, Restore};
 
 #[derive(Clone)]
 struct Response {
@@ -1163,5 +1163,31 @@ fn a_wallpaper_used_twice_counts_once() {
     assert_eq!(
         fixture.library.missing_project_wallpapers(&project),
         vec![Ok("zztest/twice")]
+    );
+}
+
+/// The preview stood a thumbnail in for a wallpaper the catalogue did not
+/// list yet, so no download began. When a refresh lists it, the count of
+/// missing wallpapers stays the same but the preview must go out again, so
+/// the download starts.
+#[test]
+fn a_newly_listed_wallpaper_sends_the_preview_again() {
+    let stood_in = PreviewPlaceholder {
+        missing: 1,
+        unlisted: 1,
+    };
+    assert!(!stood_in.should_republish(stood_in));
+    assert!(stood_in.should_republish(PreviewPlaceholder {
+        missing: 1,
+        unlisted: 0,
+    }));
+    assert!(stood_in.should_republish(PreviewPlaceholder::default()));
+    assert!(!PreviewPlaceholder::default().should_republish(PreviewPlaceholder::default()));
+    assert_eq!(
+        PreviewPlaceholder::of(&[Ok("wallpaper"), Err("tail".into())]),
+        PreviewPlaceholder {
+            missing: 2,
+            unlisted: 1,
+        }
     );
 }
