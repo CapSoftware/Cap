@@ -54,6 +54,7 @@ class AppModelTest {
 
     private val rejectedSessions = Channel<CredentialSnapshot>(capacity = 4)
     private var removals = 0
+    private val removed = CompletableDeferred<Unit>()
 
     private fun api(vault: CredentialVault, environment: CapEnvironment) =
         CapApi(
@@ -75,7 +76,10 @@ class AppModelTest {
             api,
             clock.scope,
             rejectedSessions.receiveAsFlow(),
-            removeLocalData = { removals += 1 },
+            removeLocalData = {
+                removals += 1
+                removed.complete(Unit)
+            },
             saved = saved,
             now = { wallClock },
         )
@@ -356,6 +360,7 @@ class AppModelTest {
         val (model, files) = signedIn { json("""{"success":true}""") }
 
         checkNotNull(model.signOut()).join()
+        removed.await()
 
         val request = checkNotNull(server).requests.single()
         assertEquals("POST", request.method)
