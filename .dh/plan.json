@@ -1,0 +1,12 @@
+{
+ "build": [
+  {"label": "comb", "ref": "4d1f8f1bfae9b086e4a09ccd03bb31215a62ab0c"},
+  {"label": "h4720", "ref": "1a57c2b00e6824b9ac4b6cf53dfa91790d6288e0"}
+ ],
+ "drive": [
+  {"build": "comb", "rows": "rows-bm.txt", "run": "", "devices": "bm", "slot": "1"},
+  {"build": "comb", "rows": "rows-bm.txt", "run": "", "devices": "bm", "slot": "2"},
+  {"build": "h4720", "rows": "rows-bm.txt", "run": "", "devices": "bm", "slot": "1"},
+  {"build": "h4720", "rows": "rows-bm.txt", "run": "", "devices": "bm", "slot": "2"}
+ ]
+}

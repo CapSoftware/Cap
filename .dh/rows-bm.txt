@@ -1,0 +1,6 @@
+BL1-live16-unheard-bk64|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired;BlackHole 64ch=other|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|24|bgf:speech2/16ch/40,bgf:speech2/64ch/40,gap:24
+BL2-ktdead16-bk64|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired;BlackHole 64ch=other|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|24|bgf:ktopen/16ch/40,bgf:speech2/64ch/40,gap:24
+BL3-room16-unheard-bk64|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired;BlackHole 64ch=other|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|24|bgf:room76/16ch/40,bgf:speech2/64ch/40,gap:24
+BL1-live16-unheard-off|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired;BlackHole 64ch=other|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|24|bgf:speech2/16ch/40,bgf:speech2/64ch/40,gap:24
+BL2-ktdead16-off|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired;BlackHole 64ch=other|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|24|bgf:ktopen/16ch/40,bgf:speech2/64ch/40,gap:24
+BL3-room16-unheard-off|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired;BlackHole 64ch=other|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|24|bgf:room76/16ch/40,bgf:speech2/64ch/40,gap:24
