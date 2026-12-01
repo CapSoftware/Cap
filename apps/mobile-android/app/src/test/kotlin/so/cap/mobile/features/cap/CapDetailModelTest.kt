@@ -259,6 +259,30 @@ class CapDetailModelTest {
     }
 
     @Test
+    fun playingSomeoneElsesCapCountsOneView() = runBlocking {
+        val model = model(handler = serving(cap = Samples.cap("cap_a", owned = false)))
+        model.load().join()
+
+        checkNotNull(model.playbackStarted()).join()
+
+        assertNull(model.playbackStarted())
+        val views =
+            checkNotNull(server).requests.filter { it.path == "/api/mobile/caps/cap_a/views" }
+        assertEquals(1, views.size)
+        assertEquals("POST", views.single().method)
+        assertTrue(Regex("""\{"sessionId":"[A-Za-z0-9]{24}"\}""").matches(views.single().body))
+    }
+
+    @Test
+    fun playingYourOwnCapCountsNoView() = runBlocking {
+        val model = model(handler = serving())
+        model.load().join()
+
+        assertNull(model.playbackStarted())
+        assertEquals(0, requests("POST", "/api/mobile/caps/cap_a/views"))
+    }
+
+    @Test
     fun aReadyCapIsNotPolled() = runBlocking {
         val model = model(handler = serving())
 

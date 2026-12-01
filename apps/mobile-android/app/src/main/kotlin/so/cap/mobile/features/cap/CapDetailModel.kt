@@ -81,6 +81,7 @@ class CapDetailModel(
     internal var poll: Job? = null
         private set
 
+    private var trackedView = false
     private var hasPlayback = false
     private var transcriptUrl: String? = null
     private var loading: Job? = null
@@ -243,6 +244,16 @@ class CapDetailModel(
         }
     }
 
+    fun playbackStarted(): Job? {
+        if (trackedView || isOwner) return null
+        trackedView = true
+        return scope.launch {
+            try {
+                api.trackView(id, viewSession)
+            } catch (_: CapApiException) {}
+        }
+    }
+
     fun reportPlaybackFailure() {
         playbackFailed = true
     }
@@ -271,5 +282,9 @@ class CapDetailModel(
         const val POLL_ATTEMPTS = 34
         val POLL_FIRST = 6.seconds
         val POLL_LONGEST = 30.seconds
+        val viewSession: String by lazy {
+            val alphabet = ('a'..'z') + ('A'..'Z') + ('0'..'9')
+            String(CharArray(24) { alphabet.random() })
+        }
     }
 }

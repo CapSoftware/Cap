@@ -69,6 +69,8 @@ class CapDetailModels(
                 )
             entry.player = player
             nowPlaying.attach(application, player)
+            snapshotFlow { player.isPlaying }.first { it }
+            model.playbackStarted()
         }
         return model
     }
