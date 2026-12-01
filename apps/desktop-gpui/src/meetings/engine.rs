@@ -1969,6 +1969,9 @@ impl Worker {
 
     fn gap_jobs(&mut self, gap: &Gap) -> Option<Vec<SegmentJob>> {
         self.reading_backup = gap.reason == reason::BACKUP && !self.backup_audio.is_empty();
+        if self.reading_backup {
+            tracing::info!(id = gap.id, "a gap of the backup's stretch is read from the backup's file");
+        }
         let jobs = self.gap_jobs_from_parts(gap);
         self.reading_backup = false;
         jobs
