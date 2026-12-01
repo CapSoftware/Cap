@@ -5,9 +5,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.IOException
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -76,6 +78,9 @@ class CapDetailModel(
     var unlockError: CapApiError? by mutableStateOf(null)
         private set
 
+    internal var poll: Job? = null
+        private set
+
     private var hasPlayback = false
     private var transcriptUrl: String? = null
     private var loading: Job? = null
@@ -131,7 +136,47 @@ class CapDetailModel(
     private fun apply(fresh: CapDetail) {
         content = Content.Loaded(fresh)
         if (fresh.cap.isOwned(session.credentials.userId)) session.capChanged(fresh.cap)
+        startPollingIfNeeded(fresh)
     }
+
+    private fun startPollingIfNeeded(detail: CapDetail) {
+        if (!detail.isWaiting) {
+            poll?.cancel()
+            poll = null
+            return
+        }
+        if (poll != null) return
+        poll = scope.launch {
+            var wait = POLL_FIRST
+            repeat(POLL_ATTEMPTS) {
+                delay(wait)
+                val fresh =
+                    try {
+                        api.cap(id)
+                    } catch (_: CapApiException) {
+                        return@repeat
+                    }
+                poll = null
+                apply(fresh)
+                attachPlaybackIfNeeded(fresh)
+                if (
+                    fresh.transcriptionStatus == TranscriptionStatus.COMPLETE &&
+                        transcript is Transcript.Unavailable
+                ) {
+                    transcript = Transcript.Idle
+                    loadTranscriptIfNeeded()
+                }
+                if (poll != null || !fresh.isWaiting) return@launch
+                wait = (wait * 2).coerceAtMost(POLL_LONGEST)
+            }
+        }
+    }
+
+    private val CapDetail.isWaiting: Boolean
+        get() =
+            cap.isProcessing ||
+                transcriptionStatus == TranscriptionStatus.PROCESSING ||
+                viewer.isGeneratingAi
 
     private suspend fun attachPlaybackIfNeeded(detail: CapDetail) {
         if (mediaUrl != null || detail.viewer.isScreenshot || detail.viewer.overShareLimit) return
@@ -223,5 +268,8 @@ class CapDetailModel(
 
     private companion object {
         const val MAX_PASSWORD = 512
+        const val POLL_ATTEMPTS = 34
+        val POLL_FIRST = 6.seconds
+        val POLL_LONGEST = 30.seconds
     }
 }

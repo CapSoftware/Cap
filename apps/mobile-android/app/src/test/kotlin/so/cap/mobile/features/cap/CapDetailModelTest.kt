@@ -1,6 +1,8 @@
 package so.cap.mobile.features.cap
 
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -199,6 +201,71 @@ class CapDetailModelTest {
     }
 
     private val sealed = json("""{"accessToken":"sealed","expiresAt":"2099-01-01T00:00:00.000Z"}""")
+
+    @Test
+    fun aProcessingCapIsFetchedAgainUntilItIsReady() = runBlocking {
+        val fetches = AtomicInteger()
+        val model = model { request ->
+            when {
+                request.path.endsWith("/playback") -> json("{}", status = 403)
+                fetches.getAndIncrement() < 2 ->
+                    json(detail(Samples.cap("cap_a", upload = Samples.processing(40))))
+                else -> json(detail(Samples.cap("cap_a", title = "Ready")))
+            }
+        }
+        model.load().join()
+        val first = checkNotNull(model.poll)
+
+        clock.advance(6.seconds - 1.milliseconds)
+        assertEquals(1, requests("GET", "/api/mobile/caps/cap_a"))
+        clock.advance(1.milliseconds)
+        first.join()
+        val second = checkNotNull(model.poll)
+        clock.advance(6.seconds)
+        second.join()
+
+        assertEquals("Ready", model.detail?.cap?.title)
+        assertNull(model.poll)
+        assertEquals(3, requests("GET", "/api/mobile/caps/cap_a"))
+    }
+
+    @Test
+    fun aCapWhoseTranscriptIsBeingWrittenIsPolledAndThenCaptioned() = runBlocking {
+        val fetches = AtomicInteger()
+        val model =
+            model(
+                handler = { request ->
+                    if (
+                        request.path.startsWith("/api/mobile/caps/cap_a?") ||
+                            request.path == "/api/mobile/caps/cap_a"
+                    ) {
+                        val status =
+                            if (fetches.getAndIncrement() == 0) "PROCESSING" else "COMPLETE"
+                        json(detail(Samples.cap("cap_a"), transcriptionStatus = status))
+                    } else {
+                        serving(transcript = { vtt() })(request)
+                    }
+                }
+            )
+        model.load().join()
+        assertEquals(Transcript.Unavailable(R.string.transcript_processing), model.transcript)
+
+        val poll = checkNotNull(model.poll)
+        clock.advance(6.seconds)
+        poll.join()
+
+        assertEquals(listOf("Hello there"), model.captions?.map { it.text })
+        assertNull(model.poll)
+    }
+
+    @Test
+    fun aReadyCapIsNotPolled() = runBlocking {
+        val model = model(handler = serving())
+
+        model.load().join()
+
+        assertNull(model.poll)
+    }
 
     @Test
     fun theRightPasswordOpensTheCapWithItsAccessToken() = runBlocking {
