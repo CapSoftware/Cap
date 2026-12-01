@@ -19,6 +19,7 @@ fn shared(
         engine_busy: Arc::new(AtomicBool::new(false)),
         events,
         mic_zeros: Arc::default(),
+        mic_signal: Arc::default(),
     }
 }
 
