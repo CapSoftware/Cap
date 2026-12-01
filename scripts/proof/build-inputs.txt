@@ -4,6 +4,8 @@
 # binaries. A missing path hashes as absent. When in doubt add a path: an
 # extra path only costs a rebuild, a missing one serves stale binaries.
 # `build_key.py check` fails CI when Rust code reads a file outside this list.
+# The build tools themselves (build_key.TOOL_FILES) are hashed from the tools
+# in use, not listed here.
 .cargo
 Cargo.toml
 Cargo.lock
@@ -21,8 +23,4 @@ scripts/build-gpui-binary.sh
 scripts/build-macos-packages.mjs
 scripts/prepare-gpui-dependency.sh
 scripts/sync-desktop-versions.mjs
-scripts/proof/build-inputs.txt
-scripts/proof/build_key.py
-scripts/proof/stage_binaries.py
-scripts/proof/build-release.sh
 .github/actions/install-desktop-deps
