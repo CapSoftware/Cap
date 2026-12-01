@@ -547,6 +547,60 @@ class CommentsModelTest {
     }
 
     @Test
+    fun aCommentDeletedOnTheReopenedPageStaysGoneWhenItsSendAnswers() = runBlocking {
+        val held = HeldReply(json(comment("c_new", content = "Hello", author = "user_richie")))
+        val edits = CommentEdits()
+        val page = leavablePage()
+        val saved = listOf(comment("c_new", content = "Hello", author = "user_richie"))
+        val model =
+            model(page = page, edits = edits) { request ->
+                when (request.method) {
+                    "POST" -> held.answer()
+                    "DELETE" -> json("""{"success":true}""")
+                    else -> serving(saved)(request)
+                }
+            }
+        model.load().join()
+        model.draft = "Hello"
+        val send = checkNotNull(model.sendComment())
+        held.arrived.await()
+        page.cancel()
+
+        val reopened = reopened(edits)
+        reopened.load().join()
+        checkNotNull(reopened.deleteComment(reopened.threads.single().root)).join()
+        held.release.complete(Unit)
+        send.join()
+
+        assertTrue(checkNotNull(reopened.detail).comments.isEmpty())
+    }
+
+    @Test
+    fun aReplyAnsweringAfterItsParentIsDeletedStaysHidden() = runBlocking {
+        val held = HeldReply(json(comment("c_reply", content = "Thanks", parent = "c1")))
+        val model = model { request ->
+            when (request.method) {
+                "POST" -> held.answer()
+                "DELETE" -> json("""{"success":true}""")
+                else -> serving(listOf(comment("c1", author = "user_richie")))(request)
+            }
+        }
+        model.load().join()
+        val parent = model.threads.single().root
+        model.startReply(parent)
+        model.draft = "Thanks"
+        val send = checkNotNull(model.sendComment())
+        held.arrived.await()
+
+        checkNotNull(model.deleteComment(parent)).join()
+        held.release.complete(Unit)
+        send.join()
+
+        assertTrue(checkNotNull(model.detail).comments.isEmpty())
+        assertTrue(model.pendingCommentIds.isEmpty())
+    }
+
+    @Test
     fun aFailedDeleteKeepsTheComment() = runBlocking {
         val model = model { request ->
             if (request.method == "DELETE") json("{}", status = 500)

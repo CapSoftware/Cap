@@ -543,6 +543,10 @@ class CapDetailModel(
     }
 
     private fun replaceLocal(localId: String, comment: CapComment) {
+        if (comment.id in edits.deleted || comment.parentCommentId in edits.deleted) {
+            removeLocal(localId)
+            return
+        }
         pendingCommentIds = pendingCommentIds - localId
         val detail = detail ?: return
         val others = detail.comments.filter { it.id != comment.id }
