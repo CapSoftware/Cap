@@ -519,7 +519,7 @@ impl ExportUi {
             force_ffmpeg_decoder: false,
             advanced_open: false,
             organization_id: None,
-            turbo: true,
+            turbo: false,
             gif_quality: None,
             excluded_tracks: None,
             resolution_from_source: true,
@@ -3949,7 +3949,7 @@ impl EditorWindow {
                     cx.notify();
                 }),
             ))
-            // A quiet note, not an alert: Turbo is on by default.
+            // A quiet note, not an alert.
             .when(ui.turbo, |this| {
                 this.child(
                     div()
@@ -5450,11 +5450,10 @@ mod tests {
         assert_eq!(chosen(&ui), (ExportResolution::P1080, 60));
     }
 
-    /// Turbo is on for someone exporting for the first time; whoever saved
-    /// export settings before the toggle existed keeps it off, and a choice
-    /// either way is kept.
+    /// Turbo stays off until someone turns it on: settings saved before the
+    /// toggle existed read as off, and a choice either way is kept.
     #[test]
-    fn turbo_starts_on_only_for_new_users() {
+    fn turbo_stays_off_until_chosen() {
         let saved_before_turbo: ExportPrefs = serde_json::from_str(
             r#"{"format":"Mp4","fps":30,"export_to":"file","resolution":"720p","compression":"Maximum","custom_bpp":null}"#,
         )
