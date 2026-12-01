@@ -1,0 +1,17 @@
+# name|arms (b = base, h = head)|note secs|microphone (A, NOPE)|backup (B, - = Off)|mic audio|backup audio|env (; between)
+off1|bh|70|A|-|speech|speech|
+both1|h|70|A|B|speech|speech|
+off2|bh|70|A|-|speech|speech|
+both2|h|70|A|B|speech|speech|
+off3|bh|70|A|-|speech|speech|
+both3|h|70|A|B|speech|speech|
+stall|h|70|A|B|speech|speech|CAP_GPUI_MEETING_BACKUP_FAULT=primary:stall@30000
+recover|h|90|A|B|speech|speech|CAP_GPUI_MEETING_BACKUP_FAULT=primary:stall@25000-45000
+fail_open|h|60|NOPE|B|none|speech|
+backup_stall|h|70|A|B|speech|speech|CAP_GPUI_MEETING_BACKUP_FAULT=backup:stall@20000
+fail_open_z|h|60|NOPE|B|zeros|speech|
+fail_open2|h|60|NOPE|B|none|speech|
+fail_open3|h|60|NOPE|B|none|speech|
+fail_open_z2|h|60|NOPE|B|zeros|speech|
+fail_open_z3|h|60|NOPE|B|zeros|speech|
+recover2|h|90|A|B|speech|speech|CAP_GPUI_MEETING_BACKUP_FAULT=primary:stall@25000-45000
