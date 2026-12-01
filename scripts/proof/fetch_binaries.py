@@ -185,9 +185,18 @@ def dispatch(sha, target):
          "-f", "ref=" + sha, "-f", "targets=" + short_target(target)],
     )
     if result.returncode != 0:
-        # No dispatch rights here, or the workflow is not on main yet: a build
-        # may still be running for this commit (a push), so wait for it.
-        log("could not dispatch {}; waiting for a build already running".format(WORKFLOW))
+        log("could not dispatch {} (no rights here, or the workflow is not on main yet)".format(WORKFLOW))
+    return result.returncode == 0
+
+
+def build_running(sha):
+    """A Prebuilt binaries run for this commit that has not finished."""
+    for status in ("in_progress", "queued", "pending", "waiting", "requested"):
+        data = gh_json("api", "repos/{}/actions/workflows/{}/runs?head_sha={}&status={}&per_page=5".format(
+            GH_REPO, WORKFLOW, sha, status))
+        if (data or {}).get("workflow_runs"):
+            return True
+    return False
 
 
 def wait_for(name, wait_min):
@@ -232,10 +241,15 @@ def main(argv=None):
         shutil.rmtree(out)
 
     artifact = find_artifact(name)
-    if artifact is None and args.build_if_missing:
-        dispatch(sha, target)
     if artifact is None and (args.build_if_missing or args.wait):
-        artifact = wait_for(name, args.wait_min)
+        # Wait only for a build that exists: one dispatched now, or one
+        # already running for this commit. Anything else would wait for ever
+        # (for example after build-inputs.txt changed every key).
+        started = args.build_if_missing and dispatch(sha, target)
+        if started or build_running(sha):
+            artifact = wait_for(name, args.wait_min)
+        else:
+            log("no build of {} is running for {}".format(name, sha[:10]))
     if artifact is None:
         log("no prebuilt binaries named {}. Rerun with --build-if-missing, or dispatch {} with ref={}".format(name, WORKFLOW, sha))
         return 3
