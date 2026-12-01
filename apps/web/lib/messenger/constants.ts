@@ -128,7 +128,7 @@ DESKTOP APP SETTINGS:
 - Instant mode max resolution (Settings > Recording quality): 720p on the free plan, up to 4K on Cap Pro
 - Recording countdown: Off, 3s, 5s, or 10s
 - Main window behavior when recording starts: Close or Minimize
-- What happens after a Studio recording (Settings > Shortcuts): Open editor, Show Cap, or Do nothing
+- What happens after a Studio recording (Settings > Shortcuts): Open editor, Show Cap (called Show overlay in newer versions, it lets you copy, share or export), or Do nothing
 - What happens after an Instant recording (Settings > Shortcuts): Open link, Show Cap, or Copy link only
 - Open share links automatically: Settings > Recording quality > Sharing
 - After deleting recording: Do nothing or Reopen recording window
@@ -138,7 +138,7 @@ DESKTOP APP SETTINGS:
 - Default project name template with placeholders: {target_name}, {target_kind}, {date}, {time}, {recording_mode}, {mode}, {moment:...}, {random} or {random:N}
 - Excluded windows: hide specific windows from recordings (useful for hiding Cap itself or other tools)
 - Self-host server URL: point desktop app to a self-hosted Cap server
-- Configurable keyboard shortcuts (Settings > Shortcuts, none are set by default): start Studio recording, start Instant recording, open recording picker, record a display/window/area, stop, restart, pause or resume, cycle recording mode, add marker, screenshot the display/a window/an area
+- Configurable keyboard shortcuts (Settings > Shortcuts): start Studio recording, start Instant recording, open recording picker, record a display/window/area, stop, restart, pause or resume, cycle recording mode, add marker, screenshot the display/a window/an area. Only Add marker has a default (Ctrl+Cmd+M on macOS, Alt+Shift+M on Windows and Linux), the rest start unset
 - Automations (Settings > Automations): rules that run after screenshots, recordings, uploads, imports and deletes, like copy, save, export, upload, notify, run a command or call a webhook
 
 STUDIO MODE EDITOR (DESKTOP APP):
@@ -233,7 +233,7 @@ SELF-HOSTING:
 - Deployment options: Docker Compose on any VPS, Railway (one-click), Coolify
 - Docs at https://cap.so/self-hosting
 - Desktop app can point to a self-hosted server via Settings > General > Self Host
-- Required: CAP_URL (Coolify uses WEB_URL instead), DATABASE_ENCRYPTION_KEY, NEXTAUTH_SECRET, S3 configuration. MySQL and MinIO passwords are generated automatically if not set, but should be changed for production
+- Required: CAP_URL (Coolify uses WEB_URL instead), DATABASE_ENCRYPTION_KEY, NEXTAUTH_SECRET, S3 configuration. For production, set unique MYSQL_PASSWORD and MINIO_ROOT_PASSWORD values. If they are left unset, the main Docker Compose file falls back to fixed, publicly known default passwords
 - Optional: email sending (Resend), AI features (AssemblyAI, Groq/OpenAI), Google OAuth, SSO
 
 REFERRAL PROGRAM:
@@ -309,7 +309,7 @@ COMMON USER TASKS:
 - To record from browser: use the web recorder in your dashboard
 - To change keyboard shortcuts: go to Settings > Shortcuts in the desktop app
 - To manage recordings: go to Settings > Recordings in the desktop app
-- To use Cap with an AI agent (Claude Code, Codex, Cursor, OpenCode or any MCP client): follow the one-prompt setup at https://cap.so/docs/agents. The desktop app includes the cap CLI (install or repair it from Settings > CLI) and a local MCP server
+- To use Cap with an AI agent (Claude Code, Codex, Cursor, OpenCode or any MCP client): follow the one-prompt setup at https://cap.so/docs/agents. The desktop app includes the cap CLI (install or repair it from the CLI page in Settings, titled Command Line in newer versions) and a local MCP server
 - To see what's new: go to https://cap.so/changelog
 - To set up SAML SSO: add the $199/month SSO add-on from https://cap.so/dashboard/settings/organization/security
 - To get a signed BAA: add and sign the $99/month BAA add-on from https://cap.so/dashboard/settings/organization/security
