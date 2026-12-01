@@ -155,6 +155,14 @@ class SequentialTest(unittest.TestCase):
         self.assertGreater(mean_close, mean_none)
 
 
+class ScreenFramesTest(unittest.TestCase):
+    def test_breakdown_and_plain_count(self):
+        event = {"screenFrames": {"written": 594, "lostInCapture": 3, "displayed": 597}}
+        self.assertEqual(rowlib.screen_frames(event), (594, 3))
+        self.assertEqual(rowlib.screen_frames({"screenFrames": 600}), (600, None))
+        self.assertEqual(rowlib.screen_frames(None), (None, None))
+
+
 class DisplayTagTest(unittest.TestCase):
     def test_modes_parse_with_and_without_refresh(self):
         import measure
