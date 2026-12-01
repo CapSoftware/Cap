@@ -71,6 +71,10 @@ sealed interface Route : NavKey {
 
     @Serializable data class Pending(val action: AddAction) : Route
 
+    @Serializable data class CapEdit(val id: String, val title: String) : Route
+
+    @Serializable data class CapAnalytics(val id: String, val title: String) : Route
+
     @Serializable data object Analytics : Route
 
     @Serializable data object Settings : Route
@@ -202,6 +206,24 @@ fun MainShell(
                                 model = capModels.model(route, session),
                                 player = capModels.player(route),
                                 session = session,
+                                onBack = { capsStack.removeLastOrNull() },
+                                onEdit = { cap -> capsStack.add(Route.CapEdit(cap.id, cap.title)) },
+                                onAnalytics = { cap ->
+                                    capsStack.add(Route.CapAnalytics(cap.id, cap.title))
+                                },
+                            )
+                        }
+                        entry<Route.CapEdit> { route ->
+                            BackPlaceholder(
+                                title = stringResource(R.string.cap_action_edit),
+                                body = route.title,
+                                onBack = { capsStack.removeLastOrNull() },
+                            )
+                        }
+                        entry<Route.CapAnalytics> { route ->
+                            BackPlaceholder(
+                                title = stringResource(R.string.cap_action_analytics),
+                                body = route.title,
                                 onBack = { capsStack.removeLastOrNull() },
                             )
                         }

@@ -27,6 +27,7 @@ import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.launch
 import so.cap.kit.CapDetail
 import so.cap.kit.CapFormat
+import so.cap.kit.CapSummary
 import so.cap.kit.LinkAccess
 import so.cap.kit.SafeUrl
 import so.cap.mobile.R
@@ -44,6 +45,8 @@ internal fun CapMoreActions(
     detail: CapDetail,
     session: SessionModel,
     onClose: () -> Unit,
+    onEdit: (CapSummary) -> Unit,
+    onAnalytics: (CapSummary) -> Unit,
 ) {
     val context = LocalContext.current
     val environment = LocalCapEnvironment.current
@@ -140,6 +143,15 @@ internal fun CapMoreActions(
                         },
                 )
             }
+            if (owned && !detail.viewer.isScreenshot) {
+                HorizontalDivider()
+                MoreItem(
+                    stringResource(R.string.cap_action_edit),
+                    R.drawable.ic_content_cut,
+                    enabled = !cap.isProcessing,
+                    onClick = pick { onEdit(cap) },
+                )
+            }
             if (owned) {
                 HorizontalDivider()
                 MoreItem(
@@ -181,6 +193,11 @@ internal fun CapMoreActions(
                     ),
                     R.drawable.ic_key,
                     onClick = pick { dialog = MoreDialog.Password },
+                )
+                MoreItem(
+                    stringResource(R.string.cap_action_analytics),
+                    R.drawable.ic_monitoring,
+                    onClick = pick { onAnalytics(cap) },
                 )
             }
             if (detail.viewer.canDownload && !detail.viewer.isScreenshot) {
