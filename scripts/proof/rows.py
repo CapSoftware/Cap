@@ -73,6 +73,15 @@ def encoder_input(path):
     return len(lines), hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
 
 
+def stream_sha(ffmpeg, media):
+    """sha256 over every encoded packet of every stream, without the container:
+    two files with the same encoded video and audio bytes match even when the
+    MP4 metadata (creation time and the like) differs."""
+    out = subprocess.run([ffmpeg, "-v", "error", "-i", str(media), "-map", "0", "-c", "copy", "-f", "streamhash",
+                          "-hash", "sha256", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+    return hashlib.sha256(out.encode()).hexdigest()[:16] if out.strip() else None
+
+
 def psnr_db(ffmpeg, a, b):
     """Average PSNR of video a against video b (inf when identical)."""
     out = subprocess.run([ffmpeg, "-v", "info", "-i", str(a), "-i", str(b), "-lavfi", "[0:v][1:v]psnr", "-f", "null", "-"],
@@ -113,6 +122,7 @@ def export_row(fixture_name):
             # is exact; its picture is compared with main's by PSNR.
             result["frames"], result["encoded_sha"] = frame_checksums(ctx.ffmpeg, out)
             result["file_sha"] = hashlib.sha256(out.read_bytes()).hexdigest()[:16]
+            result["stream_sha"] = stream_sha(ctx.ffmpeg, out)
         if ctx.keep_outputs and out.exists():
             result["_output"] = str(out)
         elif not ctx.keep and out.exists():
@@ -136,7 +146,7 @@ EXPORT_METRICS = {
 if os.environ.get("CAP_PROOF_ENCODED_EXACT") == "1":
     # For A/B proofs of the encode path itself: the encoded file's bytes and
     # its decoded frames must match too.
-    EXPORT_METRICS = dict(EXPORT_METRICS, encoded_sha="equal", file_sha="equal")
+    EXPORT_METRICS = dict(EXPORT_METRICS, encoded_sha="equal", stream_sha="equal", file_sha="equal")
 PSNR_FLOOR_DB = 40.0
 
 # ---------------------------------------------------------------- playback
