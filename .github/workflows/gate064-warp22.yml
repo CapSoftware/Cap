@@ -47,7 +47,7 @@ jobs:
               bins/$s/bin/cap.exe --log-level debug export work --output out-$s-$rep.mp4 --settings-json "$S" > logs/$s-$rep.log 2>&1
               rc=$?
               t1=$(date +%s.%N)
-              echo "ROW $s rep $rep rc $rc s $(echo "$t1 - $t0" | bc) bytes $(stat -c %s out-$s-$rep.mp4 2>/dev/null)" | tee -a logs/rows.txt
+              echo "ROW $s rep $rep rc $rc s $(awk "BEGIN{print $t1 - $t0}") bytes $(stat -c %s out-$s-$rep.mp4 2>/dev/null)" | tee -a logs/rows.txt
             done
           done
           for s in main e; do echo "== $s"; grep -iE "adapter|composite|pipeline|plain|nv12|convert|shader|wgpu" logs/$s-1.log | sed -E 's/^[^ ]+ +//' | sort | uniq -c | sort -rn | head -40; done | tee logs/keylines.txt
