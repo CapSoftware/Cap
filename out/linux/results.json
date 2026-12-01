@@ -1,0 +1,268 @@
+{
+  "os": "Linux",
+  "flows": {
+    "devices": {
+      "base": [
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-camera-studio-unplugged-base.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-camera-studio-replugged-base.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 5.38,
+          "device_log": [
+            "2026-12-01T18:31:41.828771Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing"
+          ],
+          "log_errors": [],
+          "t_start_mono": 190.499219819,
+          "input_watch": [
+            "2026-12-01T18:31:38.003880Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 59.310467,
+              "streams": [
+                [
+                  "video",
+                  "59.310467",
+                  "12674"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.766267,
+              "streams": [
+                [
+                  "video",
+                  "59.766267",
+                  "1793"
+                ]
+              ],
+              "decodes": true
+            }
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-camera-instant-unplugged-base.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-camera-instant-replugged-base.png",
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 359.733233402,
+          "input_watch": [
+            "2026-12-01T18:34:26.984443Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1"
+          ]
+        },
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "stop_to_complete_s": 6.09,
+          "device_log": [
+            "2026-12-01T18:38:45.806761Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing"
+          ],
+          "log_errors": [],
+          "t_start_mono": 614.392331904,
+          "input_watch": [
+            "2026-12-01T18:38:41.565313Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 59.400167,
+              "streams": [
+                [
+                  "video",
+                  "59.400167",
+                  "13252"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.800356,
+              "streams": [
+                [
+                  "video",
+                  "59.800356",
+                  "1794"
+                ]
+              ],
+              "decodes": true
+            }
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 785.202836927,
+          "input_watch": [
+            "2026-12-01T18:41:32.405852Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1"
+          ]
+        }
+      ],
+      "head": [
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-camera-studio-unplugged-head.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-camera-studio-replugged-head.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 5.69,
+          "device_log": [
+            "2026-12-01T18:33:06.630343Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing"
+          ],
+          "log_errors": [],
+          "t_start_mono": 275.252249849,
+          "input_watch": [
+            "2026-12-01T18:33:02.430123Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 59.315833,
+              "streams": [
+                [
+                  "video",
+                  "59.315833",
+                  "12634"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.768189,
+              "streams": [
+                [
+                  "video",
+                  "59.768189",
+                  "1793"
+                ]
+              ],
+              "decodes": true
+            }
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-camera-instant-unplugged-head.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-camera-instant-replugged-head.png",
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 444.469421249,
+          "input_watch": [
+            "2026-12-01T18:35:51.639275Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1"
+          ]
+        },
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "stop_to_complete_s": 5.78,
+          "device_log": [
+            "2026-12-01T18:37:20.500758Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing",
+            "2026-12-01T18:37:21.119672Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=618"
+          ],
+          "log_errors": [],
+          "t_start_mono": 529.06662683,
+          "input_watch": [
+            "2026-12-01T18:37:16.195588Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 59.150667,
+              "streams": [
+                [
+                  "video",
+                  "59.150667",
+                  "13109"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.5677,
+              "streams": [
+                [
+                  "video",
+                  "59.567700",
+                  "1787"
+                ]
+              ],
+              "decodes": true
+            }
+          }
+        },
+        {
+          "kind": "camera",
+          "mode": "instant",
+          "round": 1,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "replug": null,
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 700.446903812,
+          "input_watch": [
+            "2026-12-01T18:40:07.616874Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1"
+          ]
+        }
+      ]
+    }
+  }
+}
