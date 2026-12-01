@@ -3,6 +3,7 @@ package so.cap.mobile.features.home
 import android.view.ViewTreeObserver
 import android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE
 import android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -88,6 +89,7 @@ fun SheetError(message: String) {
 fun SheetHeader(
     title: String,
     confirmLabel: String,
+    @DrawableRes confirmIcon: Int,
     confirmEnabled: Boolean,
     isWorking: Boolean,
     onCancel: () -> Unit,
@@ -115,7 +117,7 @@ fun SheetHeader(
             }
         } else {
             IconButton(onClick = onConfirm, enabled = confirmEnabled) {
-                Icon(painterResource(R.drawable.ic_check), contentDescription = confirmLabel)
+                Icon(painterResource(confirmIcon), contentDescription = confirmLabel)
             }
         }
     }

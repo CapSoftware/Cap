@@ -31,6 +31,7 @@ enum class AddAction(@StringRes val label: Int, @DrawableRes val icon: Int) {
     UploadFiles(R.string.add_upload_files, R.drawable.ic_upload_file),
     ImportLoom(R.string.add_import_loom, R.drawable.ic_download),
     NewFolder(R.string.add_new_folder, R.drawable.ic_create_new_folder),
+    OpenLink(R.string.add_open_link, R.drawable.ic_link),
 }
 
 @Composable
@@ -61,7 +62,11 @@ fun AddMenu(
             AddAction.entries
                 .filter { showsNewFolder || it != AddAction.NewFolder }
                 .forEach { action ->
-                    if (action == AddAction.UploadPhotos || action == AddAction.NewFolder) {
+                    if (
+                        action == AddAction.UploadPhotos ||
+                            action == AddAction.NewFolder ||
+                            action == AddAction.OpenLink
+                    ) {
                         HorizontalDivider()
                     }
                     DropdownMenuItem(

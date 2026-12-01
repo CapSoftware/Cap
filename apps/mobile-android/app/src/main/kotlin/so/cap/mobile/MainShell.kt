@@ -45,6 +45,7 @@ import so.cap.mobile.designsystem.ToastHost
 import so.cap.mobile.features.home.AddAction
 import so.cap.mobile.features.home.FolderScreen
 import so.cap.mobile.features.home.HomeScreen
+import so.cap.mobile.features.home.OpenLinkSheet
 
 enum class AppTab(@StringRes val title: Int, @DrawableRes val icon: Int) {
     Caps(R.string.tab_caps, R.drawable.ic_video_library),
@@ -81,9 +82,22 @@ fun MainShell(session: SessionModel, settings: @Composable () -> Unit) {
             AppTab.Settings -> settingsStack
         }
 
+    var linkSheetOpen by rememberSaveable { mutableStateOf(false) }
     val add: (AddAction) -> Unit = { action ->
-        if (action == AddAction.Record) recorderOpen = true
-        else capsStack.add(Route.Pending(action))
+        when (action) {
+            AddAction.Record -> recorderOpen = true
+            AddAction.OpenLink -> linkSheetOpen = true
+            else -> capsStack.add(Route.Pending(action))
+        }
+    }
+    if (linkSheetOpen) {
+        OpenLinkSheet(
+            onOpen = { id ->
+                linkSheetOpen = false
+                capsStack.add(Route.Cap(id.rawValue))
+            },
+            onCancel = { linkSheetOpen = false },
+        )
     }
 
     BackHandler(enabled = tab != AppTab.Caps && backStack.size == 1) { tab = AppTab.Caps }

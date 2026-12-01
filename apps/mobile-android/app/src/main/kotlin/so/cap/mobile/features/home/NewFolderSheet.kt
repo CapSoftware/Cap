@@ -70,6 +70,7 @@ fun NewFolderSheet(draft: FolderDraft, onSave: () -> Unit, onCancel: () -> Unit)
             SheetHeader(
                 title = stringResource(R.string.folder_new_title),
                 confirmLabel = stringResource(R.string.folder_create),
+                confirmIcon = R.drawable.ic_check,
                 confirmEnabled = draft.name.text.isNotBlank(),
                 isWorking = draft.isSaving,
                 onCancel = onCancel,

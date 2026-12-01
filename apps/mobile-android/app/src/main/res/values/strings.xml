@@ -4,6 +4,7 @@
     <string name="add_import_loom">Import from Loom</string>
     <string name="add_label">Add</string>
     <string name="add_new_folder">New folder</string>
+    <string name="add_open_link">Open a Cap link</string>
     <string name="add_prominent">Add a video</string>
     <string name="add_record">Record</string>
     <string name="add_upload_files">Upload from Files</string>
@@ -48,6 +49,11 @@
     <string name="home_title_personal">My Caps</string>
     <string name="home_title_space">Space</string>
     <string name="home_try_again">Try again</string>
+    <string name="link_error">That doesn\'t look like a Cap link.</string>
+    <string name="link_footer">Paste a Cap share link to watch it here.</string>
+    <string name="link_open">Open</string>
+    <string name="link_paste">Paste</string>
+    <string name="link_placeholder">https://cap.so/s/…</string>
     <string name="navigate_back">Back</string>
     <string name="organization_chip_label">Organization, %1$s</string>
     <string name="organization_current">Current</string>
