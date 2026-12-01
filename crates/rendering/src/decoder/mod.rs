@@ -791,7 +791,43 @@ impl DecodedFrame {
 }
 
 pub enum VideoDecoderMessage {
-    GetFrame(f32, u32, tokio::sync::oneshot::Sender<DecodedFrame>),
+    GetFrame(
+        f32,
+        FrameRequest,
+        tokio::sync::oneshot::Sender<DecodedFrame>,
+    ),
+}
+
+pub struct FrameRequest {
+    pub max_fallback_distance: u32,
+    pub exact: Option<ExactFrame>,
+}
+
+impl FrameRequest {
+    pub fn new(max_fallback_distance: u32) -> Self {
+        Self {
+            max_fallback_distance,
+            exact: None,
+        }
+    }
+}
+
+/// Set on an offline export request. The FFmpeg reader answers it with the
+/// frame on screen at the requested time, never an older one passed off after
+/// a decode error. When decoding fails it decodes again in software from the
+/// keyframe before the request; when that fails too it marks the request
+/// failed and drops the reply.
+#[derive(Clone, Default)]
+pub struct ExactFrame(Arc<std::sync::atomic::AtomicBool>);
+
+impl ExactFrame {
+    pub(crate) fn fail(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn failed(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
 }
 
 /// The source's Y'CbCr matrix from its colour tag, for decoders that do not
@@ -998,8 +1034,11 @@ enum FrameDeadline {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DecodeStalled {
-    pub waited: Duration,
+pub(crate) enum ExportDecodeError {
+    /// No answer within [`EXPORT_STALL_LIMIT`].
+    Stalled { waited: Duration },
+    /// The frame on screen at the requested time could not be decoded.
+    Failed,
 }
 
 #[derive(Clone)]
@@ -1121,12 +1160,13 @@ impl AsyncVideoDecoderHandle {
 
     /// Offline export: the decode deadline only triggers a warning. The same
     /// request keeps waiting, so a slow machine gets the same frame later
-    /// instead of none. `Err` only after `EXPORT_STALL_LIMIT`.
+    /// instead of none. `Err` after `EXPORT_STALL_LIMIT`, or when the frame
+    /// cannot be decoded (see [`ExactFrame`]).
     pub(crate) async fn get_frame_for_export(
         &self,
         time: f32,
         initial: bool,
-    ) -> Result<Option<DecodedFrame>, DecodeStalled> {
+    ) -> Result<Option<DecodedFrame>, ExportDecodeError> {
         let (timeout_ms, max_fallback_distance) = if initial {
             (
                 Self::INITIAL_SEEK_TIMEOUT_MS,
@@ -1147,7 +1187,7 @@ impl AsyncVideoDecoderHandle {
         timeout_ms: u64,
         max_fallback_distance: u32,
         deadline: FrameDeadline,
-    ) -> Result<Option<DecodedFrame>, DecodeStalled> {
+    ) -> Result<Option<DecodedFrame>, ExportDecodeError> {
         Box::pin(read_presented_frame(
             self.get_time(time),
             self.fps,
@@ -1170,7 +1210,7 @@ impl AsyncVideoDecoderHandle {
         timeout_ms: u64,
         max_fallback_distance: u32,
         deadline: FrameDeadline,
-    ) -> Result<Option<DecodedFrame>, DecodeStalled> {
+    ) -> Result<Option<DecodedFrame>, ExportDecodeError> {
         if deadline == FrameDeadline::Wait {
             return self
                 .fetch_frame_with_timeout(time, timeout_ms, max_fallback_distance, deadline)
@@ -1203,7 +1243,7 @@ impl AsyncVideoDecoderHandle {
         timeout_ms: u64,
         max_fallback_distance: u32,
         deadline: FrameDeadline,
-    ) -> Result<Option<DecodedFrame>, DecodeStalled> {
+    ) -> Result<Option<DecodedFrame>, ExportDecodeError> {
         #[cfg(target_os = "macos")]
         if let Some(fallback) = &self.fallback {
             if let Some(result) = fallback.decoder.get() {
@@ -1232,7 +1272,7 @@ impl AsyncVideoDecoderHandle {
                 }
                 Ok(FrameReply::TimedOut) => ("AVAssetReader stopped answering", Ok(None)),
                 Ok(FrameReply::NoFrame) => ("AVAssetReader returned no frame", Ok(None)),
-                Err(stalled) => ("AVAssetReader stalled", Err(stalled)),
+                Err(error) => ("AVAssetReader stalled", Err(error)),
             };
             let result = fallback
                 .decoder
@@ -1276,7 +1316,7 @@ impl AsyncVideoDecoderHandle {
         timeout_ms: u64,
         max_fallback_distance: u32,
         deadline: FrameDeadline,
-    ) -> Result<Option<DecodedFrame>, DecodeStalled> {
+    ) -> Result<Option<DecodedFrame>, ExportDecodeError> {
         self.send_frame_request(time, timeout_ms, max_fallback_distance, deadline)
             .await
             .map(|reply| match reply {
@@ -1291,15 +1331,19 @@ impl AsyncVideoDecoderHandle {
         timeout_ms: u64,
         max_fallback_distance: u32,
         deadline: FrameDeadline,
-    ) -> Result<FrameReply, DecodeStalled> {
+    ) -> Result<FrameReply, ExportDecodeError> {
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         let adjusted_time = self.get_time(time);
+        let exact = (deadline == FrameDeadline::Wait).then(ExactFrame::default);
 
         if self
             .sender
             .send(VideoDecoderMessage::GetFrame(
                 adjusted_time,
-                max_fallback_distance,
+                FrameRequest {
+                    max_fallback_distance,
+                    exact: exact.clone(),
+                },
                 tx,
             ))
             .is_err()
@@ -1315,6 +1359,10 @@ impl AsyncVideoDecoderHandle {
         loop {
             match tokio::time::timeout(Duration::from_millis(timeout_ms), &mut rx).await {
                 Ok(Ok(frame)) => return Ok(FrameReply::Frame(frame)),
+                Ok(Err(_)) if exact.as_ref().is_some_and(ExactFrame::failed) => {
+                    tracing::error!(time = adjusted_time, "Frame could not be decoded");
+                    return Err(ExportDecodeError::Failed);
+                }
                 Ok(Err(_)) => return Ok(FrameReply::NoFrame),
                 Err(_) if deadline == FrameDeadline::Wait => {
                     let waited = started.elapsed();
@@ -1324,7 +1372,7 @@ impl AsyncVideoDecoderHandle {
                             waited_ms = waited.as_millis() as u64,
                             "Frame decode request stalled"
                         );
-                        return Err(DecodeStalled { waited });
+                        return Err(ExportDecodeError::Stalled { waited });
                     }
                     tracing::warn!(
                         time = adjusted_time,
@@ -1543,7 +1591,11 @@ impl ManagedVideoStopHandle {
         self.control.cancel();
         let (reply, receiver) = oneshot::channel();
         drop(receiver);
-        let _ = self.wake.send(VideoDecoderMessage::GetFrame(0.0, 0, reply));
+        let _ = self.wake.send(VideoDecoderMessage::GetFrame(
+            0.0,
+            FrameRequest::new(0),
+            reply,
+        ));
     }
 
     pub fn terminal_error(&self) -> Option<ManagedVideoError> {
@@ -1760,7 +1812,7 @@ impl ManagedVideoDecoder {
             .sender
             .send(VideoDecoderMessage::GetFrame(
                 decoder.get_time(time),
-                max_fallback_distance,
+                FrameRequest::new(max_fallback_distance),
                 reply,
             ))
             .is_err()
@@ -1791,7 +1843,7 @@ impl ManagedVideoDecoder {
             .sender
             .send(VideoDecoderMessage::GetFrame(
                 decoder.get_time(time),
-                max_fallback_distance,
+                FrameRequest::new(max_fallback_distance),
                 reply,
             ))
             .is_err()
