@@ -78,6 +78,7 @@
     <string name="player_close_fullscreen">Close full screen</string>
     <string name="player_forward">Forward 10 seconds</string>
     <string name="player_fullscreen">Full screen</string>
+    <string name="player_hide_captions">Hide captions</string>
     <string name="player_label">Video</string>
     <string name="player_pause">Pause</string>
     <string name="player_picture_in_picture">Picture in Picture</string>
@@ -85,6 +86,7 @@
     <string name="player_position">Playback position</string>
     <string name="player_position_value">%1$s of %2$s</string>
     <string name="player_replay">Replay</string>
+    <string name="player_show_captions">Show captions</string>
     <string name="player_speed_label">Playback speed %1$s</string>
     <string name="recorder_close">Close</string>
     <string name="settings_cancel">Cancel</string>
@@ -123,4 +125,10 @@
     <string name="thumbnail_duration_label">Duration %1$s</string>
     <string name="thumbnail_protected">Protected</string>
     <string name="toast_dismiss">Dismiss</string>
+    <string name="transcript_empty">The transcript is empty.</string>
+    <string name="transcript_error">This Cap couldn\'t be transcribed.</string>
+    <string name="transcript_failed">The transcript couldn\'t be loaded.</string>
+    <string name="transcript_missing">There\'s no transcript for this Cap.</string>
+    <string name="transcript_no_audio">No audio track was detected in this Cap.</string>
+    <string name="transcript_processing">The transcript is still being generated.</string>
 </resources>

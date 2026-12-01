@@ -3,6 +3,7 @@ package so.cap.mobile.app
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -31,7 +32,16 @@ class PlaybackPreferences(file: File) {
         } catch (_: IOException) {}
     }
 
+    suspend fun captionsEnabled(): Boolean = current()[CAPTIONS] ?: true
+
+    suspend fun setCaptionsEnabled(value: Boolean) {
+        try {
+            store.edit { it[CAPTIONS] = value }
+        } catch (_: IOException) {}
+    }
+
     private companion object {
         val SPEED = doublePreferencesKey("playback.speed")
+        val CAPTIONS = booleanPreferencesKey("captions.enabled")
     }
 }

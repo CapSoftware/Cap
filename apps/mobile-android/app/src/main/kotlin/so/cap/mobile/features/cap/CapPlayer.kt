@@ -34,6 +34,7 @@ class CapPlayer(
     client: OkHttpClient,
     url: String,
     speed: Float,
+    captions: Boolean,
     private val preferences: PlaybackPreferences,
     title: String,
     artist: String?,
@@ -79,6 +80,9 @@ class CapPlayer(
         private set
 
     var rate by mutableFloatStateOf(speed)
+        private set
+
+    var captionsEnabled by mutableStateOf(captions)
         private set
 
     var scrubTime: Double? by mutableStateOf(null)
@@ -192,6 +196,13 @@ class CapPlayer(
         rate = value
         player.setPlaybackSpeed(value)
         scope.launch { preferences.setSpeed(value) }
+        controls.show()
+    }
+
+    fun toggleCaptions() {
+        val enabled = !captionsEnabled
+        captionsEnabled = enabled
+        scope.launch { preferences.setCaptionsEnabled(enabled) }
         controls.show()
     }
 

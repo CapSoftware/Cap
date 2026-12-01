@@ -89,6 +89,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import so.cap.kit.CapViewer
 import so.cap.kit.Chapter
+import so.cap.kit.TranscriptCue
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
@@ -145,6 +146,7 @@ fun CapPlayerSurface(
     isFullscreen: Boolean = false,
     title: String? = null,
     chapters: List<Chapter> = emptyList(),
+    captions: List<TranscriptCue>? = null,
 ) {
     val pictureInPicture = LocalPictureInPicture.current
     DisposableEffect(player, isFullscreen, pictureInPicture) {
@@ -180,13 +182,22 @@ fun CapPlayerSurface(
             player = player.player,
             modifier = Modifier.aspectRatio(player.videoAspect).clearAndSetSemantics {},
         )
+        if (captions != null) {
+            val raised = isFullscreen && (player.controls.visible || !player.isPlaying)
+            CaptionOverlay(player, captions, raised)
+        }
         GestureLayer(player)
-        PlayerControls(player, isFullscreen, title, chapters)
+        PlayerControls(player, isFullscreen, title, chapters, captionsAvailable = captions != null)
     }
 }
 
 @Composable
-fun FullscreenPlayer(player: CapPlayer, title: String?, chapters: List<Chapter>) {
+fun FullscreenPlayer(
+    player: CapPlayer,
+    title: String?,
+    chapters: List<Chapter>,
+    captions: List<TranscriptCue>?,
+) {
     val activity = LocalActivity.current
     val density = LocalDensity.current
     var dragOffset by remember { mutableFloatStateOf(0f) }
@@ -231,6 +242,7 @@ fun FullscreenPlayer(player: CapPlayer, title: String?, chapters: List<Chapter>)
             isFullscreen = true,
             title = title,
             chapters = chapters,
+            captions = captions,
         )
     }
 }
@@ -289,6 +301,7 @@ private fun PlayerControls(
     isFullscreen: Boolean,
     title: String?,
     chapters: List<Chapter>,
+    captionsAvailable: Boolean,
 ) {
     val controls = player.controls
     val visible = controls.visible || !player.isPlaying || rememberTouchExploration()
@@ -381,6 +394,18 @@ private fun PlayerControls(
                 }
             }
             Spacer(Modifier.weight(1f))
+            if (captionsAvailable) {
+                TopBarButton(
+                    if (player.captionsEnabled) R.drawable.ic_closed_caption
+                    else R.drawable.ic_closed_caption_disabled,
+                    stringResource(
+                        if (player.captionsEnabled) R.string.player_hide_captions
+                        else R.string.player_show_captions
+                    ),
+                    enabled = visible,
+                    onClick = player::toggleCaptions,
+                )
+            }
             SpeedMenu(player, enabled = visible)
             val pictureInPicture = LocalPictureInPicture.current
             if (!isFullscreen && pictureInPicture?.isSupported == true) {

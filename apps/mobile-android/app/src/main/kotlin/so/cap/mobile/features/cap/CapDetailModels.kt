@@ -45,12 +45,13 @@ class CapDetailModels(
         }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val target = ShareTarget(checkNotNull(CapId.parse(route.id)))
-        val model = CapDetailModel(target, api, session, scope)
+        val model = CapDetailModel(target, api, media, session, scope)
         val entry = Entry(model, scope)
         entries[route] = entry
         scope.launch {
             val url = snapshotFlow { model.mediaUrl }.filterNotNull().first()
             val speed = preferences.speed()
+            val captions = preferences.captionsEnabled()
             val cap = model.detail?.cap
             val player =
                 CapPlayer(
@@ -58,6 +59,7 @@ class CapDetailModels(
                     media,
                     url,
                     speed,
+                    captions,
                     preferences,
                     title = cap?.title ?: "Cap",
                     artist = cap?.ownerName?.ifEmpty { null },

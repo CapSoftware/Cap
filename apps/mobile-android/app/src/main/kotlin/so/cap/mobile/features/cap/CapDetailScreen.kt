@@ -203,7 +203,7 @@ private fun LoadedContent(
                 (player.duration ?: 0.0) > 0
         val chapters = if (detail.viewer.settings.disableChapters) emptyList() else detail.chapters
         if (player != null && player.isFullscreen && !model.playbackFailed) {
-            FullscreenPlayer(player, detail.cap.title, chapters)
+            FullscreenPlayer(player, detail.cap.title, chapters, model.captions)
         }
         if (player != null && showsTimeline) {
             PlayerTimeline(
@@ -258,7 +258,8 @@ private fun PlayerStage(
     ) {
         val playing = !detail.viewer.isScreenshot && !detail.viewer.overShareLimit
         if (playing && player != null && !model.playbackFailed) {
-            if (!player.isFullscreen && !player.isPictureInPicture) CapPlayerSurface(player)
+            if (!player.isFullscreen && !player.isPictureInPicture)
+                CapPlayerSurface(player, captions = model.captions)
             return@Box
         }
         CapThumbnail(

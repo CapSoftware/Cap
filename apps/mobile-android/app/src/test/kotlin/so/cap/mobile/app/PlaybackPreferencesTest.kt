@@ -42,4 +42,14 @@ class PlaybackPreferencesTest {
 
         assertEquals(1f, PlaybackPreferences(file).speed())
     }
+
+    @Test
+    fun captionsStartOnAndRememberBeingTurnedOff() = runBlocking {
+        val preferences = PlaybackPreferences(file)
+        assertEquals(true, preferences.captionsEnabled())
+
+        preferences.setCaptionsEnabled(false)
+
+        assertEquals(false, preferences.captionsEnabled())
+    }
 }

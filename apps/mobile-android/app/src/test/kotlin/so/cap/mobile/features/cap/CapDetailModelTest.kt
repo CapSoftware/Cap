@@ -1,6 +1,8 @@
 package so.cap.mobile.features.cap
 
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,6 +17,7 @@ import so.cap.kit.CapApiError
 import so.cap.kit.CapId
 import so.cap.kit.ShareTarget
 import so.cap.kit.SnapshotCache
+import so.cap.mobile.R
 import so.cap.mobile.app.ApiServer
 import so.cap.mobile.app.ApiServer.Companion.json
 import so.cap.mobile.app.LibraryKey
@@ -25,6 +28,7 @@ import so.cap.mobile.app.Reply
 import so.cap.mobile.app.Samples
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.features.cap.CapDetailModel.Content
+import so.cap.mobile.features.cap.CapDetailModel.Transcript
 
 class CapDetailModelTest {
     @get:Rule val folder = TemporaryFolder()
@@ -46,7 +50,7 @@ class CapDetailModelTest {
         server = started
         val api = CapApi(started.environment, "Cap-Android/test", credentials = { Samples.richie })
         session = SessionModel(api, SnapshotCache(folder.root), Samples.richie, clock.scope)
-        return CapDetailModel(target, api, session, clock.scope)
+        return CapDetailModel(target, api, OkHttpClient(), session, clock.scope)
     }
 
     private fun requests(method: String, path: String) = checkNotNull(server).count(method, path)
@@ -186,14 +190,90 @@ class CapDetailModelTest {
         cap: String = Samples.cap("cap_a"),
         viewer: String = "{}",
         playbackUrl: (String) -> String? = { "${it}/media/demo.mp4" },
+        transcriptionStatus: String? = null,
+        transcript: (() -> Reply)? = null,
     ): (RecordedRequest) -> Reply = { request ->
+        val base = checkNotNull(server).environment.baseUrl
         when {
             request.path.endsWith("/playback") ->
-                playbackUrl(checkNotNull(server).environment.baseUrl)?.let { url ->
-                    json("""{"kind":"mp4","url":"${url}","transcriptUrl":null}""")
+                playbackUrl(base)?.let { url ->
+                    val vtt = transcript?.let { "\"$base/media/demo.vtt\"" } ?: "null"
+                    json("""{"kind":"mp4","url":"${url}","transcriptUrl":$vtt}""")
                 } ?: json("{}", status = 403)
-            else -> json(detail(cap, viewer))
+            request.path == "/media/demo.vtt" -> checkNotNull(transcript)()
+            else -> json(detail(cap, viewer, transcriptionStatus))
         }
+    }
+
+    private fun vtt(status: Int = 200) =
+        Reply(
+            status,
+            mapOf("Content-Type" to "text/vtt"),
+            "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello there\n".toByteArray(),
+        )
+
+    @Test
+    fun aFinishedTranscriptBecomesTheCaptions() = runBlocking {
+        val model =
+            model(handler = serving(transcriptionStatus = "COMPLETE", transcript = { vtt() }))
+
+        model.load().join()
+
+        assertEquals(listOf("Hello there"), model.captions?.map { it.text })
+    }
+
+    @Test
+    fun captionsTurnedOffByTheOwnerStayHidden() = runBlocking {
+        val model =
+            model(
+                handler =
+                    serving(
+                        viewer = """{"settings":{"disableCaptions":true}}""",
+                        transcript = { vtt() },
+                    )
+            )
+
+        model.load().join()
+
+        assertTrue(model.transcript is Transcript.Loaded)
+        assertNull(model.captions)
+    }
+
+    @Test
+    fun aTranscriptStillBeingGeneratedIsNotFetched() = runBlocking {
+        val model =
+            model(handler = serving(transcriptionStatus = "PROCESSING", transcript = { vtt() }))
+
+        model.load().join()
+
+        assertEquals(Transcript.Unavailable(R.string.transcript_processing), model.transcript)
+        assertEquals(0, requests("GET", "/media/demo.vtt"))
+        assertNull(model.captions)
+    }
+
+    @Test
+    fun aCapWithoutATranscriptSaysSo() = runBlocking {
+        val model = model(handler = serving())
+
+        model.load().join()
+
+        assertEquals(Transcript.Unavailable(R.string.transcript_missing), model.transcript)
+    }
+
+    @Test
+    fun refreshingRetriesATranscriptThatFailedToLoad() = runBlocking {
+        val attempts = AtomicInteger()
+        val model =
+            model(
+                handler =
+                    serving(transcript = { vtt(if (attempts.getAndIncrement() == 0) 500 else 200) })
+            )
+        model.load().join()
+        assertEquals(Transcript.Unavailable(R.string.transcript_failed), model.transcript)
+
+        model.refresh().join()
+
+        assertEquals(1, model.captions?.size)
     }
 
     @Test

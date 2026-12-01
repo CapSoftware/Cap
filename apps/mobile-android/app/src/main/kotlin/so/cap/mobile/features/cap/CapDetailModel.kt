@@ -1,11 +1,16 @@
 package so.cap.mobile.features.cap
 
+import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import so.cap.kit.CapAccessStatus
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
@@ -14,11 +19,17 @@ import so.cap.kit.CapDetail
 import so.cap.kit.CapId
 import so.cap.kit.SafeUrl
 import so.cap.kit.ShareTarget
+import so.cap.kit.TranscriptCue
+import so.cap.kit.TranscriptionStatus
+import so.cap.kit.WebVtt
+import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.text
 
 class CapDetailModel(
     val target: ShareTarget,
     private val api: CapApi,
+    private val media: OkHttpClient,
     private val session: SessionModel,
     private val scope: CoroutineScope,
 ) {
@@ -34,6 +45,16 @@ class CapDetailModel(
         data class Unavailable(val error: CapApiError) : Content
     }
 
+    sealed interface Transcript {
+        data object Idle : Transcript
+
+        data object Loading : Transcript
+
+        data class Loaded(val cues: List<TranscriptCue>) : Transcript
+
+        data class Unavailable(@StringRes val message: Int) : Transcript
+    }
+
     val id: CapId
         get() = target.id
 
@@ -46,6 +67,11 @@ class CapDetailModel(
     var playbackFailed by mutableStateOf(false)
         private set
 
+    var transcript: Transcript by mutableStateOf(Transcript.Idle)
+        private set
+
+    private var hasPlayback = false
+    private var transcriptUrl: String? = null
     private var loading: Job? = null
 
     val detail: CapDetail?
@@ -53,6 +79,12 @@ class CapDetailModel(
 
     val isOwner: Boolean
         get() = detail?.cap?.isOwned(session.credentials.userId) == true
+
+    val captions: List<TranscriptCue>?
+        get() {
+            if (detail?.viewer?.settings?.disableCaptions != false) return null
+            return (transcript as? Transcript.Loaded)?.cues
+        }
 
     fun load(): Job {
         loading
@@ -97,15 +129,49 @@ class CapDetailModel(
 
     private suspend fun attachPlaybackIfNeeded(detail: CapDetail) {
         if (mediaUrl != null || detail.viewer.isScreenshot || detail.viewer.overShareLimit) return
-        val playback =
-            try {
-                api.playback(id)
-            } catch (_: CapApiException) {
-                playbackFailed = !detail.cap.isProcessing
-                return
+        try {
+            val playback = api.playback(id)
+            hasPlayback = true
+            transcriptUrl = playback.transcriptUrl
+            val url = SafeUrl.media(playback.url, api.environment)
+            if (url == null) playbackFailed = true else mediaUrl = url
+        } catch (_: CapApiException) {
+            playbackFailed = !detail.cap.isProcessing
+        }
+        loadTranscriptIfNeeded()
+    }
+
+    suspend fun loadTranscriptIfNeeded() {
+        val detail = detail
+        if (transcript != Transcript.Idle || detail == null) return
+        when (detail.transcriptionStatus) {
+            TranscriptionStatus.PROCESSING ->
+                transcript = Transcript.Unavailable(R.string.transcript_processing)
+            TranscriptionStatus.NO_AUDIO ->
+                transcript = Transcript.Unavailable(R.string.transcript_no_audio)
+            TranscriptionStatus.ERROR ->
+                transcript = Transcript.Unavailable(R.string.transcript_error)
+            TranscriptionStatus.SKIPPED,
+            TranscriptionStatus.COMPLETE,
+            null -> {}
+        }
+        if (transcript != Transcript.Idle) return
+        val url = SafeUrl.media(transcriptUrl, api.environment)
+        if (url == null) {
+            if (hasPlayback || detail.viewer.isScreenshot) {
+                transcript = Transcript.Unavailable(R.string.transcript_missing)
             }
-        val url = SafeUrl.media(playback.url, api.environment)
-        if (url == null) playbackFailed = true else mediaUrl = url
+            return
+        }
+        transcript = Transcript.Loading
+        transcript =
+            try {
+                val cues = withContext(Dispatchers.Default) { WebVtt.parse(media.text(url)) }
+                if (cues.isEmpty()) Transcript.Unavailable(R.string.transcript_empty)
+                else Transcript.Loaded(cues)
+            } catch (_: IOException) {
+                Transcript.Unavailable(R.string.transcript_failed)
+            }
     }
 
     fun reportPlaybackFailure() {
@@ -127,5 +193,7 @@ class CapDetailModel(
             }
         apply(fresh)
         attachPlaybackIfNeeded(fresh)
+        if (transcript is Transcript.Unavailable) transcript = Transcript.Idle
+        loadTranscriptIfNeeded()
     }
 }
