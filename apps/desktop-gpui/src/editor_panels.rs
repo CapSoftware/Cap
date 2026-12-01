@@ -4770,9 +4770,9 @@ impl EditorWindow {
                             field = field.value(zoom_mixed_badge(&theme));
                         }
                         field
-                    }),
+                    })
+                    .child(self.zoom_speed_field(indices.to_vec(), cx)),
             )
-            .child(self.zoom_speed_field(indices.to_vec(), cx))
             .child(self.zoom_start_early_field(cx))
             // The per-segment preview grid (`:6046-6068`) is a decoded frame per
             // card; see the README's zoom-preview deviation. The remove-from-
