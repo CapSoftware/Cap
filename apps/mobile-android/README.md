@@ -25,7 +25,7 @@ Run the checks from this directory. This is also what CI runs, apart from the de
 ./gradlew spotlessCheck :capkit:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
 ```
 
-- `:app:testDebugUnitTest` runs the app's JVM unit tests: the toast timing, the image request rules, the thumbnail, the credential vault, the app phases, the sign-in model and the backup rules.
+- `:app:testDebugUnitTest` runs the app's JVM unit tests: the toast timing, the image request rules, the thumbnail, the credential vault, the app phases, the sign-in model, the backup rules and, for the debug build, the launch arguments.
 - `spotlessCheck` checks Kotlin sources and Gradle scripts against ktfmt in the kotlinlang style. `./gradlew spotlessApply` rewrites them.
 - Kotlin warnings fail the build in both modules.
 - Android Lint treats warnings as errors. `app/lint-baseline.xml` is empty and should stay empty.
@@ -46,6 +46,20 @@ Any decision about where an HTTP request may go, or which URL may carry the API 
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n so.cap.mobile.debug/so.cap.mobile.MainActivity
 ```
+
+Debug builds read two launch extras, the Android form of the iOS app's `CAP_API_BASE_URL` and `CAP_DEBUG_SESSION`, so the app can be driven against the fixture server of the iOS app with no real account:
+
+```sh
+python3 ../mobile-ios/Fixtures/server.py 4310
+adb reverse tcp:4310 tcp:4310
+adb shell am start -S -n so.cap.mobile.debug/so.cap.mobile.MainActivity \
+  --es capApiBaseUrl http://localhost:4310 \
+  --es capDebugSession 0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie
+```
+
+- `capApiBaseUrl` points the app at another server until the process ends: any https origin, or http on a local development host. It is read when `MainActivity` is created, so pass `-S` to start from a stopped app.
+- `capDebugSession` is `<API key>:<user id>` and saves that session before the first screen, only when the server is a local development host. Leave it out to reach the sign-in screen; on the fixture any email signs in with the code 123456.
+- Both are read by code in `app/src/debug` only. A release build ignores them.
 
 Debug builds also carry a component gallery. `section` is optional and takes one of `buttons`, `text`, `badges`, `toasts`, `images`, `thumbnails`, `emptystates` or `skeletons`; `theme` takes `light` or `dark` and `fontScale` a number, and both default to the system setting. The gallery loads its sample images through the real image pipeline from a small HTTP server it runs on the device's loopback address.
 

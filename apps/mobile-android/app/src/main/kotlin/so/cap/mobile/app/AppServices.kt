@@ -15,7 +15,11 @@ import so.cap.kit.CredentialSnapshot
 
 class AppVersion(val name: String, val build: Long)
 
-class AppServices(context: Context, val environment: CapEnvironment) {
+class AppServices(
+    context: Context,
+    val environment: CapEnvironment,
+    val imageCache: DiskCache,
+) {
     val version: AppVersion =
         context.packageManager.getPackageInfo(context.packageName, 0).let {
             AppVersion(it.versionName ?: "1.0", it.longVersionCode)
@@ -35,8 +39,6 @@ class AppServices(context: Context, val environment: CapEnvironment) {
             credentials = { vault.credentials },
             onUnauthorized = { rejectedSessions.trySend(it) },
         )
-
-    val imageCache: DiskCache = imageDiskCache(context)
 
     val images: ImageLoader =
         imageLoader(
