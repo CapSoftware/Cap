@@ -635,6 +635,15 @@ export const MobileUploadCompleteInput = Schema.Struct({
 	contentLength: Schema.optional(Schema.Number),
 });
 
+export const MobileUploadTargetInput = Schema.Struct({
+	rawFileKey: Schema.String,
+	contentType: Schema.String,
+});
+
+export const MobileUploadTargetResponse = Schema.Struct({
+	upload: UploadTarget,
+});
+
 export const MobileRecordingCreateInput = Schema.Struct({
 	organizationId: Schema.optional(OrganisationId),
 	folderId: Schema.optional(FolderId),
@@ -1084,6 +1093,16 @@ export class MobileHttpApi extends HttpApiGroup.make("mobile")
 			.setPayload(MobileUploadCreateInput)
 			.addSuccess(MobileUploadCreateResponse)
 			.middleware(HttpAuthMiddleware)
+			.addError(HttpApiError.Forbidden)
+			.addError(HttpApiError.NotFound),
+	)
+	.add(
+		HttpApiEndpoint.post("createUploadTarget", "/uploads/:id/target")
+			.setPath(MobileUploadPath)
+			.setPayload(MobileUploadTargetInput)
+			.addSuccess(MobileUploadTargetResponse)
+			.middleware(HttpAuthMiddleware)
+			.addError(HttpApiError.BadRequest)
 			.addError(HttpApiError.Forbidden)
 			.addError(HttpApiError.NotFound),
 	)
