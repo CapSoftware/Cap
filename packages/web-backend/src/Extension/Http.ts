@@ -1,3 +1,4 @@
+import { getBrowserCredentialSession } from "@cap/database/auth/session";
 import { serverEnv } from "@cap/env";
 import {
 	CurrentUser,
@@ -115,10 +116,12 @@ const buildCancelUrl = (redirectUri: URL, state: Option.Option<string>) => {
 };
 
 const renderConsentPage = ({
+	accountId,
 	email,
 	redirectUri,
 	state,
 }: {
+	accountId: User.UserId;
 	email: string;
 	redirectUri: URL;
 	state: Option.Option<string>;
@@ -154,6 +157,7 @@ const renderConsentPage = ({
 			<p>The Cap extension is asking for access to your Cap account <span class="email">${escapeHtml(email)}</span> to create and upload recordings on your behalf.</p>
 			<p>Only continue if you opened this page from the Cap extension.</p>
 			<form method="post" action="approve" class="actions">
+				<input type="hidden" name="accountId" value="${escapeHtml(accountId)}" />
 				<input type="hidden" name="redirectUri" value="${escapeHtml(redirectUri.toString())}" />
 				${stateField}
 				<a class="cancel" href="${escapeHtml(buildCancelUrl(redirectUri, state).toString())}">Cancel</a>
@@ -161,7 +165,15 @@ const renderConsentPage = ({
 			</form>
 		</main>
 	</body>
-</html>`);
+</html>`).pipe(
+		HttpServerResponse.setHeaders({
+			"Cache-Control": "private, no-store",
+			"Content-Security-Policy":
+				"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+			"Referrer-Policy": "same-origin",
+			"X-Frame-Options": "DENY",
+		}),
+	);
 };
 
 const redirectWithAuthKey = ({
@@ -235,6 +247,7 @@ export const ExtensionHttpLive = HttpApiBuilder.group(
 						}
 
 						return renderConsentPage({
+							accountId: currentUser.value.id,
 							email: currentUser.value.email,
 							redirectUri,
 							state: urlParams.state,
@@ -272,9 +285,11 @@ export const ExtensionHttpLive = HttpApiBuilder.group(
 						const redirectUri = yield* validateExtensionRedirectUri(
 							payload.redirectUri,
 						);
-						const currentUser = yield* getCurrentUser;
+						const session = yield* Effect.tryPromise(
+							getBrowserCredentialSession,
+						);
 
-						if (Option.isNone(currentUser)) {
+						if (!session) {
 							// The session expired between rendering the consent page
 							// and approving it; restart the flow at the consent page.
 							return redirectToLogin(
@@ -284,20 +299,30 @@ export const ExtensionHttpLive = HttpApiBuilder.group(
 								}),
 							);
 						}
+						if (session.id !== payload.accountId) {
+							return HttpServerResponse.redirect(
+								consentPageUrl(request.url, payload),
+								{ status: 303 },
+							);
+						}
 
 						const authApiKey = yield* extensions.mintAuthKey(
-							currentUser.value.id,
+							session.id,
+							session.authSessionVersion,
 						);
 
 						return redirectWithAuthKey({
 							redirectUri,
 							authApiKey,
-							userId: currentUser.value.id,
+							userId: session.id,
 							state: payload.state,
 						});
 					}).pipe(
 						Effect.catchTag("AuthKeyMintRateLimited", () =>
 							Effect.fail(new HttpApiError.BadRequest()),
+						),
+						Effect.catchTag("AuthKeySessionExpired", () =>
+							Effect.succeed(HttpServerResponse.empty({ status: 401 })),
 						),
 						Effect.catchTag("UnknownException", () =>
 							Effect.fail(new Http.InternalServerError({ cause: "unknown" })),

@@ -801,10 +801,16 @@ describe("authOptions", () => {
 
 		const session = await options.callbacks?.session?.({
 			session: { user: {}, expires: "" },
-			token: { id: AUTHENTICATED_USER.id, authTime: 1234, authMethod: "email" },
+			token: {
+				id: AUTHENTICATED_USER.id,
+				authTime: 1234,
+				authMethod: "email",
+				sessionVersion: 7,
+			},
 		} as never);
 		expect((session as { authTime?: number }).authTime).toBe(1234);
 		expect((session as { authMethod?: string }).authMethod).toBe("email");
+		expect(session).toMatchObject({ authSessionVersion: 7 });
 	});
 
 	it.each(["workos", "google", "apple"])(
