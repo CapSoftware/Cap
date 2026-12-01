@@ -15,16 +15,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import kotlinx.coroutines.launch
 import so.cap.kit.CapDetail
 import so.cap.kit.CapFormat
 import so.cap.kit.CapSummary
@@ -54,10 +53,11 @@ internal fun CapMoreActions(
     val webUrl = SafeUrl.web(cap.shareUrl)
     val owned = cap.isOwned(session.credentials.userId)
     val management = model.management
-    val scope = rememberCoroutineScope()
     val videos = remember(context) { DeviceVideos(context.applicationContext) }
     var expanded by remember { mutableStateOf(false) }
     var dialog by rememberSaveable { mutableStateOf<MoreDialog?>(null) }
+    val isGone = management.isGone
+    LaunchedEffect(isGone) { if (isGone) onClose() }
     when (dialog) {
         MoreDialog.Rename ->
             RenameDialog(
@@ -79,7 +79,7 @@ internal fun CapMoreActions(
                 cap = cap,
                 onConfirm = {
                     dialog = null
-                    scope.launch { if (session.delete(cap)?.await() == true) onClose() }
+                    management.delete()
                 },
                 onDismiss = { dialog = null },
             )
@@ -96,7 +96,7 @@ internal fun CapMoreActions(
                 ownerName = cap.ownerName,
                 onBlock = {
                     dialog = null
-                    scope.launch { if (management.blockOwner()?.await() == true) onClose() }
+                    management.blockOwner()
                 },
                 onDismiss = { dialog = null },
             )

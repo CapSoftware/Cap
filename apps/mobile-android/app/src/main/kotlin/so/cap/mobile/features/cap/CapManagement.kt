@@ -32,6 +32,9 @@ class CapManagement(
     var isSaving by mutableStateOf(false)
         private set
 
+    var isGone by mutableStateOf(false)
+        private set
+
     fun setPublic(isPublic: Boolean): Job? = updateSharing(isPublic, linkAccess = null)
 
     fun setLinkAccess(linkAccess: LinkAccess): Job? =
@@ -106,6 +109,11 @@ class CapManagement(
         }
     }
 
+    fun delete(): Deferred<Boolean>? {
+        val deleting = session.delete(model.detail?.cap ?: return null) ?: return null
+        return scope.async { deleting.await().also { if (it) isGone = true } }
+    }
+
     fun blockOwner(): Deferred<Boolean>? {
         val ownerId = model.detail?.cap?.ownerId ?: return null
         return scope.async {
@@ -113,6 +121,7 @@ class CapManagement(
                 api.blockUser(ownerId)
                 session.ownerBlocked(model.id.rawValue)
                 session.toasts.show("User blocked", R.drawable.ic_back_hand)
+                isGone = true
                 true
             } catch (failure: CapApiException) {
                 session.toasts.show(failure.error)
