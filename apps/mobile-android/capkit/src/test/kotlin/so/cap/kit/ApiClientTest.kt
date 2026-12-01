@@ -1173,6 +1173,9 @@ class ApiClientTest {
             api.updatePassword(id, password = null)
             api.capAnalytics(id, AnalyticsRange.WEEK)
             api.updateUploadProgress(id, uploaded = 1, total = 2)
+            api.editState(id)
+            api.saveEdit(id, EditTimeline(60.0))
+            api.restoreOriginal(id)
             api.deleteCap(id)
             val requests = server.requests
             assertTrue(
@@ -1206,6 +1209,134 @@ class ApiClientTest {
                     CapApiError.InvalidResponse,
                     failure { server.api().deleteComment("c_1") },
                 )
+            }
+    }
+
+    @Test
+    fun editRequestsMatchTheContract() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            val id = CapId.parse("cap_1")!!
+            assertEquals(
+                CapEditState(CapEditState.Status.AVAILABLE, 61.2, hasEdits = true),
+                api.editState(id),
+            )
+            api.saveEdit(id, EditTimeline(12.5).splitting(atOutput = 2.5)!!.deleting(clipAt = 0)!!)
+            val cut = EditTimeline(60.0).splitting(10.0)!!.splitting(30.0)!!.deleting(1)!!
+            api.saveEdit(id, cut.trimmingEnd(clipAt = 1, end = 45.125))
+            api.saveEdit(id, EditTimeline(60.0).splitting(atOutput = 20.0)!!)
+            api.restoreOriginal(id)
+            server.assertShapes(
+                Shape("GET", "/api/mobile/caps/cap_1/edit"),
+                Shape(
+                    "POST",
+                    "/api/mobile/caps/cap_1/edit",
+                    """{"sourceDuration":12.5,"keepRanges":[{"start":2.5,"end":12.5}]}""",
+                ),
+                Shape(
+                    "POST",
+                    "/api/mobile/caps/cap_1/edit",
+                    """{"sourceDuration":60.0,"keepRanges":[{"start":0.0,"end":10.0},{"start":30.0,"end":45.125}]}""",
+                ),
+                Shape(
+                    "POST",
+                    "/api/mobile/caps/cap_1/edit",
+                    """{"sourceDuration":60.0,"keepRanges":[{"start":0.0,"end":20.0},{"start":20.0,"end":60.0}]}""",
+                ),
+                Shape("POST", "/api/mobile/caps/cap_1/edit/restore"),
+            )
+            assertEquals(
+                listOf("sourceDuration", "keepRanges"),
+                server.requests[1].json.keys.toList(),
+            )
+        }
+    }
+
+    @Test
+    fun anEditWithNothingToKeepOrANumberJSONCannotCarryIsNeverSent() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            val id = CapId.parse("cap_1")!!
+            assertEquals(CapApiError.BadRequest, failure { api.saveEdit(id, EditTimeline(0.0)) })
+            assertEquals(
+                CapApiError.BadRequest,
+                failure { api.saveEdit(id, EditTimeline(30.0, emptyList())) },
+            )
+            assertEquals(
+                CapApiError.BadRequest,
+                failure { api.saveEdit(id, EditTimeline(Double.POSITIVE_INFINITY)) },
+            )
+            assertEquals(emptyList<RecordedRequest>(), server.requests)
+        }
+    }
+
+    @Test
+    fun editStateReadsStatusesItDoesNotKnowAsNotEditable() = runTest {
+        val bodies =
+            mapOf(
+                "/api/mobile/caps/later/edit" to
+                    """{"status":"later","duration":1,"hasEdits":false,"extra":true}""",
+                "/api/mobile/caps/pro/edit" to
+                    """{"status":"pro_required","duration":0,"hasEdits":false}""",
+                "/api/mobile/caps/text/edit" to
+                    """{"status":"busy","duration":"61.2","hasEdits":true}""",
+                "/api/mobile/caps/short/edit" to """{"status":"busy","duration":61.2}""",
+            )
+        LoopbackServer { Reply(200, bodies.getValue(it.path)) }
+            .use { server ->
+                val api = server.api()
+                assertEquals(
+                    CapEditState(CapEditState.Status.NOT_EDITABLE, 1.0, hasEdits = false),
+                    api.editState(CapId.parse("later")!!),
+                )
+                assertEquals(
+                    CapEditState(CapEditState.Status.PRO_REQUIRED, 0.0, hasEdits = false),
+                    api.editState(CapId.parse("pro")!!),
+                )
+                for (id in listOf("text", "short")) {
+                    assertEquals(
+                        id,
+                        CapApiError.InvalidResponse,
+                        failure { api.editState(CapId.parse(id)!!) },
+                    )
+                }
+            }
+    }
+
+    @Test
+    fun editFailuresKeepTheirStatusAndAreNotSentTwice() = runTest {
+        val status = AtomicInteger()
+        LoopbackServer { Reply(status.get(), "{}") }
+            .use { server ->
+                val api = server.api()
+                val id = CapId.parse("cap_1")!!
+                val statuses = listOf(400, 403, 404, 409, 429, 500)
+                for (code in statuses) {
+                    status.set(code)
+                    val expected = CapApiError.from(code)
+                    assertEquals(expected, failure { api.editState(id) })
+                    assertEquals(expected, failure { api.saveEdit(id, EditTimeline(60.0)) })
+                    assertEquals(expected, failure { api.restoreOriginal(id) })
+                }
+                assertEquals(CapApiError.Conflict, CapApiError.from(409))
+                assertEquals(statuses.size * 3, server.requests.size)
+            }
+    }
+
+    @Test
+    fun anEditThatIsNotAcknowledgedIsAnInvalidResponse() = runTest {
+        LoopbackServer {
+            Reply(200, if (it.path.endsWith("/restore")) "" else """{"success":false}""")
+        }
+            .use { server ->
+                val api = server.api()
+                val id = CapId.parse("cap_1")!!
+                assertEquals(
+                    CapApiError.InvalidResponse,
+                    failure { api.saveEdit(id, EditTimeline(60.0)) },
+                )
+                assertEquals(CapApiError.InvalidResponse, failure { api.restoreOriginal(id) })
+                assertEquals(2, server.requests.size)
             }
     }
 }
@@ -1354,6 +1485,8 @@ private fun cannedReply(request: RecordedRequest): Reply {
             path == "caps/cap_1" && request.method == "GET" ->
                 """{"cap":$CAP_JSON,"summary":null,"chapters":[],"transcriptionStatus":null,"comments":[],"shareUrl":"https://cap.so/s/cap_1"}"""
             path.endsWith("/access") -> """{"status":"granted"}"""
+            path.endsWith("/edit") && request.method == "GET" ->
+                """{"status":"available","duration":61.2,"hasEdits":true}"""
             path.endsWith("/unlock") ->
                 """{"accessToken":"sealed-token","expiresAt":"2099-01-01T00:00:00.000Z"}"""
             path.endsWith("/sharing") || path.endsWith("/title") || path.endsWith("/password") ->

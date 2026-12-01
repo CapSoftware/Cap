@@ -351,6 +351,18 @@ class CapApi(
 
     suspend fun deleteCap(id: CapId) = expectSuccess(mobile(HttpMethod.DELETE, "caps", id.rawValue))
 
+    suspend fun editState(id: CapId): CapEditState =
+        fetch(mobile(HttpMethod.GET, "caps", id.rawValue, "edit"))
+
+    suspend fun saveEdit(id: CapId, timeline: EditTimeline) {
+        if (timeline.clips.isEmpty()) throw CapApiException(CapApiError.BadRequest)
+        val body = encode(CapEditBody(timeline.sourceDuration, timeline.keepRanges))
+        expectSuccess(mobile(HttpMethod.POST, "caps", id.rawValue, "edit", body = body))
+    }
+
+    suspend fun restoreOriginal(id: CapId) =
+        expectSuccess(mobile(HttpMethod.POST, "caps", id.rawValue, "edit", "restore"))
+
     suspend fun playback(id: CapId): Playback =
         fetch(mobile(HttpMethod.GET, "caps", id.rawValue, "playback", access = id))
 
@@ -604,6 +616,9 @@ internal class SuccessResponse(
 @Serializable internal class RecordingTargetsResponse(val uploads: Map<String, UploadTarget>)
 
 @Serializable internal class UploadTargetResponse(val upload: UploadTarget)
+
+@Serializable
+internal class CapEditBody(val sourceDuration: Double, val keepRanges: List<EditRange>)
 
 class EncodedImage(val data: ByteArray, val contentType: String, val fileName: String) {
     internal val payload: JsonObject
