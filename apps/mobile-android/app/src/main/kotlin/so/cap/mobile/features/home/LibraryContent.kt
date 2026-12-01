@@ -57,6 +57,7 @@ fun LibraryContent(
     library: LibraryModel,
     onOpenFolder: (Folder) -> Unit,
     onOpenCap: (CapId) -> Unit,
+    onAdd: (AddAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     LifecycleStartEffect(library) {
@@ -138,6 +139,19 @@ fun LibraryContent(
                                     R.string.home_empty_space
                                 }
                             ),
+                        actions =
+                            if (library.key.scope == LibraryScope.Personal) {
+                                {
+                                    AddMenu(
+                                        showsNewFolder =
+                                            library.key.folderId == null && session.canCreateFolder,
+                                        onAction = onAdd,
+                                        prominent = true,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                     )
                 }
             }

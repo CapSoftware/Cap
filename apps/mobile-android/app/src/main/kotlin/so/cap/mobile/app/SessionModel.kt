@@ -183,6 +183,41 @@ class SessionModel(
         }
     }
 
+    var folderDraft: FolderDraft? by mutableStateOf(null)
+        private set
+
+    val canCreateFolder: Boolean
+        get() = libraryScope == LibraryScope.Personal || selectedSpace?.canManage == true
+
+    fun beginFolder() {
+        if (canCreateFolder) folderDraft = FolderDraft(libraryScope)
+    }
+
+    fun cancelFolder() {
+        folderDraft = null
+    }
+
+    fun saveFolder(): Job? {
+        val draft = folderDraft ?: return null
+        val organization = organizationId ?: return null
+        val name = draft.name.text.trim().toString()
+        if (name.isEmpty() || draft.isSaving) return null
+        draft.isSaving = true
+        draft.error = null
+        return scope.launch {
+            try {
+                val folder = api.createFolder(name, draft.color, draft.scope.spaceId)
+                libraries[LibraryKey(organization, draft.scope, folderId = null)]?.insert(folder)
+                toasts.show("Folder created", R.drawable.ic_folder)
+                if (folderDraft === draft) folderDraft = null
+            } catch (failure: CapApiException) {
+                draft.error = failure.error.description
+            } finally {
+                draft.isSaving = false
+            }
+        }
+    }
+
     fun setPublic(cap: CapSummary, isPublic: Boolean): Job? {
         val id = CapId.parse(cap.id) ?: return null
         val token = edits.beginVisibility(cap, isPublic)

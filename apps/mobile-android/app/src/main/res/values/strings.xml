@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="action_cancel">Cancel</string>
+    <string name="add_import_loom">Import from Loom</string>
+    <string name="add_label">Add</string>
+    <string name="add_new_folder">New folder</string>
+    <string name="add_prominent">Add a video</string>
+    <string name="add_record">Record</string>
+    <string name="add_upload_files">Upload from Files</string>
+    <string name="add_upload_photos">Upload from Photos</string>
     <string name="app_name">Cap</string>
     <string name="button_loading_label">%1$s, loading</string>
     <string name="cap_action_copy_link">Copy link</string>
@@ -24,7 +31,11 @@
         <item quantity="one">%d Cap</item>
         <item quantity="other">%d Caps</item>
     </plurals>
+    <string name="folder_color_label">Color</string>
+    <string name="folder_create">Create</string>
     <string name="folder_label">%1$s folder, %2$s</string>
+    <string name="folder_name_label">Folder name</string>
+    <string name="folder_new_title">New folder</string>
     <string name="home_bootstrap_failed">Couldn\'t load Cap</string>
     <string name="home_caps_section">Caps</string>
     <string name="home_empty_personal">Upload a video from Photos or Files, or import from Loom. Recordings from Cap for desktop show up here too.</string>

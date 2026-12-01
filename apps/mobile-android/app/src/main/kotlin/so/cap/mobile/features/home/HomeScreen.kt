@@ -30,7 +30,18 @@ fun HomeScreen(
     session: SessionModel,
     onOpenFolder: (Folder, LibraryScope) -> Unit,
     onOpenCap: (CapId) -> Unit,
+    onAdd: (AddAction) -> Unit,
 ) {
+    val add: (AddAction) -> Unit = { action ->
+        if (action == AddAction.NewFolder) session.beginFolder() else onAdd(action)
+    }
+    session.folderDraft?.let { draft ->
+        NewFolderSheet(
+            draft = draft,
+            onSave = { session.saveFolder() },
+            onCancel = session::cancelFolder,
+        )
+    }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column {
             TopAppBar(
@@ -48,7 +59,10 @@ fun HomeScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
+                },
+                actions = {
+                    AddMenu(showsNewFolder = session.canCreateFolder, onAction = add)
+                },
             )
             if (session.showsScopeBar) ScopeBar(session)
             val libraryKey = session.currentLibraryKey
@@ -60,6 +74,7 @@ fun HomeScreen(
                         library = session.library(libraryKey),
                         onOpenFolder = { onOpenFolder(it, libraryKey.scope) },
                         onOpenCap = onOpenCap,
+                        onAdd = add,
                     )
                 }
             } else if (error != null) {

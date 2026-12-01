@@ -31,6 +31,7 @@ fun FolderScreen(
     scope: LibraryScope,
     onBack: () -> Unit,
     onOpenCap: (CapId) -> Unit,
+    onAdd: (AddAction) -> Unit,
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column {
@@ -51,6 +52,11 @@ fun FolderScreen(
                         )
                     }
                 },
+                actions = {
+                    if (scope == LibraryScope.Personal) {
+                        AddMenu(showsNewFolder = false, onAction = onAdd)
+                    }
+                },
             )
             val organizationId = session.organizationId
             if (organizationId != null) {
@@ -59,6 +65,7 @@ fun FolderScreen(
                     library = session.library(LibraryKey(organizationId, scope, folderId)),
                     onOpenFolder = {},
                     onOpenCap = onOpenCap,
+                    onAdd = onAdd,
                 )
             }
         }

@@ -42,6 +42,7 @@ import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.ToastHost
+import so.cap.mobile.features.home.AddAction
 import so.cap.mobile.features.home.FolderScreen
 import so.cap.mobile.features.home.HomeScreen
 
@@ -58,6 +59,8 @@ sealed interface Route : NavKey {
     @Serializable data class Cap(val id: String) : Route
 
     @Serializable data class Folder(val id: String, val name: String, val spaceId: String?) : Route
+
+    @Serializable data class Pending(val action: AddAction) : Route
 
     @Serializable data object Analytics : Route
 
@@ -77,6 +80,11 @@ fun MainShell(session: SessionModel, settings: @Composable () -> Unit) {
             AppTab.Analytics -> analyticsStack
             AppTab.Settings -> settingsStack
         }
+
+    val add: (AddAction) -> Unit = { action ->
+        if (action == AddAction.Record) recorderOpen = true
+        else capsStack.add(Route.Pending(action))
+    }
 
     BackHandler(enabled = tab != AppTab.Caps && backStack.size == 1) { tab = AppTab.Caps }
 
@@ -129,6 +137,7 @@ fun MainShell(session: SessionModel, settings: @Composable () -> Unit) {
                                         capsStack.add(Route.Cap(id.rawValue))
                                     }
                                 },
+                                onAdd = add,
                             )
                         }
                         entry<Route.Folder> { route ->
@@ -145,10 +154,22 @@ fun MainShell(session: SessionModel, settings: @Composable () -> Unit) {
                                         capsStack.add(Route.Cap(id.rawValue))
                                     }
                                 },
+                                onAdd = add,
                             )
                         }
                         entry<Route.Cap> { route ->
-                            CapPlaceholder(route.id, onBack = { capsStack.removeLastOrNull() })
+                            BackPlaceholder(
+                                title = stringResource(R.string.cap_placeholder_title),
+                                body = route.id,
+                                onBack = { capsStack.removeLastOrNull() },
+                            )
+                        }
+                        entry<Route.Pending> { route ->
+                            BackPlaceholder(
+                                title = stringResource(route.action.label),
+                                body = null,
+                                onBack = { capsStack.removeLastOrNull() },
+                            )
                         }
                         entry<Route.Analytics> { PlaceholderPage(R.string.tab_analytics) }
                         entry<Route.Settings> { settings() }
@@ -202,11 +223,11 @@ private fun PlaceholderPage(@StringRes title: Int) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CapPlaceholder(id: String, onBack: () -> Unit) {
+private fun BackPlaceholder(title: String, body: String?, onBack: () -> Unit) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column {
             TopAppBar(
-                title = { Text(stringResource(R.string.cap_placeholder_title)) },
+                title = { Text(title) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
@@ -216,7 +237,7 @@ private fun CapPlaceholder(id: String, onBack: () -> Unit) {
                     }
                 },
             )
-            Text(text = id, modifier = Modifier.padding(CapTheme.spacing))
+            if (body != null) Text(text = body, modifier = Modifier.padding(CapTheme.spacing))
         }
     }
 }

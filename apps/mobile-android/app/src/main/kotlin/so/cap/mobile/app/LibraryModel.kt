@@ -89,6 +89,7 @@ class LibraryModel(
     private var page = 1
     private var lastRefresh: TimeMark? = null
     private var poll: Job? = null
+    private var added = emptyList<Pair<Int, Folder>>()
 
     internal val isPolling: Boolean
         get() = poll?.isActive == true
@@ -171,10 +172,20 @@ class LibraryModel(
 
     private fun apply(first: CapsPage, asked: Int) {
         caps = edits.shown(first.caps, asked)
-        if (key.folderId == null) folders = first.folders
+        if (key.folderId == null) {
+            added = added.filter { it.first == generation }
+            val listed = first.folders.mapTo(mutableSetOf()) { it.id }
+            folders = added.map { it.second }.filter { it.id !in listed } + first.folders
+        }
         page = first.page
         hasMore = first.hasMore
         total = first.total - (first.caps.size - caps.size)
+    }
+
+    internal fun insert(folder: Folder) {
+        if (folders.any { it.id == folder.id }) return
+        added = listOf(generation to folder) + added
+        folders = listOf(folder) + folders
     }
 
     internal fun update(id: String, change: (CapSummary) -> CapSummary) {
