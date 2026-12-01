@@ -317,7 +317,7 @@ class LibraryTest {
     }
 
     @Test
-    fun theAddMenuListsWhatCanBeAddedAndOpensAPlaceholder() {
+    fun theAddMenuListsWhatCanBeAddedAndOpensTheLoomSheet() {
         launch()
 
         compose.onNode(hasContentDescription("Add")).performClick()
@@ -336,9 +336,10 @@ class LibraryTest {
         }
 
         compose.onNode(hasText("Import from Loom")).performClick()
-        compose.onNode(hasText("Import from Loom")).assertIsDisplayed()
-        compose.onNode(hasContentDescription("Back")).performClick()
+        heading("Import from Loom").assertIsDisplayed()
+        button("Cancel").performClick()
         heading("My Caps").assertIsDisplayed()
+        heading("Import from Loom").assertDoesNotExist()
     }
 
     @Test
