@@ -149,6 +149,18 @@ class CapSocialTest {
     }
 
     @Test
+    fun aLinkToALateReplyShowsItAndKeepsItsThreadOpen() {
+        relay.extraReplies = mapOf("c3" to 8)
+        val model = open("cap_london")
+        await { model.threads.single { it.id == "c3" }.replies.size >= 8 }
+
+        checkNotNull(scenario).onActivity { model.highlightedCommentId = "relay_reply_8" }
+        await { model.highlightedCommentId == null }
+
+        compose.onNode(hasText("Relay reply 8")).assertIsDisplayed()
+    }
+
+    @Test
     fun deletingYourCommentAsksFirst() {
         val model = open("cap_london")
         newestFirst()

@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -31,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,7 +84,11 @@ import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
 import so.cap.mobile.designsystem.monospacedDigit
 
-internal fun LazyListScope.commentsSection(model: CapDetailModel, player: CapPlayer?) {
+internal fun LazyListScope.commentsSection(
+    model: CapDetailModel,
+    player: CapPlayer?,
+    revealedCommentId: String?,
+) {
     if (model.showsReactionCounts) {
         item(key = REACTION_COUNTS_KEY) {
             ReactionCounts(model, player, Modifier.padding(horizontal = CapTheme.spacing))
@@ -103,7 +110,13 @@ internal fun LazyListScope.commentsSection(model: CapDetailModel, player: CapPla
         CommentsHeader(model, Modifier.padding(horizontal = CapTheme.spacing))
     }
     items(threads, key = { it.id }) { thread ->
-        ThreadView(thread, model, player, Modifier.padding(horizontal = CapTheme.spacing))
+        ThreadView(
+            thread,
+            model,
+            player,
+            revealedCommentId,
+            Modifier.padding(horizontal = CapTheme.spacing),
+        )
     }
 }
 
@@ -158,16 +171,16 @@ private fun ThreadView(
     thread: CommentThread,
     model: CapDetailModel,
     player: CapPlayer?,
+    revealedCommentId: String?,
     modifier: Modifier,
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        CommentRow(thread.root, model, player, isReply = false)
+        CommentRow(thread.root, model, player, isReply = false, revealedCommentId)
         if (thread.replies.isEmpty()) return@Column
         var expanded by rememberSaveable { mutableStateOf(false) }
-        val showAll =
-            expanded ||
-                thread.replies.size <= COLLAPSED_REPLIES + 1 ||
-                thread.replies.any { it.id == model.highlightedCommentId }
+        val highlightsAReply = thread.replies.any { it.id == model.highlightedCommentId }
+        LaunchedEffect(highlightsAReply) { if (highlightsAReply) expanded = true }
+        val showAll = expanded || thread.replies.size <= COLLAPSED_REPLIES + 1 || highlightsAReply
         val visible = if (showAll) thread.replies else thread.replies.take(COLLAPSED_REPLIES)
         val line = MaterialTheme.colorScheme.outlineVariant
         Column(
@@ -183,7 +196,9 @@ private fun ThreadView(
             },
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            for (reply in visible) CommentRow(reply, model, player, isReply = true)
+            for (reply in visible) {
+                CommentRow(reply, model, player, isReply = true, revealedCommentId)
+            }
             if (!showAll) {
                 val hidden = thread.replies.size - visible.size
                 TextButton(
@@ -212,8 +227,12 @@ private fun CommentRow(
     model: CapDetailModel,
     player: CapPlayer?,
     isReply: Boolean,
+    revealedCommentId: String?,
 ) {
     val context = LocalContext.current
+    val reveal = remember { BringIntoViewRequester() }
+    val isRevealed = revealedCommentId == comment.id
+    LaunchedEffect(isRevealed) { if (isRevealed) reveal.bringIntoView() }
     val haptics = LocalHapticFeedback.current
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
     val accent = MaterialTheme.colorScheme.primary
@@ -253,7 +272,7 @@ private fun CommentRow(
     }
     val copy = { copyPlainText(context, R.string.comment_clip_label, comment.content) }
     val play = { if (timestamp != null) player?.seek(timestamp) }
-    Box(Modifier.alpha(if (isPending) PENDING_ALPHA else 1f)) {
+    Box(Modifier.bringIntoViewRequester(reveal).alpha(if (isPending) PENDING_ALPHA else 1f)) {
         Row(
             Modifier.fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))

@@ -56,6 +56,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var refusesComments = false
 
+    @Volatile var extraReplies: Map<String, Int> = emptyMap()
+
     @Volatile
     var capTitles: List<String> = emptyList()
         private set
@@ -163,12 +165,40 @@ class FixtureRelay(private val fixture: String) : Closeable {
                 method == "GET" &&
                     target.substringBefore('?') == "/api/mobile/caps" &&
                     "folderId=" !in target
-            Reply(
-                response.code,
-                type,
-                (if (isRootList) paged(text, target) else text).toByteArray(),
-            )
+            val isDetail =
+                method == "GET" &&
+                    target.startsWith("/api/mobile/caps/") &&
+                    target.substringBefore('?').count { it == '/' } == 4
+            val body =
+                when {
+                    isRootList -> paged(text, target)
+                    isDetail && extraReplies.isNotEmpty() -> withReplies(text)
+                    else -> text
+                }
+            Reply(response.code, type, body.toByteArray())
         }
+    }
+
+    private fun withReplies(detail: String): String {
+        val json = JSONObject(detail)
+        val comments = json.optJSONArray("comments") ?: return detail
+        val all = (0 until comments.length()).map(comments::getJSONObject)
+        for ((parentId, count) in extraReplies) {
+            val parent = all.firstOrNull { it.getString("id") == parentId } ?: continue
+            for (number in 1..count) {
+                val created = "2030-01-01T00:00:%02d.000Z".format(number)
+                comments.put(
+                    JSONObject(parent.toString())
+                        .put("id", "relay_reply_$number")
+                        .put("content", "Relay reply $number")
+                        .put("timestamp", JSONObject.NULL)
+                        .put("parentCommentId", parentId)
+                        .put("createdAt", created)
+                        .put("updatedAt", created)
+                )
+            }
+        }
+        return json.toString()
     }
 
     private fun paged(list: String, target: String): String {

@@ -235,7 +235,9 @@ private fun LoadedContent(
         list.animateScrollToItem(sectionsIndex)
     }
     val highlighted = model.highlightedCommentId
+    var revealedCommentId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(highlighted) {
+        revealedCommentId = null
         val id = highlighted ?: return@LaunchedEffect
         if (model.commentsEnabled) model.section = Section.Comments
         commentItemOffset(model, id)?.let { offset ->
@@ -244,6 +246,7 @@ private fun LoadedContent(
                 -list.layoutInfo.viewportSize.height / 3,
             )
         }
+        revealedCommentId = id
         delay(HIGHLIGHT_DURATION)
         model.highlightedCommentId = null
     }
@@ -351,7 +354,8 @@ private fun LoadedContent(
                                 }
                             }
                             when (current) {
-                                Section.Comments -> commentsSection(model, player)
+                                Section.Comments ->
+                                    commentsSection(model, player, revealedCommentId)
                                 Section.Summary -> summarySection(model, player)
                                 Section.Transcript ->
                                     transcriptSection(
