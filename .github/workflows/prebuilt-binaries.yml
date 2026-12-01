@@ -158,8 +158,18 @@ jobs:
             artifact="cap-bin-$KEY-$target"
             existing="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$artifact&per_page=20" \
               --jq '[.artifacts[] | select(.expired | not)] | sort_by(.created_at) | last | .workflow_run.id // empty')"
+            # Stacked pull requests share build inputs: when another run is
+            # already building this key, wait for its artifact instead.
+            running=""
+            for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/prebuilt-binaries.yml/runs?status=in_progress&per_page=30" --jq '.workflow_runs[].id'); do
+              [[ "$id" == "$GITHUB_RUN_ID" ]] && continue
+              if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" --jq '.jobs[] | select(.status != "completed") | .name' \
+                  | grep -qF "($name, $KEY)"; then running="$id"; break; fi
+            done
             if [[ -n "$existing" ]]; then
               echo "- $name: reusing \`$artifact\` from run $existing" >> "$GITHUB_STEP_SUMMARY"
+            elif [[ -n "$running" ]]; then
+              echo "- $name: run $running is building \`$artifact\`; verify waits for it" >> "$GITHUB_STEP_SUMMARY"
             else
               echo "- $name: building \`$artifact\`" >> "$GITHUB_STEP_SUMMARY"
               build="$(jq -c --arg n "$name" --arg t "$target" --arg r "$runner" '. + [{name: $n, target: $t, runner: $r}]' <<< "$build")"
@@ -170,7 +180,8 @@ jobs:
           echo "macos=$(tr -d ' ' <<< ",$wanted," | grep -q ',macos,' && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Release binaries (${{ matrix.settings.name }})
+    # The key in the name lets another run's plan see this build is under way.
+    name: Release binaries (${{ matrix.settings.name }}, ${{ needs.plan.outputs.key }})
     needs: plan
     if: needs.plan.outputs.any == 'true'
     strategy:
@@ -186,13 +197,28 @@ jobs:
       CARGO_PROFILE_RELEASE_DEBUG: "0"
       CARGO_PROFILE_RELEASE_STRIP: symbols
     steps:
+      - name: Built while this job waited?
+        id: again
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: cap-bin-${{ needs.plan.outputs.key }}-${{ matrix.settings.target }}
+        run: |
+          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=5" --jq '[.artifacts[] | select(.expired | not)] | length')
+          if [[ "$n" != 0 ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "\`$NAME\` was built by another run while this one waited" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Checkout the commit to build
+        if: steps.again.outputs.skip != 'true'
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
 
       - name: Checkout the proof tools
+        if: steps.again.outputs.skip != 'true'
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -201,19 +227,21 @@ jobs:
           sparse-checkout: scripts/proof
 
       - name: Install Linux desktop dependencies
-        if: ${{ runner.os == 'Linux' }}
+        if: ${{ steps.again.outputs.skip != 'true' && (runner.os == 'Linux') }}
         uses: ./.github/actions/install-desktop-deps
 
       - name: Allow long paths in Zed's git dependencies
-        if: ${{ runner.os == 'Windows' }}
+        if: ${{ steps.again.outputs.skip != 'true' && (runner.os == 'Windows') }}
         run: git config --global core.longpaths true
 
       - name: Rust setup
+        if: steps.again.outputs.skip != 'true'
         uses: dtolnay/rust-toolchain@1.88.0
         with:
           targets: ${{ matrix.settings.target }}
 
       - uses: ./.github/actions/setup-rust-cache
+        if: steps.again.outputs.skip != 'true'
         with:
           target: ${{ matrix.settings.target }}
           prefix-key: v1-rust-prebuilt
@@ -223,12 +251,14 @@ jobs:
             apps/desktop-gpui -> target
 
       - name: Run setup
+        if: steps.again.outputs.skip != 'true'
         shell: bash
         run: node scripts/setup.js
         env:
           RUST_TARGET_TRIPLE: ${{ matrix.settings.target }}
 
       - name: Build the CLI and muxer
+        if: steps.again.outputs.skip != 'true'
         shell: bash
         run: |
           start=$(date +%s)
@@ -236,6 +266,7 @@ jobs:
           echo "CLI and muxer: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build the desktop app
+        if: steps.again.outputs.skip != 'true'
         shell: bash
         run: |
           start=$(date +%s)
@@ -243,6 +274,7 @@ jobs:
           echo "Desktop app: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stage
+        if: steps.again.outputs.skip != 'true'
         shell: bash
         env:
           KEY: ${{ needs.plan.outputs.key }}
@@ -254,6 +286,7 @@ jobs:
           ls -la "$RUNNER_TEMP/cap-bin"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.again.outputs.skip != 'true'
         with:
           name: cap-bin-${{ needs.plan.outputs.key }}-${{ matrix.settings.target }}
           path: ${{ runner.temp }}/cap-bin
@@ -270,7 +303,7 @@ jobs:
     needs: [plan, build]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.macos == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     runs-on: blacksmith-6vcpu-macos-15
-    timeout-minutes: 15
+    timeout-minutes: 50
     steps:
       - name: Checkout the commit
         uses: actions/checkout@v4
@@ -294,6 +327,6 @@ jobs:
         run: |
           set -euo pipefail
           start=$(date +%s)
-          dir="$(python3 .proof-tools/scripts/proof/fetch_binaries.py "$SHA" --target macos --repo . --dest "$RUNNER_TEMP/cap-bin" | tail -1)"
+          dir="$(python3 .proof-tools/scripts/proof/fetch_binaries.py "$SHA" --target macos --repo . --dest "$RUNNER_TEMP/cap-bin" --wait --wait-min 40 | tail -1)"
           echo "Fetched and verified in $(( $(date +%s) - start )) s: $dir" >> "$GITHUB_STEP_SUMMARY"
           ls -la "$dir/bin"
