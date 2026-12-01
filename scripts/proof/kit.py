@@ -166,6 +166,7 @@ def prove_machine_rows(args, rows, base_bins, head_bins, base_key, base_sha, out
                                     "--baseline", str(baseline), "--control", str(args.control),
                                     "--expect-change", args.expect_change, "--out", str(out),
                                     *(["--golden", "--timing-rows", args.timing_rows] if not args.no_golden else []),
+                                    *(["--sequential"] if not args.fixed_reps else []),
                                     *common(rows))).returncode
     return code, (Path(out) / "report.md").read_text()
 
@@ -241,6 +242,7 @@ def main(argv=None):
     parser.add_argument("--no-notes", action="store_true")
     parser.add_argument("--timing-rows", default=None, help="rows that need timing statistics (default: from the impact map)")
     parser.add_argument("--no-golden", action="store_true", help="statistics on every row, as before golden outputs")
+    parser.add_argument("--fixed-reps", action="store_true", help="always --reps head reps (no early stop)")
     args = parser.parse_args(argv)
     if not args.pr and not args.head:
         parser.error("give --pr or --head")

@@ -99,6 +99,43 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(result["failed"], [])
 
 
+class SequentialTest(unittest.TestCase):
+    """At this week's noise (per-rep CV about 2%, envelopes 3-6% on hosted
+    Macs), early stopping must keep false alarms rare and catch clear
+    regressions, with fewer reps than the fixed 8."""
+
+    def simulate(self, true_change_pct, cv_pct=2.0, envelope=4.0, trials=400, seed=7):
+        rng = random.Random(seed)
+        reps, verdicts = [], []
+        for _ in range(trials):
+            values = []
+            verdict = None
+            while verdict is None:
+                values.append(10.0 * (1 + true_change_pct / 100) * (1 + rng.gauss(0, cv_pct / 100)))
+                verdict, _ = stats.sequential_decision("lower", 10.0, values, envelope, max_reps=8)
+            reps.append(len(values))
+            verdicts.append(verdict)
+        return sum(reps) / len(reps), verdicts
+
+    def test_no_change_stops_early_and_rarely_alarms(self):
+        mean, verdicts = self.simulate(0.0)
+        print("no change: mean reps {:.2f} of 8, false alarms {}".format(mean, verdicts.count("REGRESSION")))
+        self.assertLess(mean, 5.0)
+        self.assertLessEqual(verdicts.count("REGRESSION"), 4)  # at most 1% of 400
+
+    def test_clear_regression_is_caught_fast(self):
+        mean, verdicts = self.simulate(20.0)
+        print("+20%: mean reps {:.2f}, caught {}/400".format(mean, verdicts.count("REGRESSION")))
+        self.assertEqual(verdicts.count("REGRESSION"), 400)
+        self.assertLess(mean, 4.0)
+
+    def test_close_cases_take_more_reps(self):
+        mean_close, _ = self.simulate(4.0)
+        mean_none, _ = self.simulate(0.0)
+        print("+4% (at the envelope): mean reps {:.2f}".format(mean_close))
+        self.assertGreater(mean_close, mean_none)
+
+
 class FixturesTest(unittest.TestCase):
     def test_presets_are_deterministic(self):
         config = {"timeline": {"segments": [{"recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 16.6}]}}
