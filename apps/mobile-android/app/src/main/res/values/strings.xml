@@ -79,6 +79,8 @@
     <string name="player_label">Video</string>
     <string name="player_pause">Pause</string>
     <string name="player_play">Play</string>
+    <string name="player_position">Playback position</string>
+    <string name="player_position_value">%1$s of %2$s</string>
     <string name="player_replay">Replay</string>
     <string name="recorder_close">Close</string>
     <string name="settings_cancel">Cancel</string>

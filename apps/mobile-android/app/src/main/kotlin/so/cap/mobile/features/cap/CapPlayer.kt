@@ -68,6 +68,14 @@ class CapPlayer(
     var videoAspect by mutableFloatStateOf(16f / 9f)
         private set
 
+    var scrubTime: Double? by mutableStateOf(null)
+        private set
+
+    var isScrubbing by mutableStateOf(false)
+        private set
+
+    private var wasPlayingBeforeScrub = false
+
     init {
         player.addListener(
             object : Player.Listener {
@@ -123,6 +131,7 @@ class CapPlayer(
     }
 
     private fun updateTime() {
+        if (isScrubbing) return
         currentTime = player.currentPosition / 1000.0
     }
 
@@ -147,6 +156,36 @@ class CapPlayer(
     fun skip(seconds: Double) {
         seek(currentTime + seconds, play = isPlaying)
         controls.show()
+    }
+
+    fun beginScrub(): Boolean {
+        if (isScrubbing) return false
+        wasPlayingBeforeScrub = isPlaying
+        isScrubbing = true
+        controls.isScrubbing = true
+        scrubTime = currentTime
+        player.setScrubbingModeEnabled(true)
+        player.pause()
+        controls.show(autoHide = false)
+        return true
+    }
+
+    fun updateScrub(seconds: Double) {
+        if (!isScrubbing) return
+        val target = seconds.coerceIn(0.0, duration ?: seconds.coerceAtLeast(0.0))
+        scrubTime = target
+        player.seekTo((target * 1000).toLong())
+    }
+
+    fun endScrub() {
+        val target = scrubTime ?: return
+        if (!isScrubbing) return
+        isScrubbing = false
+        controls.isScrubbing = false
+        scrubTime = null
+        player.setScrubbingModeEnabled(false)
+        seek(target, play = wasPlayingBeforeScrub)
+        controls.scheduleHide()
     }
 
     fun release() {

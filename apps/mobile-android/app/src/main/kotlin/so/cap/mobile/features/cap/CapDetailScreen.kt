@@ -195,6 +195,20 @@ private fun LoadedContent(
             detail,
             Modifier.padding(horizontal = CapTheme.spacing).padding(top = 4.dp),
         )
+        val showsTimeline =
+            player != null &&
+                !model.playbackFailed &&
+                !detail.viewer.isScreenshot &&
+                !detail.viewer.overShareLimit &&
+                (player.duration ?: 0.0) > 0
+        if (player != null && showsTimeline) {
+            PlayerTimeline(
+                player = player,
+                chapters =
+                    if (detail.viewer.settings.disableChapters) emptyList() else detail.chapters,
+                modifier = Modifier.padding(horizontal = CapTheme.spacing).padding(top = 8.dp),
+            )
+        }
         PullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = {
