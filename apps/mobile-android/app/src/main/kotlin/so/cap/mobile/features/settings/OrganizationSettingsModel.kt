@@ -5,7 +5,6 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApiError
@@ -14,10 +13,7 @@ import so.cap.kit.OrganizationSettings
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 
-class OrganizationSettingsModel(
-    private val session: SessionModel,
-    private val scope: CoroutineScope,
-) {
+class OrganizationSettingsModel(private val session: SessionModel) {
     var settings: OrganizationSettings? by mutableStateOf(null)
         private set
 
@@ -96,7 +92,7 @@ class OrganizationSettingsModel(
         }
         isSaving = true
         error = null
-        return scope.launch {
+        return session.scope.launch {
             try {
                 apply(session.api.updateOrganizationSettings(trimmedName, normalizedDomain))
                 session.refreshBootstrap().join()
@@ -112,7 +108,7 @@ class OrganizationSettingsModel(
     fun changeIcon(change: suspend () -> OrganizationSettings, done: String): Job? {
         if (!isCurrent) return null
         isUpdatingIcon = true
-        return scope.launch {
+        return session.scope.launch {
             try {
                 apply(change(), keepEdits = true)
                 session.refreshBootstrap().join()

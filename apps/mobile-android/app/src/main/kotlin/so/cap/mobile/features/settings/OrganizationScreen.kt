@@ -45,7 +45,7 @@ import so.cap.mobile.designsystem.OrganizationIcon
 @Composable
 fun OrganizationScreen(session: SessionModel, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val model = remember(session) { OrganizationSettingsModel(session, scope) }
+    val model = remember(session) { OrganizationSettingsModel(session) }
     val forbidden = stringResource(R.string.organization_forbidden)
     val organizationUpdated = stringResource(R.string.organization_updated)
     val iconUpdated = stringResource(R.string.organization_icon_updated)

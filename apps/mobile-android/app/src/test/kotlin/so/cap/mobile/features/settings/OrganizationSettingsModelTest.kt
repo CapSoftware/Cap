@@ -1,6 +1,11 @@
 package so.cap.mobile.features.settings
 
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -70,13 +75,64 @@ class OrganizationSettingsModelTest {
 
     private suspend fun SessionModel.organizationModel(): OrganizationSettingsModel {
         start()?.join()
-        return OrganizationSettingsModel(this, clock.scope).also { it.load() }
+        return OrganizationSettingsModel(this).also { it.load() }
     }
 
     private fun saves() =
         checkNotNull(server).requests.filter {
             it.method == "PATCH" && it.path == "/api/mobile/organization/settings"
         }
+
+    @Test
+    fun aSaveReachesTheAppEvenAfterTheScreenIsGone() = runBlocking {
+        val held = HeldReply(json(organization("org_cap", "Renamed")))
+        val session = session { request ->
+            if (request.method == "PATCH" && request.path == "/api/mobile/organization/settings") {
+                held.answer()
+            } else {
+                null
+            }
+        }
+        val model = session.organizationModel()
+        val bootstraps = checkNotNull(server).count("GET", "/api/mobile/bootstrap")
+        model.name.setTextAndPlaceCursorAtEnd("Renamed")
+        val screen = CoroutineScope(clock.scope.coroutineContext + Job())
+
+        val started = CompletableDeferred<Job?>()
+        screen.launch { started.complete(model.save("Saved")) }
+        val work = checkNotNull(started.await())
+        held.arrived.await()
+        screen.cancel()
+        held.release.complete(Unit)
+        work.join()
+
+        assertEquals(bootstraps + 1, checkNotNull(server).count("GET", "/api/mobile/bootstrap"))
+        assertEquals("Saved", session.toasts.current.value?.message)
+        assertFalse(model.isSaving)
+    }
+
+    @Test
+    fun anIconChangeReachesTheAppEvenAfterTheScreenIsGone() = runBlocking {
+        val held = HeldReply(json(organization("org_cap", "Cap", icon = null)))
+        val session = session { if (it.method == "DELETE") held.answer() else null }
+        val model = session.organizationModel()
+        val bootstraps = checkNotNull(server).count("GET", "/api/mobile/bootstrap")
+        val screen = CoroutineScope(clock.scope.coroutineContext + Job())
+
+        val started = CompletableDeferred<Job?>()
+        screen.launch {
+            started.complete(model.changeIcon({ session.api.removeOrganizationIcon() }, "Removed"))
+        }
+        val work = checkNotNull(started.await())
+        held.arrived.await()
+        screen.cancel()
+        held.release.complete(Unit)
+        work.join()
+
+        assertEquals(bootstraps + 1, checkNotNull(server).count("GET", "/api/mobile/bootstrap"))
+        assertEquals("Removed", session.toasts.current.value?.message)
+        assertFalse(model.isUpdatingIcon)
+    }
 
     @Test
     fun changingTheIconOrRefreshingKeepsTheDrafts() = runBlocking {
