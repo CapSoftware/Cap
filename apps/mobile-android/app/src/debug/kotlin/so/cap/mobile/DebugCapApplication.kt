@@ -13,7 +13,7 @@ class DebugCapApplication : CapApplication(), Application.ActivityLifecycleCallb
     }
 
     override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) {
-        if (activity !is MainActivity) return
+        if (activity !is MainActivity && activity !is PatternRecorderActivity) return
         val intent = activity.intent
         intent
             .getStringExtra(LaunchArguments.API_BASE_URL)

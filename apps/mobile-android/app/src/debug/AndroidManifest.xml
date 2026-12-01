@@ -9,6 +9,9 @@
         <activity
             android:name=".GalleryActivity"
             android:exported="true" />
+        <activity
+            android:name=".PatternRecorderActivity"
+            android:exported="true" />
     </application>
 
 </manifest>

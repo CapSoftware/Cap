@@ -68,6 +68,8 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.work.runtime)
 
+    debugImplementation(project(":media"))
+
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
 
