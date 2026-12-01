@@ -223,24 +223,11 @@ impl Mp4ExportSettings {
         let _export_activity = cap_rendering::ExportActivity::begin();
         let mut base = base.0;
         if EncoderInputHashes::requested() {
-            // Turbo encodes in its own loop; with frame hashes requested the
-            // standard pipeline runs instead, so every frame is hashed.
-            info!("CAP_EXPORT_FRAME_HASHES is set: exporting with the standard pipeline");
-            let output_size = ProjectUniforms::get_output_size(
-                &base.render_constants.options,
-                &base.project_config,
-                self.resolution_base,
+            // Turbo encodes in its own loop, which does not hash. The proof
+            // tooling exports through the standard pipeline (the CLI).
+            warn!(
+                "CAP_EXPORT_FRAME_HASHES covers the standard export pipeline only; turbo exports are not hashed"
             );
-            let mut on_progress = on_progress;
-            return self
-                .export_nv12(
-                    base,
-                    output_size,
-                    self.fps,
-                    move |frame| on_progress(frame),
-                    ExportNv12Mode::default(),
-                )
-                .await;
         }
         let on_progress = Arc::new(Mutex::new(on_progress));
         let user_cancellation = base
