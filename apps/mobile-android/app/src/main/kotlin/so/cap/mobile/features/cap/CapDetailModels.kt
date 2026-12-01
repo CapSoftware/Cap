@@ -15,11 +15,14 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import so.cap.kit.CapApi
+import so.cap.kit.CapEditState
 import so.cap.kit.CapId
 import so.cap.kit.ShareTarget
 import so.cap.mobile.Route
 import so.cap.mobile.app.PlaybackPreferences
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.features.edit.EditorModel
+import so.cap.mobile.features.edit.EditorPreview
 
 class CapDetailModels(
     private val application: Application,
@@ -32,9 +35,15 @@ class CapDetailModels(
         var player: CapPlayer? by mutableStateOf(null)
     }
 
+    private class EditorEntry(val model: EditorModel, val scope: CoroutineScope) {
+        var preview: EditorPreview? by mutableStateOf(null)
+    }
+
     private var session: SessionModel? = null
     private val entries = mutableMapOf<Route.Cap, Entry>()
     private val commentEdits = mutableMapOf<String, CommentEdits>()
+
+    private val editors = mutableMapOf<String, EditorEntry>()
 
     fun model(route: Route.Cap, session: SessionModel): CapDetailModel {
         if (session !== this.session) {
@@ -88,6 +97,36 @@ class CapDetailModels(
 
     fun player(route: Route.Cap): CapPlayer? = entries[route]?.player
 
+    fun editor(id: CapId, title: String, state: CapEditState): EditorModel {
+        editors[id.rawValue]?.let {
+            return it.model
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val model = EditorModel(id, title, state, api, scope)
+        val entry = EditorEntry(model, scope)
+        editors[id.rawValue] = entry
+        scope.launch {
+            val url = snapshotFlow { model.source }.filterNotNull().first()
+            val preview = EditorPreview(application, media, url, model)
+            entry.preview = preview
+            model.preview = preview
+        }
+        return model
+    }
+
+    fun editorPreview(id: CapId): EditorPreview? = editors[id.rawValue]?.preview
+
+    fun keepEditors(ids: Collection<String>) {
+        val gone = editors.keys - ids.toSet()
+        gone.forEach { id ->
+            editors.remove(id)?.let { entry ->
+                entry.scope.cancel()
+                entry.model.preview = null
+                entry.preview?.release()
+            }
+        }
+    }
+
     fun keep(routes: Collection<Route.Cap>) {
         val gone = entries.keys - routes.toSet()
         gone.forEach { route ->
@@ -103,5 +142,6 @@ class CapDetailModels(
 
     override fun onCleared() {
         keep(emptyList())
+        keepEditors(emptyList())
     }
 }
