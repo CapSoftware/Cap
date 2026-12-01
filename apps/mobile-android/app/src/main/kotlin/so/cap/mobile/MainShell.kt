@@ -7,6 +7,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,8 +26,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -39,8 +38,10 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import kotlinx.serialization.Serializable
-import so.cap.mobile.app.ToastCenter
+import so.cap.mobile.app.SessionModel
+import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.ToastHost
+import so.cap.mobile.features.home.HomeScreen
 
 enum class AppTab(@StringRes val title: Int, @DrawableRes val icon: Int) {
     Caps(R.string.tab_caps, R.drawable.ic_video_library),
@@ -52,15 +53,15 @@ enum class AppTab(@StringRes val title: Int, @DrawableRes val icon: Int) {
 sealed interface Route : NavKey {
     @Serializable data object Caps : Route
 
+    @Serializable data class Cap(val id: String) : Route
+
     @Serializable data object Analytics : Route
 
     @Serializable data object Settings : Route
 }
 
 @Composable
-fun MainShell(settings: @Composable () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val toasts = remember(scope) { ToastCenter(scope) }
+fun MainShell(session: SessionModel, settings: @Composable () -> Unit) {
     var tab by rememberSaveable { mutableStateOf(AppTab.Caps) }
     var recorderOpen by rememberSaveable { mutableStateOf(false) }
     val capsStack = rememberNavBackStack(Route.Caps)
@@ -109,13 +110,27 @@ fun MainShell(settings: @Composable () -> Unit) {
                 onBack = { backStack.removeLastOrNull() },
                 entryProvider =
                     entryProvider {
-                        entry<Route.Caps> { PlaceholderPage(R.string.tab_caps) }
+                        entry<Route.Caps> {
+                            HomeScreen(
+                                session = session,
+                                onOpenCap = { id ->
+                                    if (capsStack.lastOrNull() == Route.Caps) {
+                                        capsStack.add(Route.Cap(id.rawValue))
+                                    }
+                                },
+                            )
+                        }
+                        entry<Route.Cap> { route ->
+                            CapPlaceholder(route.id, onBack = { capsStack.removeLastOrNull() })
+                        }
                         entry<Route.Analytics> { PlaceholderPage(R.string.tab_analytics) }
                         entry<Route.Settings> { settings() }
                     },
             )
         }
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) { ToastHost(toasts) }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            ToastHost(session.toasts)
+        }
         AnimatedVisibility(
             visible = recorderOpen,
             enter = slideInVertically { it },
@@ -155,6 +170,27 @@ private fun tabColors() =
 private fun PlaceholderPage(@StringRes title: Int) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box { TopAppBar(title = { Text(stringResource(title)) }) }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CapPlaceholder(id: String, onBack: () -> Unit) {
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column {
+            TopAppBar(
+                title = { Text(stringResource(R.string.cap_placeholder_title)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            painterResource(R.drawable.ic_arrow_back),
+                            contentDescription = stringResource(R.string.navigate_back),
+                        )
+                    }
+                },
+            )
+            Text(text = id, modifier = Modifier.padding(CapTheme.spacing))
+        }
     }
 }
 

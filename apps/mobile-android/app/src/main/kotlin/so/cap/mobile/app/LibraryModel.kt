@@ -104,7 +104,11 @@ class LibraryModel(
             }
         }
         val refreshedRecently = lastRefresh?.let { it.elapsedNow() < REFRESH_AFTER } ?: false
-        if (!refreshedRecently) load()
+        if (!refreshedRecently) load() else schedulePolling()
+    }
+
+    fun pausePolling() {
+        poll?.cancel()
     }
 
     fun refresh(): Job = scope.launch { load() }

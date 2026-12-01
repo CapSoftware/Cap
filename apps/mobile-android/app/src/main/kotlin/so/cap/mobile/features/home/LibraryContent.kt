@@ -1,0 +1,157 @@
+package so.cap.mobile.features.home
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
+import so.cap.kit.CapId
+import so.cap.mobile.R
+import so.cap.mobile.app.LibraryModel
+import so.cap.mobile.app.LibraryScope
+import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.EmptyState
+import so.cap.mobile.designsystem.InkButton
+import so.cap.mobile.designsystem.SkeletonBlock
+import so.cap.mobile.designsystem.SkeletonText
+import so.cap.mobile.designsystem.shimmering
+
+@Composable
+fun LibraryContent(
+    library: LibraryModel,
+    userId: String,
+    onOpenCap: (CapId) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LifecycleStartEffect(library) {
+        library.loadIfNeeded()
+        onStopOrDispose { library.pausePolling() }
+    }
+    val caps = library.caps
+    val rows = remember(caps) { caps.mapNotNull { cap -> CapId.parse(cap.id)?.let { it to cap } } }
+    val status = library.status
+    Box(modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding =
+                PaddingValues(
+                    start = CapTheme.spacing,
+                    top = 8.dp,
+                    end = CapTheme.spacing,
+                    bottom = 24.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
+        ) {
+            if (status == LibraryModel.Status.Loaded && caps.isEmpty()) {
+                item(key = "empty", contentType = "empty") {
+                    EmptyState(
+                        icon = R.drawable.ic_video_library,
+                        title =
+                            stringResource(
+                                if (library.key.folderId == null) {
+                                    R.string.home_empty_title
+                                } else {
+                                    R.string.home_folder_empty_title
+                                }
+                            ),
+                        modifier = Modifier.padding(top = 40.dp),
+                        description =
+                            stringResource(
+                                if (library.key.scope == LibraryScope.Personal) {
+                                    R.string.home_empty_personal
+                                } else {
+                                    R.string.home_empty_space
+                                }
+                            ),
+                    )
+                }
+            }
+            items(rows, key = { (id) -> "cap:$id" }, contentType = { "cap" }) { (id, cap) ->
+                CapCard(cap = cap, userId = userId, onClick = { onOpenCap(id) })
+                LaunchedEffect(cap.id) { library.loadMoreIfNeeded(cap) }
+            }
+            if (library.isLoadingMore) {
+                item(key = "footer", contentType = "loading") {
+                    Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    }
+                }
+            } else if (library.loadMoreError != null && rows.isNotEmpty()) {
+                item(key = "footer", contentType = "retry") {
+                    TextButton(
+                        onClick = { library.retryLoadMore() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.home_load_more_failed),
+                            style = CapType.footnote,
+                        )
+                    }
+                }
+            }
+        }
+        if (library.isEmpty && status == LibraryModel.Status.Loading) {
+            LibrarySkeleton()
+        } else if (library.isEmpty && status is LibraryModel.Status.Failed) {
+            EmptyState(
+                icon = R.drawable.ic_warning,
+                title = stringResource(R.string.home_load_failed),
+                modifier = Modifier.align(Alignment.Center),
+                description = status.error.description,
+                actions = {
+                    InkButton(onClick = { library.refresh() }) {
+                        Text(stringResource(R.string.home_try_again))
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+fun LibrarySkeleton(modifier: Modifier = Modifier) {
+    val label = stringResource(R.string.home_loading)
+    Column(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .clipToBounds()
+                .wrapContentHeight(Alignment.Top, unbounded = true)
+                .padding(horizontal = CapTheme.spacing, vertical = 8.dp)
+                .shimmering()
+                .clearAndSetSemantics { contentDescription = label },
+        verticalArrangement = Arrangement.spacedBy(22.dp),
+    ) {
+        repeat(SKELETON_CARDS) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SkeletonBlock(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                SkeletonText("A placeholder Cap title", CapType.headline)
+                SkeletonText("2 hours ago · 120 views", CapType.subheadline)
+            }
+        }
+    }
+}
+
+private const val SKELETON_CARDS = 3

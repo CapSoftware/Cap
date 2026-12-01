@@ -1,0 +1,65 @@
+package so.cap.mobile.features.home
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import so.cap.kit.CapId
+import so.cap.mobile.R
+import so.cap.mobile.app.SessionModel
+import so.cap.mobile.designsystem.EmptyState
+import so.cap.mobile.designsystem.InkButton
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen(session: SessionModel, onOpenCap: (CapId) -> Unit) {
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = stringResource(R.string.home_title_personal),
+                        modifier = Modifier.semantics { heading() },
+                    )
+                }
+            )
+            val libraryKey = session.currentLibraryKey
+            val error = session.bootstrapError
+            if (libraryKey != null) {
+                key(libraryKey) {
+                    LibraryContent(
+                        library = session.library(libraryKey),
+                        userId = session.credentials.userId,
+                        onOpenCap = onOpenCap,
+                    )
+                }
+            } else if (error != null) {
+                Box(Modifier.fillMaxSize(), Alignment.Center) {
+                    EmptyState(
+                        icon = R.drawable.ic_wifi_off,
+                        title = stringResource(R.string.home_bootstrap_failed),
+                        description = error.description,
+                        actions = {
+                            InkButton(onClick = { session.refreshBootstrap() }) {
+                                Text(stringResource(R.string.home_try_again))
+                            }
+                        },
+                    )
+                }
+            } else {
+                LibrarySkeleton()
+            }
+        }
+    }
+}

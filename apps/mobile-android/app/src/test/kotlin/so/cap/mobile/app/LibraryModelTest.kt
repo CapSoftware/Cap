@@ -872,6 +872,19 @@ class LibraryModelTest {
     }
 
     @Test
+    fun aPausedLibraryStopsPollingUntilItIsShownAgain() = runBlocking {
+        val model = model { processingPage("a") }
+        model.loadIfNeeded().join()
+
+        model.pausePolling()
+        assertEquals(false, model.isPolling)
+
+        model.loadIfNeeded().join()
+        assertTrue(model.isPolling)
+        assertEquals(1, listRequests())
+    }
+
+    @Test
     fun aCancelledLibraryStopsPolling() = runBlocking {
         val model = model { processingPage("a") }
         model.loadIfNeeded().join()

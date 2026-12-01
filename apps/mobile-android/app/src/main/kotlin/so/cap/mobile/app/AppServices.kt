@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import so.cap.kit.CapApi
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CredentialSnapshot
+import so.cap.kit.SnapshotCache
 
 class AppVersion(val name: String, val build: Long)
 
@@ -40,6 +41,8 @@ class AppServices(
             onUnauthorized = { rejectedSessions.trySend(it) },
         )
 
+    val cache = SnapshotCache(context.cacheDir.resolve("snapshots"))
+
     val images: ImageLoader =
         imageLoader(
             context,
@@ -47,9 +50,11 @@ class AppServices(
             imageCache,
         )
 
-    suspend fun removeLocalData() =
+    suspend fun removeLocalData() {
+        cache.removeAll()
         withContext(Dispatchers.IO) {
             images.memoryCache?.clear()
             imageCache.clear()
         }
+    }
 }

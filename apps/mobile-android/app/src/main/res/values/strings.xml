@@ -2,7 +2,23 @@
 <resources>
     <string name="app_name">Cap</string>
     <string name="button_loading_label">%1$s, loading</string>
+    <string name="cap_open_action">open this Cap</string>
+    <string name="cap_placeholder_title">Cap</string>
+    <string name="cap_private">Private</string>
+    <string name="cap_public">Public</string>
+    <string name="cap_untitled">Untitled</string>
     <string name="error_text_label">Error: %1$s</string>
+    <string name="home_bootstrap_failed">Couldn\'t load Cap</string>
+    <string name="home_empty_personal">Upload a video from Photos or Files, or import from Loom. Recordings from Cap for desktop show up here too.</string>
+    <string name="home_empty_space">Caps shared to this space will appear here.</string>
+    <string name="home_empty_title">No Caps yet</string>
+    <string name="home_folder_empty_title">This folder is empty</string>
+    <string name="home_load_failed">Couldn\'t load Caps</string>
+    <string name="home_load_more_failed">Couldn\'t load more. Tap to retry.</string>
+    <string name="home_loading">Loading Caps</string>
+    <string name="home_title_personal">My Caps</string>
+    <string name="home_try_again">Try again</string>
+    <string name="navigate_back">Back</string>
     <string name="recorder_close">Close</string>
     <string name="settings_cancel">Cancel</string>
     <string name="settings_sign_out">Sign out</string>
@@ -29,7 +45,10 @@
     <string name="sign_in_terms">Terms</string>
     <string name="sign_in_title">Sign in to Cap</string>
     <string name="sign_in_verify">Verify and sign in</string>
+    <string name="stat_comments">comments</string>
     <string name="stat_label">%1$d %2$s</string>
+    <string name="stat_reactions">reactions</string>
+    <string name="stat_views">views</string>
     <string name="tab_analytics">Analytics</string>
     <string name="tab_caps">Caps</string>
     <string name="tab_record">Record</string>

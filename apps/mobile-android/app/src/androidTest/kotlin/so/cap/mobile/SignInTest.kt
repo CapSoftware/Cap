@@ -27,7 +27,6 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -36,8 +35,6 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import so.cap.kit.CapApiError
-import so.cap.kit.CapApiException
 import so.cap.kit.CredentialSnapshot
 import so.cap.mobile.app.AppModel
 import so.cap.mobile.app.Phase
@@ -273,12 +270,17 @@ class SignInTest {
     @Test
     fun aSessionTheServerRejectsReturnsToSignInWithTheNotice() {
         launch(session = "2f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie")
-        tab("Caps").assertIsSelected()
-
-        val failure = runBlocking { runCatching { app.services.api.bootstrap() }.exceptionOrNull() }
-
-        assertEquals(CapApiError.Unauthorized, (failure as CapApiException).error)
-        error("Your session expired. Sign in again.").assertIsDisplayed()
+        val signedOut =
+            object : IdlingResource {
+                override val isIdleNow: Boolean
+                    get() = model.phase.value is Phase.SignedOut
+            }
+        compose.registerIdlingResource(signedOut)
+        try {
+            error("Your session expired. Sign in again.").assertIsDisplayed()
+        } finally {
+            compose.unregisterIdlingResource(signedOut)
+        }
         assertNull(app.services.vault.credentials)
     }
 
