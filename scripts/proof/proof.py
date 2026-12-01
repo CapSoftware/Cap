@@ -334,7 +334,7 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
 
 
 def fmt(values):
-    distinct = sorted({repr(v) for v in values})
+    distinct = sorted({str(v) for v in values})
     return distinct[0] if len(distinct) == 1 else "/".join(distinct[:3])
 
 
