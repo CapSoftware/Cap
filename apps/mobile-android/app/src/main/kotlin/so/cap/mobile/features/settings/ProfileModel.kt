@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import so.cap.kit.CapApiException
 import so.cap.kit.CapUser
 import so.cap.mobile.R
@@ -20,6 +22,8 @@ class ProfileModel(private val session: SessionModel) {
     var error: String? by mutableStateOf(null)
         private set
 
+    private val writes = Mutex()
+
     fun save(first: String, last: String, invalid: String, done: String): Job? {
         if (first.isEmpty() || first.length > NAME_LIMIT || last.length > NAME_LIMIT) {
             error = invalid
@@ -28,13 +32,15 @@ class ProfileModel(private val session: SessionModel) {
         isSaving = true
         error = null
         return session.scope.launch {
-            try {
-                session.updateUser(session.api.updateProfile(first, last.ifEmpty { null }))
-                session.toasts.show(done, R.drawable.ic_person)
-            } catch (failure: CapApiException) {
-                error = failure.error.description
-            } finally {
-                isSaving = false
+            writes.withLock {
+                try {
+                    session.updateUser(session.api.updateProfile(first, last.ifEmpty { null }))
+                    session.toasts.show(done, R.drawable.ic_person)
+                } catch (failure: CapApiException) {
+                    error = failure.error.description
+                } finally {
+                    isSaving = false
+                }
             }
         }
     }
@@ -42,13 +48,15 @@ class ProfileModel(private val session: SessionModel) {
     fun updateImage(change: suspend () -> CapUser, done: String): Job {
         isUpdatingImage = true
         return session.scope.launch {
-            try {
-                session.updateUser(change())
-                session.toasts.show(done, R.drawable.ic_photo_library)
-            } catch (failure: CapApiException) {
-                session.toasts.show(failure.error)
-            } finally {
-                isUpdatingImage = false
+            writes.withLock {
+                try {
+                    session.updateUser(change())
+                    session.toasts.show(done, R.drawable.ic_photo_library)
+                } catch (failure: CapApiException) {
+                    session.toasts.show(failure.error)
+                } finally {
+                    isUpdatingImage = false
+                }
             }
         }
     }

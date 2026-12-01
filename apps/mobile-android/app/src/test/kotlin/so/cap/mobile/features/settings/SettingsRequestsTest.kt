@@ -1,5 +1,6 @@
 package so.cap.mobile.features.settings
 
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -77,6 +78,37 @@ class SettingsRequestsTest {
         assertEquals("Saved", session.toasts.current.value?.message)
         assertFalse(model.isSaving)
     }
+
+    @Test
+    fun aNameSavedWhileThePhotoChangesIsNotUndoneByThePhotoAnswer() = runBlocking {
+        val photo = HeldReply(json(user("Richie")))
+        val answered = CopyOnWriteArrayList<String>()
+        val session = session { request ->
+            when (request.path) {
+                "/api/mobile/user/profile/image" -> photo.answer()
+                "/api/mobile/user/profile" -> json(user("Ricardo"))
+                else -> null
+            }?.also { answered += request.method }
+        }
+        session.start()?.join()
+        val model = ProfileModel(session)
+
+        val removing = model.updateImage({ session.api.removeProfileImage() }, "Removed")
+        photo.arrived.await()
+        val saving = checkNotNull(model.save("Ricardo", "", "Invalid", "Saved"))
+        session.api.plan()
+        photo.release.complete(Unit)
+        removing.join()
+        saving.join()
+
+        assertEquals(listOf("DELETE", "PATCH"), answered)
+        assertEquals("Ricardo", session.bootstrap?.user?.name)
+    }
+
+    private fun user(name: String) =
+        Samples.bootstrap(userName = name)
+            .substringAfter("\"user\":")
+            .substringBefore(",\"organizations\"")
 
     @Test
     fun anAccountDeletionTheServerAcceptedSignsOutEvenAfterTheScreenIsGone() = runBlocking {

@@ -1,6 +1,7 @@
 package so.cap.mobile.features.settings
 
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -132,6 +133,35 @@ class OrganizationSettingsModelTest {
         assertEquals(bootstraps + 1, checkNotNull(server).count("GET", "/api/mobile/bootstrap"))
         assertEquals("Removed", session.toasts.current.value?.message)
         assertFalse(model.isUpdatingIcon)
+    }
+
+    @Test
+    fun aNameSavedWhileTheIconChangesIsNotUndoneByTheIconAnswer() = runBlocking {
+        val icon = HeldReply(json(organization("org_cap", "Cap", icon = null)))
+        val answered = CopyOnWriteArrayList<String>()
+        val session = session { request ->
+            when {
+                request.method == "DELETE" -> icon.answer()
+                request.method == "PATCH" && request.path == "/api/mobile/organization/settings" ->
+                    json(organization("org_cap", "Renamed", icon = null))
+                else -> null
+            }?.also { answered += request.method }
+        }
+        val model = session.organizationModel()
+
+        val removing =
+            checkNotNull(model.changeIcon({ session.api.removeOrganizationIcon() }, "Removed"))
+        icon.arrived.await()
+        model.name.setTextAndPlaceCursorAtEnd("Renamed")
+        val saving = checkNotNull(model.save("Saved"))
+        session.api.plan()
+        icon.release.complete(Unit)
+        removing.join()
+        saving.join()
+
+        assertEquals(listOf("DELETE", "PATCH"), answered)
+        assertEquals("Renamed", model.settings?.name)
+        assertEquals("Renamed", model.name.text.toString())
     }
 
     @Test

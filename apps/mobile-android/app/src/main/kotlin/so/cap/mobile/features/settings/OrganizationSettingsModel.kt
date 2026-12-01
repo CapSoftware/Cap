@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.OrganizationSettings
@@ -33,6 +35,7 @@ class OrganizationSettingsModel(private val session: SessionModel) {
     val domain = TextFieldState()
 
     private var loadedFor: String? = null
+    private val writes = Mutex()
 
     private val isCurrent: Boolean
         get() = !session.isSwitchingOrganization && loadedFor == session.organizationId
@@ -93,14 +96,16 @@ class OrganizationSettingsModel(private val session: SessionModel) {
         isSaving = true
         error = null
         return session.scope.launch {
-            try {
-                apply(session.api.updateOrganizationSettings(trimmedName, normalizedDomain))
-                session.refreshBootstrap().join()
-                session.toasts.show(done, R.drawable.ic_domain)
-            } catch (failure: CapApiException) {
-                error = failure.error
-            } finally {
-                isSaving = false
+            writes.withLock {
+                try {
+                    apply(session.api.updateOrganizationSettings(trimmedName, normalizedDomain))
+                    session.refreshBootstrap().join()
+                    session.toasts.show(done, R.drawable.ic_domain)
+                } catch (failure: CapApiException) {
+                    error = failure.error
+                } finally {
+                    isSaving = false
+                }
             }
         }
     }
@@ -109,14 +114,16 @@ class OrganizationSettingsModel(private val session: SessionModel) {
         if (!isCurrent) return null
         isUpdatingIcon = true
         return session.scope.launch {
-            try {
-                apply(change(), keepEdits = true)
-                session.refreshBootstrap().join()
-                session.toasts.show(done, R.drawable.ic_photo_library)
-            } catch (failure: CapApiException) {
-                session.toasts.show(failure.error)
-            } finally {
-                isUpdatingIcon = false
+            writes.withLock {
+                try {
+                    apply(change(), keepEdits = true)
+                    session.refreshBootstrap().join()
+                    session.toasts.show(done, R.drawable.ic_photo_library)
+                } catch (failure: CapApiException) {
+                    session.toasts.show(failure.error)
+                } finally {
+                    isUpdatingIcon = false
+                }
             }
         }
     }
