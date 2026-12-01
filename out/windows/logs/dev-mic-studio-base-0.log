@@ -1,0 +1,50 @@
+2026-12-01T19:57:46.980946Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0
+2026-12-01T19:57:46.981477Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1
+2026-12-01T19:57:46.981935Z  INFO cap_gpui: main window opened number=590306
+2026-12-01T19:57:47.313979Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=1
+2026-12-01T19:57:47.318738Z  INFO cap_recording::feeds::microphone: 🎤 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)
+2026-12-01T19:57:47.320837Z  INFO cap_recording::feeds::microphone: 🎤 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)
+2026-12-01T19:57:47.462920Z  INFO cap_recording::feeds::microphone: 🎤 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100
+2026-12-01T19:57:47.986454Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)
+2026-12-01T19:57:48.986866Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)
+2026-12-01T19:57:50.489041Z  INFO cap_gpui::main_window: auto-record start requested
+2026-12-01T19:57:50.508118Z  INFO cap_gpui::app_windows: content protection kind=Main hidden=true sharing=17
+2026-12-01T19:57:50.508767Z  INFO cap_gpui::app_windows: content protection kind=Controls hidden=true sharing=17
+2026-12-01T19:57:50.508853Z  INFO cap_gpui::app_windows: main window hidden
+2026-12-01T19:57:50.513329Z  INFO cap_gpui::recording: starting recording dir=C:\Users\RUNNER~1\AppData\Local\Temp\rc064-udxs91kl\dev-mic-studio-base-0\recordings\Generic PnP Monitor (Display) 2026-12-01 07.57 PM.cap
+2026-12-01T19:57:50.545326Z  INFO studio_recording:segment{index=0}: cap_recording::sources::screen_capture: Screen capture configured crop_bounds=None display_physical_size=Some(PhysicalSize { width: 1024.0, height: 768.0 }) native_output_width=1024.0 native_output_height=768.0 output_width=1024.0 output_height=768.0
+2026-12-01T19:57:50.609983Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=true dock_visible=false show=true policy=-1
+2026-12-01T19:57:50.648286Z  INFO studio_recording:segment{index=0}:screen-out: cap_recording::output_pipeline::win_fragmented_m4s: Started Windows M4S fragmented video encoder path=C:\Users\RUNNER~1\AppData\Local\Temp\rc064-udxs91kl\dev-mic-studio-base-0\recordings\Generic PnP Monitor (Display) 2026-12-01 07.57 PM.cap\content\segments\segment-0\display
+2026-12-01T19:57:50.648524Z  INFO studio_recording:segment{index=0}:screen-out: cap_recording::output_pipeline::core: Built pipeline for output C:\Users\RUNNER~1\AppData\Local\Temp\rc064-udxs91kl\dev-mic-studio-base-0\recordings\Generic PnP Monitor (Display) 2026-12-01 07.57 PM.cap\content\segments\segment-0\display
+2026-12-01T19:57:50.754442Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)
+2026-12-01T19:57:50.765905Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::output_pipeline::core: Built pipeline for output C:\Users\RUNNER~1\AppData\Local\Temp\rc064-udxs91kl\dev-mic-studio-base-0\recordings\Generic PnP Monitor (Display) 2026-12-01 07.57 PM.cap\content\segments\segment-0\audio-input.m4a
+2026-12-01T19:57:50.766104Z  INFO studio_recording:segment{index=0}: cap_recording::studio_recording: pipeline playing
+2026-12-01T19:57:50.766485Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source→target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)
+2026-12-01T19:57:50.766982Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing
+2026-12-01T19:57:51.386333Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=619
+2026-12-01T19:57:51.386421Z  INFO cap_recording::output_pipeline::start_gate: Recording start gate armed primed_for_ms=880
+2026-12-01T19:57:51.386665Z  INFO cap_gpui::session: recording started dir=C:\Users\RUNNER~1\AppData\Local\Temp\rc064-udxs91kl\dev-mic-studio-base-0\recordings\Generic PnP Monitor (Display) 2026-12-01 07.57 PM.cap
+2026-12-01T19:57:51.393598Z  INFO cap_recording::cursor: Saved cursor image path=C:\Users\RUNNER~1\AppData\Local\Temp\rc064-udxs91kl\dev-mic-studio-base-0\recordings\Generic PnP Monitor (Display) 2026-12-01 07.57 PM.cap\content\cursors\cursor_0.png
+2026-12-01T19:57:51.394612Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: Start gate admitted first video frame held_frames=42 admitted_after_arm_ms=18.1322
+2026-12-01T19:57:51.402691Z  INFO studio_recording:segment{index=0}:mic-out:{task="mux-audio"}: cap_recording::output_pipeline::core: Start gate admitted first audio frame at the arm point held_frames=65 trimmed_samples=193
+2026-12-01T19:57:51.600994Z  INFO cap_gpui::app_windows: shared wgpu device ready elapsed_ms=214.19650000000001 software=true
+2026-12-01T19:57:51.714882Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=1736.8332 renderer_ms=None
+2026-12-01T19:58:14.644438Z ERROR cap_recording::feeds::microphone: Microphone stream error: The requested device is no longer available. For example, it has been unplugged.
+2026-12-01T19:58:14.724140Z  WARN cap_recording::sources::microphone: Microphone data timeout, awaiting delivery before keepalive silence is_wireless=false timeout_ms=100 keepalive_after_ms=1000
+2026-12-01T19:58:14.724623Z ERROR studio_recording:segment{index=0}:mic-out:{task="microphone-owned-producers"}: cap_recording::output_pipeline::core: Task failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed
+2026-12-01T19:58:14.726219Z  INFO studio_recording:segment{index=0}:mic-out:{task="mux-audio"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-12-01T19:58:14.727221Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: mux-video cancelled, draining remaining frames from channel
+2026-12-01T19:58:14.727403Z ERROR cap_gpui::session: recording pipeline failed error=Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed
+2026-12-01T19:58:14.727750Z  INFO cap_recording::studio_recording: pipeline shutting down
+2026-12-01T19:58:14.730764Z  INFO studio_recording:segment{index=0}:screen-out:{task="capture-video"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-12-01T19:58:14.730931Z  INFO studio_recording:segment{index=0}:screen-out:{task="d3d-capture"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-12-01T19:58:14.730935Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: mux-video finished after cancellation, total 1467 frames
+2026-12-01T19:58:14.730964Z  INFO studio_recording:segment{index=0}:screen-out:{task="mux-video"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-12-01T19:58:14.730766Z  INFO studio_recording:segment{index=0}:screen-out:{task="d3d-capture-thread"}: cap_recording::output_pipeline::core: Task finished
+2026-12-01T19:58:14.807300Z  INFO cap_recording::studio_recording: Studio capture pipelines stopped elapsed_ms=79.527
+2026-12-01T19:58:14.807389Z  INFO cap_recording::cursor: cursor recorder done
+2026-12-01T19:58:14.822673Z ERROR cap_gpui::session: Capture cleanup is unconfirmed; retaining Stop control error=Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; cleanup: Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed
+2026-12-01T19:58:50.491117Z  INFO cap_gpui::main_window: auto-record main window while recording visible=false minimized=false
+2026-12-01T19:58:50.491192Z  INFO cap_gpui::main_window: auto-record stop requested
+2026-12-01T19:58:50.491560Z ERROR cap_gpui::session: Capture cleanup is unconfirmed; retaining Stop control error=Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; cleanup: Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed. Studio shutdown remains unconfirmed; recording and files retained.; cleanup: Requested Studio track stop failed; capture cleanup is unconfirmed: microphone: Task microphone-owned-producers failed: Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed; Requested microphone backend failed
+2026-12-01T19:59:22.639086Z  INFO cap_gpui::main_window: auto-record main window after the recording visible=false minimized=false
