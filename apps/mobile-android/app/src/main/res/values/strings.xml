@@ -167,6 +167,7 @@
         <item quantity="other">%1$d reactions</item>
     </plurals>
     <string name="navigate_back">Back</string>
+    <string name="notification_channel_recording">Screen recording</string>
     <string name="notification_channel_uploads">Uploads</string>
     <string name="notifications_anonymous_views">Anonymous views</string>
     <string name="notifications_anonymous_views_detail">When an anonymous viewer watches one of your Caps.</string>

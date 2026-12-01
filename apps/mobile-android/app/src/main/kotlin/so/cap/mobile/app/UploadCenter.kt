@@ -362,6 +362,30 @@ class UploadCenter(private val services: AppServices, context: Context) {
         return CapId.parse(result.id)
     }
 
+    fun followRecordings(feed: RecordingUploadFeed) {
+        scope.launch {
+            val lives = mutableMapOf<String, LiveUpdate>()
+            feed.updates().collect { update ->
+                val show: (LiveState, Boolean) -> Unit = { state, stale ->
+                    notifications.post(
+                        update.capId,
+                        notifications.upload(update.title, LiveKind.Recording, state, stale),
+                    )
+                }
+                if (update.state.isActive) {
+                    lives
+                        .getOrPut(update.capId) {
+                            LiveUpdate(this) { state, stale -> show(state, stale) }
+                        }
+                        .update(update.state)
+                } else {
+                    lives.remove(update.capId)?.stop()
+                    show(update.state, false)
+                }
+            }
+        }
+    }
+
     private fun trackImport(capId: String) {
         queue.watch(capId, onEnd = { notifications.cancel(capId) }) {
             coroutineScope {

@@ -22,7 +22,26 @@ class Notifications(private val context: Context) {
                 NotificationManager.IMPORTANCE_LOW,
             )
         )
+        manager.createNotificationChannel(
+            NotificationChannel(
+                RECORDING,
+                context.getString(R.string.notification_channel_recording),
+                NotificationManager.IMPORTANCE_LOW,
+            )
+        )
     }
+
+    fun recording(startedAtMillis: Long, withCamera: Boolean, stopping: Boolean): Notification =
+        builder(RECORDING, RecordingCopy.title(withCamera, stopping))
+            .setSmallIcon(
+                if (stopping) R.drawable.ic_hourglass else R.drawable.ic_radio_button_checked
+            )
+            .setContentText(RecordingCopy.detail(stopping))
+            .setOngoing(true)
+            .setShowWhen(true)
+            .setWhen(startedAtMillis)
+            .setUsesChronometer(true)
+            .build()
 
     fun upload(title: String, kind: LiveKind, state: LiveState, stale: Boolean): Notification {
         val builder =
@@ -67,6 +86,7 @@ class Notifications(private val context: Context) {
 
     private companion object {
         const val UPLOADS = "uploads"
+        const val RECORDING = "recording"
         const val ID = 1
     }
 }

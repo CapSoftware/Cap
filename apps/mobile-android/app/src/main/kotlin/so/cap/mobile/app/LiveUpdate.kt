@@ -7,6 +7,7 @@ import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 enum class LiveKind {
@@ -60,6 +61,24 @@ object LiveCopy {
             LivePhase.Done -> "Ready to share"
             LivePhase.Failed -> state.message ?: "Upload failed"
         }
+}
+
+object RecordingCopy {
+    fun title(withCamera: Boolean, stopping: Boolean): String =
+        when {
+            stopping -> "Saving your recording"
+            withCamera -> "Recording screen and camera"
+            else -> "Recording your screen"
+        }
+
+    fun detail(stopping: Boolean): String =
+        if (stopping) "Saving your recording" else "Tap to stop and open your link"
+}
+
+class RecordingUploadUpdate(val capId: String, val title: String, val state: LiveState)
+
+fun interface RecordingUploadFeed {
+    fun updates(): Flow<RecordingUploadUpdate>
 }
 
 class LiveUpdate(
