@@ -70,8 +70,18 @@ class LibraryModel(
     var total: Int by mutableIntStateOf(0)
         private set
 
+    var hasMore: Boolean by mutableStateOf(false)
+        private set
+
+    var isLoadingMore: Boolean by mutableStateOf(false)
+        private set
+
+    var loadMoreError: CapApiError? by mutableStateOf(null)
+        private set
+
     private val scope = CoroutineScope(parent.coroutineContext + Job(parent.coroutineContext[Job]))
     private var generation = 0
+    private var page = 1
     private var lastRefresh: TimeMark? = null
 
     val isEmpty: Boolean
@@ -101,6 +111,7 @@ class LibraryModel(
             apply(first)
             status = Status.Loaded
             lastRefresh = timeSource.markNow()
+            loadMoreError = null
             cache.write(CapsPage.serializer(), first, userId, key.cacheKey)
         } catch (failure: CapApiException) {
             if (current != generation) return
@@ -108,9 +119,44 @@ class LibraryModel(
         }
     }
 
+    fun loadMoreIfNeeded(after: CapSummary): Job? {
+        val index = caps.indexOfFirst { it.id == after.id }
+        if (index < 0 || index < caps.size - LOAD_MORE_WITHIN || loadMoreError != null) return null
+        return loadMore()
+    }
+
+    fun retryLoadMore(): Job? {
+        loadMoreError = null
+        return loadMore()
+    }
+
+    private fun loadMore(): Job? {
+        if (!hasMore || isLoadingMore) return null
+        isLoadingMore = true
+        val current = generation
+        return scope.launch {
+            try {
+                val next =
+                    api.listCaps(key.folderId, key.scope.spaceId, page + 1, limit = PAGE_SIZE)
+                if (current != generation) return@launch
+                val known = caps.mapTo(mutableSetOf()) { it.id }
+                caps = caps + next.caps.filter { it.id !in known }
+                page = next.page
+                hasMore = next.hasMore && next.caps.isNotEmpty()
+                total = next.total
+            } catch (failure: CapApiException) {
+                if (current == generation) loadMoreError = failure.error
+            } finally {
+                isLoadingMore = false
+            }
+        }
+    }
+
     private fun apply(first: CapsPage) {
         caps = first.caps
         if (key.folderId == null) folders = first.folders
+        page = first.page
+        hasMore = first.hasMore
         total = first.total
     }
 
@@ -120,6 +166,7 @@ class LibraryModel(
 
     companion object {
         const val PAGE_SIZE = 30
+        const val LOAD_MORE_WITHIN = 6
         val REFRESH_AFTER = 20.seconds
     }
 }

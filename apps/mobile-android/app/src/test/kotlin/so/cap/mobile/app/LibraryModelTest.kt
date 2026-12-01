@@ -329,6 +329,283 @@ class LibraryModelTest {
         assertEquals(listOf("b"), model.ids)
     }
 
+    private fun ids(range: IntRange) = range.map { "c$it" }
+
+    private fun pageOf(
+        range: IntRange,
+        page: Int,
+        total: Int,
+        hasMore: Boolean,
+        extra: List<String> = emptyList(),
+    ) =
+        json(
+            Samples.page(
+                (extra + ids(range)).map { Samples.cap(it) },
+                emptyList(),
+                page,
+                total,
+                hasMore,
+            )
+        )
+
+    private fun pageNumber(request: RecordedRequest) =
+        request.path.substringAfter("page=").substringBefore('&').toInt()
+
+    @Test
+    fun reachingTheLastSixCapsLoadsTheNextPage() = runBlocking {
+        val model = model { request ->
+            if (pageNumber(request) == 1) {
+                pageOf(1..30, page = 1, total = 45, hasMore = true)
+            } else {
+                pageOf(31..45, page = 2, total = 45, hasMore = false)
+            }
+        }
+        model.loadIfNeeded().join()
+        assertTrue(model.hasMore)
+
+        assertNull(model.loadMoreIfNeeded(model.caps[23]))
+        assertEquals(1, listRequests())
+
+        checkNotNull(model.loadMoreIfNeeded(model.caps[24])).join()
+
+        assertEquals("/api/mobile/caps?page=2&limit=30", checkNotNull(server).requests.last().path)
+        assertEquals(ids(1..45), model.ids)
+        assertEquals(45, model.total)
+        assertEquals(false, model.hasMore)
+        assertEquals(false, model.isLoadingMore)
+        assertNull(model.loadMoreIfNeeded(model.caps.last()))
+        assertEquals(2, listRequests())
+        assertEquals(ids(1..30), saved())
+    }
+
+    @Test
+    fun aCapThatIsNotInTheListLoadsNothing() = runBlocking {
+        val model = model { pageOf(1..30, page = 1, total = 45, hasMore = true) }
+        model.loadIfNeeded().join()
+        val stranger = model.caps.last().copy(id = "stranger")
+
+        assertNull(model.loadMoreIfNeeded(stranger))
+        assertEquals(1, listRequests())
+    }
+
+    @Test
+    fun onlyOnePageIsRequestedAtATime() = runBlocking {
+        val held = Held(pageOf(31..45, page = 2, total = 45, hasMore = false))
+        val model = model { request ->
+            if (pageNumber(request) == 1) {
+                pageOf(1..30, page = 1, total = 45, hasMore = true)
+            } else {
+                held.answer()
+            }
+        }
+        model.loadIfNeeded().join()
+
+        val more = checkNotNull(model.loadMoreIfNeeded(model.caps.last()))
+        held.arrived.await()
+        assertTrue(model.isLoadingMore)
+        assertNull(model.loadMoreIfNeeded(model.caps.last()))
+
+        held.release.complete(Unit)
+        more.join()
+        assertEquals(2, listRequests())
+        assertEquals(false, model.isLoadingMore)
+    }
+
+    @Test
+    fun capsAlreadyInTheListAreNotAddedTwice() = runBlocking {
+        val model = model { request ->
+            if (pageNumber(request) == 1) {
+                pageOf(1..30, page = 1, total = 32, hasMore = true)
+            } else {
+                pageOf(31..32, page = 2, total = 33, hasMore = false, extra = listOf("c29", "c30"))
+            }
+        }
+        model.loadIfNeeded().join()
+
+        checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
+
+        assertEquals(ids(1..32), model.ids)
+        assertEquals(33, model.total)
+    }
+
+    @Test
+    fun aRefreshStartsThePagingAgain() = runBlocking {
+        val model = model { request ->
+            if (pageNumber(request) == 1) {
+                pageOf(1..30, page = 1, total = 90, hasMore = true)
+            } else {
+                pageOf(31..60, page = 2, total = 90, hasMore = true)
+            }
+        }
+        model.loadIfNeeded().join()
+        checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
+
+        model.refresh().join()
+        assertEquals(ids(1..30), model.ids)
+        checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
+
+        assertEquals(listOf(1, 2, 1, 2), checkNotNull(server).requests.map(::pageNumber))
+        assertEquals(ids(1..60), model.ids)
+    }
+
+    @Test
+    fun anEmptyPageEndsThePaging() = runBlocking {
+        val model = model { request ->
+            if (pageNumber(request) == 1) {
+                pageOf(1..30, page = 1, total = 45, hasMore = true)
+            } else {
+                pageOf(IntRange.EMPTY, page = 2, total = 45, hasMore = true)
+            }
+        }
+        model.loadIfNeeded().join()
+
+        checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
+
+        assertEquals(false, model.hasMore)
+        assertEquals(ids(1..30), model.ids)
+    }
+
+    @Test
+    fun theNextRequestFollowsTheServersPageNumber() = runBlocking {
+        val model = model { request ->
+            when (val number = pageNumber(request)) {
+                1 -> pageOf(1..30, page = 1, total = 90, hasMore = true)
+                else ->
+                    pageOf(
+                        (number - 1) * 30 + 1..number * 30,
+                        page = number,
+                        total = 90,
+                        hasMore = number < 3,
+                    )
+            }
+        }
+        model.loadIfNeeded().join()
+
+        checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
+        assertTrue(model.hasMore)
+        checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
+
+        assertEquals(listOf(1, 2, 3), checkNotNull(server).requests.map(::pageNumber))
+        assertEquals(ids(1..90), model.ids)
+        assertEquals(false, model.hasMore)
+    }
+
+    @Test
+    fun aPageThatFailsOffersARetryAndStopsLoadingOnItsOwn() = runBlocking {
+        var status = 500
+        val model = model { request ->
+            if (pageNumber(request) == 1) {
+                pageOf(1..30, page = 1, total = 45, hasMore = true)
+            } else {
+                json(
+                    Samples.page(ids(31..45).map { Samples.cap(it) }, page = 2, total = 45),
+                    status,
+                )
+            }
+        }
+        model.loadIfNeeded().join()
+
+        checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
+        assertEquals(CapApiError.Server(500), model.loadMoreError)
+        assertEquals(false, model.isLoadingMore)
+        assertEquals(ids(1..30), model.ids)
+        assertNull(toasts.current.value)
+        assertNull(model.loadMoreIfNeeded(model.caps.last()))
+        assertEquals(2, listRequests())
+
+        status = 200
+        checkNotNull(model.retryLoadMore()).join()
+        assertNull(model.loadMoreError)
+        assertEquals(ids(1..45), model.ids)
+        assertEquals(3, listRequests())
+    }
+
+    @Test
+    fun aRetryThatFailsOffersTheRetryAgain() = runBlocking {
+        val model = model { request ->
+            if (pageNumber(request) == 1) {
+                pageOf(1..30, page = 1, total = 45, hasMore = true)
+            } else {
+                json("{}", status = 500)
+            }
+        }
+        model.loadIfNeeded().join()
+        checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
+
+        val retry = checkNotNull(model.retryLoadMore())
+        retry.join()
+
+        assertEquals(CapApiError.Server(500), model.loadMoreError)
+    }
+
+    @Test
+    fun aRefreshClearsAFailedPage() = runBlocking {
+        val model = model { request ->
+            if (pageNumber(request) == 1) {
+                pageOf(1..30, page = 1, total = 45, hasMore = true)
+            } else {
+                json("{}", status = 500)
+            }
+        }
+        model.loadIfNeeded().join()
+        checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
+
+        model.refresh().join()
+
+        assertNull(model.loadMoreError)
+    }
+
+    @Test
+    fun aPageRequestedBeforeARefreshIsDiscarded() = runBlocking {
+        val held = Held(pageOf(31..45, page = 2, total = 45, hasMore = false))
+        val model = model { request ->
+            when {
+                pageNumber(request) == 2 && listRequests() == 2 -> held.answer()
+                pageNumber(request) == 2 -> pageOf(61..62, page = 2, total = 32, hasMore = false)
+                listRequests() == 1 -> pageOf(1..30, page = 1, total = 45, hasMore = true)
+                else -> pageOf(101..130, page = 1, total = 32, hasMore = true)
+            }
+        }
+        model.loadIfNeeded().join()
+
+        val more = checkNotNull(model.loadMoreIfNeeded(model.caps.last()))
+        held.arrived.await()
+        model.refresh().join()
+        held.release.complete(Unit)
+        more.join()
+
+        assertEquals(ids(101..130), model.ids)
+        assertEquals(32, model.total)
+        assertTrue(model.hasMore)
+        assertEquals(false, model.isLoadingMore)
+
+        checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
+        assertEquals(2, pageNumber(checkNotNull(server).requests.last()))
+        assertEquals(ids(101..130) + ids(61..62), model.ids)
+    }
+
+    @Test
+    fun aPageFailureFromBeforeARefreshIsDiscarded() = runBlocking {
+        val held = Held(json("{}", status = 500))
+        val model = model { request ->
+            if (pageNumber(request) == 2) {
+                held.answer()
+            } else {
+                pageOf(1..30, page = 1, total = 45, hasMore = true)
+            }
+        }
+        model.loadIfNeeded().join()
+
+        val more = checkNotNull(model.loadMoreIfNeeded(model.caps.last()))
+        held.arrived.await()
+        model.refresh().join()
+        held.release.complete(Unit)
+        more.join()
+
+        assertNull(model.loadMoreError)
+        assertEquals(false, model.isLoadingMore)
+    }
+
     @Test
     fun aCancelledLibraryIgnoresItsReply() = runBlocking {
         val held = Held(page("a"))
