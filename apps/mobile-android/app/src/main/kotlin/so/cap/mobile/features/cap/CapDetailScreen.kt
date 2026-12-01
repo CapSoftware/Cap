@@ -11,20 +11,27 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -60,6 +67,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import kotlin.time.Duration.Companion.milliseconds
@@ -191,7 +199,11 @@ internal fun openInBrowser(context: Context, url: String) {
     } catch (_: ActivityNotFoundException) {}
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(
+    ExperimentalMaterial3Api::class,
+    ExperimentalFoundationApi::class,
+    ExperimentalLayoutApi::class,
+)
 @Composable
 private fun LoadedContent(
     model: CapDetailModel,
@@ -235,34 +247,21 @@ private fun LoadedContent(
         delay(HIGHLIGHT_DURATION)
         model.highlightedCommentId = null
     }
-    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
-        val video = (maxWidth - CapTheme.spacing * 2) * VIDEO_HEIGHT_RATIO
-        val room = if (maxWidth < SMALL_PHONE_WIDTH) 200.dp else 150.dp
-        val showsVideo = player?.isPictureInPicture == true || maxHeight >= video + room
-        LaunchedEffect(showsVideo) {
-            if (showsVideo) return@LaunchedEffect
-            val reply = model.replyingTo?.id
-            if (reply == null && list.firstVisibleItemIndex > 0) return@LaunchedEffect
-            val target =
-                reply?.let { commentItemOffset(model, it) }?.plus(sectionStart) ?: sectionsIndex
-            list.animateScrollToItem(target)
-        }
-        Column(Modifier.fillMaxSize()) {
-            AnimatedVisibility(showsVideo) {
-                PlayerStage(
-                    model,
-                    player,
-                    detail,
-                    Modifier.padding(horizontal = CapTheme.spacing).padding(top = 4.dp),
-                )
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val fullHeight = maxHeight
+        BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
+            val layout =
+                if (player?.isPictureInPicture == true) CapPageLayout.Stacked
+                else capPageLayout(maxWidth, fullHeight, maxHeight, WindowInsets.isImeVisible)
+            val showsVideo = layout != CapPageLayout.VideoAside
+            LaunchedEffect(showsVideo) {
+                if (showsVideo) return@LaunchedEffect
+                val reply = model.replyingTo?.id
+                if (reply == null && list.firstVisibleItemIndex > 0) return@LaunchedEffect
+                val target =
+                    reply?.let { commentItemOffset(model, it) }?.plus(sectionStart) ?: sectionsIndex
+                list.animateScrollToItem(target)
             }
-            val showsTimeline =
-                showsVideo &&
-                    player != null &&
-                    !model.playbackFailed &&
-                    !detail.viewer.isScreenshot &&
-                    !detail.viewer.overShareLimit &&
-                    (player.duration ?: 0.0) > 0
             val chapters =
                 if (detail.viewer.settings.disableChapters) emptyList() else detail.chapters
             if (
@@ -275,80 +274,142 @@ private fun LoadedContent(
                     BurstLayer(model, player.videoAspect)
                 }
             }
-            if (player != null && showsTimeline) {
-                MarkerLayer(
-                    comments = detail.comments,
-                    duration = player.duration ?: 0.0,
-                    onSelect = { marker ->
-                        player.seek(marker.time)
-                        model.markerSelected(marker)
-                    },
-                    modifier = Modifier.padding(horizontal = CapTheme.spacing).padding(top = 6.dp),
-                )
-                PlayerTimeline(
-                    player = player,
-                    chapters = chapters,
-                    modifier = Modifier.padding(horizontal = CapTheme.spacing),
-                )
+            val stage: @Composable ColumnScope.() -> Unit = {
+                AnimatedVisibility(showsVideo) {
+                    PlayerStage(
+                        model,
+                        player,
+                        detail,
+                        Modifier.padding(horizontal = CapTheme.spacing).padding(top = 4.dp),
+                    )
+                }
+                val showsTimeline =
+                    showsVideo &&
+                        player != null &&
+                        !model.playbackFailed &&
+                        !detail.viewer.isScreenshot &&
+                        !detail.viewer.overShareLimit &&
+                        (player.duration ?: 0.0) > 0
+                if (player != null && showsTimeline) {
+                    MarkerLayer(
+                        comments = detail.comments,
+                        duration = player.duration ?: 0.0,
+                        onSelect = { marker ->
+                            player.seek(marker.time)
+                            model.markerSelected(marker)
+                        },
+                        modifier =
+                            Modifier.padding(horizontal = CapTheme.spacing).padding(top = 6.dp),
+                    )
+                    PlayerTimeline(
+                        player = player,
+                        chapters = chapters,
+                        modifier = Modifier.padding(horizontal = CapTheme.spacing),
+                    )
+                }
             }
-            PullToRefreshBox(
-                isRefreshing = isRefreshing,
-                onRefresh = {
-                    scope.launch {
-                        isRefreshing = true
-                        try {
-                            model.refresh().join()
-                        } finally {
-                            isRefreshing = false
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().weight(1f),
-            ) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    state = list,
-                    contentPadding = PaddingValues(top = 14.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    item(key = HEADER_KEY) {
-                        Box(Modifier.padding(horizontal = CapTheme.spacing)) {
-                            CapHeader(detail, owned)
-                        }
-                    }
-                    if (model.reactionsEnabled) {
-                        item(key = REACTIONS_KEY) {
-                            ReactionBar(
-                                model,
-                                player,
-                                Modifier.padding(horizontal = CapTheme.spacing),
-                            )
-                        }
-                    }
-                    val sections = model.sections
-                    if (sections.size > 1 && current != null) {
-                        stickyHeader(key = SECTIONS_KEY) { SectionPicker(model, sections, current) }
-                    }
-                    when (current) {
-                        Section.Comments -> commentsSection(model, player)
-                        Section.Summary -> summarySection(model, player)
-                        Section.Transcript ->
-                            transcriptSection(model, player, session.toasts, transcriptQuery) {
-                                transcriptQuery = it
+            val feed: @Composable (Modifier) -> Unit = { modifier ->
+                Column(modifier) {
+                    PullToRefreshBox(
+                        isRefreshing = isRefreshing,
+                        onRefresh = {
+                            scope.launch {
+                                isRefreshing = true
+                                try {
+                                    model.refresh().join()
+                                } finally {
+                                    isRefreshing = false
+                                }
                             }
-                        null -> {}
+                        },
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                    ) {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            state = list,
+                            contentPadding = PaddingValues(top = 14.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            item(key = HEADER_KEY) {
+                                Box(Modifier.padding(horizontal = CapTheme.spacing)) {
+                                    CapHeader(detail, owned)
+                                }
+                            }
+                            if (model.reactionsEnabled) {
+                                item(key = REACTIONS_KEY) {
+                                    ReactionBar(
+                                        model,
+                                        player,
+                                        Modifier.padding(horizontal = CapTheme.spacing),
+                                    )
+                                }
+                            }
+                            val sections = model.sections
+                            if (sections.size > 1 && current != null) {
+                                stickyHeader(key = SECTIONS_KEY) {
+                                    SectionPicker(model, sections, current)
+                                }
+                            }
+                            when (current) {
+                                Section.Comments -> commentsSection(model, player)
+                                Section.Summary -> summarySection(model, player)
+                                Section.Transcript ->
+                                    transcriptSection(
+                                        model,
+                                        player,
+                                        session.toasts,
+                                        transcriptQuery,
+                                    ) {
+                                        transcriptQuery = it
+                                    }
+                                null -> {}
+                            }
+                        }
+                    }
+                    if (current == Section.Comments && model.commentsEnabled) {
+                        CommentComposer(
+                            model,
+                            player,
+                            ownerName = if (owned) null else detail.cap.ownerName,
+                        )
                     }
                 }
             }
-            if (current == Section.Comments && model.commentsEnabled) {
-                CommentComposer(
-                    model,
-                    player,
-                    ownerName = if (owned) null else detail.cap.ownerName,
-                )
+            if (layout == CapPageLayout.SideBySide) {
+                Row(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                        content = stage,
+                    )
+                    feed(Modifier.weight(1f))
+                }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    stage()
+                    feed(Modifier.fillMaxWidth().weight(1f))
+                }
             }
         }
     }
+}
+
+internal enum class CapPageLayout {
+    Stacked,
+    VideoAside,
+    SideBySide,
+}
+
+internal fun capPageLayout(
+    width: Dp,
+    fullHeight: Dp,
+    height: Dp,
+    keyboardOpen: Boolean,
+): CapPageLayout {
+    if (width > fullHeight) return CapPageLayout.SideBySide
+    if (!keyboardOpen) return CapPageLayout.Stacked
+    val video = (width - CapTheme.spacing * 2) * VIDEO_HEIGHT_RATIO
+    val room = if (width < SMALL_PHONE_WIDTH) 200.dp else 150.dp
+    return if (height >= video + room) CapPageLayout.Stacked else CapPageLayout.VideoAside
 }
 
 private const val VIDEO_HEIGHT_RATIO = 9f / 16f
