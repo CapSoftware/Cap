@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -201,7 +202,17 @@ private fun LoadedContent(
     var isRefreshing by remember { mutableStateOf(false) }
     val current = model.currentSection
     val list = rememberLazyListState()
-    val sectionStart = if (model.sections.size > 1) 2 else 1
+    val sectionsIndex = if (model.reactionsEnabled) 2 else 1
+    val sectionStart = sectionsIndex + if (model.sections.size > 1) 1 else 0
+    LaunchedEffect(player) {
+        if (player == null) return@LaunchedEffect
+        var previous = player.currentTime
+        snapshotFlow { player.currentTime }
+            .collect { now ->
+                model.reactionsPassed(previous, now, player.isPlaying)
+                previous = now
+            }
+    }
     val highlighted = model.highlightedCommentId
     LaunchedEffect(highlighted) {
         val id = highlighted ?: return@LaunchedEffect
@@ -223,7 +234,8 @@ private fun LoadedContent(
             if (showsVideo) return@LaunchedEffect
             val reply = model.replyingTo?.id
             if (reply == null && list.firstVisibleItemIndex > 0) return@LaunchedEffect
-            val target = reply?.let { commentItemOffset(model, it) }?.plus(sectionStart) ?: 1
+            val target =
+                reply?.let { commentItemOffset(model, it) }?.plus(sectionStart) ?: sectionsIndex
             list.animateScrollToItem(target)
         }
         Column(Modifier.fillMaxSize()) {
@@ -250,7 +262,9 @@ private fun LoadedContent(
                     !player.isPictureInPicture &&
                     !model.playbackFailed
             ) {
-                FullscreenPlayer(player, detail.cap.title, chapters, model.captions)
+                FullscreenPlayer(player, detail.cap.title, chapters, model.captions) {
+                    BurstLayer(model, player.videoAspect)
+                }
             }
             if (player != null && showsTimeline) {
                 PlayerTimeline(
@@ -282,6 +296,15 @@ private fun LoadedContent(
                     item(key = HEADER_KEY) {
                         Box(Modifier.padding(horizontal = CapTheme.spacing)) {
                             CapHeader(detail, owned)
+                        }
+                    }
+                    if (model.reactionsEnabled) {
+                        item(key = REACTIONS_KEY) {
+                            ReactionBar(
+                                model,
+                                player,
+                                Modifier.padding(horizontal = CapTheme.spacing),
+                            )
                         }
                     }
                     val sections = model.sections
@@ -340,6 +363,8 @@ private fun SectionPicker(model: CapDetailModel, sections: List<Section>, curren
 }
 
 private const val HEADER_KEY = "header"
+private const val REACTIONS_KEY = "reactions"
+private const val STAGE_ASPECT = 16f / 9f
 private const val SECTIONS_KEY = "sections"
 
 @Composable
@@ -361,7 +386,9 @@ private fun PlayerStage(
         val playing = !detail.viewer.isScreenshot && !detail.viewer.overShareLimit
         if (playing && player != null && !model.playbackFailed) {
             if (!player.isFullscreen && !player.isPictureInPicture)
-                CapPlayerSurface(player, captions = model.captions)
+                CapPlayerSurface(player, captions = model.captions) {
+                    BurstLayer(model, player.videoAspect)
+                }
             return@Box
         }
         CapThumbnail(
@@ -391,6 +418,7 @@ private fun PlayerStage(
                 )
             else -> CircularProgressIndicator(color = Color.White)
         }
+        BurstLayer(model, STAGE_ASPECT)
     }
 }
 

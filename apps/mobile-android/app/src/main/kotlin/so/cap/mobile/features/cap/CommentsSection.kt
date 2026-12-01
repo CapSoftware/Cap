@@ -82,6 +82,11 @@ import so.cap.mobile.designsystem.EmptyState
 import so.cap.mobile.designsystem.monospacedDigit
 
 internal fun LazyListScope.commentsSection(model: CapDetailModel, player: CapPlayer?) {
+    if (model.showsReactionCounts) {
+        item(key = REACTION_COUNTS_KEY) {
+            ReactionCounts(model, player, Modifier.padding(horizontal = CapTheme.spacing))
+        }
+    }
     val threads = model.orderedThreads
     if (threads.isEmpty()) {
         item(key = COMMENTS_EMPTY_KEY) {
@@ -483,6 +488,7 @@ internal fun copyPlainText(context: Context, @StringRes label: Int, text: String
         .setPrimaryClip(ClipData.newPlainText(context.getString(label), text))
 }
 
+private const val REACTION_COUNTS_KEY = "reaction-counts"
 private const val COMMENTS_EMPTY_KEY = "comments-empty"
 private const val COMMENTS_HEADER_KEY = "comments-header"
 private const val NOW_PLAYING_SECONDS = 4.0
@@ -494,8 +500,11 @@ internal fun commentItemOffset(model: CapDetailModel, commentId: String): Int? {
         model.orderedThreads.indexOfFirst { thread ->
             thread.id == commentId || thread.replies.any { it.id == commentId }
         }
-    return if (index < 0) null else index + 1
+    return if (index < 0) null else index + 1 + if (model.showsReactionCounts) 1 else 0
 }
+
+private val CapDetailModel.showsReactionCounts: Boolean
+    get() = reactionsEnabled && reactionCounts.isNotEmpty()
 
 private const val MAX_LINKS = 50
 private const val MAX_LINKIFIED_LENGTH = 20_000

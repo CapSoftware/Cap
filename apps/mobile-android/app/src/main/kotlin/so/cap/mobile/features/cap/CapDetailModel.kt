@@ -8,7 +8,11 @@ import androidx.compose.runtime.setValue
 import java.io.IOException
 import java.time.Instant
 import java.util.UUID
+import kotlin.random.Random
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -71,6 +75,10 @@ class CapDetailModel(
         Comments(R.string.cap_section_comments)
     }
 
+    data class ReactionBurst(val id: Long, val emoji: String, val lane: Double)
+
+    data class ReactionCount(val emoji: String, val count: Int, val firstTime: Double?)
+
     enum class CommentOrder(@StringRes val title: Int) {
         Oldest(R.string.comments_order_oldest),
         Newest(R.string.comments_order_newest),
@@ -126,6 +134,28 @@ class CapDetailModel(
     var pendingCommentIds by mutableStateOf(emptySet<String>())
         private set
 
+    var bursts by mutableStateOf(emptyList<ReactionBurst>())
+        private set
+
+    val reactionCounts: List<ReactionCount> by derivedStateOf {
+        detail
+            ?.comments
+            .orEmpty()
+            .filter { it.type == CommentKind.EMOJI }
+            .groupBy { it.content }
+            .map { (emoji, reactions) ->
+                ReactionCount(
+                    emoji,
+                    reactions.size,
+                    reactions.mapNotNull { it.timestamp }.minOrNull(),
+                )
+            }
+            .sortedWith(compareByDescending<ReactionCount> { it.count }.thenBy { it.emoji })
+    }
+
+    private var burstCount = 0L
+    private var lastBurst: TimeMark? = null
+
     internal var poll: Job? = null
         private set
 
@@ -145,6 +175,9 @@ class CapDetailModel(
 
     val commentsEnabled: Boolean
         get() = !viewer.settings.disableComments
+
+    val reactionsEnabled: Boolean
+        get() = !viewer.settings.disableReactions
 
     val isScreenshot: Boolean
         get() = viewer.isScreenshot
@@ -359,6 +392,54 @@ class CapDetailModel(
         }
     }
 
+    fun react(emoji: String, playbackTime: Double): Job? {
+        val detail = detail ?: return null
+        if (!reactionsEnabled) return null
+        burst(emoji)
+        val placeholder =
+            localComment(CommentKind.EMOJI, emoji, feedbackTimestamp(playbackTime), null)
+        content = Content.Loaded(detail.copy(comments = detail.comments + placeholder))
+        pendingCommentIds = pendingCommentIds + placeholder.id
+        return scope.launch {
+            try {
+                replaceLocal(placeholder.id, api.createReaction(id, emoji, placeholder.timestamp))
+            } catch (failure: CapApiException) {
+                removeLocal(placeholder.id)
+                session.toasts.show(failure.error)
+            }
+        }
+    }
+
+    fun burst(emoji: String) {
+        val last = lastBurst
+        if (last != null && last.elapsedNow() <= BURST_GAP) return
+        lastBurst = TimeSource.Monotonic.markNow()
+        val added =
+            ReactionBurst(burstCount++, emoji, Random.nextDouble(BURST_LANE_START, BURST_LANE_END))
+        bursts = (bursts + added).takeLast(MAX_BURSTS)
+    }
+
+    fun finishBurst(id: Long) {
+        bursts = bursts.filter { it.id != id }
+    }
+
+    fun reactionsPassed(previous: Double, current: Double, playing: Boolean) {
+        val detail = detail ?: return
+        val step = current - previous
+        if (!playing || step <= 0 || step >= MAX_BURST_STEP || !reactionsEnabled) return
+        detail.comments
+            .asSequence()
+            .filter { comment ->
+                val time = comment.timestamp
+                comment.type == CommentKind.EMOJI &&
+                    time != null &&
+                    time > previous &&
+                    time <= current
+            }
+            .take(MAX_BURSTS_PER_STEP)
+            .forEach { burst(it.content) }
+    }
+
     fun isMine(comment: CapComment): Boolean = comment.author.id == session.credentials.userId
 
     fun deleteComment(comment: CapComment): Job? {
@@ -490,6 +571,12 @@ class CapDetailModel(
     private companion object {
         const val MAX_PASSWORD = 512
         const val MIN_FEEDBACK_TIME = 0.5
+        const val MAX_BURSTS = 12
+        const val MAX_BURSTS_PER_STEP = 3
+        const val MAX_BURST_STEP = 1.5
+        const val BURST_LANE_START = 0.15
+        const val BURST_LANE_END = 0.85
+        val BURST_GAP = 80.milliseconds
         const val POLL_ATTEMPTS = 34
         val POLL_FIRST = 6.seconds
         val POLL_LONGEST = 30.seconds

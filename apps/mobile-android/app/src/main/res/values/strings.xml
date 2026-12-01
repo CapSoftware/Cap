@@ -132,6 +132,11 @@
     <string name="player_replay">Replay</string>
     <string name="player_show_captions">Show captions</string>
     <string name="player_speed_label">Playback speed %1$s</string>
+    <plurals name="reaction_count">
+        <item quantity="one">%1$d %2$s reaction</item>
+        <item quantity="other">%1$d %2$s reactions</item>
+    </plurals>
+    <string name="reaction_label">React with %1$s</string>
     <string name="recorder_close">Close</string>
     <string name="settings_cancel">Cancel</string>
     <string name="settings_sign_out">Sign out</string>

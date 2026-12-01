@@ -168,6 +168,21 @@ class CapSocialTest {
     }
 
     @Test
+    fun reactingSendsTheReactionAndShowsItAtOnce() {
+        val model = open("cap_london")
+        val before = model.reactionCounts.firstOrNull { it.emoji == "😮" }?.count ?: 0
+
+        compose.onNode(hasContentDescription("React with 😮")).performClick()
+        await { model.pendingCommentIds.isEmpty() }
+
+        assertEquals(before + 1, model.reactionCounts.single { it.emoji == "😮" }.count)
+        assertTrue(
+            relay.requests.any { it.startsWith("POST /api/mobile/caps/cap_london/reactions") }
+        )
+        assertTrue(relay.bodies.values.any { "😮" in it })
+    }
+
+    @Test
     fun aFailedSendPutsTheDraftBack() {
         relay.refusesComments = true
         val model = open("cap_london")

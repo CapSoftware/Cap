@@ -306,6 +306,96 @@ class CommentsModelTest {
         assertEquals(listOf(true, false), model.threads.map { model.isMine(it.root) })
     }
 
+    @Test
+    fun aReactionShowsAtOnceAtTheMomentAndBursts() = runBlocking {
+        val held = HeldReply(json(comment("r_new", type = "emoji", content = "😂", at = 20.0)))
+        val model = model(handler = serving(post = { held.answer() }))
+        model.load().join()
+
+        val react = checkNotNull(model.react("😂", 20.0))
+        held.arrived.await()
+        val local = checkNotNull(model.detail).comments.single()
+        assertEquals(setOf(local.id), model.pendingCommentIds)
+        assertEquals(listOf("😂"), model.bursts.map { it.emoji })
+        assertEquals(listOf(CapDetailModel.ReactionCount("😂", 1, 20.0)), model.reactionCounts)
+
+        held.release.complete(Unit)
+        react.join()
+        assertEquals(listOf("r_new"), checkNotNull(model.detail).comments.map { it.id })
+        assertTrue(model.pendingCommentIds.isEmpty())
+        assertEquals("/api/mobile/caps/cap_a/reactions", posts().single().path)
+        assertEquals("""{"content":"😂","timestamp":20.0}""", posts().single().body)
+    }
+
+    @Test
+    fun aRefusedReactionIsTakenBack() = runBlocking {
+        val model = model(handler = serving())
+        model.load().join()
+
+        checkNotNull(model.react("👍", 0.2)).join()
+
+        assertTrue(checkNotNull(model.detail).comments.isEmpty())
+        assertEquals("""{"content":"👍","timestamp":null}""", posts().single().body)
+        assertEquals(CapApiError.Server(500).description, session.toasts.current.value?.message)
+    }
+
+    @Test
+    fun reactionsTurnedOffSendNothing() = runBlocking {
+        val model = model(handler = serving(viewer = """{"settings":{"disableReactions":true}}"""))
+        model.load().join()
+
+        assertNull(model.react("👍", 10.0))
+        model.reactionsPassed(9.0, 9.5, playing = true)
+
+        assertTrue(model.bursts.isEmpty())
+        assertTrue(posts().isEmpty())
+    }
+
+    @Test
+    fun reactionsBurstAsPlaybackPassesThemButNotOnAJumpOrWhilePaused() = runBlocking {
+        val model =
+            model(
+                handler = serving(listOf(comment("r1", type = "emoji", content = "🙌", at = 10.2)))
+            )
+        model.load().join()
+
+        model.reactionsPassed(9.0, 12.0, playing = true)
+        model.reactionsPassed(10.0, 10.25, playing = false)
+        assertTrue(model.bursts.isEmpty())
+
+        model.reactionsPassed(10.0, 10.25, playing = true)
+        assertEquals(listOf("🙌"), model.bursts.map { it.emoji })
+
+        model.finishBurst(model.bursts.single().id)
+        assertTrue(model.bursts.isEmpty())
+    }
+
+    @Test
+    fun reactionCountsGoByCountThenEmojiFromTheirFirstMoment() = runBlocking {
+        val model =
+            model(
+                handler =
+                    serving(
+                        listOf(
+                            comment("a", type = "emoji", content = "👍", at = 30.0),
+                            comment("b", type = "emoji", content = "😂", at = 50.0),
+                            comment("c", type = "emoji", content = "😂", at = 12.0),
+                            comment("d", type = "emoji", content = "🙌"),
+                        )
+                    )
+            )
+        model.load().join()
+
+        assertEquals(
+            listOf(
+                CapDetailModel.ReactionCount("😂", 2, 12.0),
+                CapDetailModel.ReactionCount("👍", 1, 30.0),
+                CapDetailModel.ReactionCount("🙌", 1, null),
+            ),
+            model.reactionCounts,
+        )
+    }
+
     companion object {
         fun comment(
             id: String,

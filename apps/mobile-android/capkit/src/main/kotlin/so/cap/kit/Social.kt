@@ -1,5 +1,9 @@
 package so.cap.kit
 
+object Reactions {
+    val emojis = listOf("😂", "😍", "😮", "🙌", "👍", "👎")
+}
+
 data class CommentThread(val root: CapComment, val replies: List<CapComment>) {
     val id: String
         get() = root.id
