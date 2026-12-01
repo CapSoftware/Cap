@@ -2395,6 +2395,11 @@ manual_help = "Manual zoom stays on a fixed spot you pick below."
 mixed = "Mixed"
 mode = "Zoom Mode"
 positions_mixed = "Segments zoom into different spots. Drag to move them all to the same one."
+speed = "Zoom Speed"
+speed_fast = "Fast"
+speed_instant = { text = "Instant", context = "Zoom speed choice with no transition: the zoom cuts in and out. Not the Instant recording mode." }
+speed_normal = "Normal"
+speed_slow = "Slow"
 start_early = "Start zooms early"
 title = { text = "Zoom {number}", context = "{number} is the segment's position on the track, starting at 1." }
 
