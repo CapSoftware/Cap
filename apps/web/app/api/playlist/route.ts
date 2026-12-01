@@ -2,7 +2,7 @@ import * as Db from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
 import {
 	Database,
-	provideOptionalAuth,
+	provideOptionalAuthWithApiKey,
 	Storage,
 	Videos,
 } from "@cap/web-backend";
@@ -192,7 +192,7 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 							Option.exists(viewer, (user) => user.id === video.ownerId),
 						);
 					}).pipe(
-						provideOptionalAuth,
+						provideOptionalAuthWithApiKey,
 						Effect.tapErrorCause(Effect.logError),
 						Effect.catchTags({
 							VerifyVideoPasswordError: () =>

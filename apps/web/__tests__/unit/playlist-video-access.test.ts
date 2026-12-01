@@ -1,11 +1,27 @@
+import type { DbClient } from "@cap/web-backend/src/Database";
 import type { HttpApi } from "@effect/platform";
 import type { Context, Layer as EffectLayer } from "effect";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+const API_KEY = "0b5ed2c4-6f53-4a67-9d3c-2a7a1e8f4b10";
+
 const mocks = vi.hoisted(() => ({
-	viewerId: null as string | null,
+	apiKey: null as string | null,
+	sessionUserId: null as string | null,
 	cookiePasswords: [] as string[],
 	dispose: async () => {},
+}));
+
+vi.mock("server-only", () => ({}));
+
+vi.mock("@cap/database/auth/session", () => ({
+	getSessionUser: async () =>
+		mocks.sessionUserId === null
+			? { session: null, user: null }
+			: {
+					session: { user: { id: mocks.sessionUserId } },
+					user: viewerRow(mocks.sessionUserId),
+				},
 }));
 
 vi.mock("@cap/env", () => ({
@@ -20,7 +36,7 @@ vi.mock("@cap/env", () => ({
 vi.mock("@cap/web-backend", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@cap/web-backend")>();
 	const { Context, Effect, Option } = await import("effect");
-	const { CurrentUser, Video } = await import("@cap/web-domain");
+	const { Video } = await import("@cap/web-domain");
 	const bucket = {
 		provider: "s3",
 		getObject: () =>
@@ -43,21 +59,6 @@ vi.mock("@cap/web-backend", async (importOriginal) => {
 	};
 	return {
 		...actual,
-		provideOptionalAuth: <A, E, R>(
-			effect: import("effect").Effect.Effect<A, E, R>,
-		) =>
-			mocks.viewerId === null
-				? effect
-				: Effect.provideService(
-						effect,
-						CurrentUser,
-						CurrentUser.of({
-							id: mocks.viewerId,
-							email: "viewer@example.com",
-							activeOrganizationId: "org",
-							iconUrlOrKey: Option.none(),
-						} as never),
-					),
 		Storage: Object.assign(Context.GenericTag("PlaylistAccessTestStorage"), {
 			getAccessForVideo: () =>
 				Effect.succeed([bucket, Option.some({})] as const),
@@ -82,10 +83,34 @@ vi.mock("@cap/web-backend", async (importOriginal) => {
 });
 
 vi.mock("@/lib/server", async () => {
-	const { Storage, Videos } = await import("@cap/web-backend");
+	const { Database, Storage, Videos } = await import("@cap/web-backend");
 	const { Video } = await import("@cap/web-domain");
 	const { HttpApiBuilder, HttpServer } = await import("@effect/platform");
 	const { Effect, Layer } = await import("effect");
+	const { MySqlDialect } = await import("drizzle-orm/mysql-core");
+	const dialect = new MySqlDialect();
+	const client = {
+		select: () => {
+			const query = {
+				from: () => query,
+				leftJoin: () => query,
+				where: async (condition: import("drizzle-orm").SQL) => {
+					const [key] = dialect.sqlToQuery(condition).params;
+					return key === mocks.apiKey && key !== null
+						? [{ users: viewerRow("viewer"), auth_api_keys: { id: key } }]
+						: [];
+				},
+			};
+			return query;
+		},
+	};
+	const database = Layer.succeed(
+		Database,
+		Database.make({
+			use: (callback) =>
+				Effect.promise(() => callback(client as unknown as DbClient)),
+		}),
+	);
 	const cookieAttachment = Layer.effect(
 		Video.VideoPasswordAttachment,
 		Effect.sync(() => ({ passwords: mocks.cookiePasswords })),
@@ -97,6 +122,7 @@ vi.mock("@/lib/server", async () => {
 				never,
 				| Context.Tag.Identifier<typeof Storage>
 				| Context.Tag.Identifier<typeof Videos>
+				| Context.Tag.Identifier<typeof Database>
 			>,
 		) => {
 			const videos = Videos as unknown as {
@@ -110,6 +136,7 @@ vi.mock("@/lib/server", async () => {
 					Layer.succeed(Storage, {} as Context.Tag.Service<typeof Storage>),
 				),
 				Layer.provideMerge(Layer.succeed(Videos, videos.testService)),
+				Layer.provideMerge(database),
 				Layer.merge(HttpServer.layerContext),
 				HttpApiBuilder.toWebHandler,
 			);
@@ -124,6 +151,16 @@ vi.mock("@/lib/shareable-link-quota", () => ({
 }));
 
 import { encrypt } from "@cap/database/crypto";
+
+function viewerRow(id: string) {
+	return {
+		id,
+		email: `${id}@example.com`,
+		activeOrganizationId: "org",
+		image: null,
+	};
+}
+
 import { GET } from "@/app/api/playlist/route";
 
 const token = (
@@ -144,19 +181,23 @@ const token = (
 		}),
 	);
 
-const request = (accessToken?: string) =>
+const request = (accessToken?: string, apiKey: string | null = API_KEY) =>
 	GET(
 		new Request(
 			"https://cap.so/api/playlist?videoId=recording&videoType=segments-master",
 			{
-				headers: accessToken ? { "x-cap-video-access": accessToken } : {},
+				headers: {
+					...(accessToken ? { "x-cap-video-access": accessToken } : {}),
+					...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+				},
 			},
 		),
 	);
 
 describe("Password protected playlists", () => {
 	beforeEach(() => {
-		mocks.viewerId = "viewer";
+		mocks.apiKey = API_KEY;
+		mocks.sessionUserId = null;
 		mocks.cookiePasswords = [];
 	});
 	afterAll(() => mocks.dispose());
@@ -186,9 +227,17 @@ describe("Password protected playlists", () => {
 	});
 
 	it("ignores a mobile access token without a signed in viewer", async () => {
-		const accessToken = await token();
-		mocks.viewerId = null;
-		expect((await request(accessToken)).status).toBe(403);
+		expect((await request(await token(), null)).status).toBe(403);
+	});
+
+	it("ignores a mobile access token sent with an unknown API key", async () => {
+		mocks.apiKey = "9c1f7e2a-3b4d-4e5f-8a6b-7c8d9e0f1a2b";
+		expect((await request(await token())).status).toBe(403);
+	});
+
+	it("accepts the token from a viewer signed in on the web", async () => {
+		mocks.sessionUserId = "viewer";
+		expect((await request(await token(), null)).status).toBe(200);
 	});
 
 	it("refuses a request with neither a token nor a cookie", async () => {
@@ -201,8 +250,7 @@ describe("Password protected playlists", () => {
 
 	it("still plays with the share page's password cookie", async () => {
 		mocks.cookiePasswords = ["hash-right"];
-		mocks.viewerId = null;
-		expect((await request()).status).toBe(200);
+		expect((await request(undefined, null)).status).toBe(200);
 	});
 
 	it("still refuses a cookie with the wrong password", async () => {
