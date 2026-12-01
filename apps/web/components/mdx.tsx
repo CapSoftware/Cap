@@ -6,6 +6,7 @@ import type { Options as RehypePrettyCodeOptions } from "rehype-pretty-code";
 import rehypePrettyCode from "rehype-pretty-code";
 import remarkGfm from "remark-gfm";
 import { CapEmbedPoster } from "./CapEmbedPoster";
+import { docsVideoPosters } from "./docs-video-posters";
 
 interface TableData {
 	headers: string[];
@@ -116,9 +117,10 @@ interface CapEmbedProps {
 }
 
 function CapEmbed({ src, poster, title }: CapEmbedProps) {
-	if (poster) {
+	const posterSrc = poster ? docsVideoPosters[poster] : undefined;
+	if (posterSrc) {
 		return (
-			<CapEmbedPoster src={src} poster={poster} title={title ?? "Video"} />
+			<CapEmbedPoster src={src} poster={posterSrc} title={title ?? "Video"} />
 		);
 	}
 
