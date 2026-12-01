@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Fan a proof out to every free machine at once, from the laptop.
+
+    fanout.py --pr N [--area auto] [--minis 3] [--device] [--dry-run]
+
+1. Starts the Proof kit workflow for the pull request, which runs every
+   hosted row on its own runner in parallel (no mini time).
+2. Takes up to --minis free worker minis with `minipick take` (with --device,
+   the hub too when it is idle) and gives each one share of the rows that
+   need a real Mac: GPU busy on a real Apple GPU and VideoToolbox recording.
+   Each mini runs `kit.py --only-rows` on prebuilt binaries against its
+   cached main baseline; nothing compiles.
+3. Waits for all of them, gives the minis back, and prints one merged table.
+
+Rows run side by side, never one after another. A row a mini cannot take
+(every mini busy) is reported as NOT RUN rather than queued behind another.
+"""
+
+import argparse
+import concurrent.futures
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import impact  # noqa: E402
+
+GH_REPO = "CapSoftware/Cap"
+MINI_ROWS = {
+    "playback.gpu-mini": ["playback.reference", "playback.zoom"],
+    "recording.mini": ["recording.studio", "recording.instant"],
+}
+REMOTE_REPO = "~/github/Cap"
+
+
+def log(message):
+    print(time.strftime("%H:%M:%S"), message, file=sys.stderr, flush=True)
+
+
+def pr_files(number):
+    out = subprocess.run(["gh", "api", "--paginate", "repos/{}/pulls/{}/files".format(GH_REPO, number),
+                          "--jq", ".[].filename"], check=True, stdout=subprocess.PIPE, text=True).stdout
+    return [line for line in out.splitlines() if line]
+
+
+def mini_shares(plan, minis):
+    """Split the mini rows over at most `minis` boxes, one row per box first."""
+    rows = []
+    for entry in plan["rows"]["kit"]:
+        rows.extend(MINI_ROWS.get(entry["id"], []))
+    rows = sorted(set(rows))
+    if not rows or minis < 1:
+        return []
+    shares = [[] for _ in range(min(minis, len(rows)))]
+    for i, row in enumerate(rows):
+        shares[i % len(shares)].append(row)
+    return shares
+
+
+def run_on_mini(owner, rows, args):
+    take = subprocess.run(["minipick", "take", owner] + (["--device"] if args.device else []),
+                          stdout=subprocess.PIPE, text=True)
+    host = take.stdout.strip().splitlines()[-1] if take.returncode == 0 and take.stdout.strip() else None
+    if not host:
+        return {"rows": rows, "host": None, "code": None, "report": "NOT RUN: every mini is busy ({})".format(", ".join(rows))}
+    log("{} took {} for {}".format(owner, host, rows))
+    try:
+        ref = args.tools_ref
+        remote = " && ".join([
+            "cd {}".format(REMOTE_REPO),
+            "git fetch --quiet origin {} main".format(shlex.quote(ref)),
+            "W=$HOME/work/{}".format(owner),
+            "git worktree add --force --detach \"$W\" FETCH_HEAD >/dev/null 2>&1 || git -C \"$W\" checkout --quiet --detach FETCH_HEAD",
+            "python3 \"$W/scripts/proof/kit.py\" auto --pr {} --only-rows {} --repo {} --machine mini-m4 "
+            "--have display,screen-capture --reps {} --out \"$W/report\"; echo \"exit=$?\"; cat \"$W/report/report.md\"".format(
+                args.pr, shlex.quote(",".join(rows)), REMOTE_REPO, args.reps),
+        ])
+        result = subprocess.run(["ssh", "-o", "BatchMode=yes", host, "bash -lc " + shlex.quote(remote)],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        code = 0 if "exit=0" in result.stdout else 1
+        report = result.stdout.split("exit=", 1)[-1].split("\n", 1)[-1] if "exit=" in result.stdout else result.stdout[-2000:]
+        return {"rows": rows, "host": host, "code": code, "report": report}
+    finally:
+        subprocess.run(["minipick", "done", owner])
+
+
+def start_hosted(args):
+    subprocess.run(["gh", "workflow", "run", "proof-kit.yml", "-R", GH_REPO, "--ref", args.tools_ref,
+                    "-f", "pr={}".format(args.pr), "-f", "area={}".format(args.area), "-f", "reps={}".format(args.reps)],
+                   check=True)
+    log("Proof kit workflow started for #{} (hosted rows)".format(args.pr))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--pr", type=int, required=True)
+    parser.add_argument("--area", default="auto")
+    parser.add_argument("--minis", type=int, default=3)
+    parser.add_argument("--device", action="store_true", help="the hub may take a share when it is idle")
+    parser.add_argument("--reps", type=int, default=5)
+    parser.add_argument("--tools-ref", default="main", help="branch holding these tools (main once merged)")
+    parser.add_argument("--no-hosted", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+
+    plan = impact.ImpactMap.load().plan(pr_files(args.pr))
+    shares = mini_shares(plan, args.minis)
+    log("areas {}; mini shares {}".format(plan["areas"], shares))
+    if args.dry_run:
+        print(json.dumps({"areas": plan["areas"], "mini_shares": shares, "hosted": not args.no_hosted}, indent=1))
+        return 0
+    if not args.no_hosted and plan["areas"]:
+        start_hosted(args)
+    results = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(shares))) as pool:
+        futures = [pool.submit(run_on_mini, "proof-{}-{}".format(args.pr, i), share, args) for i, share in enumerate(shares)]
+        for future in futures:
+            results.append(future.result())
+    failed = any(r["code"] for r in results if r["code"] is not None)
+    print("# {} minis for #{}\n".format("FAIL" if failed else "PASS", args.pr))
+    for r in results:
+        print("## {} on {}\n\n{}\n".format(", ".join(r["rows"]), r["host"] or "no mini", r["report"]))
+    print("Hosted rows: see the Proof kit workflow run for #{}.".format(args.pr))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

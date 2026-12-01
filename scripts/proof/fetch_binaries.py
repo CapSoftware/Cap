@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Fetch and verify the prebuilt release binaries for a commit.
+
+    fetch_binaries.py REV [--target TRIPLE] [--dest DIR] [--repo DIR]
+                          [--build-if-missing | --wait] [--wait-min N] [--no-smoke]
+
+REV is any commit, tag or branch of the Cap repository. The binaries come from
+the Prebuilt binaries workflow (.github/workflows/prebuilt-binaries.yml), which
+keys each build by its inputs (build_key.py), so REV can be any commit: a web
+or docs commit maps to the last build with the same desktop sources.
+
+The last line of output is the folder holding bin/ (and Frameworks/ on macOS).
+Exit codes: 0 ok, 2 bad arguments or verify failure, 3 no build for REV.
+
+Needs git (a Cap clone, default: the one holding this script) and an
+authenticated gh. --build-if-missing dispatches the workflow for REV and waits
+for it (one artifact check a minute).
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_key  # noqa: E402
+
+GH_REPO = os.environ.get("CAP_GH_REPO", "CapSoftware/Cap")
+WORKFLOW = "prebuilt-binaries.yml"
+TARGET_ALIASES = {
+    "macos": "aarch64-apple-darwin",
+    "windows": "x86_64-pc-windows-msvc",
+    "linux": "x86_64-unknown-linux-gnu",
+}
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+def host_target():
+    machine = platform.machine().lower()
+    if sys.platform == "darwin":
+        return "aarch64-apple-darwin" if machine in ("arm64", "aarch64") else "x86_64-apple-darwin"
+    if sys.platform.startswith("win"):
+        return "x86_64-pc-windows-msvc"
+    return "x86_64-unknown-linux-gnu"
+
+
+def short_target(target):
+    for short, triple in TARGET_ALIASES.items():
+        if triple == target:
+            return short
+    return target
+
+
+def artifact_name(key, target):
+    return "cap-bin-{}-{}".format(key, target)
+
+
+def gh_json(*args):
+    out = subprocess.run(["gh", *args], check=True, stdout=subprocess.PIPE, text=True).stdout
+    return json.loads(out) if out.strip() else None
+
+
+def find_artifact(name):
+    data = gh_json("api", "repos/{}/actions/artifacts?name={}&per_page=20".format(GH_REPO, name))
+    live = [a for a in (data or {}).get("artifacts", []) if not a.get("expired")]
+    live.sort(key=lambda a: a.get("created_at", ""), reverse=True)
+    return live[0] if live else None
+
+
+def ensure_commit(repo, rev):
+    try:
+        return build_key.resolve_commit(repo, rev)
+    except subprocess.CalledProcessError:
+        pass
+    log("fetching {} into {}".format(rev, repo))
+    subprocess.run(["git", "-C", str(repo), "fetch", "--quiet", "--filter=blob:none", "origin", rev], check=True)
+    return build_key.resolve_commit(repo, "FETCH_HEAD")
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_tree(root, manifest):
+    """Every file in the manifest is present with its hash; no extra executables."""
+    problems = []
+    for rel, info in manifest["files"].items():
+        path = root / rel
+        if not path.is_file():
+            problems.append("missing " + rel)
+        elif path.stat().st_size != info["size"] or sha256(path) != info["sha256"]:
+            problems.append("hash mismatch " + rel)
+    for rel, link in manifest.get("links", {}).items():
+        if os.path.isabs(link):
+            continue
+        path = root / rel
+        if not path.is_symlink() or os.readlink(path) != link:
+            problems.append("link mismatch " + rel)
+    return problems
+
+
+def macos_unresolved_libraries(binary):
+    """Libraries a Mach-O binary loads through @rpath/@executable_path that do not exist."""
+    load = subprocess.run(["otool", "-l", str(binary)], check=True, stdout=subprocess.PIPE, text=True).stdout
+    rpaths = re.findall(r"cmd LC_RPATH\n\s+cmdsize \d+\n\s+path (\S+)", load)
+    exe_dir = str(binary.parent)
+
+    def expand(path):
+        return path.replace("@executable_path", exe_dir).replace("@loader_path", exe_dir)
+
+    deps = subprocess.run(["otool", "-L", str(binary)], check=True, stdout=subprocess.PIPE, text=True).stdout
+    missing = []
+    for line in deps.splitlines()[1:]:
+        dep = line.strip().split(" (")[0]
+        if dep.startswith("@rpath/"):
+            tail = dep[len("@rpath/"):]
+            if not any(os.path.exists(os.path.join(expand(r), tail)) for r in rpaths):
+                missing.append(dep)
+        elif dep.startswith(("@executable_path/", "@loader_path/")):
+            if not os.path.exists(expand(dep)):
+                missing.append(dep)
+    return missing
+
+
+def smoke(root, target):
+    """Load-check the binaries on a matching host without starting the app."""
+    if target != host_target():
+        log("smoke skipped: {} binaries on a {} host".format(target, host_target()))
+        return []
+    bin_dir = root / "bin"
+    problems = []
+    if sys.platform == "darwin":
+        for name in ("cap-gpui", "cap", "cap-muxer"):
+            for dep in macos_unresolved_libraries(bin_dir / name):
+                problems.append("{} cannot load {}".format(name, dep))
+    env = dict(os.environ)
+    if sys.platform.startswith("linux"):
+        env["LD_LIBRARY_PATH"] = str(bin_dir) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+    cli = bin_dir / ("cap.exe" if "windows" in target else "cap")
+    result = subprocess.run([str(cli), "--version"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+    if result.returncode != 0:
+        problems.append("cap --version exited {}: {}".format(result.returncode, result.stdout.strip()[-400:]))
+    else:
+        log("cap --version: " + result.stdout.strip())
+    return problems
+
+
+def download(artifact, dest_dir):
+    run_id = artifact["workflow_run"]["id"]
+    subprocess.run(
+        ["gh", "run", "download", str(run_id), "-R", GH_REPO, "-n", artifact["name"], "-D", str(dest_dir)],
+        check=True,
+    )
+
+
+def dispatch(sha, target):
+    log("no build for these inputs yet; dispatching {} for {} ({})".format(WORKFLOW, sha[:10], short_target(target)))
+    result = subprocess.run(
+        ["gh", "workflow", "run", WORKFLOW, "-R", GH_REPO, "--ref", "main",
+         "-f", "ref=" + sha, "-f", "targets=" + short_target(target)],
+    )
+    if result.returncode != 0:
+        # No dispatch rights here, or the workflow is not on main yet: a build
+        # may still be running for this commit (a push), so wait for it.
+        log("could not dispatch {}; waiting for a build already running".format(WORKFLOW))
+
+
+def wait_for(name, wait_min):
+    deadline = time.time() + wait_min * 60
+    while time.time() < deadline:
+        time.sleep(60)
+        artifact = find_artifact(name)
+        if artifact:
+            return artifact
+        log("waiting for {} ({} min left)".format(name, int((deadline - time.time()) / 60)))
+    return None
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("rev")
+    parser.add_argument("--target", default=None, help="triple or macos/windows/linux (default: this host)")
+    parser.add_argument("--dest", default=os.environ.get("CAP_BIN_DIR", str(Path.home() / "cap-bin")))
+    parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
+    parser.add_argument("--build-if-missing", action="store_true", help="dispatch the build when there is none, then wait")
+    parser.add_argument("--wait", action="store_true", help="wait for a build already running (for example a push's own)")
+    parser.add_argument("--wait-min", type=int, default=60)
+    parser.add_argument("--no-smoke", action="store_true")
+    args = parser.parse_args(argv)
+
+    target = TARGET_ALIASES.get(args.target, args.target) if args.target else host_target()
+    repo = Path(args.repo)
+    sha = ensure_commit(repo, args.rev)
+    key, _, _ = build_key.inputs_key(repo, sha)
+    name = artifact_name(key, target)
+    out = Path(args.dest) / "{}-{}".format(key, target)
+    log("{} {} -> inputs key {}".format(args.rev, sha[:10], key))
+
+    if (out / "manifest.json").is_file():
+        manifest = json.loads((out / "manifest.json").read_text())
+        problems = verify_tree(out, manifest)
+        if not problems:
+            log("cached and verified: " + str(out))
+            print(out)
+            return 0
+        log("cached copy failed verification ({}); fetching again".format(problems[0]))
+        shutil.rmtree(out)
+
+    artifact = find_artifact(name)
+    if artifact is None and args.build_if_missing:
+        dispatch(sha, target)
+    if artifact is None and (args.build_if_missing or args.wait):
+        artifact = wait_for(name, args.wait_min)
+    if artifact is None:
+        log("no prebuilt binaries named {}. Rerun with --build-if-missing, or dispatch {} with ref={}".format(name, WORKFLOW, sha))
+        return 3
+
+    Path(args.dest).mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=".fetch-", dir=args.dest))
+    try:
+        started = time.time()
+        download(artifact, work / "zip")
+        manifest = json.loads((work / "zip" / "manifest.json").read_text())
+        if manifest.get("key") != key or manifest.get("target") != target:
+            log("artifact manifest is for {} {}, expected {} {}".format(manifest.get("key"), manifest.get("target"), key, target))
+            return 2
+        tree = work / "tree"
+        with tarfile.open(work / "zip" / "cap-bin.tar.gz") as tar:
+            members = []
+            for member in tar.getmembers():
+                if member.name.startswith(("/", "..")) or "/../" in member.name:
+                    log("refusing archive entry " + member.name)
+                    return 2
+                # Older builds kept the framework's links to absolute build
+                # paths (Headers): nothing loads them, and safe extraction
+                # refuses them.
+                if member.issym() and os.path.isabs(member.linkname):
+                    continue
+                members.append(member)
+            if sys.version_info >= (3, 12):
+                tar.extractall(tree, members=members, filter="data")
+            else:
+                tar.extractall(tree, members=members)
+        problems = verify_tree(tree, manifest)
+        if not args.no_smoke:
+            problems += smoke(tree, target)
+        if problems:
+            for problem in problems:
+                log("verify: " + problem)
+            return 2
+        if out.exists():
+            shutil.rmtree(out)
+        tree.rename(out)
+        log("fetched {} (built from {} in run {}) in {:.0f} s".format(
+            name, manifest["sha"][:10], manifest["builder"].get("run_id"), time.time() - started))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
