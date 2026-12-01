@@ -43,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -213,6 +215,13 @@ private fun LoadedContent(
                 previous = now
             }
     }
+    var transcriptQuery by rememberSaveable(current) { mutableStateOf("") }
+    LaunchedEffect(current) { if (current == Section.Transcript) model.loadTranscript() }
+    LaunchedEffect(model.sectionRevealRequests) {
+        if (model.sectionRevealRequests == 0) return@LaunchedEffect
+        delay(REVEAL_DELAY)
+        list.animateScrollToItem(sectionsIndex)
+    }
     val highlighted = model.highlightedCommentId
     LaunchedEffect(highlighted) {
         val id = highlighted ?: return@LaunchedEffect
@@ -322,6 +331,10 @@ private fun LoadedContent(
                     }
                     when (current) {
                         Section.Comments -> commentsSection(model, player)
+                        Section.Transcript ->
+                            transcriptSection(model, player, transcriptQuery) {
+                                transcriptQuery = it
+                            }
                         null -> {}
                     }
                 }
@@ -339,6 +352,7 @@ private fun LoadedContent(
 
 private const val VIDEO_HEIGHT_RATIO = 9f / 16f
 private val HIGHLIGHT_DURATION = 3.seconds
+private val REVEAL_DELAY = 350.milliseconds
 private val SMALL_PHONE_WIDTH = 390.dp
 
 @OptIn(ExperimentalMaterial3Api::class)

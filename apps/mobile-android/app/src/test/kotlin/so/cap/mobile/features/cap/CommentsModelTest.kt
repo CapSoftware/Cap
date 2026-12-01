@@ -98,7 +98,7 @@ class CommentsModelTest {
     fun commentsTurnedOffByTheOwnerLeaveNoCommentsSection() = runBlocking {
         val open = model(handler = serving(emptyList()))
         open.load().join()
-        assertEquals(listOf(Section.Comments), open.sections)
+        assertTrue(Section.Comments in open.sections)
         server?.close()
 
         val closed =
@@ -106,7 +106,7 @@ class CommentsModelTest {
                 handler = serving(emptyList(), viewer = """{"settings":{"disableComments":true}}""")
             )
         closed.load().join()
-        assertTrue(closed.sections.isEmpty())
+        assertTrue(Section.Comments !in closed.sections)
     }
 
     private fun posts() = checkNotNull(server).requests.filter { it.method == "POST" }
@@ -431,6 +431,23 @@ class CommentsModelTest {
         )
 
         assertNull(model.highlightedCommentId)
+    }
+
+    @Test
+    fun theTranscriptSectionFollowsTheOwnersSettings() = runBlocking {
+        val open = model(handler = serving())
+        open.load().join()
+        assertEquals(listOf(Section.Comments, Section.Transcript), open.sections)
+        server?.close()
+
+        val off = model(handler = serving(viewer = """{"settings":{"disableTranscript":true}}"""))
+        off.load().join()
+        assertEquals(listOf(Section.Comments), off.sections)
+        server?.close()
+
+        val screenshot = model(handler = serving(viewer = """{"isScreenshot":true}"""))
+        screenshot.load().join()
+        assertEquals(listOf(Section.Comments), screenshot.sections)
     }
 
     companion object {

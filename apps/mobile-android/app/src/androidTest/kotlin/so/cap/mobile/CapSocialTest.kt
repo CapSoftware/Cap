@@ -183,6 +183,21 @@ class CapSocialTest {
     }
 
     @Test
+    fun searchingTheTranscriptKeepsOnlyMatchingLines() {
+        val model = open("cap_london")
+
+        compose.onNode(hasText("Transcript") and hasClickAction()).performClick()
+        await { model.transcript is CapDetailModel.Transcript.Loaded }
+        compose.onNode(hasText("The first thing you'll notice is the timeline.")).assertExists()
+        compose.onNode(hasSetTextAction()).performTextInput("ZOOM handles")
+
+        compose.onNode(hasText("Next up are the new zoom handles.")).assertIsDisplayed()
+        compose
+            .onNode(hasText("The first thing you'll notice is the timeline."))
+            .assertDoesNotExist()
+    }
+
+    @Test
     fun aFailedSendPutsTheDraftBack() {
         relay.refusesComments = true
         val model = open("cap_london")

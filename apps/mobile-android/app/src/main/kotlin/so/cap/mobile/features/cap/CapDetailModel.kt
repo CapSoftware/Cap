@@ -3,6 +3,7 @@ package so.cap.mobile.features.cap
 import androidx.annotation.StringRes
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.IOException
@@ -73,7 +74,8 @@ class CapDetailModel(
     }
 
     enum class Section(@StringRes val title: Int) {
-        Comments(R.string.cap_section_comments)
+        Comments(R.string.cap_section_comments),
+        Transcript(R.string.cap_section_transcript),
     }
 
     data class ReactionBurst(val id: Long, val emoji: String, val lane: Double)
@@ -183,8 +185,23 @@ class CapDetailModel(
     val isScreenshot: Boolean
         get() = viewer.isScreenshot
 
+    val transcriptEnabled: Boolean
+        get() = !viewer.settings.disableTranscript && !viewer.isScreenshot
+
+    var sectionRevealRequests by mutableIntStateOf(0)
+        private set
+
     val sections: List<Section>
-        get() = buildList { if (commentsEnabled) add(Section.Comments) }
+        get() = buildList {
+            if (commentsEnabled) add(Section.Comments)
+            if (transcriptEnabled) add(Section.Transcript)
+        }
+
+    fun requestSectionReveal() {
+        sectionRevealRequests += 1
+    }
+
+    fun loadTranscript(): Job = scope.launch { loadTranscriptIfNeeded() }
 
     val currentSection: Section?
         get() = sections.let { available ->
