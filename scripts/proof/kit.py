@@ -44,6 +44,7 @@ PROOF_ROWS = {
     "export": ["export.reference", "export.zoom", "export.edited"],
     "playback": ["playback.reference", "playback.zoom"],
     "recording": ["recording.studio", "recording.instant"],
+    "render": ["golden.frames", "golden.project"],
 }
 AREAS = ["export", "playback", "recording", "notes"]
 
@@ -77,7 +78,7 @@ def resolve(args):
 
 def areas_for(args, head, base):
     if args.area == "render":
-        return ["export", "playback"], None
+        return ["export", "playback", "render"], None
     if args.area != "auto":
         return [args.area], None
     files = run(["git", "-C", args.repo, "diff", "--name-only", "{}...{}".format(base, head)]).splitlines()
@@ -163,7 +164,9 @@ def prove_machine_rows(args, rows, base_bins, head_bins, base_key, base_sha, out
         baseline = local
     code = subprocess.run(proof_cmd("compare", "--base-bins", base_bins, "--head-bins", head_bins,
                                     "--baseline", str(baseline), "--control", str(args.control),
-                                    "--expect-change", args.expect_change, "--out", str(out), *common(rows))).returncode
+                                    "--expect-change", args.expect_change, "--out", str(out),
+                                    *(["--golden", "--timing-rows", args.timing_rows] if not args.no_golden else []),
+                                    *common(rows))).returncode
     return code, (Path(out) / "report.md").read_text()
 
 
@@ -236,6 +239,8 @@ def main(argv=None):
     parser.add_argument("--plan-json", help="write the plan (head, base, rows, notes) here and stop; fan-out runners use it")
     parser.add_argument("--only-rows", default="", help="run just these proof rows (one runner's share of a fan-out)")
     parser.add_argument("--no-notes", action="store_true")
+    parser.add_argument("--timing-rows", default=None, help="rows that need timing statistics (default: from the impact map)")
+    parser.add_argument("--no-golden", action="store_true", help="statistics on every row, as before golden outputs")
     args = parser.parse_args(argv)
     if not args.pr and not args.head:
         parser.error("give --pr or --head")
@@ -252,10 +257,18 @@ def main(argv=None):
     log("head {} (inputs {}), base {} (inputs {}), areas {}".format(head[:10], head_key, base[:10], base_key, areas))
 
     rows = [r for a in areas if a in PROOF_ROWS for r in PROOF_ROWS[a]]
+    # Timing statistics only where the change can affect speed; everything
+    # else is proven by golden outputs (one rep, bit for bit).
+    timing_areas = plan["timing_areas"] if plan else [a for a in areas if a != "render"]
+    timing_rows = [r for a in timing_areas if a in PROOF_ROWS for r in PROOF_ROWS[a]]
+    if args.timing_rows is not None:
+        timing_rows = [r for r in args.timing_rows.split(",") if r]
+    args.timing_rows = ",".join(timing_rows)
     if args.plan_json:
         Path(args.plan_json).write_text(json.dumps({
             "head": head, "base": base, "branch": branch, "head_key": head_key, "base_key": base_key,
             "areas": areas, "rows": rows if head_key != base_key else [], "notes": "notes" in areas,
+            "timing_rows": timing_rows,
             "impact": impact.render(plan) if plan else "",
         }, indent=1) + "\n")
         print(Path(args.plan_json).read_text())
