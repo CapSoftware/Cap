@@ -15,6 +15,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -303,33 +304,34 @@ class CapDetailModel(
             return
         }
         if (poll != null) return
-        poll = scope.launch {
-            var wait = POLL_FIRST
-            repeat(POLL_ATTEMPTS) {
-                delay(wait)
-                val asked = commentEdits
-                val fresh =
-                    try {
-                        api.cap(id)
-                    } catch (_: CapApiException) {
-                        return@repeat
+        poll =
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                var wait = POLL_FIRST
+                repeat(POLL_ATTEMPTS) {
+                    delay(wait)
+                    val asked = commentEdits
+                    val fresh =
+                        try {
+                            api.cap(id)
+                        } catch (_: CapApiException) {
+                            return@repeat
+                        }
+                    poll = null
+                    val attached = mediaUrl != null
+                    apply(fresh, asked)
+                    attachPlaybackIfNeeded(fresh)
+                    if (
+                        fresh.transcriptionStatus == TranscriptionStatus.COMPLETE &&
+                            transcript is Transcript.Unavailable
+                    ) {
+                        if (attached && transcriptUrl == null) refetchTranscriptUrl()
+                        transcript = Transcript.Idle
+                        loadTranscriptIfNeeded()
                     }
-                poll = null
-                val attached = mediaUrl != null
-                apply(fresh, asked)
-                attachPlaybackIfNeeded(fresh)
-                if (
-                    fresh.transcriptionStatus == TranscriptionStatus.COMPLETE &&
-                        transcript is Transcript.Unavailable
-                ) {
-                    if (attached && transcriptUrl == null) refetchTranscriptUrl()
-                    transcript = Transcript.Idle
-                    loadTranscriptIfNeeded()
+                    if (poll != null || !fresh.isWaiting) return@launch
+                    wait = (wait * 2).coerceAtMost(POLL_LONGEST)
                 }
-                if (poll != null || !fresh.isWaiting) return@launch
-                wait = (wait * 2).coerceAtMost(POLL_LONGEST)
             }
-        }
     }
 
     private val CapDetail.isWaiting: Boolean
