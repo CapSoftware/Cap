@@ -71,7 +71,10 @@ class GlFrameRenderer {
     private val thread = HandlerThread("so.cap.media.GlFrameRenderer").apply { start() }
     private val handler = Handler(thread.looper)
     private val matrix = FloatArray(16)
-    private val hold = Runnable { encode(CaptureClock.nowNs()) }
+    private val hold = Runnable {
+        val now = CaptureClock.nowNs()
+        if (pacer.idle(now)) encode(now) else scheduleHold()
+    }
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var idle: EGLSurface = EGL14.EGL_NO_SURFACE
@@ -83,6 +86,7 @@ class GlFrameRenderer {
     private var inputSurface: Surface? = null
     private var source: FrameSource? = null
     private var clock: FrameClock? = null
+    private var pacer = FramePacer(null)
     private var frame: Frame? = null
     private var displayRotation = 0
     private var encoder: Output? = null
@@ -104,11 +108,22 @@ class GlFrameRenderer {
         ready.get()?.let { throw IllegalStateException("The frame renderer couldn't start", it) }
     }
 
-    internal fun attachCamera(source: FrameSource, ready: (Surface) -> Unit) {
+    internal fun attachCamera(source: FrameSource, ready: (Surface) -> Unit) =
+        attach(source, null, ready)
+
+    fun attachScreen(width: Int, height: Int, fps: Int, ready: (Surface) -> Unit) =
+        attach(
+            FrameSource(width, height, 0, front = false, realtimeTimestamps = false),
+            FramePacer(fps),
+            ready,
+        )
+
+    private fun attach(source: FrameSource, pacer: FramePacer?, ready: (Surface) -> Unit) {
         handler.post {
             val surface = inputSurface
             if (released || surface == null) return@post
             this.source = source
+            if (pacer != null) this.pacer = pacer
             clock = FrameClock(source.realtimeTimestamps)
             input?.setDefaultBufferSize(source.width, source.height)
             ready(surface)
@@ -255,7 +270,8 @@ class GlFrameRenderer {
         if (source == null || clock == null) return
         frames.getTransformMatrix(matrix)
         frame = Frame(FrameGeometry.sensorSampling(Affine.fromColumnMajor(matrix)), source)
-        encode(clock.stamp(frames.timestamp, CaptureClock.nowNs()))
+        val time = clock.stamp(frames.timestamp, CaptureClock.nowNs())
+        if (pacer.admit(time)) encode(time)
         show()
     }
 
@@ -273,6 +289,7 @@ class GlFrameRenderer {
                 return output.failed()
             }
             lastEncodedNs = timeNs
+            pacer.encoded(timeNs)
         }
         scheduleHold()
     }
@@ -312,7 +329,7 @@ class GlFrameRenderer {
 
     private fun scheduleHold() {
         handler.removeCallbacks(hold)
-        handler.postDelayed(hold, HOLD_MILLIS)
+        handler.postDelayed(hold, pacer.holdDelayMillis(CaptureClock.nowNs()))
     }
 
     private fun window(surface: Surface): EGLSurface? =
@@ -430,8 +447,6 @@ class GlFrameRenderer {
     }
 
     private companion object {
-        const val HOLD_MILLIS = 500L
-
         val QUAD =
             ByteBuffer.allocateDirect(32)
                 .order(ByteOrder.nativeOrder())
