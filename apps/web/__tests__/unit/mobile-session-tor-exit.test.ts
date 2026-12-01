@@ -15,6 +15,12 @@ import { resetTorExitListCache } from "@/lib/tor-exit-gate";
 const mocks = vi.hoisted(() => ({
 	isRateLimited: vi.fn<(ruleId: string, opts?: unknown) => Promise<boolean>>(),
 	sendEmail: vi.fn(async () => {}),
+	getServerSession: vi.fn<() => Promise<{ user: { id: string } } | null>>(),
+	getBrowserCredentialSession:
+		vi.fn<() => Promise<{ id: string; authSessionVersion: number } | null>>(),
+	lockAccount: vi.fn(async () => [{ authSessionVersion: 3 }]),
+	deleteMobileKeys: vi.fn(async () => undefined),
+	insertMobileKey: vi.fn(async () => undefined),
 	databaseCalls: 0,
 	dispose: async () => {},
 }));
@@ -49,21 +55,47 @@ vi.mock("@/lib/account-deletion-request", () => ({
 }));
 vi.mock("@cap/database/auth/auth-options", () => ({
 	authOptions: () => ({ adapter: {} }),
-	getServerSession: async () => null,
+	getServerSession: mocks.getServerSession,
+}));
+vi.mock("@cap/database/auth/session", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@cap/database/auth/session")>()),
+	getBrowserCredentialSession: mocks.getBrowserCredentialSession,
 }));
 
 vi.mock("@/lib/server", async () => {
 	const { Database, Videos } = await import("@cap/web-backend");
-	const { HttpAuthMiddleware } = await import("@cap/web-domain");
+	const { DatabaseError, HttpAuthMiddleware } = await import("@cap/web-domain");
 	const { HttpApiBuilder, HttpServer } = await import("@effect/platform");
 	const { Effect, Layer } = await import("effect");
 
+	const transaction = {
+		select: () => ({
+			from: () => ({
+				where: () => ({ limit: () => ({ for: mocks.lockAccount }) }),
+			}),
+		}),
+		delete: () => ({ where: mocks.deleteMobileKeys }),
+		insert: () => ({ values: mocks.insertMobileKey }),
+	};
+	const client = {
+		select: () => ({
+			from: () => ({
+				where: async () => [{ id: "user_123", email: "person@example.com" }],
+			}),
+		}),
+		transaction: (run: (tx: typeof transaction) => Promise<unknown>) =>
+			run(transaction),
+	};
+	type DbClient = import("@cap/web-backend").DbClient;
 	const database = Layer.succeed(
 		Database,
 		Database.make({
-			use: () => {
+			use: (run) => {
 				mocks.databaseCalls += 1;
-				return Effect.succeed([] as never);
+				return Effect.tryPromise({
+					try: () => run(client as unknown as DbClient),
+					catch: (cause) => new DatabaseError({ cause }),
+				});
 			},
 		}),
 	);
@@ -103,7 +135,7 @@ const list = [
 	LISTED,
 ].join("\n");
 
-describe("mobile sessions from a Tor exit in deny mode", () => {
+describe("mobile session authentication", () => {
 	let GET: typeof import("@/app/api/mobile/[...route]/route").GET;
 	let POST: typeof import("@/app/api/mobile/[...route]/route").POST;
 
@@ -128,6 +160,13 @@ describe("mobile sessions from a Tor exit in deny mode", () => {
 		resetTorExitListCache();
 		mocks.isRateLimited.mockReset().mockResolvedValue(true);
 		mocks.sendEmail.mockClear();
+		mocks.getServerSession.mockReset().mockResolvedValue(null);
+		mocks.getBrowserCredentialSession.mockReset().mockResolvedValue(null);
+		mocks.lockAccount
+			.mockReset()
+			.mockResolvedValue([{ authSessionVersion: 3 }]);
+		mocks.deleteMobileKeys.mockClear();
+		mocks.insertMobileKey.mockClear();
 		mocks.databaseCalls = 0;
 		vi.stubEnv("VERCEL", "1");
 		vi.stubGlobal(
@@ -153,12 +192,28 @@ describe("mobile sessions from a Tor exit in deny mode", () => {
 			}),
 		);
 
-	const requestSession = (address: string) =>
-		GET(
-			new Request(
-				"http://localhost/api/mobile/session/request?provider=google",
-				{ headers: { "x-real-ip": address } },
-			),
+	const requestSession = (address: string, redirectUri?: string) => {
+		const url = new URL("http://localhost/api/mobile/session/request");
+		url.searchParams.set("provider", "google");
+		if (redirectUri) url.searchParams.set("redirectUri", redirectUri);
+		return GET(new Request(url, { headers: { "x-real-ip": address } }));
+	};
+
+	const approveSession = (
+		headers: Record<string, string>,
+		redirectUri?: string,
+		options?: { address?: string; provider?: "apple" | "google" },
+	) =>
+		POST(
+			new Request("http://localhost/api/mobile/session/approve", {
+				method: "POST",
+				headers: { "x-real-ip": options?.address ?? UNLISTED, ...headers },
+				body: new URLSearchParams({
+					accountId: "user_123",
+					...(redirectUri ? { redirectUri } : {}),
+					...(options?.provider ? { provider: options.provider } : {}),
+				}),
+			}),
 		);
 
 	it("refuses an email code request before rate limits or email", async () => {
@@ -212,5 +267,168 @@ describe("mobile sessions from a Tor exit in deny mode", () => {
 		const location = new URL(response.headers.get("location") ?? "");
 		expect(location.pathname).toBe("/login");
 		expect(location.searchParams.get("error")).toBeNull();
+	});
+
+	it.each([undefined, "cap://auth"])(
+		"renders consent without replacing an existing mobile key for callback %s",
+		async (redirectUri) => {
+			mocks.getServerSession.mockResolvedValue({ user: { id: "user_123" } });
+			const response = await requestSession(UNLISTED, redirectUri);
+			const html = await response.text();
+
+			expect(response.status).toBe(200);
+			expect(response.headers.get("cache-control")).toBe("private, no-store");
+			expect(response.headers.get("referrer-policy")).toBe("same-origin");
+			expect(response.headers.get("content-security-policy")).toContain(
+				"frame-ancestors 'none'",
+			);
+			expect(html).toContain('<form method="post" action="approve">');
+			expect(html).toContain('name="accountId" value="user_123"');
+			expect(html).toContain('name="provider" value="google"');
+			expect(html.includes('name="redirectUri"')).toBe(Boolean(redirectUri));
+			expect(mocks.deleteMobileKeys).not.toHaveBeenCalled();
+			expect(mocks.insertMobileKey).not.toHaveBeenCalled();
+		},
+	);
+
+	it.each(["cross-site", "same-site", "none"])(
+		"refuses approval from a %s browser context before accessing the account",
+		async (site) => {
+			const response = await approveSession({ "sec-fetch-site": site });
+
+			expect(response.status).toBe(403);
+			expect(mocks.getBrowserCredentialSession).not.toHaveBeenCalled();
+			expect(mocks.databaseCalls).toBe(0);
+		},
+	);
+
+	it("requires an Origin match when Fetch Metadata is absent", async () => {
+		const response = await approveSession({});
+
+		expect(response.status).toBe(403);
+		expect(mocks.getBrowserCredentialSession).not.toHaveBeenCalled();
+	});
+
+	it("refuses approval from a Tor exit before accessing the account", async () => {
+		const response = await approveSession(
+			{ "sec-fetch-site": "same-origin" },
+			"cap://auth",
+			{ address: LISTED },
+		);
+
+		expect(response.status).toBe(403);
+		expect(mocks.getBrowserCredentialSession).not.toHaveBeenCalled();
+	});
+
+	it("delivers the approved key through the existing mobile callback", async () => {
+		mocks.getBrowserCredentialSession.mockResolvedValue({
+			id: "user_123",
+			authSessionVersion: 3,
+		});
+		const response = await approveSession(
+			{ "sec-fetch-site": "same-origin" },
+			"cap://auth",
+		);
+
+		expect(response.status).toBe(303);
+		expect(response.headers.get("cache-control")).toBe("private, no-store");
+		expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+		const location = new URL(response.headers.get("location") ?? "");
+		expect(location.protocol).toBe("cap:");
+		expect(location.hostname).toBe("auth");
+		expect(location.searchParams.get("user_id")).toBe("user_123");
+		expect(mocks.deleteMobileKeys).toHaveBeenCalledTimes(1);
+		expect(mocks.insertMobileKey).toHaveBeenCalledExactlyOnceWith({
+			id: location.searchParams.get("api_key"),
+			userId: "user_123",
+			source: "mobile",
+		});
+	});
+
+	it("returns JSON after same-origin approval without a callback", async () => {
+		mocks.getBrowserCredentialSession.mockResolvedValue({
+			id: "user_123",
+			authSessionVersion: 3,
+		});
+		const response = await approveSession({ origin: "http://localhost" });
+
+		expect(response.status).toBe(200);
+		expect(response.headers.get("cache-control")).toBe("private, no-store");
+		expect(await response.json()).toEqual({
+			type: "api_key",
+			apiKey: expect.any(String),
+			userId: "user_123",
+		});
+		expect(mocks.deleteMobileKeys).toHaveBeenCalledTimes(1);
+	});
+
+	it("leaves the current mobile key intact when the browser session was revoked", async () => {
+		mocks.getBrowserCredentialSession.mockResolvedValue({
+			id: "user_123",
+			authSessionVersion: 2,
+		});
+		const response = await approveSession({ "sec-fetch-site": "same-origin" });
+
+		expect(response.status).toBe(403);
+		expect(mocks.lockAccount).toHaveBeenCalledExactlyOnceWith("update");
+		expect(mocks.deleteMobileKeys).not.toHaveBeenCalled();
+		expect(mocks.insertMobileKey).not.toHaveBeenCalled();
+	});
+
+	it("asks for new consent after the browser switches accounts", async () => {
+		mocks.getBrowserCredentialSession.mockResolvedValue({
+			id: "user_456",
+			authSessionVersion: 3,
+		});
+		const response = await approveSession(
+			{ "sec-fetch-site": "same-origin" },
+			"cap://auth",
+			{ provider: "google" },
+		);
+
+		expect(response.status).toBe(303);
+		const restartUrl = new URL(response.headers.get("location") ?? "");
+		expect(restartUrl.origin).toBe("http://localhost");
+		expect(restartUrl.pathname).toBe("/api/mobile/session/request");
+		expect(restartUrl.searchParams.get("redirectUri")).toBe("cap://auth");
+		expect(restartUrl.searchParams.get("provider")).toBeNull();
+		expect(mocks.databaseCalls).toBe(0);
+	});
+
+	it.each(["apple", "google"] as const)(
+		"restarts %s authentication after the consent session expires",
+		async (provider) => {
+			const response = await approveSession(
+				{ "sec-fetch-site": "same-origin" },
+				"cap://auth",
+				{ provider },
+			);
+
+			expect(response.status).toBe(303);
+			const restartUrl = new URL(response.headers.get("location") ?? "");
+			const restart = await GET(
+				new Request(restartUrl, { headers: { "x-real-ip": UNLISTED } }),
+			);
+
+			expect(restart.status).toBe(302);
+			const login = new URL(restart.headers.get("location") ?? "");
+			expect(login.pathname).toBe("/login");
+			expect(login.searchParams.get("mobileProvider")).toBe(provider);
+			const continuation = new URL(login.searchParams.get("next") ?? "");
+			expect(continuation.searchParams.get("redirectUri")).toBe("cap://auth");
+			expect(mocks.deleteMobileKeys).not.toHaveBeenCalled();
+			expect(mocks.insertMobileKey).not.toHaveBeenCalled();
+		},
+	);
+
+	it("rejects an unsupported callback before replacing the mobile key", async () => {
+		const response = await approveSession(
+			{ "sec-fetch-site": "same-origin" },
+			"cap://settings",
+		);
+
+		expect(response.status).toBe(400);
+		expect(mocks.getBrowserCredentialSession).not.toHaveBeenCalled();
+		expect(mocks.deleteMobileKeys).not.toHaveBeenCalled();
 	});
 });

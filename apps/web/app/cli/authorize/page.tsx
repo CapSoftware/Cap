@@ -1,5 +1,8 @@
 import { db } from "@cap/database";
-import { getCurrentUser } from "@cap/database/auth/session";
+import {
+	getBrowserCredentialSession,
+	getCurrentUser,
+} from "@cap/database/auth/session";
 import { nanoId } from "@cap/database/helpers";
 import { agentApiAuthorizationCodes, users } from "@cap/database/schema";
 import { Logo } from "@cap/ui";
@@ -56,8 +59,8 @@ export default async function CliAuthorizePage(props: {
 	searchParams: Promise<AuthorizeSearchParams>;
 }) {
 	const searchParams = await props.searchParams;
-	const request = parseAgentAuthorizationRequest(searchParams);
-	if (!request) {
+	const authorizationRequest = parseAgentAuthorizationRequest(searchParams);
+	if (!authorizationRequest) {
 		return (
 			<main className="flex min-h-screen items-center justify-center bg-gray-2 px-6">
 				<section className="w-full max-w-md rounded-2xl border border-gray-4 bg-white p-8 shadow-sm">
@@ -73,29 +76,18 @@ export default async function CliAuthorizePage(props: {
 		);
 	}
 
+	const request = authorizationRequest;
+	const consentPath = authorizationPath(searchParams);
+	const loginPath = `/login?next=${encodeURIComponent(consentPath)}`;
 	const user = await getCurrentUser();
-	if (!user) {
-		redirect(
-			`/login?next=${encodeURIComponent(authorizationPath(searchParams))}`,
-		);
-	}
+	if (!user) redirect(loginPath);
+	const expectedAccountId = user.id;
 
-	async function approve(formData: FormData) {
+	async function approve() {
 		"use server";
-		const submitted = parseAgentAuthorizationRequest({
-			client_id: formData.get("clientId")?.toString(),
-			redirect_uri: formData.get("redirectUri")?.toString(),
-			response_type: "code",
-			state: formData.get("state")?.toString(),
-			code_challenge: formData.get("codeChallenge")?.toString(),
-			code_challenge_method: "S256",
-			scope: formData.get("scope")?.toString(),
-		});
-		if (!submitted) throw new Error("Invalid authorization request");
-		const currentUser = await getCurrentUser();
-		if (!currentUser) {
-			redirect("/login");
-		}
+		const currentUser = await getBrowserCredentialSession();
+		if (!currentUser) redirect(loginPath);
+		if (currentUser.id !== expectedAccountId) redirect(consentPath);
 		if (await shouldRefuseTorExit("cli-authorize")) {
 			redirect("/login?error=SignupBlocked");
 		}
@@ -122,14 +114,14 @@ export default async function CliAuthorizePage(props: {
 				id: nanoId(),
 				userId: currentUser.id,
 				codeHash: hashAgentSecret(code),
-				codeChallenge: submitted.codeChallenge,
-				redirectUri: submitted.redirectUri,
-				scopes: submitted.scopes,
+				codeChallenge: request.codeChallenge,
+				redirectUri: request.redirectUri,
+				scopes: request.scopes,
 				expiresAt: new Date(Date.now() + 5 * 60 * 1000),
 			});
 		});
-		const callback = buildAgentCallbackUrl(submitted.redirectUri, {
-			state: submitted.state,
+		const callback = buildAgentCallbackUrl(request.redirectUri, {
+			state: request.state,
 			code,
 		});
 		if (!callback) throw new Error("Invalid callback URL");
@@ -160,15 +152,6 @@ export default async function CliAuthorizePage(props: {
 					))}
 				</ul>
 				<form action={approve} className="mt-8 space-y-3">
-					<input name="clientId" type="hidden" value={request.clientId} />
-					<input name="redirectUri" type="hidden" value={request.redirectUri} />
-					<input name="state" type="hidden" value={request.state} />
-					<input
-						name="codeChallenge"
-						type="hidden"
-						value={request.codeChallenge}
-					/>
-					<input name="scope" type="hidden" value={request.scopes.join(" ")} />
 					<button
 						className="w-full rounded-lg bg-blue-9 px-4 py-3 text-sm font-medium text-white transition-colors hover:bg-blue-10"
 						type="submit"

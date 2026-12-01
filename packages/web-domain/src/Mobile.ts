@@ -158,6 +158,12 @@ export const MobileSessionRequestParams = Schema.Struct({
 	organizationId: Schema.optional(Schema.String),
 });
 
+const MobileSessionApproval = Schema.Struct({
+	accountId: UserId,
+	redirectUri: Schema.optional(MobileAuthRedirectUri),
+	provider: Schema.optional(Schema.Literal("apple", "google")),
+}).pipe(HttpApiSchema.withEncoding({ kind: "UrlParams" }));
+
 export const MobileEmailSessionRequestInput = Schema.Struct({
 	email: Schema.String,
 });
@@ -678,6 +684,14 @@ export class MobileHttpApi extends HttpApiGroup.make("mobile")
 	.add(
 		HttpApiEndpoint.get("requestSession", "/session/request")
 			.setUrlParams(MobileSessionRequestParams)
+			.addError(HttpApiError.InternalServerError)
+			.addError(HttpApiError.BadRequest)
+			.addError(HttpApiError.Forbidden)
+			.addError(HttpApiError.NotFound),
+	)
+	.add(
+		HttpApiEndpoint.post("approveSession", "/session/approve")
+			.setPayload(MobileSessionApproval)
 			.addSuccess(MobileApiKeyResponse)
 			.addError(HttpApiError.InternalServerError)
 			.addError(HttpApiError.BadRequest)

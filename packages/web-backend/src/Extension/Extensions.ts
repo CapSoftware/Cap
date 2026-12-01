@@ -7,13 +7,15 @@ import { Data, Effect, Option } from "effect";
 
 import { Database } from "../Database.ts";
 
-// Auth keys are minted by a GET navigation, so a forced cross-site navigation
-// could otherwise spam rows; cap how many keys one user can mint per window.
 const AUTH_KEY_MINT_WINDOW_MS = 60 * 60 * 1000;
 const AUTH_KEY_MINT_LIMIT = 10;
 
 export class AuthKeyMintRateLimited extends Data.TaggedError(
 	"AuthKeyMintRateLimited",
+) {}
+
+export class AuthKeySessionExpired extends Data.TaggedError(
+	"AuthKeySessionExpired",
 ) {}
 
 export class Extensions extends Effect.Service<Extensions>()("Extensions", {
@@ -41,41 +43,46 @@ export class Extensions extends Effect.Service<Extensions>()("Extensions", {
 
 			mintAuthKey: Effect.fn("Extensions.mintAuthKey")(function* (
 				userId: User.UserId,
+				authSessionVersion: number,
 			) {
-				// Insert first, then count (including the new row) and roll back on
-				// overflow. A check-then-insert would let concurrent mints race past
-				// the limit; this way racers can transiently overshoot but every
-				// overshooting mint deletes its own key and fails, so the table
-				// settles at or below the cap.
 				const authApiKey = crypto.randomUUID();
-				yield* db.use((db) =>
-					db.insert(Db.authApiKeys).values({
-						id: authApiKey,
-						userId,
-						source: "extension",
+				const mintedSince = new Date(Date.now() - AUTH_KEY_MINT_WINDOW_MS);
+				const result = yield* db.use((db) =>
+					db.transaction(async (tx) => {
+						const [account] = await tx
+							.select({ authSessionVersion: Db.users.authSessionVersion })
+							.from(Db.users)
+							.where(Dz.eq(Db.users.id, userId))
+							.limit(1)
+							.for("update");
+						if (account?.authSessionVersion !== authSessionVersion) {
+							return "expired" as const;
+						}
+						const recentKeys = await tx
+							.select({ id: Db.authApiKeys.id })
+							.from(Db.authApiKeys)
+							.where(
+								Dz.and(
+									Dz.eq(Db.authApiKeys.userId, userId),
+									Dz.gt(Db.authApiKeys.createdAt, mintedSince),
+								),
+							)
+							.limit(AUTH_KEY_MINT_LIMIT);
+						if (recentKeys.length >= AUTH_KEY_MINT_LIMIT) {
+							return "limited" as const;
+						}
+						await tx.insert(Db.authApiKeys).values({
+							id: authApiKey,
+							userId,
+							source: "extension",
+						});
+						return "minted" as const;
 					}),
 				);
-
-				const mintedSince = new Date(Date.now() - AUTH_KEY_MINT_WINDOW_MS);
-				const recentKeys = yield* db.use((db) =>
-					db
-						.select({ id: Db.authApiKeys.id })
-						.from(Db.authApiKeys)
-						.where(
-							Dz.and(
-								Dz.eq(Db.authApiKeys.userId, userId),
-								Dz.gt(Db.authApiKeys.createdAt, mintedSince),
-							),
-						)
-						.limit(AUTH_KEY_MINT_LIMIT + 1),
-				);
-
-				if (recentKeys.length > AUTH_KEY_MINT_LIMIT) {
-					yield* db.use((db) =>
-						db
-							.delete(Db.authApiKeys)
-							.where(Dz.eq(Db.authApiKeys.id, authApiKey)),
-					);
+				if (result === "expired") {
+					return yield* Effect.fail(new AuthKeySessionExpired());
+				}
+				if (result === "limited") {
 					return yield* Effect.fail(new AuthKeyMintRateLimited());
 				}
 
