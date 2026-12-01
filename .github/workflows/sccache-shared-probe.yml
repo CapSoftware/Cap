@@ -1,0 +1,87 @@
+name: Shared compiler cache probe
+
+# One-off measurement (scratch branch, not for main): one machine's build
+# warms another's through a shared remote sccache. "fill" builds on one runner
+# with an empty remote cache; "hit" then builds the same commit on a different
+# runner reading that cache. Release app + CLI (what proofs measure) and the
+# dev app (what worker jobs build for tests).
+
+on:
+  push:
+    branches:
+      - "ci/sccache-shared-probe"
+
+permissions:
+  contents: read
+
+env:
+  TARGET: aarch64-apple-darwin
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+  SCCACHE_GHA_ENABLED: "true"
+  RUSTC_WRAPPER: sccache
+
+jobs:
+  fill:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Setup
+        run: |
+          echo "SCCACHE_GHA_VERSION=probe-${{ github.run_id }}" >> "$GITHUB_ENV"
+          node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          rustup toolchain install 1.95.0 --profile minimal
+      - name: Measure
+        shell: bash
+        run: |
+          set -uo pipefail
+          sccache --zero-stats > /dev/null
+          out="$RUNNER_TEMP/times.tsv"; : > "$out"
+          t() { local label=$1; shift; local s=$(date +%s); "$@" > "$RUNNER_TEMP/$label.log" 2>&1; local rc=$?; printf '%s\t%s\t%s\n' "$label" "$(( $(date +%s) - s ))" "$rc" | tee -a "$out"; }
+          t cli-release cargo build --release -p cap -p cap-muxer
+          t app-release bash -c 'cd apps/desktop-gpui && cargo +1.95.0 build --release'
+          t app-dev bash -c 'cd apps/desktop-gpui && cargo +1.95.0 build'
+          sccache --show-stats | tee "$RUNNER_TEMP/stats.txt" | grep -E 'Cache location|Cache hits|Cache misses|Non-cacheable|Cache errors|hit rate' || true
+          { echo "### ${{ github.job }}"; echo '| case | seconds | exit |'; echo '|---|---|---|'; awk -F'\t' '{print "| "$1" | "$2" | "$3" |"}' "$out"; echo '```'; grep -E 'Cache location|Cache hits|Cache misses|Non-cacheable|Cache errors' "$RUNNER_TEMP/stats.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  hit:
+    needs: fill
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Setup
+        run: |
+          echo "SCCACHE_GHA_VERSION=probe-${{ github.run_id }}" >> "$GITHUB_ENV"
+          node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          rustup toolchain install 1.95.0 --profile minimal
+      - name: Measure
+        shell: bash
+        run: |
+          set -uo pipefail
+          sccache --zero-stats > /dev/null
+          out="$RUNNER_TEMP/times.tsv"; : > "$out"
+          t() { local label=$1; shift; local s=$(date +%s); "$@" > "$RUNNER_TEMP/$label.log" 2>&1; local rc=$?; printf '%s\t%s\t%s\n' "$label" "$(( $(date +%s) - s ))" "$rc" | tee -a "$out"; }
+          t cli-release cargo build --release -p cap -p cap-muxer
+          t app-release bash -c 'cd apps/desktop-gpui && cargo +1.95.0 build --release'
+          t app-dev bash -c 'cd apps/desktop-gpui && cargo +1.95.0 build'
+          sccache --show-stats | tee "$RUNNER_TEMP/stats.txt" | grep -E 'Cache location|Cache hits|Cache misses|Non-cacheable|Cache errors|hit rate' || true
+          { echo "### ${{ github.job }}"; echo '| case | seconds | exit |'; echo '|---|---|---|'; awk -F'\t' '{print "| "$1" | "$2" | "$3" |"}' "$out"; echo '```'; grep -E 'Cache location|Cache hits|Cache misses|Non-cacheable|Cache errors' "$RUNNER_TEMP/stats.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
