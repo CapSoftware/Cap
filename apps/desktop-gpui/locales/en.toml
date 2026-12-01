@@ -1536,6 +1536,8 @@ shortcut_description = { text = "Start or stop this Cap recording", context = "S
 shortcut_hint = { text = "Press and release {shortcut} to start. Use the same shortcut to stop. This temporary shortcut does not change your settings.", context = "{shortcut} is a key combination such as Ctrl+Shift+F9." }
 source_lost = "Cap stopped recording because what it was capturing went away, for example the display went to sleep or the window closed. Everything recorded up to then was saved."
 source_lost_title = "Recording stopped"
+stopped_updating = { text = "Your graphics driver stopped or restarted during this recording, so the picture stops changing at {time}. Sound was recorded to the end.", context = "{time} is a position in the recording such as 0:20." }
+stopped_updating_title = "Screen stopped updating"
 tray_stop_hint = "Activate the Cap Stop tray icon to start. Activate the same icon again to stop. Recording will not start until you use that control."
 window_unavailable = "The selected window is no longer available. Select it again."
 

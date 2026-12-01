@@ -1534,6 +1534,8 @@ shortcut_description = "开始或停止此 Cap 录制"
 shortcut_hint = "按下并松开 {shortcut} 开始录制。再次使用同一快捷键即可停止。此临时快捷键不会更改你的设置。"
 source_lost = "Cap 已停止录制，因为录制的对象已不可用（例如显示器进入睡眠或窗口已关闭）。此前录制的内容已全部保存。"
 source_lost_title = "录制已停止"
+stopped_updating = "录制期间显卡驱动程序停止或重新启动，因此画面从 {time} 起不再变化。声音已完整录制到结束。"
+stopped_updating_title = "画面已停止更新"
 tray_stop_hint = "点击 Cap 的“停止”托盘图标即可开始。再次点击同一图标即可停止。在你使用该控件之前，录制不会开始。"
 window_unavailable = "所选窗口已不可用。请重新选择。"
 

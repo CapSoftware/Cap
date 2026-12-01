@@ -1300,6 +1300,16 @@ impl MainWindow {
                                 )
                             })
                         })
+                        .or_else(|| {
+                            session.screen_stopped_updating.map(|at| {
+                                (
+                                    tr::dialog::capture::stopped_updating_title(),
+                                    tr::dialog::capture::stopped_updating(
+                                        crate::editor_timeline::format_time(at.as_secs_f64()),
+                                    ),
+                                )
+                            })
+                        })
                 };
                 let still_saving = notice.is_none() && session.read(cx).recording_still_saving;
                 #[cfg(not(windows))]
