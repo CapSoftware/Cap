@@ -20,6 +20,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -929,6 +930,26 @@ class RecordingUploadTest {
             assertEquals(emptyList<RecordingJob>(), uploads.jobs)
             uploads.discard(recording.id)
             uploads.awaitNoUnfinishedJobs()
+        }
+    }
+
+    @Test
+    fun theWaitForUnfinishedJobsEndsWhileSomethingElseCollectsTheEvents() = runTest {
+        world().use { world ->
+            val uploads = world.uploads(backgroundScope, userId = null)
+            val recording = recording(hasAudio = true)
+            uploads.begin(recording)
+            val collected = mutableListOf<RecordingUploadEvent>()
+            backgroundScope.launch { uploads.events.collect { collected += it } }
+            val waiting = async { uploads.awaitNoUnfinishedJobs() }
+            testScheduler.advanceUntilIdle()
+            assertFalse(waiting.isCompleted)
+
+            uploads.discard(recording.id)
+            waiting.await()
+
+            testScheduler.advanceUntilIdle()
+            assertEquals(listOf(RecordingUploadEvent.Discarded(recording.id)), collected)
         }
     }
 
