@@ -643,11 +643,12 @@ async fn run_preview(
             if !is_current(&requests, request) {
                 continue 'requests;
             }
-            let cursor_timeline = cursor_cache.get(
+            let cursor_timeline = cursor_cache.get_from(
                 timeline_segment.recording_clip,
                 &cursor,
                 &cap_rendering::HoverChanges::default(),
                 &project,
+                None,
             );
             control.check()?;
             let zoom = cached_zoom(
@@ -657,6 +658,7 @@ async fn run_preview(
                 &cursor,
                 duration,
                 screen_size,
+                camera_size.filter(|_| decoders.inputs[index].video.has_camera()),
             );
             zoom.ensure_precomputed_until((request.frame_number as f32 + 1.0) / request.fps as f32);
             control.check()?;
@@ -779,6 +781,7 @@ fn cached_zoom<'a>(
     cursor: &CursorEvents,
     duration: f64,
     screen_size: XY<u32>,
+    camera_size: Option<XY<u32>>,
 ) -> &'a mut ZoomTransformTimeline {
     if let Some(position) = cache.iter().position(|(index, _)| *index == clip) {
         let entry = cache
@@ -796,6 +799,7 @@ fn cached_zoom<'a>(
                 cursor,
                 duration,
                 screen_size,
+                camera_size,
                 clip,
             ),
         ));
