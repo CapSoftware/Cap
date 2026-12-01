@@ -6016,6 +6016,7 @@ mod clean_studio_snapshot_tests {
             cursor_data: Default::default(),
             clean_stopped: CleanStoppedStudio::for_test(metadata, configuration),
             screen_frames: None,
+            screen_stopped_updating_at: None,
         }
     }
 
@@ -6059,6 +6060,7 @@ mod clean_studio_snapshot_tests {
                     configuration,
                 ),
                 screen_frames: None,
+                screen_stopped_updating_at: None,
             };
             PreparingStudioJob::claim(&alternate_completed, 73).unwrap()
         } else {

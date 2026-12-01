@@ -687,6 +687,52 @@ fn tail_gaps(library: &Library, meta: &DocMeta, transcript: &Transcript) -> Vec<
     gaps
 }
 
+pub fn settle_and_sweep_at_launch(
+    library: &Library,
+    root: &Path,
+    keep: bool,
+    opened: &OpenedHere,
+) -> (Vec<String>, Vec<String>) {
+    let settled = settle_finished(library, root, keep, opened);
+    if !settled.is_empty() {
+        tracing::info!(count = settled.len(), keep, "earlier meetings' audio follows Keep audio");
+    }
+    let pending = pending_repairs(library);
+    let mut needed = pending.clone();
+    needed.extend(holding_scratch(library));
+    let removed = drop_stale_scratch_in(root, |id| {
+        needed
+            .iter()
+            .any(|p| scratch_dir_in(Path::new(""), p).as_os_str() == id)
+    });
+    if !removed.is_empty() {
+        tracing::info!(count = removed.len(), "deleted scratch audio nothing needs any more");
+    }
+    (settled, pending)
+}
+
+fn holding_scratch(library: &Library) -> Vec<String> {
+    let Ok(listing) = library.list(&ListFilter {
+        kind: Some(DocKind::Meeting),
+        trash: TrashFilter::Include,
+        folder_id: None,
+    }) else {
+        return Vec::new();
+    };
+    listing
+        .docs
+        .into_iter()
+        .filter(|meta| {
+            flag(meta, SCRATCH_KEY)
+                && meta
+                    .meeting
+                    .as_ref()
+                    .is_some_and(|m| !parts_list(m, SCRATCH_PARTS_KEY).is_empty())
+        })
+        .map(|meta| meta.id)
+        .collect()
+}
+
 /// Meetings whose ledger still holds audio to transcribe again.
 pub fn pending_repairs(library: &Library) -> Vec<String> {
     let Ok(listing) = library.list(&ListFilter {
