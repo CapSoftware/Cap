@@ -2,9 +2,7 @@
 //! frame-to-frame path for pans and zooms, and a shadow that trails with the
 //! card.
 
-use cap_rendering::composite_frame::{
-    CompositeVideoFramePipeline, CompositeVideoFrameUniforms, plain_pipeline_enabled,
-};
+use cap_rendering::composite_frame::{CompositeVideoFramePipeline, CompositeVideoFrameUniforms};
 
 struct Gpu {
     device: wgpu::Device,
@@ -13,7 +11,6 @@ struct Gpu {
     /// What exports draw with: on Metal, Direct3D 12 and lavapipe it adds the
     /// plain pipeline, which takes every draw no layer filter applies to.
     export: CompositeVideoFramePipeline,
-    plain: bool,
 }
 
 fn gpu() -> Option<Gpu> {
@@ -35,7 +32,6 @@ fn gpu() -> Option<Gpu> {
         queue,
         pipeline,
         export,
-        plain: plain_pipeline_enabled(&info),
     })
 }
 
