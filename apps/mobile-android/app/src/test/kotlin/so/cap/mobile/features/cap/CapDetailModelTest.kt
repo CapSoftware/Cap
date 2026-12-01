@@ -265,6 +265,45 @@ class CapDetailModelTest {
     }
 
     @Test
+    fun aTranscriptLinkThatFailsToArriveIsFetchedAgainOnRefresh() = runBlocking {
+        val fetches = AtomicInteger()
+        val playbacks = AtomicInteger()
+        val model =
+            model(
+                handler = { request ->
+                    if (
+                        request.path.startsWith("/api/mobile/caps/cap_a?") ||
+                            request.path == "/api/mobile/caps/cap_a"
+                    ) {
+                        val status =
+                            if (fetches.getAndIncrement() == 0) "PROCESSING" else "COMPLETE"
+                        json(detail(Samples.cap("cap_a"), transcriptionStatus = status))
+                    } else if (request.path.endsWith("/playback")) {
+                        when (playbacks.getAndIncrement()) {
+                            0 -> serving()(request)
+                            1 -> json("{}", status = 500)
+                            else -> serving(transcript = { vtt() })(request)
+                        }
+                    } else {
+                        serving(transcript = { vtt() })(request)
+                    }
+                }
+            )
+        model.load().join()
+        val video = checkNotNull(model.mediaUrl)
+        val poll = checkNotNull(model.poll)
+        clock.advance(6.seconds)
+        poll.join()
+        assertEquals(Transcript.Unavailable(R.string.transcript_missing), model.transcript)
+
+        model.refresh().join()
+
+        assertEquals(listOf("Hello there"), model.captions?.map { it.text })
+        assertSame(video, model.mediaUrl)
+        assertEquals(3, requests("GET", "/api/mobile/caps/cap_a/playback"))
+    }
+
+    @Test
     fun playingSomeoneElsesCapCountsOneView() = runBlocking {
         val model = model(handler = serving(cap = Samples.cap("cap_a", owned = false)))
         model.load().join()

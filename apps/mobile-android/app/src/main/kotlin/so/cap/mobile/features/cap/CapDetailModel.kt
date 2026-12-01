@@ -169,14 +169,7 @@ class CapDetailModel(
                     fresh.transcriptionStatus == TranscriptionStatus.COMPLETE &&
                         transcript is Transcript.Unavailable
                 ) {
-                    if (attached && transcriptUrl == null) {
-                        transcriptUrl =
-                            try {
-                                api.playback(id).transcriptUrl
-                            } catch (_: CapApiException) {
-                                null
-                            }
-                    }
+                    if (attached && transcriptUrl == null) refetchTranscriptUrl()
                     transcript = Transcript.Idle
                     loadTranscriptIfNeeded()
                 }
@@ -290,10 +283,24 @@ class CapDetailModel(
                 session.toasts.show(failure.error)
                 return@launch
             }
+        val attached = mediaUrl != null
         apply(fresh)
         attachPlaybackIfNeeded(fresh)
+        if (
+            attached &&
+                transcriptUrl == null &&
+                fresh.transcriptionStatus == TranscriptionStatus.COMPLETE
+        ) {
+            refetchTranscriptUrl()
+        }
         if (transcript is Transcript.Unavailable) transcript = Transcript.Idle
         loadTranscriptIfNeeded()
+    }
+
+    private suspend fun refetchTranscriptUrl() {
+        try {
+            transcriptUrl = api.playback(id).transcriptUrl
+        } catch (_: CapApiException) {}
     }
 
     private companion object {
