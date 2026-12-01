@@ -1,0 +1,57 @@
+name: High refresh capture probe
+
+# One-off measurement (scratch branch, not for main): can a Mac whose panel
+# is 60 Hz record above 60 fps from a virtual display that advertises 120 Hz?
+# Counts the frames Cap's CLI delivers at --fps 120 and --fps 60 from the
+# virtual display, with a window repainting every display frame.
+
+on:
+  push:
+    branches:
+      - "ci/vdisplay-probe"
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - name: Build the CLI and the probe
+        run: |
+          node scripts/setup.js
+          cargo build --release -p cap
+          swiftc -O -import-objc-header scripts/proof/vdisplay/CGVirtualDisplay.h scripts/proof/vdisplay/main.swift -o "$RUNNER_TEMP/vdisplay"
+      - name: Screen capture
+        run: bash scripts/proof/grant-capture.sh "$GITHUB_WORKSPACE/target/release/cap" "$RUNNER_TEMP/vdisplay"
+      - name: Measure
+        shell: bash
+        run: |
+          set -uo pipefail
+          cap="$GITHUB_WORKSPACE/target/release/cap"
+          for hz in 120 60; do
+            "$RUNNER_TEMP/vdisplay" 1920 1080 "$hz" 60 > "$RUNNER_TEMP/vd-$hz.log" 2>&1 &
+            vd=$!
+            for _ in $(seq 1 20); do grep -q '^display' "$RUNNER_TEMP/vd-$hz.log" && break; sleep 0.5; done
+            cat "$RUNNER_TEMP/vd-$hz.log"
+            id=$(sed -n 's/^display \([0-9]*\).*/\1/p' "$RUNNER_TEMP/vd-$hz.log" | head -1)
+            "$cap" targets screens --format json | tee "$RUNNER_TEMP/screens-$hz.json"
+            sleep 2
+            for fps in 120 60; do
+              "$cap" record start --mode studio --screen "$id" --fps "$fps" --duration 8 \
+                --path "$RUNNER_TEMP/rec-$hz-$fps.cap" --format json > "$RUNNER_TEMP/rec-$hz-$fps.jsonl" 2> "$RUNNER_TEMP/rec-$hz-$fps.err"
+              frames=$(grep '"stopped"' "$RUNNER_TEMP/rec-$hz-$fps.jsonl" | python3 -c 'import json,sys; print(json.loads(sys.stdin.read().strip().splitlines()[-1]).get("screenFrames"))' 2>/dev/null)
+              echo "| ${hz} Hz display | --fps ${fps} | ${frames:-none} frames in 8 s | $(python3 -c "print(round(${frames:-0}/8,1))") fps |" | tee -a "$RUNNER_TEMP/table.md"
+              tail -3 "$RUNNER_TEMP/rec-$hz-$fps.err" || true
+            done
+            kill "$vd" 2>/dev/null || true
+            sleep 2
+          done
+          { echo '| display | asked | delivered | rate |'; echo '|---|---|---|---|'; cat "$RUNNER_TEMP/table.md"; } >> "$GITHUB_STEP_SUMMARY"
