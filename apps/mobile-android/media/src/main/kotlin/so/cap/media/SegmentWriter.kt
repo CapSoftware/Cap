@@ -51,6 +51,7 @@ class SegmentWriter(
     private var requestedMark = -1L
     private var audioBroken = false
     private var finishing = false
+    private var videoDone = false
     private var failure: SegmentWriterException.Reason? = null
     private var released = false
     private var stopUs: Long? = null
@@ -183,6 +184,7 @@ class SegmentWriter(
 
     private fun videoEnded() {
         if (failed || released || !finishing) return
+        videoDone = true
         if (videoTimeline.offsetUs == null) return complete(0)
         endUs = videoTimeline.finish(stopUs)
         duration = endUs / MICROS
@@ -228,7 +230,7 @@ class SegmentWriter(
     private fun audioFailed() {
         if (audioBroken) return
         audioBroken = true
-        if (completion != null && !failed && !released) complete(endUs)
+        if (videoDone && !failed && !released) complete(endUs)
     }
 
     private fun appendPcm(pcm: ByteArray): Boolean {
