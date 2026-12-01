@@ -3180,6 +3180,49 @@ mod mic_menu_tests {
     }
 }
 
+/// A running note keeps the language it started with, so while one records
+/// the picker says so above the list (which is long).
+fn language_entries(current: &Language, next_note_only: bool) -> Vec<Entry<PaneAction>> {
+    let mut entries = Vec::new();
+    if next_note_only {
+        entries.push(Entry::disabled(tr::documents::panel::mic_next_note()));
+        entries.push(Entry::separator());
+    }
+    entries.extend(crate::editor_tabs::CAPTION_LANGUAGES.iter().map(|(code, label)| {
+        let checked = match current {
+            Language::Auto => *code == "auto",
+            Language::Code(c) => c == code,
+        };
+        Entry::new(label(), PaneAction::Language((*code).to_string())).checked(checked)
+    }));
+    entries
+}
+
+#[cfg(test)]
+mod language_menu_tests {
+    use super::*;
+
+    #[test]
+    fn the_language_picker_says_a_pick_waits_for_the_next_note_while_one_records() {
+        let current = Language::Code("de".into());
+        let all = crate::editor_tabs::CAPTION_LANGUAGES.len();
+        let recording = language_entries(&current, true);
+        assert_eq!(
+            recording[0].label,
+            SharedString::from(tr::documents::panel::mic_next_note())
+        );
+        assert!(recording[0].action.is_none(), "a line, not a choice");
+        assert_eq!(recording.len(), all + 2);
+        let idle = language_entries(&current, false);
+        assert_eq!(idle.len(), all, "no line between notes");
+        assert!(idle.iter().all(|e| e.action.is_some()));
+        let checked: Vec<_> = idle.iter().filter(|e| e.checked).collect();
+        assert_eq!(checked.len(), 1);
+        assert!(matches!(&checked[0].action, Some(PaneAction::Language(code)) if code == "de"));
+        assert_eq!(recording.iter().filter(|e| e.checked).count(), 1);
+    }
+}
+
 impl Pane {
     fn open_mic_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let current = Meetings::try_global(cx)
@@ -3218,16 +3261,7 @@ impl Pane {
         let current = Meetings::try_global(cx)
             .map(|m| m.read(cx).settings().transcription.language.clone())
             .unwrap_or_default();
-        let entries = crate::editor_tabs::CAPTION_LANGUAGES
-            .iter()
-            .map(|(code, label)| {
-                let checked = match &current {
-                    Language::Auto => *code == "auto",
-                    Language::Code(c) => c == code,
-                };
-                Entry::new(label(), PaneAction::Language((*code).to_string())).checked(checked)
-            })
-            .collect();
+        let entries = language_entries(&current, self.bar.read(cx).recording(cx));
         self.menu = Some(OpenMenu {
             id: "documents-language-menu",
             position,
