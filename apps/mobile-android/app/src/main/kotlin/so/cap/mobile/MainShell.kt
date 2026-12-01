@@ -49,6 +49,7 @@ import kotlinx.serialization.Serializable
 import so.cap.kit.CapEditState
 import so.cap.kit.CapId
 import so.cap.kit.ShareTarget
+import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.UploadCenter
@@ -64,6 +65,7 @@ import so.cap.mobile.features.home.FolderScreen
 import so.cap.mobile.features.home.HomeScreen
 import so.cap.mobile.features.home.LoomImportSheet
 import so.cap.mobile.features.home.OpenLinkSheet
+import so.cap.mobile.features.settings.SettingsScreen
 
 enum class AppTab(@StringRes val title: Int, @DrawableRes val icon: Int) {
     Caps(R.string.tab_caps, R.drawable.ic_video_library),
@@ -103,7 +105,9 @@ fun MainShell(
     uploads: UploadCenter,
     shareLink: ShareTarget?,
     onShareLinkOpened: () -> Unit,
-    settings: @Composable () -> Unit,
+    version: AppVersion,
+    signingOut: Boolean,
+    onSignOut: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(AppTab.Caps) }
     var recorderOpen by rememberSaveable { mutableStateOf(false) }
@@ -347,7 +351,9 @@ fun MainShell(
                             )
                         }
                         entry<Route.Analytics> { PlaceholderPage(R.string.tab_analytics) }
-                        entry<Route.Settings> { settings() }
+                        entry<Route.Settings> {
+                            SettingsScreen(session, version, signingOut, onSignOut)
+                        }
                     },
             )
         }

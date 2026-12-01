@@ -189,7 +189,11 @@
     </plurals>
     <string name="reaction_label">React with %1$s</string>
     <string name="recorder_close">Close</string>
+    <string name="settings_account_fallback">Your account</string>
+    <string name="settings_active_organization">Active organization</string>
+    <string name="settings_app">App</string>
     <string name="settings_cancel">Cancel</string>
+    <string name="settings_organization">Organization</string>
     <string name="settings_sign_out">Sign out</string>
     <string name="settings_sign_out_title">Sign out of Cap on this device?</string>
     <string name="settings_version">Version</string>
