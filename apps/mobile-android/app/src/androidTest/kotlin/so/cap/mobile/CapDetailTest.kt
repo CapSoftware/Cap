@@ -1,0 +1,172 @@
+package so.cap.mobile
+
+import android.content.Intent
+import android.net.Uri
+import android.view.ViewConfiguration
+import androidx.compose.ui.test.IdlingResource
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import so.cap.mobile.app.SessionHolder
+import so.cap.mobile.features.cap.CapDetailModel
+import so.cap.mobile.features.cap.CapDetailModels
+import so.cap.mobile.features.cap.CapPlayer
+
+@RunWith(AndroidJUnit4::class)
+class CapDetailTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private val app = ApplicationProvider.getApplicationContext<CapApplication>()
+    private val relay =
+        FixtureRelay(
+            InstrumentationRegistry.getArguments().getString("capFixtureUrl")
+                ?: "http://localhost:4310"
+        )
+    private val richie = "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie"
+
+    private var scenario: ActivityScenario<MainActivity>? = null
+    private lateinit var models: CapDetailModels
+    private lateinit var sessions: SessionHolder
+
+    @Before
+    fun forgetEverything() {
+        app.services.vault.clear()
+        runBlocking {
+            app.services.cache.removeAll()
+            app.services.playback.setSpeed(1f)
+            app.services.playback.setCaptionsEnabled(true)
+        }
+    }
+
+    @After
+    fun closeTheApp() {
+        scenario?.close()
+        relay.close()
+        app.services.vault.clear()
+        runBlocking { app.services.cache.removeAll() }
+    }
+
+    private fun open(link: String) {
+        scenario?.close()
+        scenario =
+            ActivityScenario.launch<MainActivity>(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(link))
+                        .setClass(app, MainActivity::class.java)
+                        .putExtra(LaunchArguments.API_BASE_URL, relay.origin)
+                        .putExtra(LaunchArguments.DEBUG_SESSION, richie)
+                )
+                .onActivity {
+                    models = ViewModelProvider(it)[CapDetailModels::class.java]
+                    sessions = ViewModelProvider(it)[SessionHolder::class.java]
+                }
+        compose.waitForIdle()
+    }
+
+    private fun await(signal: () -> Boolean) {
+        val resource =
+            object : IdlingResource {
+                override val isIdleNow: Boolean
+                    get() = signal()
+            }
+        compose.registerIdlingResource(resource)
+        try {
+            compose.waitForIdle()
+        } finally {
+            compose.unregisterIdlingResource(resource)
+        }
+    }
+
+    private fun model(route: Route.Cap): CapDetailModel {
+        await { sessions.session != null }
+        lateinit var model: CapDetailModel
+        checkNotNull(scenario).onActivity {
+            model = models.model(route, checkNotNull(sessions.session))
+        }
+        return model
+    }
+
+    private fun player(route: Route.Cap): CapPlayer {
+        await { models.player(route)?.duration != null }
+        return checkNotNull(models.player(route))
+    }
+
+    @Test
+    fun playAndPause() {
+        open("cap://s/cap_stress")
+        val player = player(Route.Cap("cap_stress"))
+
+        compose.onNode(hasContentDescription("Play")).performClick()
+        await { player.isPlaying }
+        await { !player.controls.visible }
+        compose.onNode(hasContentDescription("Video")).performClick()
+        compose.mainClock.advanceTimeBy(ViewConfiguration.getDoubleTapTimeout().toLong())
+        compose.onNode(hasContentDescription("Pause")).performClick()
+        await { !player.isPlaying }
+
+        compose.onNode(hasContentDescription("Play")).assertIsDisplayed()
+    }
+
+    @Test
+    fun aChosenSpeedIsKeptAfterTheAppIsOpenedAgain() {
+        val route = Route.Cap("cap_london")
+        open("cap://s/cap_london")
+        player(route)
+
+        compose.onNode(hasContentDescription("Playback speed 1×")).performClick()
+        compose.onNode(hasText("1.5×")).performClick()
+        await { runBlocking { app.services.playback.speed() } == 1.5f }
+        open("cap://s/cap_london")
+
+        assertEquals(1.5f, player(route).rate)
+        compose.onNode(hasContentDescription("Playback speed 1.5×")).assertIsDisplayed()
+    }
+
+    @Test
+    fun aWrongPasswordSaysSoAndTheRightOneUnlocks() {
+        open("cap://s/cap_locked")
+        val model = model(Route.Cap("cap_locked"))
+        await { model.content == CapDetailModel.Content.Locked }
+        val field = compose.onNode(hasContentDescription("Password") and hasSetTextAction())
+
+        field.performTextInput("nope")
+        compose.onNode(hasText("Watch Cap")).performClick()
+        await { !model.isUnlocking }
+        compose
+            .onNode(hasContentDescription("Error: That password didn't work."))
+            .assertIsDisplayed()
+
+        field.performTextReplacement("letmein")
+        compose.onNode(hasText("Watch Cap")).performClick()
+        await { model.content is CapDetailModel.Content.Loaded }
+
+        compose.onNode(hasText("Board update (password protected)")).assertIsDisplayed()
+    }
+
+    @Test
+    fun aShareLinkWithATimeOpensTheCapThere() {
+        open("cap://s/cap_stress?t=30")
+        val player = player(Route.Cap("cap_stress", startTime = 30.0))
+
+        await { player.currentTime >= 30.0 }
+
+        assertTrue(player.currentTime < 40.0)
+    }
+}

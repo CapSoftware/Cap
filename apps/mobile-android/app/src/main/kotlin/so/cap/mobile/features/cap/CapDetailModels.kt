@@ -44,7 +44,8 @@ class CapDetailModels(
             return it.model
         }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        val target = ShareTarget(checkNotNull(CapId.parse(route.id)))
+        val target =
+            ShareTarget(checkNotNull(CapId.parse(route.id)), route.startTime, route.commentId)
         val model = CapDetailModel(target, api, media, session, scope)
         val entry = Entry(model, scope)
         entries[route] = entry

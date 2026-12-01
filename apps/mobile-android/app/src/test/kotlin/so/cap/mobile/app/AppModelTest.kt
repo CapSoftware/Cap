@@ -299,6 +299,27 @@ class AppModelTest {
     }
 
     @Test
+    fun aShareLinkWaitsToBeOpenedWithItsTimeAndComment() {
+        val model = model(SessionFiles(folder.root).vault())
+
+        model.open("cap://s/abc123?t=30&comment=cmt_1")
+
+        val link = checkNotNull(model.pendingShareLink)
+        assertEquals("abc123", link.id.rawValue)
+        assertEquals(30.0, checkNotNull(link.startTime), 0.0)
+        assertEquals("cmt_1", link.commentId)
+    }
+
+    @Test
+    fun anAuthCallbackIsNotAShareLink() {
+        val model = model(SessionFiles(folder.root).vault())
+
+        model.open("cap://auth?api_key=${session.apiKey}&user_id=${session.userId}")
+
+        assertNull(model.pendingShareLink)
+    }
+
+    @Test
     fun aSessionTheServerRejectsSignsOutWithTheNotice() = runBlocking {
         val files = SessionFiles(folder.root)
         files.store().save(credentials)

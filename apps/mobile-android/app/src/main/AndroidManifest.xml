@@ -33,6 +33,14 @@
                     android:host="auth"
                     android:scheme="cap" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="s"
+                    android:scheme="cap" />
+            </intent-filter>
         </activity>
         <service
             android:name=".features.cap.PlaybackService"

@@ -40,6 +40,7 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import kotlinx.serialization.Serializable
+import so.cap.kit.ShareTarget
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapTheme
@@ -61,7 +62,9 @@ enum class AppTab(@StringRes val title: Int, @DrawableRes val icon: Int) {
 sealed interface Route : NavKey {
     @Serializable data object Caps : Route
 
-    @Serializable data class Cap(val id: String) : Route
+    @Serializable
+    data class Cap(val id: String, val startTime: Double? = null, val commentId: String? = null) :
+        Route
 
     @Serializable data class Folder(val id: String, val name: String, val spaceId: String?) : Route
 
@@ -76,6 +79,8 @@ sealed interface Route : NavKey {
 fun MainShell(
     session: SessionModel,
     capModels: CapDetailModels,
+    shareLink: ShareTarget?,
+    onShareLinkOpened: () -> Unit,
     settings: @Composable () -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(AppTab.Caps) }
@@ -92,6 +97,14 @@ fun MainShell(
 
     LaunchedEffect(capModels, capsStack) {
         snapshotFlow { capsStack.filterIsInstance<Route.Cap>() }.collect(capModels::keep)
+    }
+
+    LaunchedEffect(shareLink) {
+        val link = shareLink ?: return@LaunchedEffect
+        onShareLinkOpened()
+        tab = AppTab.Caps
+        capsStack.removeAll { it != Route.Caps }
+        capsStack.add(Route.Cap(link.id.rawValue, link.startTime, link.commentId))
     }
 
     var linkSheetOpen by rememberSaveable { mutableStateOf(false) }

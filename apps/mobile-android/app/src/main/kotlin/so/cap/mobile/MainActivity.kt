@@ -206,6 +206,8 @@ private fun Root(
                         MainShell(
                             session = session,
                             capModels = capModels,
+                            shareLink = model.pendingShareLink,
+                            onShareLinkOpened = { model.pendingShareLink = null },
                             settings = {
                                 SettingsScreen(
                                     version,

@@ -143,7 +143,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
             Request.Builder()
                 .url(fixture + target)
                 .method(method, if (method == "GET") null else body.toRequestBody())
-        for (name in listOf("authorization", "content-type", "user-agent")) {
+        for (name in listOf("authorization", "content-type", "user-agent", "x-cap-video-access")) {
             headers[name]?.let { forwarded.header(name, it) }
         }
         return client.newCall(forwarded.build()).execute().use { response ->
