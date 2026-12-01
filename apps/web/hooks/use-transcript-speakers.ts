@@ -1,8 +1,9 @@
 import type { Video } from "@cap/web-domain";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
 import { getTranscriptSpeakers } from "@/actions/videos/get-transcript-speakers";
 
-const transcriptSpeakersQueryKey = (videoId: string) => [
+export const transcriptSpeakersQueryKey = (videoId: string) => [
 	"transcriptSpeakers",
 	videoId,
 ];
@@ -10,8 +11,23 @@ const transcriptSpeakersQueryKey = (videoId: string) => [
 export const useTranscriptSpeakers = (
 	videoId: Video.VideoId,
 	transcriptionStatus?: string | null,
-) =>
-	useQuery({
+) => {
+	const queryClient = useQueryClient();
+	const previousStatus = useRef(transcriptionStatus);
+
+	useEffect(() => {
+		if (
+			previousStatus.current !== "COMPLETE" &&
+			transcriptionStatus === "COMPLETE"
+		) {
+			queryClient.invalidateQueries({
+				queryKey: transcriptSpeakersQueryKey(videoId),
+			});
+		}
+		previousStatus.current = transcriptionStatus;
+	}, [transcriptionStatus, videoId, queryClient]);
+
+	return useQuery({
 		queryKey: transcriptSpeakersQueryKey(videoId),
 		queryFn: () => getTranscriptSpeakers(videoId),
 		enabled: transcriptionStatus === "COMPLETE",
@@ -20,6 +36,7 @@ export const useTranscriptSpeakers = (
 		refetchOnWindowFocus: false,
 		retry: false,
 	});
+};
 
 export const useInvalidateTranscriptSpeakers = () => {
 	const queryClient = useQueryClient();
