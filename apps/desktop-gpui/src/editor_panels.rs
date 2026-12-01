@@ -143,6 +143,61 @@ pub const TEXT_LAYOUTS: [(TextLayout, fn() -> &'static str); 2] = [
     ),
 ];
 
+/// A zoom segment's transition speed as the panel offers it. Instant reuses
+/// `instant_animation`; the rest set `transition_speed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoomSpeed {
+    Slow,
+    Normal,
+    Fast,
+    Instant,
+}
+
+pub const ZOOM_SPEEDS: [(ZoomSpeed, fn() -> &'static str); 4] = [
+    (ZoomSpeed::Slow, tr::editor::panel::zoom::speed_slow),
+    (ZoomSpeed::Normal, tr::editor::panel::zoom::speed_normal),
+    (ZoomSpeed::Fast, tr::editor::panel::zoom::speed_fast),
+    (ZoomSpeed::Instant, tr::editor::panel::zoom::speed_instant),
+];
+
+impl ZoomSpeed {
+    /// `None` for a speed set outside the panel (no preset matches).
+    pub fn of(segment: &ZoomSegment) -> Option<Self> {
+        if segment.instant_animation {
+            return Some(Self::Instant);
+        }
+        let speed = segment.transition_speed;
+        [Self::Slow, Self::Normal, Self::Fast]
+            .into_iter()
+            .find(|choice| choice.transition_speed() == Some(speed))
+    }
+
+    fn transition_speed(self) -> Option<f64> {
+        match self {
+            Self::Slow => Some(ZoomSegment::TRANSITION_SPEED_SLOW),
+            Self::Normal => Some(ZoomSegment::TRANSITION_SPEED_NORMAL),
+            Self::Fast => Some(ZoomSegment::TRANSITION_SPEED_FAST),
+            Self::Instant => None,
+        }
+    }
+
+    /// Writes this speed to `segment`, returning whether anything changed.
+    /// Choosing Instant keeps the segment's eased speed for when it goes back.
+    pub fn apply(self, segment: &mut ZoomSegment) -> bool {
+        if Self::of(segment) == Some(self) {
+            return false;
+        }
+        match self.transition_speed() {
+            Some(speed) => {
+                segment.instant_animation = false;
+                segment.transition_speed = speed;
+            }
+            None => segment.instant_animation = true,
+        }
+        true
+    }
+}
+
 /// `TEXT_ALIGN_OPTIONS` (`:3596-3600`).
 pub const TEXT_ALIGNS: [(TextAlign, &str); 3] = [
     (TextAlign::Left, "icons/align-left.svg"),
@@ -4522,8 +4577,69 @@ impl EditorWindow {
                         .children(manual.then(|| self.render_pad(PadKey::ZoomManual(index), cx))),
                 ),
             )
+            .child(self.zoom_speed_field(vec![index], cx))
             .child(self.zoom_start_early_field(cx))
             .into_any_element()
+    }
+
+    /// One Slow / Normal / Fast / Instant control for every segment in
+    /// `indices`, with the Mixed badge when they disagree.
+    fn zoom_speed_field(&self, indices: Vec<usize>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let speeds: Vec<Option<ZoomSpeed>> = self
+            .timeline()
+            .map(|timeline| {
+                indices
+                    .iter()
+                    .filter_map(|index| timeline.zoom_segments.get(*index))
+                    .map(ZoomSpeed::of)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let shared = speeds
+            .first()
+            .copied()
+            .flatten()
+            .filter(|first| speeds.iter().all(|speed| *speed == Some(*first)));
+        let mixed = speeds.len() > 1 && shared.is_none();
+        let id = match indices.as_slice() {
+            [index] => SharedString::from(format!("zoom-speed-{index}")),
+            _ => SharedString::from("zoom-speed-all"),
+        };
+        let mut field = ui::Field::section(&theme, tr::editor::panel::zoom::speed()).child(
+            ui::SegmentedControl::editor(
+                &theme,
+                id,
+                ZOOM_SPEEDS
+                    .iter()
+                    .map(|(speed, label)| ui::SegmentOption::new(label(), shared == Some(*speed)))
+                    .collect(),
+            )
+            .stretch()
+            .on_select(cx.listener(move |this, choice: &usize, window, cx| {
+                let Some((speed, _)) = ZOOM_SPEEDS.get(*choice) else {
+                    return;
+                };
+                let speed = *speed;
+                let indices = indices.clone();
+                this.edit_project("zoom-speed", window, cx, move |project| {
+                    let Some(timeline) = project.timeline.as_mut() else {
+                        return false;
+                    };
+                    let mut changed = false;
+                    for index in &indices {
+                        if let Some(segment) = timeline.zoom_segments.get_mut(*index) {
+                            changed |= speed.apply(segment);
+                        }
+                    }
+                    changed
+                });
+            })),
+        );
+        if mixed {
+            field = field.value(zoom_mixed_badge(&theme));
+        }
+        field.into_any_element()
     }
 
     fn zoom_start_early_field(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -4589,19 +4705,6 @@ impl EditorWindow {
             })
         };
 
-        let mixed_badge = |label: &'static str| {
-            div()
-                .px(px(6.))
-                .py(px(2.))
-                .rounded_full()
-                .bg(Hsla::from(theme.gray_3))
-                .text_size(px(10.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(Hsla::from(theme.gray_11))
-                .child(label)
-                .into_any_element()
-        };
-
         div()
             .flex()
             .flex_col()
@@ -4624,7 +4727,7 @@ impl EditorWindow {
                             cx,
                         );
                         if mixed_amount {
-                            field = field.value(mixed_badge(tr::editor::panel::zoom::mixed()));
+                            field = field.value(zoom_mixed_badge(&theme));
                         }
                         field
                     })
@@ -4664,11 +4767,12 @@ impl EditorWindow {
                                     })),
                             );
                         if mixed_mode {
-                            field = field.value(mixed_badge(tr::editor::panel::zoom::mixed()));
+                            field = field.value(zoom_mixed_badge(&theme));
                         }
                         field
                     }),
             )
+            .child(self.zoom_speed_field(indices.to_vec(), cx))
             .child(self.zoom_start_early_field(cx))
             // The per-segment preview grid (`:6046-6068`) is a decoded frame per
             // card; see the README's zoom-preview deviation. The remove-from-
@@ -10006,5 +10110,66 @@ impl EditorWindow {
                 );
         }
         panel.into_any_element()
+    }
+}
+
+/// The "Mixed" badge the multi-segment zoom panel shows on a field whose
+/// selected segments disagree.
+fn zoom_mixed_badge(theme: &crate::theme::Theme) -> AnyElement {
+    div()
+        .px(px(6.))
+        .py(px(2.))
+        .rounded_full()
+        .bg(Hsla::from(theme.gray_3))
+        .text_size(px(10.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(Hsla::from(theme.gray_11))
+        .child(tr::editor::panel::zoom::mixed())
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod zoom_speed_tests {
+    use super::*;
+
+    fn segment() -> ZoomSegment {
+        serde_json::from_value(serde_json::json!({
+            "start": 1.0, "end": 3.0, "amount": 2.0, "mode": "auto"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn saved_segments_read_as_normal_and_each_choice_round_trips() {
+        let mut zoom = segment();
+        assert_eq!(ZoomSpeed::of(&zoom), Some(ZoomSpeed::Normal));
+        assert!(!ZoomSpeed::Normal.apply(&mut zoom));
+        for (choice, _) in ZOOM_SPEEDS {
+            let mut zoom = segment();
+            assert_eq!(choice.apply(&mut zoom), choice != ZoomSpeed::Normal);
+            assert_eq!(ZoomSpeed::of(&zoom), Some(choice));
+            assert!(!choice.apply(&mut zoom));
+        }
+    }
+
+    #[test]
+    fn instant_keeps_the_eased_speed_for_when_it_goes_back() {
+        let mut zoom = segment();
+        ZoomSpeed::Slow.apply(&mut zoom);
+        ZoomSpeed::Instant.apply(&mut zoom);
+        assert!(zoom.instant_animation);
+        assert_eq!(zoom.transition_speed, ZoomSegment::TRANSITION_SPEED_SLOW);
+        ZoomSpeed::Fast.apply(&mut zoom);
+        assert!(!zoom.instant_animation);
+        assert_eq!(zoom.transition_speed, ZoomSegment::TRANSITION_SPEED_FAST);
+    }
+
+    #[test]
+    fn a_speed_set_elsewhere_matches_no_choice() {
+        let mut zoom = segment();
+        zoom.transition_speed = 1.3;
+        assert_eq!(ZoomSpeed::of(&zoom), None);
+        assert!(ZoomSpeed::Normal.apply(&mut zoom));
+        assert_eq!(zoom.transition_speed, 1.0);
     }
 }
