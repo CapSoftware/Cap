@@ -85,7 +85,7 @@ class SegmentWriter(
                     onEnd = ::videoEnded,
                     onError = { fail(SegmentWriterException.Reason.CANT_ENCODE) },
                 )
-        } catch (_: RuntimeException) {
+        } catch (_: Exception) {
             thread.quitSafely()
             throw SegmentWriterException(SegmentWriterException.Reason.CANT_ENCODE)
         }
@@ -99,7 +99,7 @@ class SegmentWriter(
                         onEnd = ::audioEnded,
                         onError = { audioFailed() },
                     )
-                } catch (_: RuntimeException) {
+                } catch (_: Exception) {
                     videoEncoder.release()
                     thread.quitSafely()
                     throw SegmentWriterException(SegmentWriterException.Reason.CANT_ENCODE)

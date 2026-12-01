@@ -82,8 +82,13 @@ internal class VideoEncoder(
                 "No H.264 encoder accepted ${format.width}x${format.height}"
             )
         }
-        inputSurface = codec.createInputSurface()
-        codec.start()
+        try {
+            inputSurface = codec.createInputSurface()
+            codec.start()
+        } catch (error: RuntimeException) {
+            codec.release()
+            throw error
+        }
     }
 
     fun requestSyncFrame() {
