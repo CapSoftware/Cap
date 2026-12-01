@@ -470,4 +470,79 @@ class SignInModelTest {
 
         assertNull(model.errorMessage)
     }
+
+    private fun messageAfterSending(status: Int): String? = runBlocking {
+        val model = model { json("{}", status) }
+        model.email.setTextAndPlaceCursorAtEnd("richie@cap.so")
+        checkNotNull(model.sendCode()).join()
+        model.errorMessage
+    }
+
+    private fun messageAfterVerifying(status: Int): String? = runBlocking {
+        val model = model(codeFlow(json("{}", status)))
+        model.reachTheCodeStep()
+        model.code.setTextAndPlaceCursorAtEnd("654321")
+        checkNotNull(model.verify()).join()
+        model.errorMessage
+    }
+
+    private val wrongCode =
+        "That code didn't work. Codes can be used once and expire after a few minutes, " +
+            "so request a new one."
+
+    @Test
+    fun aRateLimitHasItsOwnMessageOnBothSteps() {
+        val message = "Too many attempts. Wait a few minutes and try again."
+
+        assertEquals(message, messageAfterSending(429))
+        assertEquals(message, messageAfterVerifying(429))
+    }
+
+    @Test
+    fun aRefusedCodeSaysTheCodeDidNotWork() {
+        assertEquals(wrongCode, messageAfterVerifying(403))
+        assertEquals(wrongCode, messageAfterVerifying(404))
+        assertEquals(wrongCode, messageAfterVerifying(400))
+    }
+
+    @Test
+    fun anEmailThatCannotUseACodeIsToldToTryAnotherOption() {
+        assertEquals(
+            "This email can't sign in with a code. Try another sign in option.",
+            messageAfterSending(403),
+        )
+    }
+
+    @Test
+    fun anEmailTheServerRejectsIsCalledInvalid() {
+        assertEquals("Enter a valid email address.", messageAfterSending(400))
+    }
+
+    @Test
+    fun otherFailuresKeepTheGeneralMessages() {
+        assertEquals(
+            "This couldn't be found. It may have been deleted or moved.",
+            messageAfterSending(404),
+        )
+        assertEquals(
+            "Cap is having trouble right now. Try again shortly.",
+            messageAfterVerifying(503),
+        )
+    }
+
+    @Test
+    fun aFailedResendUsesTheRequestMessages() = runBlocking {
+        var status = 200
+        val model = model { json("""{"success":true}""", status) }
+        model.reachTheCodeStep()
+        clock.advance(30.seconds)
+        status = 403
+
+        checkNotNull(model.resend()).join()
+
+        assertEquals(
+            "This email can't sign in with a code. Try another sign in option.",
+            model.errorMessage,
+        )
+    }
 }

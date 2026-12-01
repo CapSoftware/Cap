@@ -20,6 +20,7 @@ import so.cap.kit.AuthCallback
 import so.cap.kit.AuthCallbackError
 import so.cap.kit.AuthConfig
 import so.cap.kit.CapApi
+import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.EmailValidator
 import so.cap.kit.VerificationCode
@@ -86,7 +87,7 @@ class SignInModel(
             return null
         }
         val normalized = EmailValidator.normalize(typed)
-        return run(Activity.Email) {
+        return run(Activity.Email, Context.REQUEST) {
             api.requestEmailCode(normalized)
             code.clearText()
             startCooldown()
@@ -97,7 +98,7 @@ class SignInModel(
     fun resend(): Job? {
         val current = step as? Step.Code ?: return null
         if (activity != null || resendRemaining > 0) return null
-        return run(Activity.Resending) {
+        return run(Activity.Resending, Context.REQUEST) {
             api.requestEmailCode(current.email)
             code.clearText()
             startCooldown()
@@ -110,6 +111,7 @@ class SignInModel(
         val typed = code.text.toString()
         return run(
             Activity.Verifying,
+            Context.VERIFY,
             onFailure = {
                 code.clearText()
                 stopCooldown()
@@ -159,8 +161,23 @@ class SignInModel(
         errorMessage = COULD_NOT_START
     }
 
+    private enum class Context {
+        REQUEST,
+        VERIFY,
+    }
+
+    private fun message(error: CapApiError, context: Context): String =
+        when (error) {
+            CapApiError.RateLimited -> TOO_MANY_ATTEMPTS
+            CapApiError.Forbidden -> if (context == Context.VERIFY) WRONG_CODE else NO_CODE_SIGN_IN
+            CapApiError.BadRequest -> if (context == Context.VERIFY) WRONG_CODE else INVALID_EMAIL
+            CapApiError.NotFound -> if (context == Context.VERIFY) WRONG_CODE else error.description
+            else -> error.description
+        }
+
     private fun run(
         activity: Activity,
+        context: Context,
         onFailure: () -> Unit = {},
         request: suspend () -> Unit,
     ): Job {
@@ -171,7 +188,7 @@ class SignInModel(
                 request()
             } catch (error: CapApiException) {
                 onFailure()
-                errorMessage = error.error.description
+                errorMessage = message(error.error, context)
             } finally {
                 this@SignInModel.activity = null
             }
@@ -202,6 +219,12 @@ class SignInModel(
     private companion object {
         val RESEND_COOLDOWN = 30.seconds
         const val INVALID_EMAIL = "Enter a valid email address."
+        const val TOO_MANY_ATTEMPTS = "Too many attempts. Wait a few minutes and try again."
+        const val WRONG_CODE =
+            "That code didn't work. Codes can be used once and expire after a few minutes, " +
+                "so request a new one."
+        const val NO_CODE_SIGN_IN =
+            "This email can't sign in with a code. Try another sign in option."
         const val COULD_NOT_START = "Sign in couldn't start. Check your connection and try again."
         const val SESSION_NOT_SAVED = "Cap couldn't save your session securely. Try again."
     }
