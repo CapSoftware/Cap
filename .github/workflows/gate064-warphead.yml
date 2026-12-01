@@ -88,10 +88,22 @@ jobs:
           A="--arm main=bins/main/bin/cap.exe --arm head=bins/head/bin/cap.exe --arm head2=bins/head2/bin/cap.exe"
           python gate/gate064/exptime7.py out/new $A --proj new=proj/new-{side}.cap --kinds p1080 --reps 4 --ff "$FF"
           python gate/gate064/exptime7.py out/old $A --proj old=proj/old.cap --kinds p1080 --reps 4 --ff "$FF"
+      - name: Debug export per arm (pipeline lines)
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p out/debug
+          for s in main head; do
+            rm -rf work && cp -r proj/new-$s.cap work
+            bins/$s/bin/cap.exe --log-level debug export work --output dbg-$s.mp4 --settings-json '{"format":"Mp4","fps":60,"resolution_base":{"x":1920,"y":1080},"compression":"Maximum","custom_bpp":null}' > out/debug/$s.log 2>&1
+            echo "== $s rc $?" >> out/debug/pipelines.txt
+            grep -iE "pipeline|plain|full|adapter|composite|layer filter" out/debug/$s.log | sed -E 's/^[^ ]+ +//; s/[0-9]+(\.[0-9]+)?(ms|s|us)\b/N/g' | sort | uniq -c | sort -rn | head -30 >> out/debug/pipelines.txt
+          done
+          cat out/debug/pipelines.txt
       - name: Pack text results
         if: always()
         shell: bash
-        run: mkdir -p res && find out -name '*.json' -exec sh -c 'mkdir -p res/$(dirname "$1") && cp "$1" res/"$1"' _ {} \;
+        run: mkdir -p res && find out \\( -name '*.json' -o -name '*.txt' \\) -exec sh -c 'mkdir -p res/$(dirname "$1") && cp "$1" res/"$1"' _ {} \;
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: warphead-results, path: res, retention-days: 5 }
