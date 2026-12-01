@@ -1,42 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({
-	inserted: 0,
-	user: null as null | { id: string },
+const mocks = vi.hoisted(() => ({
+	db: vi.fn(),
+	getBrowserCredentialSession: vi.fn(),
+	getCurrentUser: vi.fn(),
 }));
 
-vi.mock("@cap/database", () => {
-	const tx = {
-		select: () => ({
-			from: () => ({
-				where: () =>
-					Object.assign(Promise.resolve([{ total: 0 }]), {
-						for: async () => [],
-						orderBy: () => ({ limit: () => ({ offset: async () => [] }) }),
-					}),
-			}),
-		}),
-		insert: () => ({
-			values: async () => {
-				state.inserted += 1;
-			},
-		}),
-		delete: () => ({ where: async () => {} }),
-	};
-	return {
-		db: () => ({
-			...tx,
-			transaction: async (callback: (value: typeof tx) => Promise<unknown>) =>
-				callback(tx),
-		}),
-	};
-});
+vi.mock("@cap/database", () => ({ db: mocks.db }));
 vi.mock("@/lib/rate-limit", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/rate-limit")>()),
 	isRateLimited: async () => false,
 }));
 vi.mock("@cap/database/auth/session", () => ({
-	getCurrentUser: async () => state.user,
+	getBrowserCredentialSession: mocks.getBrowserCredentialSession,
+	getCurrentUser: mocks.getCurrentUser,
 }));
 vi.mock("@cap/database/auth/auth-options", () => ({
 	decodeSessionToken: vi.fn(),
@@ -49,38 +26,53 @@ vi.mock("@cap/env", () => ({
 }));
 
 const WELL_FORMED = "abcdefghijklmnopqrstuvwxyz012345";
+const { app } = await import("@/app/api/desktop/[...route]/session");
 
-const request = async (query: string) => {
-	const { app } = await import("@/app/api/desktop/[...route]/session");
-	return app.request(`https://cap.example/request?${query}`);
-};
+const request = (query: string) =>
+	app.request(`https://cap.example/request?${query}`);
 
 beforeEach(() => {
-	state.inserted = 0;
-	state.user = null;
+	vi.clearAllMocks();
+	mocks.getCurrentUser.mockResolvedValue(null);
 });
 
-describe("desktop sign-in state support, as the desktop app checks it", () => {
-	it("rejects a malformed state with 400 before signing anyone in", async () => {
+describe("desktop sign-in state across browser requests", () => {
+	it("rejects a malformed state before looking up the consent account", async () => {
 		const res = await request("type=api_key&state=x");
 		expect(res.status).toBe(400);
-		expect(state.inserted).toBe(0);
+		expect(mocks.getCurrentUser).not.toHaveBeenCalled();
+		expect(mocks.db).not.toHaveBeenCalled();
 	});
 
-	it("does not reject a well-formed state", async () => {
-		const res = await request(`type=api_key&state=${WELL_FORMED}`);
-		expect(res.status).toBe(302);
-		expect(res.headers.get("location")).toContain("/login");
-	});
-
-	it("returns the state on the loopback callback for a signed-in user", async () => {
-		state.user = { id: "user-1" };
+	it("carries valid state through the login continuation", async () => {
 		const res = await request(
 			`type=api_key&platform=web&port=49152&state=${WELL_FORMED}`,
 		);
-		const location = new URL(res.headers.get("location") ?? "");
-		expect(location.hostname).toBe("127.0.0.1");
-		expect(location.searchParams.get("state")).toBe(WELL_FORMED);
-		expect(location.searchParams.get("user_id")).toBe("user-1");
+		const login = new URL(res.headers.get("location") ?? "");
+		const continuation = new URL(login.searchParams.get("next") ?? "");
+
+		expect(res.status).toBe(302);
+		expect(login.pathname).toBe("/login");
+		expect(continuation.pathname).toBe("/request");
+		expect(continuation.searchParams.get("state")).toBe(WELL_FORMED);
+		expect(continuation.searchParams.get("port")).toBe("49152");
+	});
+
+	it("validates state again at approval before issuing credentials", async () => {
+		const res = await app.request("https://cap.example/approve", {
+			method: "POST",
+			headers: { "Sec-Fetch-Site": "same-origin" },
+			body: new URLSearchParams({
+				type: "api_key",
+				platform: "web",
+				port: "49152",
+				accountId: "user-1",
+				state: "x",
+			}),
+		});
+
+		expect(res.status).toBe(400);
+		expect(mocks.getBrowserCredentialSession).not.toHaveBeenCalled();
+		expect(mocks.db).not.toHaveBeenCalled();
 	});
 });

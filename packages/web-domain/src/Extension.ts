@@ -74,9 +74,10 @@ export class ExtensionHttpApi extends HttpApiGroup.make("extension")
 	.add(
 		HttpApiEndpoint.post("approveAuth", ExtensionApiPaths.approveAuth)
 			.setPayload(
-				ExtensionAuthStartParams.pipe(
-					HttpApiSchema.withEncoding({ kind: "UrlParams" }),
-				),
+				Schema.Struct({
+					...ExtensionAuthStartParams.fields,
+					accountId: Schema.optional(UserId),
+				}).pipe(HttpApiSchema.withEncoding({ kind: "UrlParams" })),
 			)
 			.addError(HttpApiError.BadRequest)
 			.addError(InternalServerError),

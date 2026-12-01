@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
 	headers: new Headers(),
 	limitChecks: [] as string[],
 	writes: 0,
+	browserAccountId: "user-1",
 }));
 
 class Redirected extends Error {
@@ -44,6 +45,10 @@ vi.mock("@cap/database", () => {
 	};
 });
 vi.mock("@cap/database/auth/session", () => ({
+	getBrowserCredentialSession: async () => ({
+		id: mocks.browserAccountId,
+		authSessionVersion: 0,
+	}),
 	getCurrentUser: async () => ({
 		id: "user-1",
 		email: "person@example.com",
@@ -143,13 +148,7 @@ async function cliApprove() {
 	});
 	const approve = findFormAction(page);
 	if (!approve) throw new Error("approve action not rendered");
-	const form = new FormData();
-	form.set("clientId", cliRequest.client_id);
-	form.set("redirectUri", cliRequest.redirect_uri);
-	form.set("state", cliRequest.state);
-	form.set("codeChallenge", cliRequest.code_challenge);
-	form.set("scope", cliRequest.scope);
-	return approve(form);
+	return approve(new FormData());
 }
 
 async function mcpApprove() {
@@ -157,7 +156,7 @@ async function mcpApprove() {
 	const form = new FormData();
 	form.set("client_id", "client");
 	form.set("decision", "approve");
-	return authorizeMcpClient(form);
+	return authorizeMcpClient("user-1", form);
 }
 
 async function mcpCancel() {
@@ -165,7 +164,7 @@ async function mcpCancel() {
 	const form = new FormData();
 	form.set("client_id", "client");
 	form.set("decision", "deny");
-	return authorizeMcpClient(form);
+	return authorizeMcpClient("user-1", form);
 }
 
 async function createCliKey() {
@@ -192,6 +191,7 @@ beforeEach(() => {
 	resetTorExitListCache();
 	mocks.limitChecks = [];
 	mocks.writes = 0;
+	mocks.browserAccountId = "user-1";
 	vi.stubEnv("VERCEL", "1");
 	vi.stubGlobal(
 		"fetch",
@@ -247,6 +247,20 @@ describe("credential creation from a Tor exit in deny mode", () => {
 
 describe("credential creation from other addresses", () => {
 	beforeEach(() => fromAddress(UNLISTED));
+
+	it("redraws CLI consent for a different browser account before minting", async () => {
+		mocks.browserAccountId = "user-2";
+		const error = await rejection(cliApprove);
+		const continuation = new URL(
+			(error as Redirected).location,
+			"https://cap.example",
+		);
+
+		expect(continuation.pathname).toBe("/cli/authorize");
+		expect(Object.fromEntries(continuation.searchParams)).toEqual(cliRequest);
+		expect(mocks.limitChecks).toEqual([]);
+		expect(mocks.writes).toBe(0);
+	});
 
 	it("reaches the usual limits for every surface", async () => {
 		expect((await rejection(createCliKey)) as Error).toMatchObject({

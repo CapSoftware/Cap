@@ -9,7 +9,7 @@ vi.mock("@cap/database", () => {
 			from: () => ({
 				where: () =>
 					Object.assign(Promise.resolve([{ total: 0 }]), {
-						for: async () => [],
+						for: async () => [{ authSessionVersion: 1 }],
 						orderBy: () => ({ limit: () => ({ offset: async () => [] }) }),
 					}),
 			}),
@@ -34,7 +34,14 @@ vi.mock("@/lib/rate-limit", async (importOriginal) => ({
 	isRateLimited: async () => false,
 }));
 vi.mock("@cap/database/auth/session", () => ({
-	getCurrentUser: async () => ({ id: "user-1" }),
+	getBrowserCredentialSession: async () => ({
+		id: "user-1",
+		authSessionVersion: 1,
+	}),
+	getCurrentUser: async () => ({
+		id: "user-1",
+		email: "person@example.test",
+	}),
 }));
 vi.mock("@cap/database/auth/auth-options", () => ({
 	decodeSessionToken: vi.fn(),
@@ -54,13 +61,25 @@ const list = [
 	LISTED,
 ].join("\n");
 
-const requestApiKey = async (address: string) => {
-	const { app } = await import("@/app/api/desktop/[...route]/session");
-	return app.request(
+const { app } = await import("@/app/api/desktop/[...route]/session");
+
+const requestConsent = (address: string) =>
+	app.request(
 		"https://cap.example/request?type=api_key&platform=web&port=49152",
 		{ headers: { "x-real-ip": address } },
 	);
-};
+
+const approveSignIn = (address: string) =>
+	app.request("https://cap.example/approve", {
+		method: "POST",
+		headers: { "x-real-ip": address, "Sec-Fetch-Site": "same-origin" },
+		body: new URLSearchParams({
+			type: "api_key",
+			platform: "web",
+			port: "49152",
+			accountId: "user-1",
+		}),
+	});
 
 beforeEach(() => {
 	state.inserted = 0;
@@ -79,19 +98,30 @@ afterEach(() => {
 });
 
 describe("desktop session request", () => {
-	it("refuses a Tor exit with the blocked notice and creates no key", async () => {
-		const response = await requestApiKey(LISTED);
+	it.each([
+		["consent", requestConsent, 302],
+		["approval", approveSignIn, 303],
+	] as const)(
+		"shows the blocked notice and creates no key from a Tor exit during %s",
+		async (_phase, request, status) => {
+			const response = await request(LISTED);
 
-		expect(response.status).toBe(302);
-		const location = new URL(response.headers.get("location") ?? "");
-		expect(location.pathname).toBe("/login");
-		expect(location.searchParams.get("error")).toBe("SignupBlocked");
+			expect(response.status).toBe(status);
+			const location = new URL(response.headers.get("location") ?? "");
+			expect(location.pathname).toBe("/login");
+			expect(location.searchParams.get("error")).toBe("SignupBlocked");
+			expect(state.inserted).toBe(0);
+		},
+	);
+
+	it("issues a key after approval from another address", async () => {
+		const consent = await requestConsent(UNLISTED);
+		expect(consent.status).toBe(200);
 		expect(state.inserted).toBe(0);
-	});
 
-	it("issues a key to other addresses", async () => {
-		const response = await requestApiKey(UNLISTED);
+		const response = await approveSignIn(UNLISTED);
 
+		expect(response.status).toBe(303);
 		const location = new URL(response.headers.get("location") ?? "");
 		expect(location.hostname).toBe("127.0.0.1");
 		expect(location.searchParams.get("api_key")).toMatch(/^[0-9a-f-]{36}$/);

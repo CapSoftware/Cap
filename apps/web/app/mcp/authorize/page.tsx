@@ -57,7 +57,10 @@ export default async function McpAuthorizePage(props: {
 					After approval, you will return to {new URL(request.redirectUri).host}
 					.
 				</p>
-				<form action={authorizeMcpClient} className="mt-8 space-y-3">
+				<form
+					action={authorizeMcpClient.bind(null, user.id)}
+					className="mt-8 space-y-3"
+				>
 					{Array.from(params.entries()).map(([key, value]) => (
 						<input key={key} name={key} type="hidden" value={value} />
 					))}

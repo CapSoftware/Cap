@@ -19,6 +19,29 @@ export const desktopSessionRequestQuerySchema = z.object({
 		.optional(),
 });
 
+export type DesktopSessionRequest = z.infer<
+	typeof desktopSessionRequestQuerySchema
+>;
+
+export const desktopSessionApprovalFormSchema =
+	desktopSessionRequestQuerySchema.extend({
+		platform: desktopSessionRequestQuerySchema.shape.platform.removeDefault(),
+		type: desktopSessionRequestQuerySchema.shape.type.removeDefault(),
+		accountId: z.string().min(1).max(255),
+	});
+
+export function desktopSessionRequestParams({
+	port,
+	platform,
+	type,
+	state,
+}: DesktopSessionRequest) {
+	const params = new URLSearchParams({ platform, type });
+	if (port !== undefined) params.set("port", String(port));
+	if (state !== undefined) params.set("state", state);
+	return params;
+}
+
 export function buildDesktopCallbackParams(
 	data: Record<string, string>,
 	userId: string,
@@ -51,6 +74,46 @@ export function escapeHtmlAttribute(value: string) {
 		.replace(/>/g, "&gt;")
 		.replace(/"/g, "&quot;")
 		.replace(/'/g, "&#39;");
+}
+
+export function createDesktopConsentPage(
+	account: { id: string; email: string },
+	request: DesktopSessionRequest,
+) {
+	const fields = Array.from(
+		desktopSessionRequestParams(request),
+		([name, value]) =>
+			`<input type="hidden" name="${name}" value="${escapeHtmlAttribute(value)}" />`,
+	).join("");
+
+	return `<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="robots" content="noindex" />
+		<title>Connect Cap Desktop</title>
+		<style>
+			body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #fbfaf7; color: #20242c; font-family: system-ui, sans-serif; }
+			main { box-sizing: border-box; max-width: 28rem; margin: 1rem; padding: 2rem; border: 1px solid #dcdcd4; border-radius: 1rem; background: #fff; overflow-wrap: anywhere; }
+			h1 { font-size: 1.25rem; margin: 0 0 1rem; }
+			p { line-height: 1.5; }
+			button { margin-top: 0.5rem; padding: 0.65rem 1rem; border: 0; border-radius: 0.5rem; color: #fff; background: #20242c; font: inherit; cursor: pointer; }
+		</style>
+	</head>
+	<body>
+		<main>
+			<h1>Connect Cap Desktop</h1>
+			<p>Sign in to Cap Desktop as <strong>${escapeHtmlAttribute(account.email)}</strong>.</p>
+			<p>Only continue if you opened this window from Cap Desktop.</p>
+			<form method="post" action="approve">
+				<input type="hidden" name="accountId" value="${escapeHtmlAttribute(account.id)}" />
+				${fields}
+				<button type="submit">Continue to Cap</button>
+			</form>
+		</main>
+	</body>
+</html>`;
 }
 
 export function serializeStateForScript(value: unknown) {
