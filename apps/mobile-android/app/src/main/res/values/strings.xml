@@ -74,6 +74,12 @@
     <string name="organization_fallback">Organization</string>
     <string name="organization_switch_action">switch organization</string>
     <string name="organization_switch_title">Switch organization</string>
+    <string name="player_back">Back 10 seconds</string>
+    <string name="player_forward">Forward 10 seconds</string>
+    <string name="player_label">Video</string>
+    <string name="player_pause">Pause</string>
+    <string name="player_play">Play</string>
+    <string name="player_replay">Replay</string>
     <string name="recorder_close">Close</string>
     <string name="settings_cancel">Cancel</string>
     <string name="settings_sign_out">Sign out</string>

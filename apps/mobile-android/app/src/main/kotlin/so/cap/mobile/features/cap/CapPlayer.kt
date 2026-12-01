@@ -48,6 +48,8 @@ class CapPlayer(
 
     var presentations = 0
 
+    val controls = ControlsState(scope)
+
     var currentTime by mutableDoubleStateOf(0.0)
         private set
 
@@ -73,7 +75,10 @@ class CapPlayer(
                     isBuffering = playbackState == Player.STATE_BUFFERING && player.playWhenReady
                     when (playbackState) {
                         Player.STATE_READY -> ready()
-                        Player.STATE_ENDED -> hasEnded = true
+                        Player.STATE_ENDED -> {
+                            hasEnded = true
+                            controls.show(autoHide = false)
+                        }
                         Player.STATE_IDLE,
                         Player.STATE_BUFFERING -> {}
                     }
@@ -82,6 +87,7 @@ class CapPlayer(
                 override fun onIsPlayingChanged(playing: Boolean) {
                     isPlaying = playing
                     updateTime()
+                    controls.playingChanged(playing)
                     ticker?.cancel()
                     if (!playing) return
                     hasEnded = false
@@ -126,6 +132,21 @@ class CapPlayer(
         hasEnded = false
         player.seekTo((target * 1000).toLong())
         if (play) player.play()
+    }
+
+    fun togglePlay() {
+        if (isPlaying || (isBuffering && player.playWhenReady)) {
+            player.pause()
+        } else {
+            if (hasEnded) seek(0.0, play = false)
+            player.play()
+        }
+        controls.show()
+    }
+
+    fun skip(seconds: Double) {
+        seek(currentTime + seconds, play = isPlaying)
+        controls.show()
     }
 
     fun release() {
