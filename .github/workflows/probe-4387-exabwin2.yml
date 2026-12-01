@@ -1,0 +1,73 @@
+name: Probe 4387 export A/B Windows (temporary)
+
+on:
+  push:
+    branches:
+      - "probe/pr4387-exabwin2*"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  ab-windows:
+    name: windows no-GPU export ab (hosted)
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: CapSoftware/cap-performance-fixtures
+          path: performance-fixtures
+          persist-credentials: false
+      - name: Tools
+        shell: bash
+        run: command -v ffplay || choco install ffmpeg -y --no-progress > /dev/null
+      - name: Screen setup
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion | Format-List
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cli-win-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/bins
+          run-id: 46657304487
+          github-token: ${{ github.token }}
+      - name: DXC beside both exes
+        shell: bash
+        run: |
+          for s in base head; do ls "$RUNNER_TEMP/bins/cap-$s" | grep -i -E "dxcompiler|dxil|cap.exe"; done
+      - name: Record one minute with shipped 0.6.3
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          export PATH="/c/ProgramData/chocolatey/bin:$PATH"
+          ffplay -loglevel error -f lavfi -i testsrc2=size=1920x1080:rate=30 -x 1920 -y 1080 -left 0 -top 0 -noborder -window_title moving > /dev/null 2>&1 &
+          sleep 3
+          REC_DURATION=10 bash .github/pr4387ab/ab.sh record
+      - name: Export A/B
+        timeout-minutes: 95
+        shell: bash
+        run: |
+          export PATH="/c/ProgramData/chocolatey/bin:$PATH"
+          AB_PROJECTS=rec063 REPS=3 EXPORT_TIMEOUT=900 EXPORT_ARGS="--fps 30" bash .github/pr4387ab/ab.sh ab
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ab-windows
+          path: |
+            ${{ runner.temp }}/ab/*.tsv
+            ${{ runner.temp }}/ab/*.txt
+            ${{ runner.temp }}/ab/*.log
+            ${{ runner.temp }}/ab/*.json
+          retention-days: 7
