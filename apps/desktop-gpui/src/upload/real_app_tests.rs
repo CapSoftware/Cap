@@ -255,6 +255,13 @@ impl App {
     fn id(&self) -> u32 {
         self.0.as_ref().map_or(0, Child::id)
     }
+
+    #[cfg(target_os = "macos")]
+    fn has_exited(&mut self) -> bool {
+        self.0
+            .as_mut()
+            .is_some_and(|child| child.try_wait().ok().flatten().is_some())
+    }
 }
 
 impl Drop for App {
@@ -1050,6 +1057,58 @@ async fn real_app_recovered_recording_uploads() {
         );
     }
     assert!(!mock.deleted().contains(&video));
+}
+
+/// Kills the app mid-recording, then relaunches and presses Discard on the
+/// incomplete recording card. The app keeps running while the confirmation
+/// alert is open, and nothing is deleted before it is answered.
+#[cfg(target_os = "macos")]
+#[ignore]
+#[tokio::test(flavor = "multi_thread")]
+async fn real_app_discard_confirmation_keeps_the_app_running() {
+    let mock = MockCap::start(Vec::new()).await;
+    let sandbox = Sandbox::new(&mock.url, 0);
+    let app = sandbox.launch("record", &[("CAP_GPUI_AUTO_RECORD", "instant:120")]);
+    wait_for_app(
+        &sandbox,
+        &app,
+        "a finished segment",
+        Duration::from_secs(120),
+        || {
+            sandbox
+                .projects()
+                .first()
+                .is_some_and(|project| finished_segments(project) >= 1)
+        },
+    )
+    .await;
+    kill(app);
+    let project = sandbox.projects().remove(0);
+
+    let mut app = sandbox.launch("discard", &[("CAP_GPUI_AUTO_DISCARD", "1")]);
+    wait_for_app(
+        &sandbox,
+        &app,
+        "the discard confirmation",
+        Duration::from_secs(60),
+        || {
+            sandbox
+                .log("discard")
+                .contains("asking to discard the incomplete recording")
+        },
+    )
+    .await;
+    let open_until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < open_until {
+        assert!(
+            !app.has_exited(),
+            "the app exited while the discard alert was open:\n{}",
+            sandbox.log("discard")
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    kill(app);
+    assert!(project.is_dir());
 }
 
 /// Stops the recording while its start is still in flight: the server video
