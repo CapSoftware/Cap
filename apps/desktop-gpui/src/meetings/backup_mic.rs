@@ -78,6 +78,9 @@ pub fn plan(name: String, spans: capture::BackupSpans) -> (Planned, BackupInput)
 /// Dropping it lets the microphone go.
 pub struct BackupMic {
     name: String,
+    /// The note's microphone was asked onto this input: waiting for it to
+    /// open before stepping aside.
+    aside_pending: bool,
     actor: ActorRef<MicrophoneFeed>,
     runtime: tokio::runtime::Handle,
     _errors: flume::Receiver<cpal::StreamError>,
@@ -110,6 +113,7 @@ impl BackupMic {
         });
         Self {
             name,
+            aside_pending: false,
             actor,
             runtime,
             _errors: errors,
@@ -209,15 +213,51 @@ impl Meetings {
     /// backup's input (the lid move, the watch, a pick), the backup steps
     /// aside for the rest of the note, so the two are never one device.
     pub(super) fn backup_steps_aside(&mut self, cx: &mut Context<Self>) {
-        let primary = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        let feeds = crate::feeds::Feeds::global(cx).read(cx);
+        let primary = feeds.microphone.clone();
+        let ready = feeds.input_readiness().microphone;
         let Some(recording) = self.recording.as_mut() else {
             return;
         };
-        if recording
-            .backup
-            .as_ref()
-            .is_none_or(|backup| primary.as_deref() != Some(backup.name.as_str()))
-        {
+        let Some(backup) = recording.backup.as_mut() else {
+            return;
+        };
+        if primary.as_deref() != Some(backup.name.as_str()) {
+            backup.aside_pending = false;
+            return;
+        }
+        if backup.aside_pending {
+            return;
+        }
+        // Only once that input has opened for it: a move that fails goes
+        // back to the old microphone, and the backup is still needed.
+        backup.aside_pending = true;
+        let spans = recording.engine.backup_spans.clone();
+        cx.spawn(async move |this, cx| {
+            let opened = match ready {
+                Some(ready) => ready.await.is_ok(),
+                None => true,
+            };
+            this.update(cx, |this, cx| this.step_aside(&spans, opened, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn step_aside(&mut self, spans: &capture::BackupSpans, opened: bool, cx: &mut Context<Self>) {
+        let primary = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        let Some(recording) = self
+            .recording
+            .as_mut()
+            .filter(|r| Arc::ptr_eq(&r.engine.backup_spans, spans))
+        else {
+            return;
+        };
+        let Some(backup) = recording.backup.as_mut() else {
+            return;
+        };
+        backup.aside_pending = false;
+        if !opened || primary.as_deref() != Some(backup.name.as_str()) {
             return;
         }
         tracing::info!(
