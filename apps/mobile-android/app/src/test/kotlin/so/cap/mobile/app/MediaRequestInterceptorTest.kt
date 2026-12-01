@@ -37,10 +37,15 @@ class MediaRequestInterceptorTest {
     private fun https(handler: (RecordedRequest) -> Reply = { Reply(body = video) }) =
         LoopbackServer.https(certificate, handler).also(servers::add)
 
-    private fun client(cap: LoopbackServer): OkHttpClient {
+    private fun client(
+        cap: LoopbackServer,
+        headers: (String) -> Map<String, String> = {
+            mapOf("Authorization" to "Bearer cap-api-key")
+        },
+    ): OkHttpClient {
         val environment =
             checkNotNull(CapEnvironment.parse(cap.origin, allowInsecureLocalhost = true))
-        return mediaHttpClient(MediaRequestInterceptor(environment) { "cap-api-key" })
+        return mediaHttpClient(MediaRequestInterceptor(environment, headers))
             .newBuilder()
             .sslSocketFactory(certificate.context.socketFactory, certificate.trustManager)
             .build()
@@ -93,6 +98,33 @@ class MediaRequestInterceptorTest {
         assertEquals("/signed.mp4", redirected.path)
         assertFalse("authorization" in redirected.headers)
         assertFalse("x-cap-video-access" in redirected.headers)
+    }
+
+    @Test
+    fun aPlaylistFromTheCapOriginCarriesItsHeadersAndItsSegmentsOnStorageDoNot() {
+        val storage = https()
+        val cap = http { Reply(body = "#EXTM3U\n${storage.origin}/segment_1.m4s\n".toByteArray()) }
+        val asked = mutableListOf<String>()
+        val client =
+            client(cap) { url ->
+                asked += url
+                mapOf("Authorization" to "Bearer cap-api-key", "X-Cap-Video-Access" to "sealed")
+            }
+        val playlist = "${cap.origin}/api/playlist?videoId=cap_1&videoType=segments-video"
+
+        client.newCall(Request.Builder().url(playlist).build()).execute().close()
+        client
+            .newCall(Request.Builder().url("${storage.origin}/segment_1.m4s").build())
+            .execute()
+            .close()
+
+        assertEquals(listOf(playlist), asked)
+        val headers = cap.requests.single().headers
+        assertEquals("Bearer cap-api-key", headers["authorization"])
+        assertEquals("sealed", headers["x-cap-video-access"])
+        val segment = storage.requests.single().headers
+        assertFalse("authorization" in segment)
+        assertFalse("x-cap-video-access" in segment)
     }
 
     @Test

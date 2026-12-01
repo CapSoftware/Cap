@@ -12,7 +12,7 @@ import so.cap.kit.CapEnvironment
 
 class MediaRequestInterceptor(
     private val environment: CapEnvironment,
-    private val apiKey: () -> String?,
+    private val headers: (String) -> Map<String, String>,
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
@@ -22,7 +22,7 @@ class MediaRequestInterceptor(
         }
         val builder = request.newBuilder()
         if (sameOrigin) {
-            apiKey()?.let { builder.header("Authorization", "Bearer $it") }
+            headers(request.url.toString()).forEach(builder::header)
         } else {
             ImageRequestInterceptor.PRIVATE_HEADERS.forEach(builder::removeHeader)
         }

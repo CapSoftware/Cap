@@ -780,6 +780,32 @@ class ApiClientTest {
     }
 
     @Test
+    fun unlockTravelsOnlyWithThatCapsPlaylists() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val api = server.api()
+            val origin = server.environment.baseUrl
+            api.unlockCap(CapId.parse("cap_1")!!, password = "pw")
+            fun unlock(url: String) = api.mediaHeaders(url)["X-Cap-Video-Access"]
+            assertEquals(
+                "sealed-token",
+                unlock("$origin/api/playlist?videoId=cap_1&videoType=segments-master"),
+            )
+            assertEquals(
+                "sealed-token",
+                unlock("$origin/api/playlist?videoId=cap_1&videoType=segments-video"),
+            )
+            assertNull(unlock("$origin/api/playlist?videoId=other&videoType=segments-master"))
+            assertNull(unlock("$origin/api/playlist?videoType=segments-master"))
+            assertNull(unlock("$origin/api/playlists?videoId=cap_1"))
+            assertNull(unlock("$origin/other/api/playlist?videoId=cap_1"))
+            assertEquals(
+                emptyMap<String, String>(),
+                api.mediaHeaders("https://s3.amazonaws.com/api/playlist?videoId=cap_1"),
+            )
+        }
+    }
+
+    @Test
     fun expiredUnlocksAreDropped() = runTest {
         LoopbackServer {
             Reply(200, """{"accessToken":"t","expiresAt":"2001-01-01T00:00:00.000Z"}""")

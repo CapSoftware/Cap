@@ -44,7 +44,7 @@ class AppServices(
         )
 
     val media: OkHttpClient by lazy {
-        mediaHttpClient(MediaRequestInterceptor(environment) { vault.credentials?.apiKey })
+        mediaHttpClient(MediaRequestInterceptor(environment, api::mediaHeaders))
     }
 
     val cache = SnapshotCache(context.cacheDir.resolve("snapshots"))

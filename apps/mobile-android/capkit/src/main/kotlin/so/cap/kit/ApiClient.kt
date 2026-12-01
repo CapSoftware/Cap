@@ -491,13 +491,15 @@ class CapApi(
         val target = environment.sameOrigin(url) ?: return emptyMap()
         val authorization = credentials()?.let { "Bearer ${it.apiKey}" } ?: return emptyMap()
         val parts = target.pathSegments.filter { it.isNotEmpty() }
-        val token =
-            parts
-                .takeIf {
-                    it.size == 5 && it.take(3) == mobilePath + "caps" && it[4] == "thumbnail"
-                }
-                ?.let { CapId.parse(it[3]) }
-                ?.let(::videoAccessToken)
+        val capId =
+            when {
+                parts.size == 5 &&
+                    parts.take(3) == mobilePath + "caps" &&
+                    parts[4] == "thumbnail" -> parts[3]
+                parts == listOf("api", "playlist") -> target.queryParameter("videoId")
+                else -> null
+            }
+        val token = capId?.let(CapId::parse)?.let(::videoAccessToken)
         return buildMap {
             put("Authorization", authorization)
             if (token != null) put("X-Cap-Video-Access", token)
