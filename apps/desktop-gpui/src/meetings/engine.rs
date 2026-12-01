@@ -147,6 +147,9 @@ pub struct Missed {
     pub source: Source,
     pub start_sample: u64,
     pub len: u64,
+    /// A stretch, not a segment: the speech in it is found again when it is
+    /// repaired (the backup's audio before its ring).
+    pub find_speech: bool,
 }
 
 pub enum EngineCommand {
@@ -1063,7 +1066,36 @@ impl Worker {
     // The ledger
 
     fn on_missed(&mut self, missed: Missed) {
+        if missed.find_speech {
+            self.open_stretch_gap(missed.source, missed.start_sample, missed.len);
+            return;
+        }
         self.open_gap_for(missed.source, missed.start_sample, missed.len, reason::BUSY);
+    }
+
+    /// A stretch of the backup's file with no known segments: its repair
+    /// runs the speech finder over it rather than sending it whole.
+    fn open_stretch_gap(&mut self, source: Source, start: u64, len: u64) {
+        if len == 0 {
+            return;
+        }
+        let gap = Gap {
+            id: Gap::id_for(source, start),
+            source,
+            start_sample: start,
+            end_sample: start + len,
+            segments: Vec::new(),
+            reason: reason::BACKUP.to_string(),
+        };
+        self.gaps.retain(|g| g.id != gap.id);
+        self.gaps.push(gap.clone());
+        tracing::info!(
+            id = gap.id,
+            ms = timeline::samples_to_ms(len),
+            "the backup's stretch kept for repair"
+        );
+        self.append(&[LogLine::Gap { gap }]);
+        self.publish_status();
     }
 
     fn open_gap_for(&mut self, source: Source, start_sample: u64, len: u64, why: &str) {
@@ -1996,7 +2028,7 @@ impl Worker {
             return None;
         }
         if self.reading_backup {
-            tracing::info!(
+            tracing::debug!(
                 id = gap.id,
                 "a gap of the backup's stretch is read from the backup's file"
             );
@@ -2200,6 +2232,8 @@ impl Worker {
             .gaps
             .iter()
             .filter(|g| !self.repairs.contains_key(&g.id))
+            // One the backup's file can't serve yet would hold the rest back.
+            .filter(|g| g.reason != reason::BACKUP || !self.backup_audio.is_empty())
             .take(LIVE_REPAIRS.saturating_sub(self.repairs.len()))
             .cloned()
             .collect();

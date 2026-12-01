@@ -176,6 +176,8 @@ struct Opts {
     close_after_caption: Option<(SegmentJob, bool)>,
     /// Where the microphone track was taken from the backup microphone.
     backup_spans: Vec<(u64, u64)>,
+    /// A backup file is known (its reads go through the `audio` hook).
+    backup_file: bool,
 }
 
 impl Default for Opts {
@@ -198,6 +200,7 @@ impl Default for Opts {
             slow_cloud_live: None,
             close_after_caption: None,
             backup_spans: Vec::new(),
+            backup_file: false,
         }
     }
 }
@@ -221,6 +224,7 @@ fn run_opts(opts: Opts) -> Ran {
         slow_cloud_live,
         close_after_caption,
         backup_spans,
+        backup_file,
     } = opts;
     let dictionary = dictionary.as_slice();
     let dir = tempfile::tempdir().unwrap();
@@ -260,7 +264,15 @@ fn run_opts(opts: Opts) -> Ran {
         slow_cloud_live,
         voices: None,
         audio: Vec::new(),
-        backup_audio: Vec::new(),
+        backup_audio: if backup_file {
+            vec![AudioPart {
+                source: Source::Mic,
+                path: dir.path().join("backup.ogg"),
+                offset_samples: 0,
+            }]
+        } else {
+            Vec::new()
+        },
         gaps,
         runtime: runtime.handle().clone(),
         events: events_tx,
@@ -566,6 +578,7 @@ fn a_full_queue_is_transcribed_from_the_saved_audio_after_stop() {
             source: Source::System,
             start_sample: 64_000,
             len: 32_000,
+            find_speech: false,
         }],
         segments: vec![job()],
         ..Opts::default()
@@ -591,6 +604,7 @@ fn without_the_audio_a_missed_segment_waits_in_the_ledger() {
             source: Source::System,
             start_sample: 64_000,
             len: 32_000,
+            find_speech: false,
         }],
         ..Opts::default()
     });
@@ -608,6 +622,7 @@ fn missed_segments_close_together_share_one_gap() {
                 source: Source::Mic,
                 start_sample: n * 48_000,
                 len: 16_000,
+                find_speech: false,
             })
             .collect(),
         ..Opts::default()
@@ -1733,4 +1748,45 @@ fn a_backup_gap_waits_for_the_backups_file_rather_than_closing_empty() {
         "no backup file known: still open"
     );
     assert!(ran.saved().is_empty());
+}
+
+#[test]
+fn a_stretch_of_the_backups_file_waits_as_one_gap_whose_speech_is_found_again() {
+    let ran = run_opts(Opts {
+        mode: EngineMode::Local(local_model()),
+        missed: vec![Missed {
+            source: Source::Mic,
+            start_sample: START,
+            len: 16_000 * 60,
+            find_speech: true,
+        }],
+        ..Opts::default()
+    });
+    let gaps = ran.transcript.gaps();
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0].reason, reason::BACKUP);
+    assert!(gaps[0].segments.is_empty(), "the repair finds the speech");
+    assert_eq!(gaps[0].end_sample - gaps[0].start_sample, 16_000 * 60);
+    assert!(
+        ran.saved().is_empty(),
+        "no backup file: nothing read, nothing closed"
+    );
+}
+
+#[test]
+fn a_backup_stretch_over_silence_gives_no_line_and_closes() {
+    // The saved audio reads as a steady level: no speech in it.
+    let ran = run_opts(Opts {
+        mode: EngineMode::Local(local_model()),
+        missed: vec![Missed {
+            source: Source::Mic,
+            start_sample: START,
+            len: 16_000 * 60,
+            find_speech: true,
+        }],
+        backup_file: true,
+        ..Opts::default()
+    });
+    assert!(ran.saved().is_empty(), "nothing said, nothing written");
+    assert_eq!(ran.last_status().unwrap().gaps, 0, "found empty, so closed");
 }

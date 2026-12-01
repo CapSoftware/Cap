@@ -214,7 +214,9 @@ impl Ring {
     fn new(cap: usize) -> Self {
         Self {
             start: 0,
-            samples: VecDeque::new(),
+            // Room for a batch past the cap before it is trimmed: it never
+            // grows (and doubles) past this.
+            samples: VecDeque::with_capacity(cap + RATE as usize),
             cap,
         }
     }
@@ -768,7 +770,7 @@ impl Pair {
             }
         }
         if held_from > from {
-            self.ledger(from, held_from - from);
+            self.ledger(from, held_from - from, true);
         }
         if from < written {
             self.find_words(from.max(held_from), written);
@@ -857,20 +859,15 @@ impl Pair {
     }
 
     /// A stretch of the backup's file the transcriber gets from the ledger
-    /// (a fill gap is repaired from that file).
-    fn ledger(&self, start: u64, len: u64) {
-        // In pieces no longer than a segment the transcriber takes whole.
-        let piece = u64::from(RATE) * 18;
-        let mut at = start;
-        while at < start + len {
-            let n = piece.min(start + len - at);
-            let _ = self.out.shared.missed.send(super::super::engine::Missed {
-                source: Source::Mic,
-                start_sample: self.out.shared.offset + at,
-                len: n,
-            });
-            at += n;
-        }
+    /// (a fill gap is repaired from that file): a segment, or a stretch whose
+    /// speech is found again at the repair.
+    fn ledger(&self, start: u64, len: u64, find_speech: bool) {
+        let _ = self.out.shared.missed.send(super::super::engine::Missed {
+            source: Source::Mic,
+            start_sample: self.out.shared.offset + start,
+            len,
+            find_speech,
+        });
     }
 
     fn send_fill(&mut self) {
@@ -895,7 +892,7 @@ impl Pair {
         // in the ledger, repaired from the backup's file.
         for job in std::mem::take(&mut self.fill) {
             let start = job.start_sample - self.out.shared.offset;
-            self.ledger(start, job.samples.len() as u64);
+            self.ledger(start, job.samples.len() as u64, false);
         }
         self.out.finish()
     }

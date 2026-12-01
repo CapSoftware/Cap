@@ -569,6 +569,9 @@ fn words_older_than_the_ring_go_to_the_ledger_for_the_backups_file() {
         "{missed:?}"
     );
     assert!(missed.iter().all(|m| m.source == Source::Mic));
+    // One stretch, its speech found again at the repair: never sent whole.
+    assert_eq!(missed.len(), 1);
+    assert!(missed[0].find_speech);
     let spans = rig.spans.lock().unwrap();
     assert_eq!(spans.fill[0].0, 0);
     assert!(spans.fill[0].1 >= held);

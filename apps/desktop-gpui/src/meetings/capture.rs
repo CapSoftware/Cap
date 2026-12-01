@@ -1120,6 +1120,7 @@ impl SourceWorker {
             source: job.source,
             start_sample: job.start_sample,
             len: job.samples.len() as u64,
+            find_speech: false,
         });
     }
 
