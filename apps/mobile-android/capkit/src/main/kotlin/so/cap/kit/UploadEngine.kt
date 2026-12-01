@@ -2,12 +2,19 @@ package so.cap.kit
 
 import java.io.File
 import java.io.IOException
+import java.time.Duration
 import java.util.UUID
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.Response
 import okio.BufferedSink
 import okio.source
 
@@ -16,11 +23,17 @@ sealed interface UploadError {
 
     data object FileUnavailable : UploadError
 
+    data class Rejected(val status: Int) : UploadError
+
+    data class Transport(val error: CapApiError) : UploadError
+
     val description: String
         get() =
             when (this) {
                 InsecureTarget -> "Cap returned an upload destination this app can't trust."
                 FileUnavailable -> "The video file is no longer available."
+                is Rejected -> "Storage rejected the upload. Try again."
+                is Transport -> error.description
             }
 }
 
@@ -60,6 +73,17 @@ class PreparedUploadRequest
 internal constructor(internal val request: Request, val bodyFile: File, val temporaryBody: File?)
 
 class UploadEngine(private val environment: CapEnvironment) {
+    private val client =
+        OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .connectTimeout(Duration.ofSeconds(30))
+            .readTimeout(Duration.ofSeconds(60))
+            .writeTimeout(Duration.ofSeconds(60))
+            .callTimeout(Duration.ofHours(24))
+            .build()
+
     internal fun validatedUrl(string: String): HttpUrl {
         val url = string.toHttpUrlOrNull()
         val written = UrlParts.parse(string)
@@ -119,6 +143,14 @@ class UploadEngine(private val environment: CapEnvironment) {
         }
     }
 
+    suspend fun send(prepared: PreparedUploadRequest) {
+        val status =
+            client.newCall(prepared.request).status().getOrElse {
+                throw UploadException(UploadError.Transport(CapApiError.from(it)))
+            }
+        if (status !in 200..299) throw UploadException(UploadError.Rejected(status))
+    }
+
     private fun apply(headers: Map<String, String>, builder: Request.Builder) {
         for ((name, value) in headers) {
             if (name.lowercase() in reservedHeaders) continue
@@ -147,6 +179,22 @@ class UploadEngine(private val environment: CapEnvironment) {
                 scheme?.lowercase() == url.scheme &&
                 this.host?.lowercase() == host &&
                 (port ?: HttpUrl.defaultPort(url.scheme)) == url.port
+        }
+
+        suspend fun Call.status(): Result<Int> = suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { cancel() }
+            enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        continuation.resume(Result.failure(e))
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        response.close()
+                        continuation.resume(Result.success(response.code))
+                    }
+                }
+            )
         }
     }
 }
