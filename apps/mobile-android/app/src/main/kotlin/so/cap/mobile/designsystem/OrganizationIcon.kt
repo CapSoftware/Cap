@@ -46,7 +46,7 @@ fun OrganizationIcon(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = name.take(1).uppercase(),
+                text = name.firstCharacter().uppercase(),
                 color = secondary,
                 style =
                     TextStyle(

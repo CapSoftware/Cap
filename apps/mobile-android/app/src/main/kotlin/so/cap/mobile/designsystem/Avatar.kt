@@ -22,6 +22,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import java.text.BreakIterator
 import kotlin.math.roundToInt
 import so.cap.kit.SafeUrl
 import so.cap.mobile.R
@@ -37,12 +38,7 @@ fun Avatar(name: String, imageUrl: String?, modifier: Modifier = Modifier, size:
                 maxPixelSize = with(density) { size.toPx() }.roundToInt(),
             )
         }
-    val initials =
-        name
-            .split(Regex("\\s+"))
-            .filter { it.isNotEmpty() }
-            .take(2)
-            .joinToString("") { it.take(1).uppercase() }
+    val initials = initials(name)
     val blue = CapTheme.colors.blue
     RemoteImage(
         request = request,
@@ -84,4 +80,18 @@ fun Avatar(name: String, imageUrl: String?, modifier: Modifier = Modifier, size:
             }
         }
     }
+}
+
+internal fun initials(name: String): String =
+    name
+        .split(Regex("\\s+"))
+        .filter { it.isNotEmpty() }
+        .take(2)
+        .joinToString("") { it.firstCharacter().uppercase() }
+
+internal fun String.firstCharacter(): String {
+    val characters = BreakIterator.getCharacterInstance()
+    characters.setText(this)
+    val end = characters.next()
+    return if (end == BreakIterator.DONE) "" else substring(0, end)
 }
