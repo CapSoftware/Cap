@@ -82,7 +82,7 @@ class CameraRecorder(
     private fun handle(event: CameraCapture.Event) {
         when (event) {
             is CameraCapture.Event.Running -> model.cameraRunning(event.facing)
-            CameraCapture.Event.Interrupted -> model.cameraFailed(INTERRUPTED)
+            CameraCapture.Event.Interrupted -> model.cameraInterrupted()
             is CameraCapture.Event.Failed -> model.cameraFailed(event.message)
         }
     }
@@ -171,6 +171,5 @@ class CameraRecorder(
 
     private companion object {
         const val UNAVAILABLE = "This device's camera isn't available."
-        const val INTERRUPTED = "The camera stopped unexpectedly."
     }
 }

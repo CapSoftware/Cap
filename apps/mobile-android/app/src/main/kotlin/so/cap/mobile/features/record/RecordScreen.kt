@@ -131,6 +131,7 @@ fun RecordScreen(
             )
         }
     }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.pause() }
     DisposableEffect(model) {
         onDispose {
             model.teardown()

@@ -114,6 +114,17 @@ class RecordModel(
         send(RecorderCommand.Open(facing))
     }
 
+    fun pause() {
+        wantsCamera = false
+        stop()
+        cameraRunning = false
+        isFlipping = false
+        send(RecorderCommand.Close)
+        if (phase == RecordPhase.Ready || phase is RecordPhase.Unavailable) {
+            phase = RecordPhase.Preparing
+        }
+    }
+
     fun teardown() {
         if (isRecording) discard()
         wantsCamera = false
@@ -236,11 +247,25 @@ class RecordModel(
         if (phase == RecordPhase.Preparing) phase = RecordPhase.Ready
     }
 
+    fun cameraInterrupted() {
+        cameraRunning = false
+        isFlipping = false
+        if (isRecording) {
+            stop()
+        } else if (phase == RecordPhase.Ready) {
+            reopen()
+        }
+    }
+
     fun cameraFailed(message: String) {
         cameraRunning = false
         if (isFlipping) {
             isFlipping = false
             if (wantsCamera) send(RecorderCommand.Open(facing))
+            return
+        }
+        if (isRecording) {
+            stop()
             return
         }
         if (phase == RecordPhase.Ready || phase == RecordPhase.Preparing) {
