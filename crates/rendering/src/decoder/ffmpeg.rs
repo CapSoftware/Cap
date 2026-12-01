@@ -826,7 +826,11 @@ impl FfmpegDecoder {
         let mut frames = this.frames();
         let mut converter = FrameConverter::new();
 
-        let first_frame_result = match first_frame(&mut frames, managed.as_ref()) {
+        let mut opening_error = false;
+        let first_frame_result = match first_frame(
+            &mut (&mut frames).inspect(|frame| opening_error |= frame.is_err()),
+            managed.as_ref(),
+        ) {
             Ok(frame) => frame,
             Err(error) => {
                 let _ = ready_tx.send(Err(error.to_string()));
@@ -834,7 +838,9 @@ impl FfmpegDecoder {
             }
         };
 
-        if first_frame_result.is_none() && is_hw {
+        // Hardware that failed before its first picture decodes in software
+        // from the start, so no request before that picture gets a later one.
+        if (first_frame_result.is_none() || opening_error) && is_hw {
             let mut sw_this = match input.open(None, managed.as_ref()) {
                 Err(e) => {
                     if let Some(control) = &managed {

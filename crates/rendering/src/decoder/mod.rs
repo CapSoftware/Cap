@@ -3801,6 +3801,29 @@ mod managed_worker_tests {
         join.join().unwrap();
     }
 
+    /// Hardware that fails before its first picture decodes the whole file in
+    /// software, so an export from the start gets every frame.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[tokio::test]
+    async fn ffmpeg_export_decodes_in_software_after_a_hardware_error_at_open() {
+        let registration = cap_video_decode::scripted::register(keyframe_every_61());
+        registration.fail_ffmpeg_hardware_decode_from(0);
+        let (handle, join) =
+            ordinary_worker_with_fps(registration.path().to_path_buf(), 0.0, true, 30).await;
+        let mut wrong = Vec::new();
+        for k in 0..360u32 {
+            let expected = k / 2;
+            let time = (k as f32 + 0.25) / 60.0;
+            match handle.get_frame_for_export(time, k == 0).await {
+                Ok(Some(frame)) if scripted_sample(&frame) == Some(expected) => {}
+                other => wrong.push((expected, other.map(|f| f.and_then(|f| scripted_sample(&f))))),
+            }
+        }
+        assert!(wrong.is_empty(), "export answers not on screen: {wrong:?}");
+        drop(handle);
+        join.join().unwrap();
+    }
+
     /// Playback is unchanged by a decode error: it keeps showing the newest
     /// good frame until the next keyframe.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
