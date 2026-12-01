@@ -757,6 +757,31 @@ class SessionModelTest {
     }
 
     @Test
+    fun aBootstrapAskedForBeforeAnEditDoesNotBringTheOldUserBack() = runBlocking {
+        val held = HeldReply(json(Samples.bootstrap()))
+        val model = model { request ->
+            when {
+                request.path == "/api/desktop/plan" -> json(Samples.plan(upgraded = true))
+                bootstrapRequests() == 2 -> held.answer()
+                else -> json(Samples.bootstrap())
+            }
+        }
+        checkNotNull(model.start()).join()
+        val edited = checkNotNull(model.bootstrap).user.copy(name = "Rich", lastName = null)
+
+        val refresh = model.refreshBootstrap()
+        held.arrived.await()
+        model.updateUser(edited)
+        held.release.complete(Unit)
+        refresh.join()
+        assertEquals(edited, model.bootstrap?.user)
+
+        model.refreshBootstrap().join()
+        assertEquals(3, bootstrapRequests())
+        assertEquals("Richie", model.bootstrap?.user?.name)
+    }
+
+    @Test
     fun signingOutEndsTheSessionAndItsWork() {
         val phase = MutableStateFlow<Phase>(Phase.SignedIn(Samples.richie))
         val scopes = mutableListOf<CoroutineScope>()

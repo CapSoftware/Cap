@@ -212,6 +212,8 @@ class SessionModel(
     val notificationSettings by lazy { NotificationSettingsModel(api, scope) }
 
     fun updateUser(user: CapUser) {
+        bootstrapGeneration += 1
+        bootstrapRefresh = null
         bootstrap = bootstrap?.copy(user = user)
     }
 
