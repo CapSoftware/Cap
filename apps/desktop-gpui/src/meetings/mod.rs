@@ -2522,29 +2522,43 @@ impl Meetings {
                 }
                 cx.background_executor().timer(FIRST_SAMPLE_CHECK).await;
             }
+            // Its own thread, as the watch's: whether the input is the
+            // built-in microphone, for while the lookup is slow.
+            let (kind_tx, kind_rx) = flume::bounded(1);
+            let asked = judged.clone();
+            let _ = std::thread::Builder::new()
+                .name("cap-meeting-lid-kind".into())
+                .spawn(move || {
+                    let _ = kind_tx.send(input_kind::of(&asked));
+                });
             let lookup = cx.background_executor().spawn(async move {
                 let (inputs, prefs) = lid_inputs(heard);
                 input_kind::lid_closed_move(kind_in(&inputs, current), &inputs, &prefs)
             });
             let bound = cx.background_executor().timer(LID_LOOKUP_BOUND);
-            let (step, slow) = match futures_util::future::select(lookup, bound).await {
+            let (step, lined) = match futures_util::future::select(lookup, bound).await {
                 futures_util::future::Either::Left((step, _)) => (step, false),
                 futures_util::future::Either::Right((_, lookup)) => {
-                    tracing::warn!("the lid-closed lookup is slow: the lid line until it answers");
-                    this.update(cx, |this, cx| {
-                        let feeds = crate::feeds::Feeds::global(cx).read(cx);
-                        if this.settings.recording.microphone == Microphone::Auto
-                            && feeds.microphone.as_deref() == Some(judged.as_str())
-                            && this.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
-                        {
-                            this.show_lid_line(cx);
-                        }
-                    })
-                    .ok();
-                    (lookup.await, true)
+                    let built_in =
+                        kind_rx.try_recv().ok().flatten() == Some(input_kind::InputKind::BuiltIn);
+                    tracing::warn!(built_in, "the lid-closed lookup is slow");
+                    let lined = built_in
+                        && this
+                            .update(cx, |this, cx| {
+                                let feeds = crate::feeds::Feeds::global(cx).read(cx);
+                                let still = this.settings.recording.microphone == Microphone::Auto
+                                    && feeds.microphone.as_deref() == Some(judged.as_str())
+                                    && this.recording.as_ref().is_some_and(|r| r.doc_id == doc_id);
+                                if still {
+                                    this.show_lid_line(cx);
+                                }
+                                still
+                            })
+                            .unwrap_or(false);
+                    (lookup.await, lined)
                 }
             };
-            tracing::info!(?step, slow, "the lid is closed: the meeting's microphone");
+            tracing::info!(?step, lined, "the lid is closed: the meeting's microphone");
             this.update(cx, |this, cx| {
                 let feeds = crate::feeds::Feeds::global(cx).read(cx);
                 if this.settings.recording.microphone != Microphone::Auto
@@ -2558,12 +2572,12 @@ impl Meetings {
                 }
                 match step {
                     input_kind::LidClosedMove::Stay => {
-                        if slow {
+                        if lined {
                             this.hide_lid_line(cx);
                         }
                     }
                     input_kind::LidClosedMove::MoveTo(name) => {
-                        if slow {
+                        if lined {
                             this.hide_lid_line(cx);
                         }
                         this.lid_move_to(&doc_id, name, judged.clone(), Vec::new(), cx);
