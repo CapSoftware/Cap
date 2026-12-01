@@ -161,6 +161,7 @@ pub fn run_from_env(cx: &mut App) {
     cx.spawn(async move |cx| {
         sleep(cx, Duration::from_secs(2)).await;
         let mut last_doc = None;
+        let mut all_docs: Vec<String> = Vec::new();
         let mut before_stop = json!(null);
         let started = Instant::now();
         for cycle in 0..cycles {
@@ -168,12 +169,34 @@ pub fn run_from_env(cx: &mut App) {
                 .ok()
                 .filter(|_| cycle == 0);
             let feed = script.as_ref().map(|_| flume::bounded(256));
-            let doc = cx.update(|cx| {
-                meetings.update(cx, |m, cx| {
-                    m.dev_mic = feed.as_ref().map(|(_, rx)| rx.clone());
-                    m.start_recording(StartSource::Manual, cx)
-                })
-            });
+            let asked = Instant::now();
+            let mut tries = 0u32;
+            let doc = loop {
+                tries += 1;
+                let doc = cx.update(|cx| {
+                    meetings.update(cx, |m, cx| {
+                        m.dev_mic = feed.as_ref().map(|(_, rx)| rx.clone());
+                        m.start_recording(StartSource::Manual, cx)
+                    })
+                });
+                match doc {
+                    Err(error) if tries < 500 => {
+                        if tries == 1 {
+                            tracing::info!(%error, cycle, "dc: start refused, retrying");
+                        }
+                        sleep(cx, Duration::from_millis(20)).await;
+                    }
+                    other => break other,
+                }
+            };
+            if tries > 1 {
+                tracing::info!(
+                    cycle,
+                    tries,
+                    ms = asked.elapsed().as_millis() as u64,
+                    "dc: start took retries"
+                );
+            }
             let doc = match doc {
                 Ok(doc) => doc,
                 Err(error) => {
@@ -182,39 +205,47 @@ pub fn run_from_env(cx: &mut App) {
                 }
             };
             tracing::info!(doc, cycle, "CAP_GPUI_AUTO_MEETING: recording");
-            // CAP_GPUI_MEETING_PICK_FILE=<path>: a device name (or `auto`)
-            // written there is picked as the microphone, as the note's
-            // picker does, while this cycle records.
-            if let Some(path) = std::env::var("CAP_GPUI_MEETING_PICK_FILE")
-                .ok()
-                .filter(|_| cycle == 0)
-            {
+            // Scratch fuzz rig: CAP_GPUI_MEETING_PICK_FILE=<path> lines run in
+            // order while any cycle records (`auto`, a device name,
+            // `@close-main`, `@wait <ms>`); CAP_GPUI_DC_CYCLE_PICK=
+            // "<at_ms>:<command>;..." runs per cycle from its start.
+            if let Some(path) = std::env::var("CAP_GPUI_MEETING_PICK_FILE").ok() {
                 let meetings = meetings.clone();
                 cx.spawn(async move |cx| {
                     while cx.update(|cx| meetings.read(cx).is_recording()) {
-                        if let Ok(name) = std::fs::read_to_string(&path) {
+                        if let Ok(text) = std::fs::read_to_string(&path) {
                             let _ = std::fs::remove_file(&path);
-                            let name = name.trim().to_string();
-                            tracing::info!(%name, "CAP_GPUI_AUTO_MEETING: picked");
-                            cx.update(|cx| {
-                                meetings.update(cx, |m, cx| {
-                                    m.update_settings(
-                                        |s| {
-                                            s.recording.microphone = if name == "auto" {
-                                                Microphone::Auto
-                                            } else {
-                                                Microphone::Named(name)
-                                            }
-                                        },
-                                        cx,
-                                    )
-                                })
-                            });
+                            for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                                if let Some(ms) = line.strip_prefix("@wait ") {
+                                    let ms = ms.trim().parse().unwrap_or(0);
+                                    sleep(cx, Duration::from_millis(ms)).await;
+                                    continue;
+                                }
+                                let line = line.to_string();
+                                cx.update(|cx| dc_command(&meetings, &line, cx));
+                            }
                         }
-                        sleep(cx, Duration::from_millis(50)).await;
+                        sleep(cx, Duration::from_millis(20)).await;
                     }
                 })
                 .detach();
+            }
+            if let Ok(spec) = std::env::var("CAP_GPUI_DC_CYCLE_PICK") {
+                for item in spec.split(';') {
+                    let Some((at, command)) = item.split_once(':') else {
+                        continue;
+                    };
+                    let Ok(at) = at.trim().parse::<u64>() else {
+                        continue;
+                    };
+                    let command = command.trim().to_string();
+                    let meetings = meetings.clone();
+                    cx.spawn(async move |cx| {
+                        sleep(cx, Duration::from_millis(at)).await;
+                        cx.update(|cx| dc_command(&meetings, &command, cx));
+                    })
+                    .detach();
+                }
             }
             if let (Some(script), Some((tx, _))) = (script, feed) {
                 let marks = std::env::var("CAP_GPUI_AUTO_MEETING_MARKS").ok();
@@ -277,7 +308,15 @@ pub fn run_from_env(cx: &mut App) {
                     "CAP_GPUI_AUTO_MEETING: the stop clock starts with the call"
                 );
             }
-            sleep(cx, Duration::from_secs(seconds)).await;
+            let cycle_ms = std::env::var("CAP_GPUI_AUTO_MEETING_MS_LIST")
+                .ok()
+                .and_then(|list| {
+                    let list: Vec<u64> =
+                        list.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+                    (!list.is_empty()).then(|| list[cycle as usize % list.len()])
+                })
+                .unwrap_or(seconds * 1000);
+            sleep(cx, Duration::from_millis(cycle_ms)).await;
             before_stop = cx.update(|cx| {
                 let m = meetings.read(cx);
                 json!({
@@ -290,9 +329,17 @@ pub fn run_from_env(cx: &mut App) {
                 })
             });
             cx.update(|cx| meetings.update(cx, |m, cx| m.stop_recording(StopReason::User, cx)));
+            tracing::info!(doc, cycle, "CAP_GPUI_AUTO_MEETING: stopped");
             let drain_started = Instant::now();
-            while cx.update(|cx| meetings.read(cx).is_finishing(&doc)) {
+            let no_drain = std::env::var_os("CAP_GPUI_AUTO_MEETING_NO_DRAIN").is_some()
+                && cycle + 1 < cycles;
+            while !no_drain && cx.update(|cx| meetings.read(cx).is_finishing(&doc)) {
                 sleep(cx, Duration::from_millis(100)).await;
+            }
+            dc_cycle_summary(&meetings, &doc, cycle, &before_stop, out.as_deref(), cx);
+            all_docs.push(doc.clone());
+            if let Some(gap) = env_u64("CAP_GPUI_AUTO_MEETING_GAP_MS") {
+                sleep(cx, Duration::from_millis(gap)).await;
             }
             tracing::info!(
                 doc,
@@ -302,6 +349,15 @@ pub fn run_from_env(cx: &mut App) {
             );
             last_doc = Some((doc, drain_started.elapsed().as_millis() as u64));
         }
+        for doc in &all_docs {
+            let waited = Instant::now();
+            while waited.elapsed() < Duration::from_secs(60)
+                && cx.update(|cx| meetings.read(cx).is_finishing(doc))
+            {
+                sleep(cx, Duration::from_millis(100)).await;
+            }
+        }
+        tracing::info!("dc: all notes finished");
         if linger > 0 {
             tracing::info!(pid = std::process::id(), linger, "CAP_GPUI_AUTO_MEETING: lingering");
             sleep(cx, Duration::from_secs(linger)).await;
@@ -381,4 +437,46 @@ pub fn fake_mic_clients(platform_ids: &[&str], cx: &mut App) {
         meetings.handle_detect_events(events, cx);
         meetings.rearm(cx);
     });
+}
+
+fn dc_command(meetings: &gpui::Entity<Meetings>, command: &str, cx: &mut App) {
+    tracing::info!(%command, "CAP_GPUI_AUTO_MEETING: picked");
+    if command == "@close-main" {
+        crate::app_windows::request_close_main(cx);
+        return;
+    }
+    let microphone = if command == "auto" {
+        Microphone::Auto
+    } else {
+        Microphone::Named(command.to_string())
+    };
+    meetings.update(cx, |m, cx| {
+        m.update_settings(|s| s.recording.microphone = microphone, cx)
+    });
+}
+
+fn dc_cycle_summary(
+    meetings: &gpui::Entity<Meetings>,
+    doc: &str,
+    cycle: u64,
+    before_stop: &serde_json::Value,
+    out: Option<&str>,
+    cx: &mut AsyncApp,
+) {
+    let Some(out) = out else {
+        return;
+    };
+    let summary = cx.update(|cx| {
+        meetings.update(cx, |m, _| {
+            let dir = m
+                .library()
+                .and_then(|l| l.doc_dir(doc).ok())
+                .map(|d| d.display().to_string());
+            json!({ "docId": doc, "docDir": dir, "cycle": cycle, "beforeStop": before_stop })
+        })
+    });
+    let _ = std::fs::write(
+        format!("{out}.c{cycle}.json"),
+        serde_json::to_string_pretty(&summary).unwrap_or_default(),
+    );
 }

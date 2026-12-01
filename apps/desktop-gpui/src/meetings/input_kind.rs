@@ -29,6 +29,38 @@ impl InputKind {
 /// the audio system can't say now (it is listing devices again, the input
 /// just went away). Asks the audio system, so off the main thread.
 pub fn of(name: &str) -> Option<InputKind> {
+    let kind = of_inner(name);
+    if cfg!(debug_assertions) {
+        tracing::info!(name, ?kind, "dc: input kind lookup");
+    }
+    kind
+}
+
+/// Scratch fuzz rig: CAP_GPUI_MEETING_INPUT_KIND_FILE, read on every call,
+/// overrides CAP_GPUI_MEETING_INPUT_KIND; `<name>=unknown` makes the lookup
+/// answer None.
+fn forced_spec() -> Option<String> {
+    if let Ok(path) = std::env::var("CAP_GPUI_MEETING_INPUT_KIND_FILE") {
+        return std::fs::read_to_string(path).ok();
+    }
+    std::env::var("CAP_GPUI_MEETING_INPUT_KIND").ok()
+}
+
+fn forced_unknown(name: &str) -> bool {
+    cfg!(debug_assertions)
+        && forced_spec().is_some_and(|value| {
+            value.split(';').any(|entry| {
+                entry
+                    .rsplit_once('=')
+                    .is_some_and(|(input, kind)| input.trim() == name && kind.trim() == "unknown")
+            })
+        })
+}
+
+fn of_inner(name: &str) -> Option<InputKind> {
+    if forced_unknown(name) {
+        return None;
+    }
     if let Some(kind) = forced(name) {
         return Some(kind);
     }
@@ -92,6 +124,13 @@ pub fn lid_closed_move(
 /// Debug builds: `CAP_GPUI_MEETING_LID=closed|open` says so instead.
 pub fn lid_closed() -> bool {
     if cfg!(debug_assertions)
+        && let Ok(path) = std::env::var("CAP_GPUI_MEETING_LID_FILE")
+    {
+        let closed = std::fs::read_to_string(path).is_ok_and(|lid| lid.trim() == "closed");
+        tracing::info!(closed, "dc: lid read");
+        return closed;
+    }
+    if cfg!(debug_assertions)
         && let Ok(lid) = std::env::var("CAP_GPUI_MEETING_LID")
     {
         return lid.trim() == "closed";
@@ -113,7 +152,7 @@ fn forced(name: &str) -> Option<InputKind> {
     if !cfg!(debug_assertions) {
         return None;
     }
-    let value = std::env::var("CAP_GPUI_MEETING_INPUT_KIND").ok()?;
+    let value = forced_spec()?;
     value.split(';').find_map(|entry| {
         let (input, kind) = entry.rsplit_once('=')?;
         (input.trim() == name).then_some(())?;
