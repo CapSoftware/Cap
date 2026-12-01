@@ -81,7 +81,11 @@ fun EditorScreen(
     var confirmingDiscard by rememberSaveable { mutableStateOf(false) }
     var confirmingRestore by rememberSaveable { mutableStateOf(false) }
     val cancel = {
-        if (model.hasChanges) confirmingDiscard = true else onFinished(EditorOutcome.Cancelled)
+        when (model.leaving()) {
+            EditorModel.Leaving.Now -> onFinished(EditorOutcome.Cancelled)
+            EditorModel.Leaving.AskFirst -> confirmingDiscard = true
+            EditorModel.Leaving.NotYet -> Unit
+        }
     }
     BackHandler(onBack = cancel)
     CapTheme(darkTheme = true) {
@@ -89,7 +93,9 @@ fun EditorScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.editor_title)) },
                 navigationIcon = {
-                    TextButton(onClick = cancel) { Text(stringResource(R.string.action_cancel)) }
+                    TextButton(onClick = cancel, enabled = !model.isSaving) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
                 },
                 actions = {
                     val saveLabel = stringResource(R.string.editor_save)

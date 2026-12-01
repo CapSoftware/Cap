@@ -1,5 +1,6 @@
 package so.cap.mobile.features.edit
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -15,6 +16,7 @@ import so.cap.kit.EditRange
 import so.cap.kit.TrimEdge
 import so.cap.mobile.app.ApiServer
 import so.cap.mobile.app.ApiServer.Companion.json
+import so.cap.mobile.app.HeldReply
 import so.cap.mobile.app.ModelClock
 import so.cap.mobile.app.RecordedRequest
 import so.cap.mobile.app.Reply
@@ -44,6 +46,35 @@ class EditorModelTest {
             api,
             clock.scope,
         )
+    }
+
+    @Test
+    fun theEditorStaysOpenWhileASaveOrRestoreIsSending() = runBlocking {
+        val saving = HeldReply(json("""{"success":true}"""))
+        val restoring = HeldReply(json("""{"success":true}"""))
+        val model = model { request ->
+            when (request.path) {
+                "/api/mobile/caps/cap_a/edit" -> saving.answer()
+                "/api/mobile/caps/cap_a/edit/restore" -> restoring.answer()
+                else -> json(MP4)
+            }
+        }
+        assertEquals(EditorModel.Leaving.Now, model.leaving())
+        model.seek(20.0)
+        model.split()
+        assertEquals(EditorModel.Leaving.AskFirst, model.leaving())
+
+        val save = async { model.save() }
+        saving.arrived.await()
+        assertEquals(EditorModel.Leaving.NotYet, model.leaving())
+        saving.release.complete(Unit)
+        assertTrue(save.await())
+
+        val restore = async { model.restoreOriginal() }
+        restoring.arrived.await()
+        assertEquals(EditorModel.Leaving.NotYet, model.leaving())
+        restoring.release.complete(Unit)
+        assertTrue(restore.await())
     }
 
     @Test

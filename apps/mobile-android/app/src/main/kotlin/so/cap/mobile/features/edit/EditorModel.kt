@@ -28,6 +28,12 @@ class EditorModel(
     private val api: CapApi,
     private val scope: CoroutineScope,
 ) {
+    enum class Leaving {
+        Now,
+        AskFirst,
+        NotYet,
+    }
+
     sealed interface Phase {
         data object Loading : Phase
 
@@ -304,6 +310,13 @@ class EditorModel(
             seek()
         }
     }
+
+    fun leaving(): Leaving =
+        when {
+            isSaving -> Leaving.NotYet
+            hasChanges -> Leaving.AskFirst
+            else -> Leaving.Now
+        }
 
     suspend fun save(): Boolean {
         if (!hasChanges || isSaving) return false
