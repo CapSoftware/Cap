@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="action_cancel">Cancel</string>
+    <string name="action_ok">OK</string>
     <string name="add_import_loom">Import from Loom</string>
     <string name="add_label">Add</string>
     <string name="add_new_folder">New folder</string>
@@ -87,6 +88,8 @@
     <string name="composer_send">Send comment</string>
     <string name="composer_send_reply">Send reply</string>
     <string name="composer_unpin">Don\'t pin to a time</string>
+    <string name="editor_pro_message">Trim, split and cut your Caps with Cap Pro.</string>
+    <string name="editor_pro_title">Editing is part of Cap Pro</string>
     <string name="error_text_label">Error: %1$s</string>
     <plurals name="folder_cap_count">
         <item quantity="one">%d Cap</item>

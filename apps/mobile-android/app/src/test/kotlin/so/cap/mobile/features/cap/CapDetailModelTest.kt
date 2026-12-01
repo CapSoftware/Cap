@@ -17,6 +17,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
+import so.cap.kit.CapEditState
 import so.cap.kit.CapId
 import so.cap.kit.PlaybackKind
 import so.cap.kit.ShareTarget
@@ -583,6 +584,71 @@ class CapDetailModelTest {
         model.refresh().join()
 
         assertEquals(1, requests("GET", "/api/mobile/caps/cap_a/playback"))
+    }
+
+    private fun editing(status: String): (RecordedRequest) -> Reply = { request ->
+        if (request.path.endsWith("/edit")) {
+            json("""{"status":"$status","duration":61.2,"hasEdits":true}""")
+        } else {
+            json(detail(Samples.cap("cap_a")))
+        }
+    }
+
+    @Test
+    fun anEditableCapOpensTheEditorFromWhereTheVideoIsNow() = runBlocking {
+        val model = model(handler = editing("available"))
+        var opened: CapEditState? = null
+
+        model.openEditor { opened = it }?.join()
+
+        assertEquals(CapEditState(CapEditState.Status.AVAILABLE, 61.2, hasEdits = true), opened)
+        assertFalse(model.isOpeningEditor)
+        assertNull(session.toasts.current.value)
+    }
+
+    @Test
+    fun editingWithoutProAsksToUpgrade() = runBlocking {
+        val model = model(handler = editing("pro_required"))
+
+        model.openEditor { throw AssertionError("The editor opened") }?.join()
+
+        assertTrue(model.showsEditingProRequired)
+    }
+
+    @Test
+    fun aCapWithAnEditRenderingSaysSo() = runBlocking {
+        val model = model(handler = editing("busy"))
+
+        model.openEditor { throw AssertionError("The editor opened") }?.join()
+
+        assertEquals(
+            "An edit is already processing for this Cap. Try again when it's finished.",
+            session.toasts.current.value?.message,
+        )
+    }
+
+    @Test
+    fun aCapThatCantBeEditedSaysWhy() = runBlocking {
+        val model = model(handler = editing("not_editable"))
+
+        model.openEditor { throw AssertionError("The editor opened") }?.join()
+
+        assertEquals(
+            "This Cap can't be edited until it has finished processing.",
+            session.toasts.current.value?.message,
+        )
+        assertFalse(model.showsEditingProRequired)
+    }
+
+    @Test
+    fun aFailedEditCheckIsShownAsAnErrorAndCanBeTriedAgain() = runBlocking {
+        val model = model { json("{}", status = 500) }
+
+        model.openEditor { throw AssertionError("The editor opened") }?.join()
+
+        assertEquals(CapApiError.Server(500).description, session.toasts.current.value?.message)
+        assertFalse(model.isOpeningEditor)
+        assertEquals(1, requests("GET", "/api/mobile/caps/cap_a/edit"))
     }
 
     companion object {
