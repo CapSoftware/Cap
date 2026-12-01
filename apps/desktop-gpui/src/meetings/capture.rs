@@ -32,7 +32,7 @@ const STALL_AFTER: Duration = Duration::from_secs(3);
 const SILENT_AFTER: Duration = Duration::from_secs(120);
 /// An input whose zeros can only mean it is cut off (see [`MicZeros`])
 /// sending exact zeros this long: a closed MacBook lid.
-const ZEROS_AFTER: Duration = Duration::from_secs(3);
+pub const ZEROS_AFTER: Duration = Duration::from_secs(3);
 const LEVEL_INTERVAL: Duration = Duration::from_millis(100);
 /// A caption pass hears only the audio after the words it already agreed
 /// on (engine.rs `LiveSegment`), so it costs about the same early and late
