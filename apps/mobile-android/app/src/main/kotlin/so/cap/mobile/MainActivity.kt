@@ -1,7 +1,9 @@
 package so.cap.mobile
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -52,6 +55,7 @@ import so.cap.mobile.features.cap.LocalPictureInPicture
 import so.cap.mobile.features.cap.PictureInPicture
 import so.cap.mobile.features.cap.PictureInPictureContent
 import so.cap.mobile.features.cap.PictureInPictureParamsEffect
+import so.cap.mobile.features.home.isLargeWindow
 import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.ScreenRecordingService
 
@@ -144,6 +148,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 CapTheme {
                     PictureInPictureParamsEffect(pictureInPicture)
+                    OrientationPolicy(this)
                     Box(Modifier.fillMaxSize()) {
                         Root(
                             model,
@@ -202,6 +207,19 @@ class MainActivity : ComponentActivity() {
 }
 
 private const val PHASE_FADE_MILLIS = 300
+
+@Composable
+private fun OrientationPolicy(activity: Activity) {
+    val large = isLargeWindow()
+    LaunchedEffect(activity, large) {
+        activity.requestedOrientation =
+            if (large) {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+    }
+}
 
 @Composable
 private fun Root(
