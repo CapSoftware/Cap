@@ -1534,6 +1534,8 @@ shortcut_description = "Lancer ou arrêter cet enregistrement Cap"
 shortcut_hint = "Appuyez sur {shortcut} puis relâchez pour démarrer. Utilisez le même raccourci pour arrêter. Ce raccourci temporaire ne modifie pas vos réglages."
 source_lost = "Cap a arrêté l'enregistrement, car ce qu'il capturait n'est plus disponible, par exemple l'écran s'est mis en veille ou la fenêtre a été fermée. Tout ce qui a été enregistré jusque-là a été sauvegardé."
 source_lost_title = "Enregistrement arrêté"
+stopped_updating = "Votre pilote graphique s'est arrêté ou a redémarré pendant cet enregistrement, l'image cesse donc de changer à {time}. Le son a été enregistré jusqu'à la fin."
+stopped_updating_title = "L'écran a cessé de s'actualiser"
 tray_stop_hint = "Activez l'icône d'arrêt de Cap dans la zone de notification pour démarrer. Activez-la à nouveau pour arrêter. L'enregistrement ne commencera pas tant que vous n'aurez pas utilisé cette commande."
 window_unavailable = "La fenêtre sélectionnée n'est plus disponible. Sélectionnez-la à nouveau."
 

@@ -1534,6 +1534,8 @@ shortcut_description = "Iniciar o detener esta grabación de Cap"
 shortcut_hint = "Pulsa y suelta {shortcut} para empezar. Usa el mismo atajo para detener. Este atajo temporal no cambia tus ajustes."
 source_lost = "Cap detuvo la grabación porque lo que estaba grabando dejó de estar disponible, por ejemplo, la pantalla entró en reposo o se cerró la ventana. Todo lo grabado hasta ese momento se guardó."
 source_lost_title = "Grabación detenida"
+stopped_updating = "El controlador gráfico se detuvo o se reinició durante esta grabación, por lo que la imagen deja de cambiar en {time}. El sonido se grabó hasta el final."
+stopped_updating_title = "La pantalla dejó de actualizarse"
 tray_stop_hint = "Activa el icono de detener de Cap en la bandeja para empezar. Vuelve a activarlo para detener. La grabación no empezará hasta que uses ese control."
 window_unavailable = "La ventana seleccionada ya no está disponible. Vuelve a seleccionarla."
 
