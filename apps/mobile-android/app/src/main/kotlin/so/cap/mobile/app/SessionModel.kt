@@ -33,6 +33,8 @@ import so.cap.kit.PlanStatus
 import so.cap.kit.SnapshotCache
 import so.cap.kit.Space
 import so.cap.mobile.R
+import so.cap.mobile.features.analytics.AnalyticsModel
+import so.cap.mobile.features.analytics.AnalyticsScope
 import so.cap.mobile.features.settings.NotificationSettingsModel
 
 class SessionModel(
@@ -88,6 +90,11 @@ class SessionModel(
 
     val currentLibraryKey: LibraryKey?
         get() = organizationId?.let { LibraryKey(it, libraryScope, folderId = null) }
+
+    val analytics: AnalyticsModel by lazy { analytics(AnalyticsScope.Organization) }
+
+    fun analytics(of: AnalyticsScope): AnalyticsModel =
+        AnalyticsModel(of, api, cache, credentials.userId, toasts, scope)
 
     fun library(key: LibraryKey): LibraryModel =
         libraries.getOrPut(key) {
