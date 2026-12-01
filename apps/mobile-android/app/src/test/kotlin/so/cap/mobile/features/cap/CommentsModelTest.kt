@@ -1,5 +1,6 @@
 package so.cap.mobile.features.cap
 
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -155,6 +156,31 @@ class CommentsModelTest {
         assertTrue(model.threads.isEmpty())
         assertTrue(model.pendingCommentIds.isEmpty())
         assertEquals(CapApiError.Server(500).description, session.toasts.current.value?.message)
+    }
+
+    @Test
+    fun aRefreshThatAlreadyHasTheSentCommentShowsItOnce() = runBlocking {
+        val sent = comment("c_new", content = "Hello", author = "user_richie")
+        val served = CopyOnWriteArrayList<String>()
+        val held = HeldReply(json(sent))
+        val model =
+            model(
+                handler = { request ->
+                    if (request.method == "POST") held.answer() else serving(served)(request)
+                }
+            )
+        model.load().join()
+        model.draft = "Hello"
+
+        val send = checkNotNull(model.sendComment())
+        held.arrived.await()
+        served += sent
+        model.refresh().join()
+        held.release.complete(Unit)
+        send.join()
+
+        assertEquals(listOf("c_new"), checkNotNull(model.detail).comments.map { it.id })
+        assertTrue(model.pendingCommentIds.isEmpty())
     }
 
     @Test

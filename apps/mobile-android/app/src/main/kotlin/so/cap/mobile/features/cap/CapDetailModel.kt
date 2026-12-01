@@ -527,10 +527,10 @@ class CapDetailModel(
     private fun replaceLocal(localId: String, comment: CapComment) {
         pendingCommentIds = pendingCommentIds - localId
         val detail = detail ?: return
-        val index = detail.comments.indexOfFirst { it.id == localId }
+        val others = detail.comments.filter { it.id != comment.id }
+        val index = others.indexOfFirst { it.id == localId }
         val comments =
-            if (index < 0) detail.comments + comment
-            else detail.comments.toMutableList().also { it[index] = comment }
+            if (index < 0) others + comment else others.toMutableList().also { it[index] = comment }
         content = Content.Loaded(detail.copy(comments = comments))
     }
 
