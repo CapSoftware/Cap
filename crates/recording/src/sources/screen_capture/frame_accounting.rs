@@ -269,12 +269,11 @@ pub struct FrameLossCarry {
 /// the packets the muxer wrote (by the write-behind writer thread when it is
 /// on), so frames a failing encoder drops after taking them, and frames the
 /// writer discards or fails to write, count as lost in the encoder. Repeats
-/// of the last frame are only appended at stop, so a lost tail loses them
-/// first: only packets beyond the real frames that encoded count as written
-/// repeats. Writer losses are only taken until the first repeat encodes, so
-/// they are all real frames; later ones count at finish, except that a real
-/// frame failing to write after the repeats can leave `written` high by at
-/// most the repeats written.
+/// of the last frame (while the screen is still, and at stop) only count as
+/// written beyond the real frames that encoded. Writer losses are only taken
+/// until the first repeat encodes, so they are all real frames; later ones
+/// count at finish, except that a real frame failing to write after a repeat
+/// can leave `written` high by at most the repeats written.
 #[derive(Debug, Default)]
 pub struct ScreenFrameAccounting {
     attached: AtomicBool,
