@@ -24,7 +24,6 @@ jobs:
       CARGO_PROFILE_RELEASE_DEBUG: "0"
       CARGO_PROFILE_RELEASE_STRIP: symbols
       CARGO_PROFILE_DEV_DEBUG: "0"
-      SCCACHE_DIR: ${{ runner.temp }}/sccache
       SCCACHE_CACHE_SIZE: 60G
     steps:
       - uses: actions/checkout@v4
@@ -51,6 +50,7 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+          export SCCACHE_DIR="$RUNNER_TEMP/sccache"
           out="$RUNNER_TEMP/times.tsv"
           : > "$out"
           t() { # t <label> <command...>
