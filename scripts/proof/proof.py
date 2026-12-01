@@ -229,10 +229,15 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect):
         if moved:
             mode = "drifted ({})".format(", ".join(moved))
     if mode != "stored":
-        fresh = interleave(ctx, row, {"base": base_bins, "head": head_bins}, reps, seed + "-full")
+        arms = {"base": base_bins, "head": head_bins}
+        if stored is None:
+            # No envelope for this machine at all: measure the base against
+            # itself (a second folder of the same binaries) beside the head.
+            arms["base-aa"] = str(aa_copy(base_bins, ctx.work / "compare-aa"))
+        fresh = interleave(ctx, row, arms, reps, seed + "-full")
         base_reps, head_vals = fresh["base"], fresh["head"]
         envelopes = {n: stored["metrics"][n] for n in perf if stored and n in stored["metrics"]}
-        base_summary = stats.summarize_row(row.metrics, base_reps, [])
+        base_summary = stats.summarize_row(row.metrics, base_reps, fresh.get("base-aa", []))
         head_summary = stats.summarize_row(row.metrics, head_vals, [])
         for n, m in base_summary.items():
             if m["kind"] == "equal":

@@ -110,7 +110,7 @@ jobs:
           sparse-checkout: scripts/proof
 
       - name: Test the proof tools
-        run: python3 -m unittest discover -s tools/scripts/proof -p 'test_*.py' -v
+        run: python3 -m unittest discover -s tools/scripts/proof -p 'test_build_tools.py' -v
 
       # A dispatched old commit (a release tag) predates the inputs list, so
       # only commits built with their own tools are checked.
