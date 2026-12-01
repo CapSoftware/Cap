@@ -523,6 +523,7 @@ pub fn preflight(path: &std::path::Path) -> Result<ProjectSummary, String> {
             keyboard_segments: Vec::new(),
             audio_segments: Vec::new(),
             camera3d_segments: Vec::new(),
+            waveform_segments: Vec::new(),
             style_segments: Vec::new(),
             image_segments: Vec::new(),
             shape_segments: Vec::new(),
@@ -15765,6 +15766,7 @@ mod tests {
             keyboard_segments: Vec::new(),
             audio_segments: Vec::new(),
             camera3d_segments: Vec::new(),
+            waveform_segments: Vec::new(),
         });
     }
 
@@ -15866,6 +15868,7 @@ mod tests {
                 image_segments: Vec::new(),
                 shape_segments: Vec::new(),
                 camera3d_segments: Vec::new(),
+                waveform_segments: Vec::new(),
             });
             editor.project = config;
             editor.sidebar.style_target = Some((0, crate::editor_sidebar::StyleGroup::Background));
@@ -15922,6 +15925,7 @@ mod tests {
                 image_segments: Vec::new(),
                 shape_segments: Vec::new(),
                 camera3d_segments: Vec::new(),
+                waveform_segments: Vec::new(),
             });
             editor.project = config;
             editor.sidebar.style_target = Some((0, crate::editor_sidebar::StyleGroup::Background));
@@ -16254,6 +16258,7 @@ mod tests {
                 keyboard_segments: Vec::new(),
                 audio_segments: Vec::new(),
                 camera3d_segments: Vec::new(),
+                waveform_segments: Vec::new(),
                 style_segments: Vec::new(),
                 image_segments: Vec::new(),
                 shape_segments: Vec::new(),
@@ -16410,6 +16415,7 @@ mod tests {
                 keyboard_segments: Vec::new(),
                 audio_segments: Vec::new(),
                 camera3d_segments: Vec::new(),
+                waveform_segments: Vec::new(),
                 style_segments: Vec::new(),
                 image_segments: Vec::new(),
                 shape_segments: Vec::new(),
@@ -16658,6 +16664,7 @@ mod tests {
                     edits::default_camera3d_segment(0.0, 2.0),
                     edits::default_camera3d_segment(2.0, 4.0),
                 ],
+                waveform_segments: Vec::new(),
             }),
             ..Default::default()
         };
@@ -17507,6 +17514,7 @@ mod tests {
                 ],
                 audio_segments: Vec::new(),
                 camera3d_segments: Vec::new(),
+                waveform_segments: Vec::new(),
             });
             for key in keys {
                 editor.ensure_field(key, window, cx);

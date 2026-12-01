@@ -113,6 +113,9 @@ interface Props {
 	// The same signed MP4 URL, resolved on the server so the <video> is in the
 	// HTML and loads before hydration. Only set for Cap's own CDN.
 	serverPlaybackUrl?: string | null;
+	// Changes when the file behind `videoSrc` is replaced (a Save from the
+	// editor), so a source resolved for the previous file is not reused.
+	sourceRevision?: string | null;
 	rawFallbackSrc?: string;
 	videoId: Video.VideoId;
 	chaptersSrc: string;
@@ -187,6 +190,7 @@ export function CapVideoPlayer({
 	videoSrc,
 	initialPlaybackUrl,
 	serverPlaybackUrl = null,
+	sourceRevision = null,
 	rawFallbackSrc,
 	videoId,
 	chaptersSrc,
@@ -297,14 +301,16 @@ export function CapVideoPlayer({
 		isUploading || isProcessing || isGeneratingThumbnail;
 	const shouldDeferResolvedSource = shouldDeferPlaybackSource(uploadProgress);
 
+	const resolvedSrcKey = [
+		"resolvedSrc",
+		videoSrc,
+		rawFallbackSrc,
+		enableCrossOrigin,
+		preferredSource,
+		sourceRevision,
+	] as const;
 	const resolvedSrc = useQuery<ResolvedPlaybackSource | null>({
-		queryKey: [
-			"resolvedSrc",
-			videoSrc,
-			rawFallbackSrc,
-			enableCrossOrigin,
-			preferredSource,
-		],
+		queryKey: resolvedSrcKey,
 		queryFn: shouldDeferResolvedSource
 			? skipToken
 			: async () => {
@@ -341,6 +347,7 @@ export function CapVideoPlayer({
 	useEffect(() => {
 		void videoSrc;
 		void rawFallbackSrc;
+		void sourceRevision;
 		setVideoLoaded(false);
 		setHasError(false);
 		setShowPlayButton(false);
@@ -352,7 +359,7 @@ export function CapVideoPlayer({
 		releaseHeldTime(heldTime);
 		signedSourceRefreshes.current = createSourceRefreshBudget();
 		setIsRefreshingInitialPlaybackSource(false);
-	}, [videoSrc, rawFallbackSrc]);
+	}, [videoSrc, rawFallbackSrc, sourceRevision]);
 
 	useEffect(() => {
 		const resolvedUrl = resolvedSrc.data?.url;
@@ -468,6 +475,7 @@ export function CapVideoPlayer({
 					rawFallbackSrc,
 					enableCrossOrigin,
 					preferredSource,
+					sourceRevision,
 				],
 				fresh,
 			);
@@ -485,6 +493,7 @@ export function CapVideoPlayer({
 		preferredSource,
 		queryClient,
 		rawFallbackSrc,
+		sourceRevision,
 		videoRef,
 		videoSrc,
 	]);
@@ -920,6 +929,7 @@ export function CapVideoPlayer({
 					rawFallbackSrc,
 					enableCrossOrigin,
 					preferredSource,
+					sourceRevision,
 				],
 			});
 			onUploadComplete?.();
@@ -931,6 +941,7 @@ export function CapVideoPlayer({
 		preferredSource,
 		queryClient,
 		rawFallbackSrc,
+		sourceRevision,
 		uploadProgressRaw,
 		videoSrc,
 	]);
