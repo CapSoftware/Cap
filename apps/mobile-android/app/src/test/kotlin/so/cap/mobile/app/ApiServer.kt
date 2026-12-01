@@ -6,7 +6,20 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import so.cap.kit.CapEnvironment
+
+class HeldReply(private val reply: Reply) {
+    val arrived = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+
+    fun answer(): Reply {
+        arrived.complete(Unit)
+        runBlocking { release.await() }
+        return reply
+    }
+}
 
 // Answers each request on its own thread, so a test can hold one reply back while a later
 // request is answered. LoopbackServer serves one connection at a time.

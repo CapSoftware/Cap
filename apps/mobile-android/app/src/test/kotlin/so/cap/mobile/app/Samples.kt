@@ -1,5 +1,7 @@
 package so.cap.mobile.app
 
+import so.cap.kit.CapJson
+import so.cap.kit.CapSummary
 import so.cap.kit.CredentialSnapshot
 
 object Samples {
@@ -41,6 +43,9 @@ object Samples {
             """"durationSeconds":61,"thumbnailUrl":null,"thumbnailCacheKey":null,""" +
             """"folderId":null,"public":$isPublic,"protected":false,"viewCount":3,""" +
             """"commentCount":1,"reactionCount":0,"upload":$upload,"ownedByCurrentUser":$owned}"""
+
+    fun decodedCap(id: String): CapSummary =
+        CapJson.json.decodeFromString(CapSummary.serializer(), cap(id))
 
     fun processing(progress: Int): String = upload("processing", progress)
 

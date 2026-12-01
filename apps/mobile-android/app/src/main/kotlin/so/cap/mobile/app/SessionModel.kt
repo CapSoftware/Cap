@@ -17,6 +17,8 @@ import so.cap.kit.Bootstrap
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
+import so.cap.kit.CapId
+import so.cap.kit.CapSummary
 import so.cap.kit.CredentialSnapshot
 import so.cap.kit.Organization
 import so.cap.kit.PlanStatus
@@ -53,6 +55,8 @@ class SessionModel(
     private var bootstrapGeneration = 0
     private var scopeRestoredFor: String? = null
     private val libraries = mutableMapOf<LibraryKey, LibraryModel>()
+    private val edits = CapEdits()
+    private val deleting = mutableSetOf<String>()
 
     val organizationId: String?
         get() = bootstrap?.let { it.activeOrganizationId ?: it.user.activeOrganizationId }
@@ -74,7 +78,7 @@ class SessionModel(
 
     fun library(key: LibraryKey): LibraryModel =
         libraries.getOrPut(key) {
-            LibraryModel(key, api, cache, credentials.userId, toasts, scope, timeSource)
+            LibraryModel(key, api, cache, credentials.userId, toasts, scope, timeSource, edits)
         }
 
     fun start(): Job? {
@@ -175,6 +179,51 @@ class SessionModel(
                 toasts.show(failure.error)
             } finally {
                 isSwitchingOrganization = false
+            }
+        }
+    }
+
+    fun setPublic(cap: CapSummary, isPublic: Boolean): Job? {
+        val id = CapId.parse(cap.id) ?: return null
+        val token = edits.beginVisibility(cap, isPublic)
+        libraries.values.forEach { library ->
+            library.update(cap.id) { it.copy(isPublic = isPublic) }
+        }
+        return scope.launch {
+            try {
+                val updated = api.updateSharing(id, isPublic)
+                if (!edits.visibilitySaved(cap.id, token, updated.isPublic)) return@launch
+                libraries.values.forEach { library -> library.update(cap.id) { updated } }
+                if (updated.isPublic && updated.linkRestricted == true) {
+                    toasts.show("Only your organization's emails can view", R.drawable.ic_public)
+                } else if (isPublic) {
+                    toasts.show("Anyone with the link can view", R.drawable.ic_public)
+                } else {
+                    toasts.show("Only you and your team can view", R.drawable.ic_lock)
+                }
+            } catch (failure: CapApiException) {
+                val shown = edits.visibilityFailed(cap.id, token) ?: return@launch
+                libraries.values.forEach { library ->
+                    library.update(cap.id) { it.copy(isPublic = shown) }
+                }
+                toasts.show(failure.error)
+            }
+        }
+    }
+
+    fun delete(cap: CapSummary): Job? {
+        val id = CapId.parse(cap.id) ?: return null
+        if (!deleting.add(cap.id)) return null
+        return scope.launch {
+            try {
+                api.deleteCap(id)
+                edits.deleted(cap.id)
+                libraries.values.forEach { it.remove(cap.id) }
+                toasts.show("Cap deleted", R.drawable.ic_delete)
+            } catch (failure: CapApiException) {
+                toasts.show(failure.error)
+            } finally {
+                deleting.remove(cap.id)
             }
         }
     }

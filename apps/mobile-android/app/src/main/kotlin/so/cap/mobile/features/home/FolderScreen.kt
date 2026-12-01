@@ -55,9 +55,8 @@ fun FolderScreen(
             val organizationId = session.organizationId
             if (organizationId != null) {
                 LibraryContent(
+                    session = session,
                     library = session.library(LibraryKey(organizationId, scope, folderId)),
-                    userId = session.credentials.userId,
-                    onRefreshSession = session::refreshBootstrap,
                     onOpenFolder = {},
                     onOpenCap = onOpenCap,
                 )

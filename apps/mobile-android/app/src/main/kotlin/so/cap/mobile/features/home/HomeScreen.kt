@@ -56,9 +56,8 @@ fun HomeScreen(
             if (libraryKey != null) {
                 key(libraryKey) {
                     LibraryContent(
+                        session = session,
                         library = session.library(libraryKey),
-                        userId = session.credentials.userId,
-                        onRefreshSession = session::refreshBootstrap,
                         onOpenFolder = { onOpenFolder(it, libraryKey.scope) },
                         onOpenCap = onOpenCap,
                     )

@@ -51,6 +51,7 @@ class LibraryModel(
     private val toasts: ToastCenter,
     parent: CoroutineScope,
     private val timeSource: TimeSource,
+    private val edits: CapEdits = CapEdits(),
 ) {
     sealed interface Status {
         data object Idle : Status
@@ -99,7 +100,7 @@ class LibraryModel(
         if (status == Status.Idle && caps.isEmpty()) {
             val cached = cache.read(CapsPage.serializer(), userId, key.cacheKey)
             if (cached != null && caps.isEmpty()) {
-                apply(cached)
+                apply(cached, edits.stamp)
                 status = Status.Loaded
             }
         }
@@ -116,11 +117,12 @@ class LibraryModel(
     private suspend fun load() {
         generation += 1
         val current = generation
+        val asked = edits.stamp
         if (isEmpty) status = Status.Loading
         try {
             val first = api.listCaps(key.folderId, key.scope.spaceId, page = 1, limit = PAGE_SIZE)
             if (current != generation) return
-            apply(first)
+            apply(first, asked)
             status = Status.Loaded
             lastRefresh = timeSource.markNow()
             loadMoreError = null
@@ -147,13 +149,14 @@ class LibraryModel(
         if (!hasMore || isLoadingMore) return null
         isLoadingMore = true
         val current = generation
+        val asked = edits.stamp
         return scope.launch {
             try {
                 val next =
                     api.listCaps(key.folderId, key.scope.spaceId, page + 1, limit = PAGE_SIZE)
                 if (current != generation) return@launch
                 val known = caps.mapTo(mutableSetOf()) { it.id }
-                caps = caps + next.caps.filter { it.id !in known }
+                caps = caps + edits.shown(next.caps.filter { it.id !in known }, asked)
                 page = next.page
                 hasMore = next.hasMore && next.caps.isNotEmpty()
                 total = next.total
@@ -166,12 +169,22 @@ class LibraryModel(
         }
     }
 
-    private fun apply(first: CapsPage) {
-        caps = first.caps
+    private fun apply(first: CapsPage, asked: Int) {
+        caps = edits.shown(first.caps, asked)
         if (key.folderId == null) folders = first.folders
         page = first.page
         hasMore = first.hasMore
-        total = first.total
+        total = first.total - (first.caps.size - caps.size)
+    }
+
+    internal fun update(id: String, change: (CapSummary) -> CapSummary) {
+        caps = caps.map { if (it.id == id) change(it) else it }
+    }
+
+    internal fun remove(id: String) {
+        if (caps.none { it.id == id }) return
+        caps = caps.filter { it.id != id }
+        total -= 1
     }
 
     private fun processingIds(): List<String> =

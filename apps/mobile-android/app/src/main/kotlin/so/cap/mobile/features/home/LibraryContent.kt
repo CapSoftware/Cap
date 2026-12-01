@@ -22,16 +22,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import so.cap.kit.CapFormat
@@ -40,6 +41,7 @@ import so.cap.kit.Folder
 import so.cap.mobile.R
 import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.LibraryScope
+import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
@@ -51,9 +53,8 @@ import so.cap.mobile.designsystem.shimmering
 
 @Composable
 fun LibraryContent(
+    session: SessionModel,
     library: LibraryModel,
-    userId: String,
-    onRefreshSession: () -> Job,
     onOpenFolder: (Folder) -> Unit,
     onOpenCap: (CapId) -> Unit,
     modifier: Modifier = Modifier,
@@ -66,14 +67,28 @@ fun LibraryContent(
     val rows = remember(caps) { caps.mapNotNull { cap -> CapId.parse(cap.id)?.let { it to cap } } }
     val status = library.status
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var isRefreshing by remember { mutableStateOf(false) }
+    var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    caps
+        .firstOrNull { it.id == pendingDeleteId }
+        ?.let { cap ->
+            DeleteCapDialog(
+                cap = cap,
+                onConfirm = {
+                    pendingDeleteId = null
+                    session.delete(cap)
+                },
+                onDismiss = { pendingDeleteId = null },
+            )
+        }
     PullToRefreshBox(
         isRefreshing = isRefreshing,
         onRefresh = {
             scope.launch {
                 isRefreshing = true
                 try {
-                    joinAll(library.refresh(), onRefreshSession())
+                    joinAll(library.refresh(), session.refreshBootstrap())
                 } finally {
                     isRefreshing = false
                 }
@@ -129,8 +144,17 @@ fun LibraryContent(
             items(rows, key = { (id) -> "cap:$id" }, contentType = { "cap" }) { (id, cap) ->
                 CapCard(
                     cap = cap,
-                    userId = userId,
+                    userId = session.credentials.userId,
                     onClick = { onOpenCap(id) },
+                    onAction = { action ->
+                        when (action) {
+                            CapAction.CopyLink -> copyCapLink(context, cap, session.toasts)
+                            CapAction.Share -> shareCap(context, cap)
+                            CapAction.MakePrivate -> session.setPublic(cap, isPublic = false)
+                            CapAction.MakePublic -> session.setPublic(cap, isPublic = true)
+                            CapAction.Delete -> pendingDeleteId = cap.id
+                        }
+                    },
                     modifier = Modifier.padding(horizontal = CapTheme.spacing),
                 )
                 LaunchedEffect(cap.id) { library.loadMoreIfNeeded(cap) }
