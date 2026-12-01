@@ -51,11 +51,14 @@ class SegmentWriter(
     private var requestedMark = -1L
     private var audioBroken = false
     private var finishing = false
-    private var failed = false
+    private var failure: SegmentWriterException.Reason? = null
     private var released = false
     private var stopUs: Long? = null
     private var endUs = 0L
     private var completion: ((Result<Double>) -> Unit)? = null
+
+    private val failed: Boolean
+        get() = failure != null
 
     @Volatile
     var duration = 0.0
@@ -123,13 +126,10 @@ class SegmentWriter(
         handler.post {
             if (finishing) return@post
             finishing = true
-            if (failed) {
+            val reason = failure
+            if (reason != null) {
                 release()
-                completion(
-                    Result.failure(
-                        SegmentWriterException(SegmentWriterException.Reason.CANT_ENCODE)
-                    )
-                )
+                completion(Result.failure(SegmentWriterException(reason)))
                 return@post
             }
             this.stopUs = stopUs
@@ -278,12 +278,12 @@ class SegmentWriter(
 
     private fun fail(reason: SegmentWriterException.Reason) {
         if (failed) return
-        failed = true
+        failure = reason
         onFailure(SegmentWriterException(reason))
         val pending = completion ?: return
         completion = null
         release()
-        pending(Result.failure(SegmentWriterException(SegmentWriterException.Reason.CANT_ENCODE)))
+        pending(Result.failure(SegmentWriterException(reason)))
     }
 
     private fun complete(endUs: Long) {

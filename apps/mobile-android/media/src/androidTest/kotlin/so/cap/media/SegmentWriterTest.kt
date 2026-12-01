@@ -257,6 +257,52 @@ class SegmentWriterTest {
         assertTrue(segments.none { !it.isInitialization })
     }
 
+    private fun reasonAfterTheDirectoryGoes(name: String, framesAfter: Int): List<Any?> {
+        val directory = directory(name)
+        val format = VideoFormat(320, 568, 30, 500_000)
+        val initialised = CompletableFuture<Unit>()
+        val failed = CompletableFuture<SegmentWriterException>()
+        val writer =
+            SegmentWriter(
+                directory,
+                format,
+                false,
+                onSegment = { if (it.isInitialization) initialised.complete(Unit) },
+                onFailure = failed::complete,
+            )
+        val surface = PatternSurface(writer.inputSurface, format.width, format.height)
+        val draw = { frame: Int -> surface.draw(frame, (frame + 1) * 1_000_000_000L / 30) }
+        (0 until 30).forEach(draw)
+        initialised.get(120, TimeUnit.SECONDS)
+        directory.deleteRecursively()
+        (30 until 30 + framesAfter).forEach(draw)
+        val reported = if (framesAfter > 0) failed.get(120, TimeUnit.SECONDS).reason else null
+        val finished = CompletableFuture<Result<Double>>()
+        writer.finish(null, finished::complete)
+        val failure = finished.get(120, TimeUnit.SECONDS).exceptionOrNull()
+        surface.release()
+        return listOf(reported, (failure as SegmentWriterException).reason)
+    }
+
+    @Test
+    fun aSegmentThatCannotBeWrittenAtFinishFailsWithThatReason() {
+        assertEquals(
+            listOf(null, SegmentWriterException.Reason.WRITE_FAILED),
+            reasonAfterTheDirectoryGoes("write-failure-at-finish", 0),
+        )
+    }
+
+    @Test
+    fun aSegmentThatCouldNotBeWrittenEarlierFailsFinishWithThatReason() {
+        assertEquals(
+            listOf(
+                SegmentWriterException.Reason.WRITE_FAILED,
+                SegmentWriterException.Reason.WRITE_FAILED,
+            ),
+            reasonAfterTheDirectoryGoes("write-failure-before-finish", 75),
+        )
+    }
+
     private companion object {
         const val BUFFER_FRAMES = 1_024
     }
