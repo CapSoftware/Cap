@@ -25,6 +25,7 @@ import org.junit.Assert.assertTrue
 
 internal const val WAIT_SECONDS = 60L
 
+private const val KEPT_FRAMES = 4
 private const val REPEATED_FRAMES = 16
 
 internal val PALETTE =
@@ -174,13 +175,13 @@ internal class Picture(
     private val height: Int,
     private val colourAt: (x: Int, y: Int) -> Int,
 ) {
-    fun colour(across: Float, down: Float): Int =
-        nearest(
-            colourAt(
-                (across * width).toInt().coerceIn(0, width - 1),
-                (down * height).toInt().coerceIn(0, height - 1),
-            )
+    fun raw(across: Float, down: Float): Int =
+        colourAt(
+            (across * width).toInt().coerceIn(0, width - 1),
+            (down * height).toInt().coerceIn(0, height - 1),
         )
+
+    fun colour(across: Float, down: Float): Int = nearest(raw(across, down))
 
     fun grid(columns: Int, rows: Int): List<Int> =
         (0 until rows).flatMap { row ->
@@ -238,6 +239,7 @@ internal class FrameReader(width: Int, height: Int, handler: Handler) {
             val rowStride = plane.rowStride
             val pixelStride = plane.pixelStride
             received += 1
+            while (frames.size >= KEPT_FRAMES) frames.poll()
             frames.put(
                 Picture(image.timestamp, image.width, image.height) { x, y ->
                     val at = y * rowStride + x * pixelStride
@@ -253,6 +255,11 @@ internal class FrameReader(width: Int, height: Int, handler: Handler) {
 
     fun next(): Picture =
         checkNotNull(frames.poll(WAIT_SECONDS, TimeUnit.SECONDS)) { "no frame arrived" }
+
+    fun fresh(): Picture {
+        frames.clear()
+        return next()
+    }
 
     fun at(timeNs: Long): Picture {
         while (true) {
@@ -272,8 +279,6 @@ internal class FrameReader(width: Int, height: Int, handler: Handler) {
     }
 }
 
-internal class DecodedGrid(val timeUs: Long, val colours: List<Int>)
-
 // A workaround for the API 29 emulator's software decoder (c2.android.avc.decoder). When it is
 // drained it sometimes hands back its last one or two pictures grey, although each picture is read
 // inside the output callback before its buffer is released: 3 of 40 runs at a host load of 24
@@ -281,7 +286,7 @@ internal class DecodedGrid(val timeUs: Long, val colours: List<Int>)
 // the same files with every picture right, so the grey comes from that decoder's drain and not
 // from the file. Why the decoder does it is not known. So the start of the file is fed a second
 // time, every frame of the file comes out before the drain, and the repeats are left out.
-internal fun decodedGrids(file: File, columns: Int, rows: Int): List<DecodedGrid> {
+internal fun <T> decodedFrames(file: File, read: (Picture) -> T): List<Pair<Long, T>> {
     val extractor = MediaExtractor()
     extractor.setDataSource(file.path)
     extractor.selectTrack(0)
@@ -296,8 +301,8 @@ internal fun decodedGrids(file: File, columns: Int, rows: Int): List<DecodedGrid
                 it.supportedTypes.contains(MediaFormat.MIMETYPE_VIDEO_AVC)
         }
     val codec = MediaCodec.createByCodecName(software.name)
-    val grids = ArrayList<DecodedGrid>()
-    val finished = CompletableFuture<List<DecodedGrid>>()
+    val frames = ArrayList<Pair<Long, T>>()
+    val finished = CompletableFuture<List<Pair<Long, T>>>()
     var lastUs = 0L
     var repeated: Int? = null
     codec.setCallback(
@@ -357,11 +362,11 @@ internal fun decodedGrids(file: File, columns: Int, rows: Int): List<DecodedGrid
                                     (luma + 2.017f * blue).toInt().coerceIn(0, 255),
                                 )
                             }
-                        grids += DecodedGrid(info.presentationTimeUs, picture.grid(columns, rows))
+                        frames += info.presentationTimeUs to read(picture)
                     }
                     codec.releaseOutputBuffer(index, false)
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                        finished.complete(grids)
+                        finished.complete(frames)
                     }
                 } catch (error: RuntimeException) {
                     finished.completeExceptionally(error)

@@ -368,7 +368,8 @@ class GlFrameRendererTest {
         video.assertWellFormed(90_000.0)
         assertEquals(listOf(2.0, 2.0, 1.0), video.media.map { it.duration })
         assertEquals(listOf(60, 60, 30), video.media.map { video.fragment(it).samples.size })
-        val decoded = decodedGrids(video.joined("video.mp4"), 2, 2).map { it.colours.map(::name) }
+        val decoded =
+            decodedFrames(video.joined("video.mp4")) { it.grid(2, 2).map(::name) }.map { it.second }
         assertEquals(
             List(75) { UPRIGHT.map(::name) } + List(75) { UPRIGHT.reversed().map(::name) },
             decoded,
