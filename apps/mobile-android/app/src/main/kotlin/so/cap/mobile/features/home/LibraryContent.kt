@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,6 +74,11 @@ fun LibraryContent(
     val context = LocalContext.current
     var isRefreshing by remember { mutableStateOf(false) }
     var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+    val uploadJob = uploads.visibleJob
+    LaunchedEffect(uploadJob) {
+        if (uploadJob != null && listState.firstVisibleItemIndex <= 1) listState.scrollToItem(0)
+    }
     caps
         .firstOrNull { it.id == pendingDeleteId }
         ?.let { cap ->
@@ -101,6 +107,7 @@ fun LibraryContent(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
+            state = listState,
             contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
