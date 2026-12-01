@@ -1,5 +1,10 @@
 package so.cap.mobile.features.settings
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -72,6 +77,7 @@ import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.capCardBackground
 import so.cap.mobile.designsystem.monospacedDigit
+import so.cap.mobile.designsystem.openInAppBrowser
 import so.cap.mobile.designsystem.openInBrowser
 
 @Serializable
@@ -124,6 +130,17 @@ fun SettingsScreen(
                 SettingsChevron()
             }
             SettingsRow(
+                icon = R.drawable.ic_dashboard,
+                label = stringResource(R.string.settings_dashboard),
+                onClick = { openInBrowser(context, environment.dashboardUrl) },
+                onClickLabel = stringResource(R.string.settings_dashboard_action),
+            )
+            SettingsRow(
+                icon = R.drawable.ic_back_hand,
+                label = stringResource(R.string.settings_permissions),
+                onClick = { openAppSettings(context) },
+            )
+            SettingsRow(
                 icon = R.drawable.ic_info,
                 label = stringResource(R.string.settings_version),
                 modifier = Modifier.semantics(mergeDescendants = true) {},
@@ -139,6 +156,23 @@ fun SettingsScreen(
                     style = CapType.body.monospacedDigit(),
                 )
             }
+        }
+        SettingsSection(title = stringResource(R.string.settings_help_legal)) {
+            SettingsRow(
+                icon = R.drawable.ic_help,
+                label = stringResource(R.string.settings_help),
+                onClick = { openInAppBrowser(context, environment.supportUrl) },
+            )
+            SettingsRow(
+                icon = R.drawable.ic_policy,
+                label = stringResource(R.string.settings_privacy),
+                onClick = { openInAppBrowser(context, environment.privacyUrl) },
+            )
+            SettingsRow(
+                icon = R.drawable.ic_description,
+                label = stringResource(R.string.settings_terms),
+                onClick = { openInAppBrowser(context, environment.termsUrl) },
+            )
         }
         SettingsSection {
             SettingsRow(
@@ -216,6 +250,17 @@ private fun ProfileRow(user: CapUser?, onClick: () -> Unit) {
         }
         SettingsChevron()
     }
+}
+
+private fun openAppSettings(context: Context) {
+    try {
+        context.startActivity(
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null),
+            )
+        )
+    } catch (_: ActivityNotFoundException) {}
 }
 
 @Composable
