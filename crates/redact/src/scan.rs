@@ -1403,6 +1403,30 @@ impl Scan {
         // The hold run backwards: runs of the line just before a hit that read
         // close to it (the value was there, misread, before it was read)
         // carry the hit's mask, moved and sized with the line.
+        // A line that showed the value keeps its mask for its whole life:
+        // the nearest hit's mask, moved and sized with the line.
+        let hit_masks = identity
+            .runs
+            .iter()
+            .filter_map(|run| {
+                let ranges = self.strict_hits(identity, run.reading, category, known);
+                (!ranges.is_empty()).then(|| {
+                    let reading = &self.readings[run.reading as usize];
+                    (
+                        run.t0,
+                        self.span_rect(run.rect, reading, &ranges),
+                        run.rect,
+                        run.reading,
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        let nearest_hit = |t: f64| {
+            hit_masks
+                .iter()
+                .min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs()))
+                .copied()
+        };
         let mut before: Vec<Option<Rect>> = vec![None; identity.runs.len()];
         let mut ahead: Option<(Rect, Rect, u32, f64)> = None;
         for (run_index, run) in identity.runs.iter().enumerate().rev() {
@@ -1472,6 +1496,9 @@ impl Scan {
             } else if let Some(moved) = before[run_index] {
                 hit.2 = true;
                 (moved, run.t1)
+            } else if let Some((_, mask, line, _)) = nearest_hit(run.t0) {
+                hit.2 = true;
+                (held_rect(mask, line, run.rect), run.t1)
             } else {
                 if run.t0 > hold.map_or(f64::MIN, |held| held.3) {
                     hold = None;
@@ -2632,6 +2659,62 @@ mod tests {
                 assert!(contains(held, scaled), "{zoom} {held:?}");
             }
         }
+    }
+
+    #[test]
+    fn an_email_mask_stays_on_its_line_for_its_whole_life() {
+        let mut scan = Scan::new(0, 1000, 500, 960);
+        scan.fps_estimate = 30.0;
+        scan.end_time = Some(6.0);
+        scan.frame_times = (0..180).map(|i| f64::from(i) / 30.0).collect();
+        let hit = Finding {
+            category: RedactCategory::Email,
+            start: 0,
+            end: 15,
+        };
+        let mut identity = Identity::default();
+        // Read whole, then two seconds later read with noise, then as other
+        // text: kept on all of them.
+        for (index, (t0, t1, text, own)) in [
+            (0.0, 0.5, "jo@mail.example", true),
+            (2.5, 3.0, "jo@rnail.exarnple", false),
+            (4.5, 5.0, "Profile settings", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let len = text.chars().count();
+            scan.readings.push(Reading {
+                text: text.into(),
+                spans: (0..len)
+                    .map(|i| (i as f32 / len as f32, (i + 1) as f32 / len as f32))
+                    .collect(),
+                own: if own { vec![hit] } else { Vec::new() },
+                cut_left: false,
+                cut_right: false,
+                confidence: 1.0,
+            });
+            if own {
+                identity.findings.insert(index as u32, vec![hit]);
+            }
+            identity.runs.push(Run {
+                t0,
+                t1,
+                rect: Rect::new(100.0, 100.0 + 40.0 * index as f32, 200.0, 20.0),
+                reading: index as u32,
+            });
+        }
+        scan.identities.push(identity);
+        let regions = scan.regions();
+        let mask_at = |t, y: f32| {
+            regions
+                .iter()
+                .filter_map(|region| region.rect_at(t))
+                .any(|m| m.y * 500.0 <= y + 0.5 && (m.y + m.h) * 500.0 >= y + 19.5)
+        };
+        assert!(mask_at(0.25, 100.0), "{regions:?}");
+        assert!(mask_at(2.75, 140.0), "{regions:?}");
+        assert!(mask_at(4.75, 180.0), "{regions:?}");
     }
 
     #[test]
