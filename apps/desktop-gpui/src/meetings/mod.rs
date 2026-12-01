@@ -634,8 +634,9 @@ struct Recording {
     mic_signal: std::sync::Arc<capture::MicSignal>,
     signal_for: Option<(String, u64)>,
     lid_trial: Option<LidTrial>,
-    /// The microphone's last-sound mark when the lid line was shown.
-    lid_line_after_ms: u64,
+    /// The input being judged when the lid line was shown, and whether it
+    /// already carried a real signal then.
+    lid_line_from: (u64, bool),
     restore_mic: Option<(Option<String>, Option<String>)>,
     awaiting_mode: bool,
     voices: LiveVoices,
@@ -2907,14 +2908,16 @@ impl Meetings {
     }
 
     /// The lid line: only the cut-off built-in microphone is left. It goes
-    /// once the microphone sounds after this, not on sound from before.
+    /// once the input the note is on carries a real signal, judged only from
+    /// its own audio: not on sound from before, nor on the input it left.
     fn show_lid_line(&mut self, cx: &mut Context<Self>) {
         if let Some(recording) = self.recording.as_mut() {
-            recording.lid_line_after_ms = recording
-                .capture
-                .as_ref()
-                .and_then(|capture| capture.stats().mic)
-                .map_or(0, |mic| mic.sound_at_ms);
+            let input = recording.signal_for.as_ref().map_or(0, |(_, input)| *input);
+            let alive = recording
+                .mic_signal
+                .judged(input)
+                .is_some_and(|judged| judged.alive);
+            recording.lid_line_from = (input, alive);
         }
         if let Some(active) = self.active.as_mut() {
             active.lid_closed = true;
@@ -3799,7 +3802,7 @@ impl Meetings {
                 mic_signal,
                 signal_for: None,
                 lid_trial: None,
-                lid_line_after_ms: 0,
+                lid_line_from: (0, false),
                 restore_mic,
                 awaiting_mode,
                 voices: live_voices,
@@ -4165,7 +4168,12 @@ impl Meetings {
             return;
         };
         let stats = capture.stats();
-        let lid_line_after_ms = recording.lid_line_after_ms;
+        let (lid_input, lid_alive) = recording.lid_line_from;
+        let heard_since_lid_line = recording
+            .signal_for
+            .as_ref()
+            .and_then(|(_, input)| recording.mic_signal.judged(*input))
+            .is_some_and(|judged| judged.alive && (judged.input != lid_input || !lid_alive));
         // What the tap has delivered, once it has run long enough to judge.
         let heard = stats
             .tap
@@ -4187,11 +4195,7 @@ impl Meetings {
         if let Some(tap) = stats.tap {
             active.system.dropped_batches += tap.dropped;
         }
-        if active.lid_closed
-            && stats
-                .mic
-                .is_some_and(|mic| mic.sound_at_ms > lid_line_after_ms)
-        {
+        if active.lid_closed && heard_since_lid_line {
             active.lid_closed = false;
         }
         if let Some(health) = heard.and_then(|heard| {
