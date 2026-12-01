@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
@@ -89,7 +90,7 @@ fun EditorScreen(
     }
     BackHandler(onBack = cancel)
     CapTheme(darkTheme = true) {
-        Column(Modifier.fillMaxSize().background(Color.Black)) {
+        Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
             TopAppBar(
                 title = { Text(stringResource(R.string.editor_title)) },
                 navigationIcon = {

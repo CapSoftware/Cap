@@ -13,6 +13,8 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.percentOffset
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -22,6 +24,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -122,6 +125,25 @@ class EditorTest {
     }
 
     private val secondClip = hasContentDescription("Clip 2", substring = true)
+
+    @Test
+    fun theToolbarSitsAboveTheNavigationBar() {
+        openEditor()
+
+        val undo = compose.onNode(hasContentDescription("Undo")).fetchSemanticsNode().boundsInWindow
+        var limit = 0f
+        var buttonHeight = 0f
+        checkNotNull(scenario).onActivity { activity ->
+            val root = activity.window.decorView
+            val insets = checkNotNull(ViewCompat.getRootWindowInsets(root))
+            limit =
+                (root.height - insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom)
+                    .toFloat()
+            buttonHeight = 48 * activity.resources.displayMetrics.density
+        }
+        assertTrue(undo.bottom <= limit)
+        assertEquals(buttonHeight, undo.height, 1f)
+    }
 
     @Test
     fun splitMakesASecondClip() {
