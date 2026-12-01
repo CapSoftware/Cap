@@ -1,0 +1,6 @@
+G-lid-closed-usb-there|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|14|speech16:13
+H-lid-closed-virtual-only|auto|BlackHole 2ch=builtin|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|10|speech16:9
+L-lid-closed-bluetooth-there|auto|BlackHole 2ch=builtin;BlackHole 16ch=bluetooth|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|12|speech16:11
+I-lid-open|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=open CAP_GPUI_MEETING_TAP_DEAD=0|12|speech:11
+J-no-lid-real-read|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_TAP_DEAD=0|12|speech:11
+K-explicit-builtin-lid-closed|named:BlackHole 2ch|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|10|speech16:9
