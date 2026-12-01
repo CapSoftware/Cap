@@ -49,7 +49,12 @@ def main_display_mode():
 
 
 def display_tag():
-    """Short name of the main display mode for baseline names, e.g. 1920x1080-120hz."""
+    """Short name of the main display mode for baseline names, e.g. 1920x1080-120hz.
+    CAP_PROOF_DISPLAY_TAG pins it (hosted runners: "nodisplay"), so a runner
+    image that starts reporting its virtual display does not rename baselines."""
+    pinned = os.environ.get("CAP_PROOF_DISPLAY_TAG")
+    if pinned:
+        return pinned
     mode = main_display_mode()
     if not mode:
         return "nodisplay"

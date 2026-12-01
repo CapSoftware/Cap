@@ -50,6 +50,8 @@ permissions:
 
 env:
   MACHINE_MACOS: blacksmith-macos-15
+  # Hosted VMs report no display mode; the tag is pinned so baseline names stay stable.
+  CAP_PROOF_DISPLAY_TAG: nodisplay
 
 jobs:
   plan:
