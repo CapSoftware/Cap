@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { SQL } from "drizzle-orm";
 import { MySqlDialect } from "drizzle-orm/mysql-core";
+import { Effect, Layer, Option } from "effect";
 import type { NextAuthOptions } from "next-auth";
 import { encode } from "next-auth/jwt";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +23,27 @@ const mocks = vi.hoisted(() => ({
 
 // Stands in for the request a session cookie arrives on.
 const requestCookie = new AsyncLocalStorage<string>();
+
+// Stands in for one server render: React's cache keeps one result per cached
+// function for the render it runs in, and none outside a render.
+const render = await vi.hoisted(async () => {
+	const { AsyncLocalStorage } = await import("node:async_hooks");
+	return new AsyncLocalStorage<Map<unknown, unknown>>();
+});
+
+vi.mock("react", async (importOriginal) => ({
+	...(await importOriginal<typeof import("react")>()),
+	cache:
+		<T>(fn: () => T) =>
+		() => {
+			const results = render.getStore();
+			if (!results) return fn();
+			if (!results.has(fn)) results.set(fn, fn());
+			return results.get(fn) as T;
+		},
+}));
+
+vi.mock("server-only", () => ({}));
 
 vi.mock("@cap/env", () => ({
 	serverEnv: () => ({ NEXTAUTH_SECRET: SECRET }),
@@ -78,7 +100,28 @@ vi.mock("next-auth", async (importOriginal) => ({
 const { getServerSessionWithUser } = await import(
 	"@cap/database/auth/auth-options"
 );
-const { getCurrentUser } = await import("@cap/database/auth/session");
+const { getCurrentUser, getSession } = await import(
+	"@cap/database/auth/session"
+);
+const { db } = await import("@cap/database");
+const { Database, getCurrentUser: getEffectUser } = await import(
+	"@cap/web-backend"
+);
+const { DatabaseError } = await import("@cap/web-domain");
+
+const database = Layer.succeed(
+	Database,
+	Database.make({
+		use: (callback) =>
+			Effect.tryPromise({
+				try: () => callback(db() as never),
+				catch: (cause) => new DatabaseError({ cause }),
+			}),
+	}),
+);
+
+const inRender = <T>(cookie: string, run: () => Promise<T>) =>
+	render.run(new Map(), () => requestCookie.run(cookie, run));
 
 const cookieFor = (id: string, sessionVersion: number) =>
 	encode({
@@ -169,5 +212,57 @@ describe("getCurrentUser", () => {
 		const cookie = await cookieFor("alex", 1);
 
 		expect(await requestCookie.run(cookie, getCurrentUser)).toBeNull();
+	});
+});
+
+describe("one server render", () => {
+	const everyAuthCaller = async () => {
+		const session = await getSession();
+		const user = await getCurrentUser();
+		const effectUser = await Effect.runPromise(
+			getEffectUser.pipe(Effect.provide(database)),
+		);
+		return {
+			sessionUserId: (session?.user as { id: string } | undefined)?.id,
+			userId: user?.id,
+			effectUserId: Option.getOrNull(effectUser)?.id,
+		};
+	};
+
+	it("checks the session and reads the user once for every caller", async () => {
+		mocks.rows.set("alex", row("alex"));
+
+		const seen = await inRender(await cookieFor("alex", 0), everyAuthCaller);
+
+		expect(seen).toEqual({
+			sessionUserId: "alex",
+			userId: "alex",
+			effectUserId: "alex",
+		});
+		expect(mocks.reads).toEqual(["alex"]);
+	});
+
+	it("gives each render its own session and user", async () => {
+		mocks.rows.set("alex", row("alex"));
+		mocks.rows.set("sam", row("sam"));
+
+		const [alex, sam] = await Promise.all([
+			inRender(await cookieFor("alex", 0), everyAuthCaller),
+			inRender(await cookieFor("sam", 0), everyAuthCaller),
+		]);
+
+		expect(alex.effectUserId).toBe("alex");
+		expect(alex.userId).toBe("alex");
+		expect(sam.effectUserId).toBe("sam");
+		expect(sam.userId).toBe("sam");
+		expect(mocks.reads.sort()).toEqual(["alex", "sam"]);
+	});
+
+	it("checks the session again outside a render", async () => {
+		mocks.rows.set("alex", row("alex"));
+
+		await requestCookie.run(await cookieFor("alex", 0), everyAuthCaller);
+
+		expect(mocks.reads).toEqual(["alex", "alex", "alex"]);
 	});
 });
