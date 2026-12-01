@@ -1357,11 +1357,10 @@ impl Scan {
             let (Some(first), Some(last)) = (keys.first().copied(), keys.last().copied()) else {
                 return;
             };
-            // A join alone is not enough: the address must also be read on
-            // the line itself somewhere in the region. Nor is a hold alone,
-            // left over once the hit it held has ended: a region needs a
-            // read of the value or a piece of one being typed.
-            if !own && (joined || !coming) {
+            // A hold alone, left over once the hit it held has ended, is not
+            // enough: a region needs a read of the value, a whole address
+            // joined across a wrap, or a piece of one being typed.
+            if !own && !joined && !coming {
                 keys.clear();
                 return;
             }
@@ -1401,25 +1400,49 @@ impl Scan {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
+        // The hold run backwards: runs of the line just before a hit that read
+        // close to it (the value was there, misread, before it was read)
+        // carry the hit's mask, moved and sized with the line.
+        let mut before: Vec<Option<Rect>> = vec![None; identity.runs.len()];
+        let mut ahead: Option<(Rect, Rect, u32, f64)> = None;
+        for (run_index, run) in identity.runs.iter().enumerate().rev() {
+            let reading = &self.readings[run.reading as usize];
+            let ranges = self.strict_hits(identity, run.reading, category, known);
+            if !ranges.is_empty() {
+                let rect = self.span_rect(run.rect, reading, &ranges);
+                let limit = self.nth_frame_before(run.t0, self.switches.strict);
+                ahead = Some((rect, run.rect, run.reading, limit));
+            } else if let Some((mask, line, seed, limit)) = ahead
+                && run.t1 >= limit - 1e-6
+                && similar_reads(&self.readings[seed as usize].text, &reading.text)
+            {
+                before[run_index] = Some(held_rect(mask, line, run.rect));
+                let limit = self.nth_frame_before(run.t0, self.switches.strict);
+                ahead = Some((mask, line, seed, limit));
+            } else if run.t1 < ahead.map_or(f64::MAX, |held| held.3) {
+                ahead = None;
+            }
+        }
         for (run_index, run) in identity.runs.iter().enumerate() {
             let reading = &self.readings[run.reading as usize];
             let ranges = self.strict_hits(identity, run.reading, category, known);
-            let read_plain = plain(&reading.text);
-            let piece_of_coming = ranges.is_empty()
-                && !reading.spans.is_empty()
-                && read_plain.chars().count() >= 4
-                && identity.runs[run_index + 1..]
+            let piece_of_coming = if ranges.is_empty() && !reading.spans.is_empty() {
+                let coming = identity.runs[run_index + 1..]
                     .iter()
                     .zip(&hit_values[run_index + 1..])
                     .take_while(|(later, _)| {
                         later.t0 <= self.nth_frame_after(run.t1, self.switches.strict) + 1e-6
                     })
-                    .any(|(_, values)| values.iter().any(|value| value.contains(&read_plain)));
+                    .flat_map(|(_, values)| values.iter().map(String::as_str))
+                    .collect::<Vec<_>>();
+                typed_piece(&reading.text, reading.spans.len(), &coming)
+            } else {
+                None
+            };
             let mut hit = (false, false, false);
-            let (rect, t1) = if piece_of_coming {
+            let (rect, t1) = if let Some(piece) = piece_of_coming {
                 hit.2 = true;
-                let whole = [(0, reading.spans.len())];
-                (self.span_rect(run.rect, reading, &whole), run.t1)
+                (self.span_rect(run.rect, reading, &[piece]), run.t1)
             } else if !ranges.is_empty() {
                 let len = reading.spans.len();
                 let own = ranges.iter().any(|&(start, end)| {
@@ -1437,12 +1460,6 @@ impl Scan {
                 && run.t0 <= limit + 1e-6
                 && similar_reads(&self.readings[seed as usize].text, &reading.text)
             {
-                let moved = Rect::new(
-                    mask.x + run.rect.x - line.x,
-                    mask.y + run.rect.y - line.y,
-                    mask.w,
-                    mask.h,
-                );
                 // The line is alive with a noisy read of the value: held for
                 // the whole run, then for `strict` frames after it.
                 hold = Some((
@@ -1451,6 +1468,9 @@ impl Scan {
                     seed,
                     self.nth_frame_after(run.t1, self.switches.strict),
                 ));
+                (held_rect(mask, line, run.rect), run.t1)
+            } else if let Some(moved) = before[run_index] {
+                hit.2 = true;
                 (moved, run.t1)
             } else {
                 if run.t0 > hold.map_or(f64::MIN, |held| held.3) {
@@ -1589,6 +1609,20 @@ impl Scan {
         }
     }
 
+    /// The time of the `n`th frame before `t`, or the first frame's.
+    fn nth_frame_before(&self, t: f64, n: usize) -> f64 {
+        let at = self.frame_times.partition_point(|&time| time < t - 1e-6);
+        match at.checked_sub(n.max(1)) {
+            Some(index) => self.frame_times[index],
+            None => self
+                .frame_times
+                .first()
+                .copied()
+                .unwrap_or(t - n as f64)
+                .min(t),
+        }
+    }
+
     /// When the frame shown at `t` is replaced: the next frame's time, or the
     /// segment's end after its last frame.
     fn shown_until(&self, t: f64, frame: f64) -> f64 {
@@ -1611,6 +1645,9 @@ const STRICT_CATEGORIES: [RedactCategory; 1] = [RedactCategory::Email];
 const STRICT_HOLD_FRAMES: usize = 30;
 /// How close a read must be to the hit read for `strict` to hold the mask.
 const STRICT_SIMILAR: f32 = 0.6;
+/// Change of a held line's height, as a fraction, past which the held mask
+/// also covers its box scaled with the line (the page zoomed).
+const HOLD_ZOOM: f32 = 0.15;
 
 /// Whether two keys cover about the same spot: they share at least half of
 /// the smaller box.
@@ -1619,6 +1656,69 @@ fn same_spot(a: &RedactionKey, b: &RedactionKey) -> bool {
     let h = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
     let smaller = (a.w * a.h).min(b.w * b.h);
     w > 0.0 && h > 0.0 && smaller > 0.0 && w * h >= smaller * 0.5
+}
+
+/// A held `mask` (read on `line`) moved onto the line's box `now`. A line
+/// drawn clearly larger or smaller than when the value was read (the page
+/// zoomed) carries the mask both moved and scaled with the line, so its text
+/// stays covered either way.
+fn held_rect(mask: Rect, line: Rect, now: Rect) -> Rect {
+    let held = Rect::new(
+        mask.x + now.x - line.x,
+        mask.y + now.y - line.y,
+        mask.w,
+        mask.h,
+    );
+    let zoom = now.h / line.h.max(1.0);
+    if (zoom - 1.0).abs() > HOLD_ZOOM {
+        held.union(&Rect::new(
+            now.x + (mask.x - line.x) * zoom,
+            now.y + (mask.y - line.y) * zoom,
+            mask.w * zoom,
+            mask.h * zoom,
+        ))
+    } else {
+        held
+    }
+}
+
+/// The characters of `text` (at most `len`) that are a piece of a value still
+/// being typed, given the values read on the line soon after (`coming`,
+/// lower case, no whitespace): the whole line when it sits inside one, else
+/// the longest tail from a word start that one begins with, so a label in
+/// front of the field does not stop it. Four characters at least.
+fn typed_piece(text: &str, len: usize, coming: &[&str]) -> Option<(usize, usize)> {
+    let longest = coming.iter().map(|value| value.len()).max()?;
+    let chars = text.chars().collect::<Vec<_>>();
+    // The line once without whitespace, lower case, with where each
+    // character starts in it: every tail is a slice, and only tails no
+    // longer than a value are compared, so a long line costs one pass.
+    let mut plain = String::with_capacity(text.len());
+    let mut at = Vec::with_capacity(chars.len());
+    for c in &chars {
+        at.push(plain.len());
+        if !c.is_whitespace() {
+            plain.extend(c.to_lowercase());
+        }
+    }
+    if plain.len() <= longest
+        && plain.chars().count() >= 4
+        && coming.iter().any(|value| value.contains(plain.as_str()))
+    {
+        return Some((0, len));
+    }
+    let word_start = |start: usize| {
+        let before = chars[start - 1];
+        !chars[start].is_whitespace()
+            && (before.is_whitespace() || !(before.is_alphanumeric() || "._%+'-@".contains(before)))
+    };
+    (1..chars.len().min(len))
+        .filter(|&start| plain.len() - at[start] <= longest && word_start(start))
+        .find(|&start| {
+            let tail = &plain[at[start]..];
+            tail.chars().count() >= 4 && coming.iter().any(|value| value.starts_with(tail))
+        })
+        .map(|start| (start, len))
 }
 
 /// Whether two reads of a line are the same text read with some noise:
@@ -2258,6 +2358,61 @@ mod tests {
         assert!(!masked(10.0), "{regions:?}");
     }
 
+    #[test]
+    fn a_held_email_mask_grows_with_a_zoomed_line() {
+        let mut scan = held_frame_scan();
+        scan.end_time = Some(4.0);
+        scan.frame_times = (0..120).map(|i| f64::from(i) / 30.0).collect();
+        let read = |text: &str, own: Vec<Finding>| Reading {
+            text: text.into(),
+            spans: (0..text.len())
+                .map(|i| {
+                    (
+                        i as f32 / text.len() as f32,
+                        (i + 1) as f32 / text.len() as f32,
+                    )
+                })
+                .collect(),
+            own,
+            cut_left: false,
+            cut_right: false,
+            confidence: 1.0,
+        };
+        let hit = Finding {
+            category: RedactCategory::Email,
+            start: 0,
+            end: 15,
+        };
+        scan.readings = vec![
+            read("jo@mail.example", vec![hit]),
+            read("jo@rnail.example", Vec::new()),
+        ];
+        scan.identities[0].findings.insert(0, vec![hit]);
+        scan.identities[0].runs = vec![
+            Run {
+                t0: 0.0,
+                t1: 0.5,
+                rect: Rect::new(100.0, 100.0, 200.0, 20.0),
+                reading: 0,
+            },
+            Run {
+                t0: 0.5,
+                t1: 2.0,
+                rect: Rect::new(100.0, 100.0, 400.0, 40.0),
+                reading: 1,
+            },
+        ];
+        let regions = scan.regions();
+        let width = |t| {
+            regions
+                .iter()
+                .filter_map(|region| region.rect_at(t))
+                .map(|rect| rect.w)
+                .fold(0.0f32, f32::max)
+        };
+        assert!(width(1.5) > width(0.25) * 1.8, "{regions:?}");
+    }
+
     /// A scan of one line with a run per `(t0, t1, text, own)`: an email over
     /// the whole text joined from a wrap on every run, and found by the
     /// line's own read too where `own`.
@@ -2311,9 +2466,75 @@ mod tests {
     }
 
     #[test]
-    fn an_email_found_only_by_joining_wrapped_lines_is_not_masked() {
-        let regions = joined_email_scan(&[(0.0, 1.0, "jo@example.com", false)]);
-        assert!(regions.is_empty(), "{regions:?}");
+    fn both_halves_of_a_wrapped_email_are_masked() {
+        // The lower line shows no '@' and reads no address of its own.
+        let lines = [
+            ("Write to jane.doe@ex", Rect::new(100.0, 100.0, 200.0, 20.0)),
+            ("ample.com today", Rect::new(100.0, 124.0, 150.0, 20.0)),
+        ];
+        let contexts = lines
+            .iter()
+            .map(|&(text, r)| LineContext {
+                text,
+                x: r.x,
+                y: r.y,
+                w: r.w,
+                h: r.h,
+            })
+            .collect::<Vec<_>>();
+        let joins = crate::classify::strict_email_joins(&contexts);
+        let mut scan = Scan::new(0, 1000, 500, 960);
+        scan.fps_estimate = 30.0;
+        scan.end_time = Some(4.0);
+        scan.frame_times = (0..120).map(|i| f64::from(i) / 30.0).collect();
+        for (index, (&(text, rect), joined)) in lines.iter().zip(joins).enumerate() {
+            let own = classify_line(text)
+                .into_iter()
+                .filter(|f| f.category == RedactCategory::Email)
+                .collect::<Vec<_>>();
+            assert!(!joined.is_empty(), "{text}");
+            assert!(index == 0 || own.is_empty(), "{text}: {own:?}");
+            let len = text.chars().count();
+            scan.readings.push(Reading {
+                text: text.into(),
+                spans: (0..len)
+                    .map(|i| (i as f32 / len as f32, (i + 1) as f32 / len as f32))
+                    .collect(),
+                own: own.clone(),
+                cut_left: false,
+                cut_right: false,
+                confidence: 1.0,
+            });
+            let mut identity = Identity::default();
+            if !own.is_empty() {
+                identity.findings.insert(index as u32, own);
+            }
+            identity.strict_joins.insert(index as u32, joined);
+            identity.runs.push(Run {
+                t0: 0.0,
+                t1: 1.0,
+                rect,
+                reading: index as u32,
+            });
+            scan.identities.push(identity);
+        }
+        let regions = scan.regions();
+        // Whether a mask at `t` covers the line's characters `from..to`.
+        let covered = |line: Rect, from: f32, to: f32, t: f64| {
+            regions
+                .iter()
+                .filter_map(|region| region.rect_at(t))
+                .any(|m| {
+                    m.x * 1000.0 <= line.x + from * line.w + 0.5
+                        && (m.x + m.w) * 1000.0 >= line.x + to * line.w - 0.5
+                        && m.y * 500.0 <= line.y + 0.5
+                        && (m.y + m.h) * 500.0 >= line.bottom() - 0.5
+                })
+        };
+        for t in [0.1, 0.5, 0.9] {
+            assert!(covered(lines[0].1, 9.0 / 20.0, 1.0, t), "{t} {regions:?}");
+            assert!(covered(lines[1].1, 0.0, 9.0 / 15.0, t), "{t} {regions:?}");
+        }
     }
 
     #[test]
@@ -2324,14 +2545,14 @@ mod tests {
     }
 
     #[test]
-    fn a_join_only_stretch_after_a_gap_is_not_masked_but_the_read_one_is() {
+    fn a_join_only_stretch_after_a_gap_is_masked_too() {
         let regions = joined_email_scan(&[
             (0.0, 0.5, "jo@example.com", true),
             (2.0, 2.5, "jo@example.org", false),
         ]);
-        assert_eq!(regions.len(), 1, "{regions:?}");
-        assert!(regions[0].rect_at(0.25).is_some(), "{regions:?}");
-        assert!(regions[0].rect_at(2.25).is_none(), "{regions:?}");
+        let masked = |t| regions.iter().any(|region| region.rect_at(t).is_some());
+        assert!(masked(0.25), "{regions:?}");
+        assert!(masked(2.25), "{regions:?}");
     }
 
     #[test]
@@ -2362,6 +2583,175 @@ mod tests {
         let masked = |t| regions.iter().any(|region| region.rect_at(t).is_some());
         assert!(masked(0.15), "{regions:?}");
         assert!(masked(0.75), "{regions:?}");
+    }
+
+    #[test]
+    fn misreads_just_before_an_email_is_read_carry_its_mask() {
+        // The page zooms in: the line reads with its '@' misread for a few
+        // frames before the address is read whole at twice the size.
+        let mut scan = Scan::new(0, 1000, 500, 960);
+        scan.fps_estimate = 30.0;
+        scan.end_time = Some(4.0);
+        scan.frame_times = (0..120).map(|i| f64::from(i) / 30.0).collect();
+        let hit = Finding {
+            category: RedactCategory::Email,
+            start: 0,
+            end: 15,
+        };
+        let mut identity = Identity::default();
+        for (index, (t0, t1, text, w, h, own)) in [
+            (0.0, 0.3, "Profile settings", 200.0, 20.0, false),
+            (0.3, 0.6, "jo\u{a9}mail.example", 200.0, 20.0, false),
+            (0.6, 2.0, "jo@mail.example", 400.0, 40.0, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let len = text.chars().count();
+            scan.readings.push(Reading {
+                text: text.into(),
+                spans: (0..len)
+                    .map(|i| (i as f32 / len as f32, (i + 1) as f32 / len as f32))
+                    .collect(),
+                own: if own { vec![hit] } else { Vec::new() },
+                cut_left: false,
+                cut_right: false,
+                confidence: 1.0,
+            });
+            if own {
+                identity.findings.insert(index as u32, vec![hit]);
+            }
+            identity.runs.push(Run {
+                t0,
+                t1,
+                rect: Rect::new(100.0, 100.0, w, h),
+                reading: index as u32,
+            });
+        }
+        scan.identities.push(identity);
+        let regions = scan.regions();
+        let mask = |t| {
+            regions
+                .iter()
+                .filter_map(|region| region.rect_at(t))
+                .map(|m| (m.x * 1000.0, (m.x + m.w) * 1000.0, m.h * 500.0))
+                .next()
+        };
+        assert!(mask(0.15).is_none(), "{regions:?}");
+        let (left, right, _) = mask(0.45).expect("masked before the hit");
+        assert!(
+            left <= 100.5 && right >= 299.5,
+            "{left} {right} {regions:?}"
+        );
+        let (left, right, _) = mask(1.0).expect("masked at the hit");
+        assert!(
+            left <= 100.5 && right >= 499.5,
+            "{left} {right} {regions:?}"
+        );
+    }
+
+    #[test]
+    fn a_typed_piece_after_a_label_is_masked_before_the_at() {
+        let mut scan = Scan::new(0, 1000, 500, 960);
+        scan.fps_estimate = 30.0;
+        scan.end_time = Some(4.0);
+        scan.frame_times = (0..120).map(|i| f64::from(i) / 30.0).collect();
+        let mut identity = Identity::default();
+        let line = Rect::new(100.0, 100.0, 270.0, 20.0);
+        for (index, (t0, t1, text)) in [
+            (0.0, 0.5, "Email: jane.doe"),
+            (0.5, 1.0, "Email: jane.doe@example.com"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let own = classify_line(text)
+                .into_iter()
+                .filter(|f| f.category == RedactCategory::Email)
+                .collect::<Vec<_>>();
+            assert_eq!(own.is_empty(), index == 0, "{text}: {own:?}");
+            let len = text.chars().count();
+            scan.readings.push(Reading {
+                text: text.into(),
+                spans: (0..len)
+                    .map(|i| (i as f32 / len as f32, (i + 1) as f32 / len as f32))
+                    .collect(),
+                own: own.clone(),
+                cut_left: false,
+                cut_right: false,
+                confidence: 1.0,
+            });
+            if !own.is_empty() {
+                identity.findings.insert(index as u32, own);
+            }
+            // The line grows as the address is typed in.
+            let rect = Rect::new(line.x, line.y, line.w * len as f32 / 27.0, line.h);
+            identity.runs.push(Run {
+                t0,
+                t1,
+                rect,
+                reading: index as u32,
+            });
+        }
+        scan.identities.push(identity);
+        let regions = scan.regions();
+        // "jane.doe" is characters 7..15 of the 15 the first read shows.
+        let typed = Rect::new(
+            line.x + line.w * 7.0 / 27.0,
+            line.y,
+            line.w * 8.0 / 27.0,
+            line.h,
+        );
+        for t in [0.1, 0.25, 0.4] {
+            let covered = regions
+                .iter()
+                .filter_map(|region| region.rect_at(t))
+                .any(|m| {
+                    m.x * 1000.0 <= typed.x + 0.5
+                        && (m.x + m.w) * 1000.0 >= typed.right() - 0.5
+                        && m.y * 500.0 <= typed.y + 0.5
+                        && (m.y + m.h) * 500.0 >= typed.bottom() - 0.5
+                });
+            assert!(covered, "{t} {regions:?}");
+        }
+    }
+
+    #[test]
+    fn a_label_alone_is_not_a_typed_piece() {
+        assert_eq!(
+            typed_piece("Email: jane.doe", 15, &["jane.doe@example.com"]),
+            Some((7, 15))
+        );
+        assert_eq!(
+            typed_piece("Email:jane.doe", 14, &["jane.doe@example.com"]),
+            Some((6, 14))
+        );
+        assert_eq!(typed_piece("Email: ja", 9, &["jane.doe@example.com"]), None);
+        assert_eq!(
+            typed_piece("Email: jane.doe", 15, &["john@example.com"]),
+            None
+        );
+        assert_eq!(typed_piece("jo@exa", 6, &["jo@example.com"]), Some((0, 6)));
+        assert_eq!(typed_piece("Email: jane.doe", 15, &[]), None);
+    }
+
+    #[test]
+    fn a_long_line_is_looked_at_once() {
+        // Twenty thousand characters of short words, then the typed piece.
+        let mut text = "ab ".repeat(6_664);
+        text.push_str("Email: jane.doe");
+        let len = text.chars().count();
+        let start = std::time::Instant::now();
+        assert_eq!(
+            typed_piece(&text, len, &["jane.doe@example.com"]),
+            Some((len - 8, len))
+        );
+        assert_eq!(typed_piece(&text, len, &["john@example.com"]), None);
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(250),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
