@@ -24,6 +24,49 @@ class UploadNotifications(private val context: Context) {
         )
     }
 
+    fun uploading(title: String, isImage: Boolean, fraction: Double): Notification {
+        val percent = (fraction * 100).roundToInt()
+        return builder(title)
+            .setContentText(
+                context.getString(
+                    if (isImage) {
+                        R.string.notification_uploading_photo
+                    } else {
+                        R.string.notification_uploading
+                    },
+                    percent,
+                )
+            )
+            .setProgress(100, percent, false)
+            .setOngoing(true)
+            .build()
+    }
+
+    fun finishing(title: String): Notification =
+        builder(title)
+            .setContentText(context.getString(R.string.notification_finishing))
+            .setProgress(100, 100, false)
+            .setOngoing(true)
+            .build()
+
+    fun uploaded(capId: String, title: String) =
+        post(
+            capId,
+            builder(title)
+                .setContentText(context.getString(R.string.notification_ready))
+                .setAutoCancel(true)
+                .build(),
+        )
+
+    fun uploadFailed(capId: String, title: String, message: String?) =
+        post(
+            capId,
+            builder(title)
+                .setContentText(message ?: context.getString(R.string.upload_failed))
+                .setAutoCancel(true)
+                .build(),
+        )
+
     fun importing(capId: String, fraction: Double?) =
         post(
             capId,

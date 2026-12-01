@@ -1,10 +1,13 @@
 package so.cap.mobile.services
 
+import android.app.Notification
 import android.content.Context
+import android.content.pm.ServiceInfo
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -35,7 +38,9 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
     private val services
         get() = (applicationContext as CapApplication).services
 
+    private val notifications by lazy { UploadNotifications(applicationContext) }
     private var lastFraction = -1.0
+    private var lastNotified = -1.0
     private val serverReports = ProgressThrottle(5.seconds)
 
     override suspend fun doWork(): Result {
@@ -43,17 +48,23 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
         val record =
             services.pendingUploads.records.firstOrNull { it.capId == capId }
                 ?: return Result.failure()
+        return upload(capId, record)
+    }
+
+    private suspend fun upload(capId: String, record: PendingUpload): Result {
         val id = CapId.parse(capId)
         if (services.vault.credentials?.userId != record.userId || id == null) {
             services.pendingUploads.remove(capId)
-            return failure(SIGNED_OUT)
+            return failure(record, SIGNED_OUT)
         }
         if (record.state == PendingUpload.State.UPLOADING) {
+            showInForeground(record, notifications.uploading(record.title, record.isImage, 0.0))
             transfer(record)?.let {
                 return it
             }
         }
         setProgress(workDataOf(FRACTION to 1.0, FINISHING to true))
+        showInForeground(record, notifications.finishing(record.title))
         try {
             services.api.completeUpload(id, record.rawFileKey, record.contentLength)
         } catch (error: CapApiException) {
@@ -61,9 +72,10 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
                 return Result.retry()
             }
             services.pendingUploads.remove(capId)
-            return failure(error.error.description)
+            return failure(record, error.error.description)
         }
         services.pendingUploads.remove(capId)
+        notifications.uploaded(capId, record.title)
         return Result.success()
     }
 
@@ -84,7 +96,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
                 )
             } catch (error: UploadException) {
                 services.pendingUploads.remove(record.capId)
-                return failure(error.error.description)
+                return failure(record, error.error.description)
             }
         prepared.temporaryBody?.let {
             services.pendingUploads.add(record.copy(temporaryBody = it.path))
@@ -100,7 +112,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
             val reason = error.error
             if (reason is UploadError.Transport && reason.error.isRetryable) return Result.retry()
             services.pendingUploads.remove(record.capId)
-            return failure(reason.description)
+            return failure(record, reason.description)
         } finally {
             prepared.temporaryBody?.delete()
         }
@@ -115,6 +127,13 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
             lastFraction = fraction
             setProgress(workDataOf(FRACTION to fraction))
         }
+        if (fraction >= 1 || fraction - lastNotified >= 0.02) {
+            lastNotified = fraction
+            showInForeground(
+                record,
+                notifications.uploading(record.title, record.isImage, fraction),
+            )
+        }
         if (record.isImage || !serverReports.shouldReport(finished = sent >= total)) return
         val capId = CapId.parse(record.capId) ?: return
         try {
@@ -122,7 +141,22 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
         } catch (_: CapApiException) {}
     }
 
-    private fun failure(message: String) = Result.failure(workDataOf(MESSAGE to message))
+    private suspend fun showInForeground(record: PendingUpload, notification: Notification) {
+        try {
+            setForeground(
+                ForegroundInfo(
+                    record.capId.hashCode(),
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                )
+            )
+        } catch (_: IllegalStateException) {}
+    }
+
+    private fun failure(record: PendingUpload, message: String): Result {
+        notifications.uploadFailed(record.capId, record.title, message)
+        return Result.failure(workDataOf(MESSAGE to message))
+    }
 
     companion object {
         const val TAG = "upload"

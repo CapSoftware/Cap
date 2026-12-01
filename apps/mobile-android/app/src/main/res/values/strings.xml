@@ -133,11 +133,14 @@
     </plurals>
     <string name="navigate_back">Back</string>
     <string name="notification_channel_uploads">Uploads</string>
+    <string name="notification_finishing">Finishing up</string>
     <string name="notification_loom_failed">The Loom import failed.</string>
     <string name="notification_loom_importing">Importing from Loom</string>
     <string name="notification_loom_importing_percent">Importing from Loom · %1$d%%</string>
     <string name="notification_loom_title">Loom import</string>
     <string name="notification_ready">Ready to share</string>
+    <string name="notification_uploading">Uploading · %1$d%%</string>
+    <string name="notification_uploading_photo">Uploading photo · %1$d%%</string>
     <string name="organization_chip_label">Organization, %1$s</string>
     <string name="organization_current">Current</string>
     <string name="organization_fallback">Organization</string>
