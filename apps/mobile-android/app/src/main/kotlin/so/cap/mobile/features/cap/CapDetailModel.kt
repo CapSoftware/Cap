@@ -183,6 +183,7 @@ class CapDetailModel(
     private var trackedView = false
     private var hasPlayback = false
     private var transcriptUrl: String? = null
+    private var transcriptGeneration = 0
     private var loading: Job? = null
 
     val detail: CapDetail?
@@ -406,7 +407,8 @@ class CapDetailModel(
             return
         }
         transcript = Transcript.Loading
-        transcript =
+        val generation = transcriptGeneration
+        val loaded =
             try {
                 val cues = withContext(Dispatchers.Default) { WebVtt.parse(media.text(url)) }
                 if (cues.isEmpty()) Transcript.Unavailable(R.string.transcript_empty)
@@ -414,6 +416,7 @@ class CapDetailModel(
             } catch (_: IOException) {
                 Transcript.Unavailable(R.string.transcript_failed)
             }
+        if (generation == transcriptGeneration) transcript = loaded
     }
 
     fun feedbackTimestamp(playbackTime: Double): Double? = playbackTime.takeIf {
@@ -670,6 +673,10 @@ class CapDetailModel(
         mediaUrl = null
         playbackFailed = false
         awaitingNewVersion = true
+        hasPlayback = false
+        transcriptUrl = null
+        transcriptGeneration += 1
+        transcript = Transcript.Idle
         return refresh()
     }
 

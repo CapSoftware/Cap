@@ -683,6 +683,53 @@ class CapDetailModelTest {
         assertTrue(model.mediaUrl != null)
     }
 
+    @Test
+    fun aNewVersionFetchesItsTranscriptOnceItsPlaybackIsReady() = runBlocking {
+        val processing = AtomicBoolean(false)
+        val edited = AtomicBoolean(false)
+        val model = model { request ->
+            val base = checkNotNull(server).environment.baseUrl
+            when {
+                request.path.endsWith("/playback") ->
+                    json(
+                        """{"kind":"mp4","url":"$base/media/demo.mp4",""" +
+                            """"transcriptUrl":"$base/media/demo.vtt"}"""
+                    )
+                request.path == "/media/demo.vtt" -> {
+                    val line = if (edited.get()) "After the edit" else "Hello there"
+                    Reply(
+                        200,
+                        mapOf("Content-Type" to "text/vtt"),
+                        "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n$line\n".toByteArray(),
+                    )
+                }
+                processing.get() ->
+                    json(
+                        detail(
+                            Samples.cap("cap_a", upload = Samples.processing(10)),
+                            transcriptionStatus = "COMPLETE",
+                        )
+                    )
+                else -> json(detail(Samples.cap("cap_a"), transcriptionStatus = "COMPLETE"))
+            }
+        }
+        model.load().join()
+        assertEquals(listOf("Hello there"), model.captions?.map { it.text })
+
+        processing.set(true)
+        edited.set(true)
+        model.prepareForNewVersion().join()
+
+        assertNull(model.captions)
+        assertEquals(1, requests("GET", "/media/demo.vtt"))
+        val poll = checkNotNull(model.poll)
+        processing.set(false)
+        clock.advance(6.seconds)
+        poll.join()
+
+        assertEquals(listOf("After the edit"), model.captions?.map { it.text })
+    }
+
     companion object {
         fun detail(
             cap: String,
