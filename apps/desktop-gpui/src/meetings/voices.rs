@@ -157,6 +157,9 @@ pub struct Voices {
     /// Microphone lines the end-of-meeting pass found to be only the call
     /// heard through the speakers: duplicates of the call's own lines.
     echoes: Vec<String>,
+    /// Call lines already given out that a later microphone segment showed
+    /// to be its own sound played back: repeats of the person's lines.
+    mic_copies: Vec<String>,
     /// The farm's voice turns per track (mic, system), source ms, by the
     /// meeting's own farm voice (see `farm_clip`).
     farm: [Vec<(u64, u64, usize)>; 2],
@@ -201,6 +204,7 @@ impl Voices {
             open: [None, None],
             published: Vec::new(),
             echoes: Vec::new(),
+            mic_copies: Vec::new(),
             farm: [Vec::new(), Vec::new()],
             farm_voices: [Vec::new(), Vec::new()],
             farm_letters: [HashMap::new(), HashMap::new()],
@@ -399,8 +403,23 @@ impl Voices {
                 return None;
             }
         };
+        let copies = diarizer.take_mic_copies();
         let user = diarizer.user();
         let speakers = diarizer.speakers();
+        for key in copies {
+            if let Some(labels) = self.labels.get_mut(&(Track::System, key)) {
+                for span in &mut labels.spans {
+                    span.echo = true;
+                }
+            }
+            self.emitted.retain(|e| {
+                let copy = e.track == Track::System && e.key == key;
+                if copy {
+                    self.mic_copies.push(e.id.clone());
+                }
+                !copy
+            });
+        }
         // A late segment is not who spoke last: live captions keep theirs.
         if !late && let Some(span) = labels.spans.iter().rev().find(|s| !s.echo) {
             self.last[slot] = Some(self.map(span.speaker, user));
@@ -646,6 +665,12 @@ impl Voices {
 
     pub fn take_echoes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.echoes)
+    }
+
+    /// The call lines found to repeat the microphone (see `mic_copies`), to
+    /// remove from the transcript before the microphone's own lines arrive.
+    pub fn take_mic_copies(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.mic_copies)
     }
 
     #[cfg(test)]

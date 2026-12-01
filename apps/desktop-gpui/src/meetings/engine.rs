@@ -1153,7 +1153,21 @@ impl Worker {
         let Some(voices) = self.voices.as_mut() else {
             return;
         };
-        if let Some(speakers) = voices.push(job.source, job.start_sample, &job.samples) {
+        let speakers = voices.push(job.source, job.start_sample, &job.samples);
+        // Call lines that turn out to be the microphone played back go
+        // before the microphone's own lines arrive, which would otherwise
+        // be taken for their echo.
+        let copies = voices.take_mic_copies();
+        if !copies.is_empty() {
+            self.append(&[LogLine::Delete {
+                ids: copies.clone(),
+            }]);
+            let _ = self.config.events.send(EngineEvent::Removed {
+                doc_id: self.config.doc_id.clone(),
+                ids: copies,
+            });
+        }
+        if let Some(speakers) = speakers {
             let _ = self.config.events.send(EngineEvent::Speakers {
                 doc_id: self.config.doc_id.clone(),
                 speakers,
