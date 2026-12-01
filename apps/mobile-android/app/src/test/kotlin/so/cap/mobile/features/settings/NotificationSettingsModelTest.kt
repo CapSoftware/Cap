@@ -35,6 +35,7 @@ class NotificationSettingsModelTest {
             "reactions" to true,
         )
     private val gates = ConcurrentLinkedQueue<Gate>()
+    private val reads = ConcurrentLinkedQueue<Gate>()
     private var refusesSaves = false
     private var refusesReads = false
     private var server: ApiServer? = null
@@ -69,7 +70,14 @@ class NotificationSettingsModelTest {
                         json(snapshot())
                     }
                 }
-                else -> if (refusesReads) Reply(500) else json(snapshot())
+                else -> {
+                    val read = snapshot()
+                    reads.poll()?.let { gate ->
+                        gate.arrived.complete(Unit)
+                        runBlocking { gate.release.await() }
+                    }
+                    if (refusesReads) Reply(500) else json(read)
+                }
             }
         }
         server = started
@@ -103,6 +111,24 @@ class NotificationSettingsModelTest {
             "/api/mobile/user/notification-preferences",
             checkNotNull(server).requests.single().path,
         )
+    }
+
+    @Test
+    fun aReadAskedForBeforeAChangeDoesNotUndoIt() = runBlocking {
+        val model = model()
+        model.load().join()
+        val read = Gate().also(reads::add)
+
+        val refresh = model.load()
+        read.arrived.await()
+        checkNotNull(model.set(Kind.VIEWS, enabled = false)).join()
+        assertEquals(preferences(views = false), model.preferences)
+        read.release.complete(Unit)
+        refresh.join()
+
+        assertEquals(preferences(views = false), model.preferences)
+        model.load().join()
+        assertEquals(preferences(views = false), model.preferences)
     }
 
     @Test

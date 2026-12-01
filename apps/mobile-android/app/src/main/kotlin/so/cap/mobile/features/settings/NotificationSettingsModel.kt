@@ -26,10 +26,13 @@ class NotificationSettingsModel(private val api: CapApi, private val scope: Coro
 
     private var confirmed: NotificationPreferences? = null
     private val queue = ArrayDeque<Pair<NotificationPreferences.Kind, Boolean>>()
+    private var changes = 0
 
     fun load(): Job = scope.launch {
+        val asked = changes
         try {
             val loaded = api.notificationPreferences()
+            if (asked != changes) return@launch
             confirmed = loaded
             if (!isSaving) preferences = loaded
             loadError = null
@@ -41,6 +44,7 @@ class NotificationSettingsModel(private val api: CapApi, private val scope: Coro
     fun set(kind: NotificationPreferences.Kind, enabled: Boolean): Job? {
         val current = preferences ?: return null
         preferences = current.with(kind, enabled)
+        changes += 1
         error = null
         queue.addLast(kind to enabled)
         if (isSaving) return null
