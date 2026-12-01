@@ -1,0 +1,24 @@
+{
+ "build": [
+  {
+   "label": "head13e",
+   "ref": "cda20804cf1bbabc470ae735f1d42c10b2eaf65d"
+  }
+ ],
+ "drive": [
+  {
+   "build": "head13e",
+   "rows": "rows-slowkind.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "k1"
+  },
+  {
+   "build": "head13e",
+   "rows": "rows-slowkind.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "k2"
+  }
+ ]
+}

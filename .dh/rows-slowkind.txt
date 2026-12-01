@@ -1,0 +1,2 @@
+TTLBSK-slow-lookup-and-kind-feed|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0 DH_SLOW_LOOKUP_MS=8000 DH_SLOW_KIND_MS=12000|16|toneB:22,gap:16
+TTSLCK-slow-lookup-and-kind-nofeed|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0 DH_SLOW_LOOKUP_MS=8000 DH_SLOW_KIND_MS=12000|16|toneB:22,gap:16
