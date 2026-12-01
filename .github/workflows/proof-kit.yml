@@ -1,4 +1,5 @@
 name: Proof kit
+run-name: ${{ inputs.marker && format('Proof kit #{0} {1}', inputs.pr, inputs.marker) || github.event.pull_request.title || github.event.head_commit.message || 'Proof kit' }}
 
 # Proves a pull request against main with scripts/proof/kit.py, one hosted Mac
 # per row. Start it with a dispatch (pr=<number>), the proof-kit label, or a
@@ -19,6 +20,9 @@ on:
         default: "5"
       expect_change:
         description: "ROW.METRIC,... the change is meant to alter"
+        default: ""
+      marker:
+        description: "Label for the run title, so a caller can find its own run"
         default: ""
   pull_request:
     types: [labeled]

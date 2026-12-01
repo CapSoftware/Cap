@@ -1,0 +1,36 @@
+"""Tests for the fan-out planner. Run: python3 -m unittest discover -s scripts/proof"""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fanout  # noqa: E402
+
+
+class OwnRunTest(unittest.TestCase):
+    def test_only_the_run_with_this_marker_is_followed(self):
+        runs = [
+            {"name": "Proof kit", "display_title": "Proof kit #12 fanout-aaaa", "created_at": "2026-12-01T10:00:01Z"},
+            {"name": "Proof kit", "display_title": "Proof kit #34 fanout-bbbb", "created_at": "2026-12-01T10:00:00Z"},
+            {"name": "Prebuilt binaries", "display_title": "x fanout-aaaa", "created_at": "2026-12-01T09:59:00Z"},
+        ]
+        self.assertEqual(fanout.own_run(runs, "fanout-aaaa")["display_title"], "Proof kit #12 fanout-aaaa")
+        self.assertIsNone(fanout.own_run(runs, "fanout-cccc"))
+        self.assertIsNone(fanout.own_run(runs, "aaaa"))
+
+
+class SharesTest(unittest.TestCase):
+    def test_rows_spread_over_the_minis_and_follow_the_area(self):
+        plan = {"rows": {"kit": [{"id": "recording.mini", "area": "recording"},
+                                 {"id": "playback.gpu-mini", "area": "playback"}]}}
+        shares = fanout.mini_shares(plan, 3)
+        self.assertEqual(len(shares), 3)
+        self.assertEqual(sorted(r for s in shares for r in s), sorted(
+            fanout.MINI_ROWS["recording.mini"] + fanout.MINI_ROWS["playback.gpu-mini"]))
+        self.assertEqual(fanout.mini_shares(plan, 3, "playback"), [["playback.reference"], ["playback.zoom"]])
+        self.assertEqual(fanout.mini_shares(plan, 0), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

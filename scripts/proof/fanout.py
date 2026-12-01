@@ -25,6 +25,7 @@ import shlex
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -102,26 +103,32 @@ def run_on_mini(owner, rows, args):
 
 def start_hosted(args):
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
+    marker = "fanout-" + uuid.uuid4().hex[:12]
     subprocess.run(["gh", "workflow", "run", "proof-kit.yml", "-R", GH_REPO, "--ref", args.tools_ref,
-                    "-f", "pr={}".format(args.pr), "-f", "area={}".format(args.area), "-f", "reps={}".format(args.reps)],
+                    "-f", "pr={}".format(args.pr), "-f", "area={}".format(args.area), "-f", "reps={}".format(args.reps),
+                    "-f", "marker={}".format(marker)],
                    check=True)
-    log("Proof kit workflow started for #{} (hosted rows)".format(args.pr))
-    return started
+    log("Proof kit workflow started for #{} (hosted rows, {})".format(args.pr, marker))
+    return started, marker
 
 
-def wait_hosted(args, started, wait_min=120):
-    """(code, url) of the Proof kit run dispatched at `started`: 0 pass, 1 fail,
-    None when it never appeared or did not finish."""
+def own_run(runs, marker):
+    """The dispatched run whose title carries this fan-out's marker."""
+    mine = [r for r in runs if r.get("name") == "Proof kit" and (r.get("display_title") or "").endswith(" " + marker)]
+    return min(mine, key=lambda r: r["created_at"]) if mine else None
+
+
+def wait_hosted(args, started, marker, wait_min=120):
+    """(code, url) of this fan-out's Proof kit run: 0 pass, 1 fail, None when
+    it never appeared or did not finish."""
     deadline = time.time() + wait_min * 60
     run = None
     while time.time() < deadline:
         data = json.loads(subprocess.run(
             ["gh", "api", "repos/{}/actions/runs?event=workflow_dispatch&branch={}&created=>={}"
-             "&per_page=20".format(GH_REPO, args.tools_ref, started)],
+             "&per_page=50".format(GH_REPO, args.tools_ref, started)],
             stdout=subprocess.PIPE, text=True).stdout or "{}")
-        runs = sorted((r for r in data.get("workflow_runs", []) if r.get("name") == "Proof kit"),
-                      key=lambda r: r["created_at"])
-        run = runs[0] if runs else None
+        run = own_run(data.get("workflow_runs", []), marker)
         if run and run["status"] == "completed":
             code = {"success": 0, "failure": 1}.get(run["conclusion"])
             return code, run["html_url"]
@@ -148,14 +155,14 @@ def main(argv=None):
         print(json.dumps({"areas": plan["areas"], "mini_shares": shares, "hosted": not args.no_hosted}, indent=1))
         return 0
     hosted = not args.no_hosted and bool(plan["areas"])
-    started = start_hosted(args) if hosted else None
+    started, marker = start_hosted(args) if hosted else (None, None)
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(shares))) as pool:
         futures = [pool.submit(run_on_mini, "proof-{}-{}".format(args.pr, i), share, args) for i, share in enumerate(shares)]
         for future in futures:
             results.append(future.result())
     if hosted:
-        code, url = wait_hosted(args, started)
+        code, url = wait_hosted(args, started, marker)
         results.append({"rows": ["hosted rows"], "host": "Proof kit workflow", "code": code,
                         "report": url if code is not None else "INCOMPLETE: " + url})
     failed = any(r["code"] for r in results if r["code"] is not None)
