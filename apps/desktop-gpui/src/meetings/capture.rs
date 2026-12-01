@@ -118,6 +118,7 @@ pub struct MicSignal {
 pub struct SignalJudged {
     pub input: u64,
     pub frames: u32,
+    pub loud_frames: u32,
     pub alive: bool,
 }
 
@@ -146,7 +147,9 @@ impl MicSignal {
 }
 
 /// The capture's side of [`MicSignal`]: 100 ms frames of the input it was
-/// last told about.
+/// last told about. An input can open with a frame of exact zeros and a
+/// ramp, which would read as a moving level: frames count from the first
+/// one that is not mostly exact zeros, after it and one more settle.
 #[derive(Debug, Default)]
 struct SignalFrames {
     input: u64,
@@ -155,9 +158,13 @@ struct SignalFrames {
     sum_sq: f64,
     peak: f32,
     samples: usize,
+    zero_samples: usize,
+    settle_left: Option<u8>,
     window: std::collections::VecDeque<SignalFrame>,
     judged: SignalJudged,
 }
+
+const SETTLE_FRAMES: u8 = 2;
 
 impl SignalFrames {
     /// Takes `mono` at `rate`, captured from `start_secs` on the clock that
@@ -199,19 +206,39 @@ impl SignalFrames {
             self.sum_sq += f64::from(x * x);
             self.peak = self.peak.max(x.abs());
             self.samples += 1;
+            if x == 0.0 {
+                self.zero_samples += 1;
+            }
             if self.samples < frame_len {
                 continue;
             }
             let frame =
                 SignalFrame::new((self.sum_sq / self.samples as f64).sqrt() as f32, self.peak);
+            let mostly_zeros = self.zero_samples * 2 > self.samples;
             self.sum_sq = 0.0;
             self.peak = 0.0;
             self.samples = 0;
+            self.zero_samples = 0;
+            match self.settle_left {
+                None if mostly_zeros => continue,
+                None => {
+                    self.settle_left = Some(SETTLE_FRAMES - 1);
+                    continue;
+                }
+                Some(left) if left > 0 => {
+                    self.settle_left = Some(left - 1);
+                    continue;
+                }
+                Some(_) => {}
+            }
             if self.window.len() == SIGNAL_FRAMES {
                 self.window.pop_front();
             }
             self.window.push_back(frame);
             self.judged.frames = self.judged.frames.saturating_add(1);
+            if frame.loud() {
+                self.judged.loud_frames = self.judged.loud_frames.saturating_add(1);
+            }
             counted = true;
             if self.judged.alive {
                 continue;
@@ -3890,28 +3917,31 @@ mod tests {
         assert!(next_ms < 4_000, "{result}");
     }
 
+    fn level(db: f32) -> f32 {
+        10f32.powf(db / 20.0)
+    }
+
     #[test]
     fn an_input_is_judged_only_from_audio_captured_after_it_was_told_about() {
         let signal = MicSignal::default();
         let mut frames = SignalFrames::default();
         let origin = Instant::now();
-        let frame = |level: f32| vec![level; 4_800];
-        let floor = 10f32.powf(-80.0 / 20.0);
-        let push = |frames: &mut SignalFrames, at: f64, level: f32| {
-            frames.push(&signal, origin, 48_000, at, &frame(level))
+        let push = |frames: &mut SignalFrames, at: f64, db: f32| {
+            frames.push(&signal, origin, 48_000, at, &[level(db); 4_800])
         };
-        assert_eq!(push(&mut frames, 0.0, 0.5), None, "nothing to judge yet");
+        assert_eq!(push(&mut frames, 0.0, -6.0), None, "nothing to judge yet");
         let kt = signal.next_input(origin + Duration::from_secs(10));
         for i in 0..40 {
             assert_eq!(
-                push(&mut frames, 6.0 + f64::from(i) * 0.1, 0.5),
+                push(&mut frames, 6.0 + f64::from(i) * 0.1, -6.0),
                 None,
                 "the input before, still queued"
             );
         }
+        let settle = usize::from(SETTLE_FRAMES);
         let mut verdict = None;
-        for i in 0..SIGNAL_FRAMES {
-            verdict = push(&mut frames, 10.0 + i as f64 * 0.1, floor).or(verdict);
+        for i in 0..SIGNAL_FRAMES + settle {
+            verdict = push(&mut frames, 10.0 + i as f64 * 0.1, -80.0).or(verdict);
         }
         assert_eq!(verdict, Some((kt, false)), "a flat floor for 3 s");
         assert_eq!(
@@ -3919,15 +3949,80 @@ mod tests {
             Some(SignalJudged {
                 input: kt,
                 frames: SIGNAL_FRAMES as u32,
+                loud_frames: 0,
                 alive: false
             })
         );
-        assert_eq!(push(&mut frames, 13.0, 0.1), Some((kt, true)));
-        assert_eq!(push(&mut frames, 13.1, 0.1), None, "said once");
+        assert_eq!(push(&mut frames, 13.5, -20.0), Some((kt, true)));
+        assert_eq!(push(&mut frames, 13.6, -20.0), None, "said once");
         let usb = signal.next_input(origin + Duration::from_secs(14));
-        assert_eq!(push(&mut frames, 13.9, 0.1), None, "captured before");
+        assert_eq!(push(&mut frames, 13.9, -20.0), None, "captured before");
         assert_eq!(signal.judged(kt).map(|j| j.alive), Some(true));
-        assert_eq!(push(&mut frames, 14.0, 0.1), Some((usb, true)));
+        for i in 0..settle {
+            assert_eq!(
+                push(&mut frames, 14.0 + i as f64 * 0.1, -20.0),
+                None,
+                "settling"
+            );
+        }
+        assert_eq!(push(&mut frames, 14.3, -20.0), Some((usb, true)));
         assert_eq!(signal.judged(kt), None, "only the input now judged");
+    }
+
+    #[test]
+    fn an_input_that_opens_with_zeros_and_a_ramp_is_judged_from_its_floor() {
+        let signal = MicSignal::default();
+        let mut frames = SignalFrames::default();
+        let origin = Instant::now();
+        let kt = signal.next_input(origin);
+        let mut verdict = None;
+        let mut at = 0.0;
+        let mut push = |frames: &mut SignalFrames, samples: &[f32]| {
+            let out = frames.push(&signal, origin, 48_000, at, samples);
+            at += 0.1;
+            out
+        };
+        verdict = push(&mut frames, &[0.0; 4_800]).or(verdict);
+        verdict = push(&mut frames, &[level(-98.0); 4_800]).or(verdict);
+        for i in 0..SIGNAL_FRAMES + 1 {
+            let floor = if i % 2 == 0 { -80.0 } else { -78.5 };
+            verdict = push(&mut frames, &[level(floor); 4_800]).or(verdict);
+        }
+        assert_eq!(verdict, Some((kt, false)), "dead, as its floor is");
+    }
+
+    #[test]
+    fn only_a_second_of_loud_frames_makes_an_input_heard() {
+        use super::super::input_kind::heard_long_enough;
+        let loud_after = |loud: usize| {
+            let signal = MicSignal::default();
+            let mut frames = SignalFrames::default();
+            let origin = Instant::now();
+            let input = signal.next_input(origin);
+            for i in 0..usize::from(SETTLE_FRAMES) + 40 {
+                let mut samples = [level(-80.0); 4_800];
+                let counted = i.checked_sub(usize::from(SETTLE_FRAMES));
+                if counted.is_some_and(|c| (5..5 + loud).contains(&c)) {
+                    samples = [level(-30.0); 4_800];
+                }
+                frames.push(&signal, origin, 48_000, i as f64 * 0.1, &samples);
+            }
+            signal.judged(input).map_or(0, |j| j.loud_frames)
+        };
+        let mut click = [level(-80.0); 4_800];
+        click[100] = level(-40.0);
+        let signal = MicSignal::default();
+        let mut frames = SignalFrames::default();
+        let origin = Instant::now();
+        let input = signal.next_input(origin);
+        let floor = [level(-80.0); 4_800];
+        for i in 0..usize::from(SETTLE_FRAMES) + 10 {
+            let samples = if i == 6 { &click } else { &floor };
+            frames.push(&signal, origin, 48_000, i as f64 * 0.1, samples);
+        }
+        let click_frames = signal.judged(input).map_or(0, |j| j.loud_frames);
+        assert!(!heard_long_enough(click_frames), "one click");
+        assert!(!heard_long_enough(loud_after(3)), "a 300 ms pop");
+        assert!(heard_long_enough(loud_after(20)), "2 s of speech");
     }
 }

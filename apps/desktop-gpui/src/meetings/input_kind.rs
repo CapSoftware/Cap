@@ -68,7 +68,8 @@ pub fn choose_lid_closed(
 /// What ranks the inputs a closed lid may move Auto to, beyond their kind.
 #[derive(Clone, Debug, Default)]
 pub struct LidPrefs {
-    /// Inputs a note has heard a real signal from ([`real_signal`]).
+    /// Inputs a note has heard a second of loud sound from
+    /// ([`heard_long_enough`]).
     pub heard: Vec<String>,
     /// Inputs on the same device as the default output: a speaker's or a
     /// DAC's own input, often with nothing behind it.
@@ -121,6 +122,13 @@ const ALIVE_FRAME_RMS_DB: f32 = -65.0;
 const ALIVE_PEAK_DB: f32 = -55.0;
 const ALIVE_SPREAD_DB: f32 = 6.0;
 const FLOOR_DB: f32 = -120.0;
+/// A note has heard an input once it sent this many loud frames (1 s): a
+/// click or a connect pop from an input with nothing behind it is not enough.
+const HEARD_LOUD_FRAMES: u32 = 10;
+
+pub fn heard_long_enough(loud_frames: u32) -> bool {
+    loud_frames >= HEARD_LOUD_FRAMES
+}
 
 impl SignalFrame {
     pub fn new(rms: f32, peak: f32) -> Self {

@@ -112,8 +112,8 @@ pub struct RecordingSettings {
     pub show_indicator: bool,
     pub sounds: bool,
     pub pause_media_on_join: bool,
-    /// The inputs a note has heard a real signal from, by name, oldest
-    /// first: a closed lid's move to another microphone prefers them.
+    /// The inputs a note has heard a second of loud sound from, by name,
+    /// oldest first: a closed lid's move to another microphone prefers them.
     pub heard_inputs: Vec<String>,
 }
 

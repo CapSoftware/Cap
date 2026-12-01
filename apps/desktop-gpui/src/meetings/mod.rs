@@ -2735,7 +2735,7 @@ impl Meetings {
 
     /// Once a second, and when an input's signal is judged: the input the
     /// feed is on is judged from when its open finished, and once this note
-    /// has heard a real signal from it, it joins the inputs a closed lid
+    /// has heard a second of loud frames from it, it joins the inputs a closed lid
     /// prefers.
     fn watch_signal(&mut self, cx: &mut Context<Self>) {
         let feeds = crate::feeds::Feeds::global(cx).read(cx);
@@ -2757,12 +2757,12 @@ impl Meetings {
         if !recording
             .mic_signal
             .judged(input)
-            .is_some_and(|judged| judged.alive)
+            .is_some_and(|judged| input_kind::heard_long_enough(judged.loud_frames))
             || self.settings.recording.heard_inputs.contains(&name)
         {
             return;
         }
-        tracing::info!(%name, "a note heard a real signal from this microphone");
+        tracing::info!(%name, "a note heard this microphone");
         self.update_settings(|s| s.recording.heard_inputs.push(name), cx);
     }
 
