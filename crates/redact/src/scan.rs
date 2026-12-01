@@ -1357,11 +1357,10 @@ impl Scan {
             let (Some(first), Some(last)) = (keys.first().copied(), keys.last().copied()) else {
                 return;
             };
-            // A join alone is not enough: the address must also be read on
-            // the line itself somewhere in the region. Nor is a hold alone,
-            // left over once the hit it held has ended: a region needs a
-            // read of the value or a piece of one being typed.
-            if !own && (joined || !coming) {
+            // A hold alone, left over once the hit it held has ended, is not
+            // enough: a region needs a read of the value, a whole address
+            // joined across a wrap, or a piece of one being typed.
+            if !own && !joined && !coming {
                 keys.clear();
                 return;
             }
@@ -2383,9 +2382,75 @@ mod tests {
     }
 
     #[test]
-    fn an_email_found_only_by_joining_wrapped_lines_is_not_masked() {
-        let regions = joined_email_scan(&[(0.0, 1.0, "jo@example.com", false)]);
-        assert!(regions.is_empty(), "{regions:?}");
+    fn both_halves_of_a_wrapped_email_are_masked() {
+        // The lower line shows no '@' and reads no address of its own.
+        let lines = [
+            ("Write to jane.doe@ex", Rect::new(100.0, 100.0, 200.0, 20.0)),
+            ("ample.com today", Rect::new(100.0, 124.0, 150.0, 20.0)),
+        ];
+        let contexts = lines
+            .iter()
+            .map(|&(text, r)| LineContext {
+                text,
+                x: r.x,
+                y: r.y,
+                w: r.w,
+                h: r.h,
+            })
+            .collect::<Vec<_>>();
+        let joins = crate::classify::strict_email_joins(&contexts);
+        let mut scan = Scan::new(0, 1000, 500, 960);
+        scan.fps_estimate = 30.0;
+        scan.end_time = Some(4.0);
+        scan.frame_times = (0..120).map(|i| f64::from(i) / 30.0).collect();
+        for (index, (&(text, rect), joined)) in lines.iter().zip(joins).enumerate() {
+            let own = classify_line(text)
+                .into_iter()
+                .filter(|f| f.category == RedactCategory::Email)
+                .collect::<Vec<_>>();
+            assert!(!joined.is_empty(), "{text}");
+            assert!(index == 0 || own.is_empty(), "{text}: {own:?}");
+            let len = text.chars().count();
+            scan.readings.push(Reading {
+                text: text.into(),
+                spans: (0..len)
+                    .map(|i| (i as f32 / len as f32, (i + 1) as f32 / len as f32))
+                    .collect(),
+                own: own.clone(),
+                cut_left: false,
+                cut_right: false,
+                confidence: 1.0,
+            });
+            let mut identity = Identity::default();
+            if !own.is_empty() {
+                identity.findings.insert(index as u32, own);
+            }
+            identity.strict_joins.insert(index as u32, joined);
+            identity.runs.push(Run {
+                t0: 0.0,
+                t1: 1.0,
+                rect,
+                reading: index as u32,
+            });
+            scan.identities.push(identity);
+        }
+        let regions = scan.regions();
+        // Whether a mask at `t` covers the line's characters `from..to`.
+        let covered = |line: Rect, from: f32, to: f32, t: f64| {
+            regions
+                .iter()
+                .filter_map(|region| region.rect_at(t))
+                .any(|m| {
+                    m.x * 1000.0 <= line.x + from * line.w + 0.5
+                        && (m.x + m.w) * 1000.0 >= line.x + to * line.w - 0.5
+                        && m.y * 500.0 <= line.y + 0.5
+                        && (m.y + m.h) * 500.0 >= line.bottom() - 0.5
+                })
+        };
+        for t in [0.1, 0.5, 0.9] {
+            assert!(covered(lines[0].1, 9.0 / 20.0, 1.0, t), "{t} {regions:?}");
+            assert!(covered(lines[1].1, 0.0, 9.0 / 15.0, t), "{t} {regions:?}");
+        }
     }
 
     #[test]
@@ -2396,14 +2461,14 @@ mod tests {
     }
 
     #[test]
-    fn a_join_only_stretch_after_a_gap_is_not_masked_but_the_read_one_is() {
+    fn a_join_only_stretch_after_a_gap_is_masked_too() {
         let regions = joined_email_scan(&[
             (0.0, 0.5, "jo@example.com", true),
             (2.0, 2.5, "jo@example.org", false),
         ]);
-        assert_eq!(regions.len(), 1, "{regions:?}");
-        assert!(regions[0].rect_at(0.25).is_some(), "{regions:?}");
-        assert!(regions[0].rect_at(2.25).is_none(), "{regions:?}");
+        let masked = |t| regions.iter().any(|region| region.rect_at(t).is_some());
+        assert!(masked(0.25), "{regions:?}");
+        assert!(masked(2.25), "{regions:?}");
     }
 
     #[test]
