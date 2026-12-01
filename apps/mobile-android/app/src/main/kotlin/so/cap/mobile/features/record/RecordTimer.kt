@@ -27,11 +27,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlinx.coroutines.delay
 import so.cap.mobile.R
@@ -39,13 +43,18 @@ import so.cap.mobile.R
 private val Warning = Color(0xFFFF9500)
 
 @Composable
-fun RecordTimer(startedAt: TimeMark) {
+fun RecordTimer(startedAt: TimeMark, limit: Duration?) {
     var elapsed by remember { mutableStateOf(startedAt.elapsedNow()) }
     LaunchedEffect(startedAt) {
         while (true) {
             elapsed = startedAt.elapsedNow()
             delay(1_000 - elapsed.inWholeMilliseconds % 1_000)
         }
+    }
+    val warning = limit != null && elapsed >= limit - WARNING_BEFORE_LIMIT
+    val haptics = LocalHapticFeedback.current
+    LaunchedEffect(warning) {
+        if (warning) haptics.performHapticFeedback(HapticFeedbackType.Reject)
     }
     val pulse = rememberInfiniteTransition()
     val dot by
@@ -69,8 +78,15 @@ fun RecordTimer(startedAt: TimeMark) {
             recordingClock(elapsed.inWholeSeconds),
             style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
             fontWeight = FontWeight.SemiBold,
-            color = Color.White,
+            color = if (warning) Warning else Color.White,
         )
+        if (limit != null) {
+            Text(
+                "/ " + recordingClock(limit.inWholeSeconds),
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                color = Color.White.copy(alpha = 0.6f),
+            )
+        }
     }
 }
 
@@ -81,3 +97,5 @@ fun recordingClock(seconds: Long): String {
     return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, rest)
     else "%d:%02d".format(minutes, rest)
 }
+
+private val WARNING_BEFORE_LIMIT = 30.seconds

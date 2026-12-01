@@ -18,4 +18,5 @@
     <string name="recorder_camera_denied_message">Allow camera access in Settings to record. Microphone access adds your voice.</string>
     <string name="recorder_open_settings">Open Settings</string>
     <string name="recorder_microphone_off">Microphone off</string>
+    <string name="recorder_free_limit">Free plan recordings stop at 5 minutes.\nCap Pro has no limit.</string>
 </resources>

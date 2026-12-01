@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -99,8 +100,9 @@ fun RecordScreen(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val model = remember {
-        RecordModel(session, coordinator.recordings, coordinator, folderId)
+        RecordModel(session, coordinator.recordings, coordinator, folderId, scope)
     }
     val recorder = remember {
         CameraRecorder(context.applicationContext, model, coordinator.recordings)
@@ -222,13 +224,22 @@ private fun Controls(
             )
             BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 when {
-                    phase is RecordPhase.Recording -> RecordTimer(phase.startedAt)
+                    phase is RecordPhase.Recording -> RecordTimer(phase.startedAt, model.limit)
                     !finishing -> CaptureModeSwitch(compact = maxWidth < 240.dp)
                 }
             }
             Spacer(Modifier.size(44.dp))
         }
         Spacer(Modifier.weight(1f))
+        if (model.limit != null && !model.isRecording && !finishing) {
+            Text(
+                stringResource(R.string.recorder_free_limit),
+                modifier = Modifier.padding(start = 32.dp, end = 32.dp, bottom = 14.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.75f),
+                textAlign = TextAlign.Center,
+            )
+        }
         if (!model.isRecording && !finishing) {
             ModePicker(Modifier.padding(bottom = 20.dp))
         }

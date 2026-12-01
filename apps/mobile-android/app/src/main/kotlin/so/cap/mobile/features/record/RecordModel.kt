@@ -6,12 +6,17 @@ import androidx.compose.runtime.setValue
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingUploads
 import so.cap.media.CameraCapture.Facing
@@ -53,6 +58,7 @@ class RecordModel(
     private val recordings: RecordingUploads,
     private val coordinator: RecordingCoordinator,
     private val folderId: String?,
+    private val scope: CoroutineScope,
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val now: () -> LocalDateTime = LocalDateTime::now,
 ) {
@@ -73,6 +79,7 @@ class RecordModel(
         private set
 
     private var jobId: String? = null
+    private var limitJob: Job? = null
     private var stopping = false
     private var wantsCamera = false
     private var cameraRunning = false
@@ -82,8 +89,12 @@ class RecordModel(
     val isRecording: Boolean
         get() = phase is RecordPhase.Recording
 
+    val limit: Duration?
+        get() = if (session.isPro) null else FREE_LIMIT
+
     fun prepare(cameraGranted: Boolean, microphoneGranted: Boolean) {
         wantsCamera = true
+        if (session.plan == null) session.refreshPlan()
         val current = phase
         if (
             current != RecordPhase.Preparing &&
@@ -147,11 +158,22 @@ class RecordModel(
         recordings.begin(job)
         send(RecorderCommand.Start(job))
         phase = RecordPhase.Recording(timeSource.markNow())
+        val limit = limit ?: return
+        limitJob = scope.launch {
+            delay(limit)
+            session.toasts.show(
+                "Stopped at 5 minutes, the free plan limit. Cap Pro has no limit.",
+                R.drawable.ic_schedule,
+                Toast.Style.Info,
+            )
+            stop()
+        }
     }
 
     fun stop() {
         if (!isRecording || stopping || jobId == null) return
         stopping = true
+        limitJob?.cancel()
         phase = RecordPhase.Finishing
         send(RecorderCommand.Stop)
     }
@@ -160,6 +182,17 @@ class RecordModel(
         val jobId = jobId ?: return
         if (phase != RecordPhase.Finishing) return
         val duration = result.getOrElse { recordings.job(jobId)?.recordedDuration ?: 0.0 }
+        if (duration < MINIMUM_DURATION) {
+            RecordingUploads.markActive(jobId, false)
+            session.toasts.show(
+                "Recording was too short",
+                R.drawable.ic_radio_button_checked,
+                Toast.Style.Info,
+            )
+            throwAway(jobId)
+            becomeReady()
+            return
+        }
         recordings.finish(jobId, duration)
         RecordingUploads.markActive(jobId, false)
         this.jobId = null
@@ -176,6 +209,7 @@ class RecordModel(
     fun recordingCouldNotStart(message: String) {
         val jobId = jobId ?: return
         session.toasts.show(message, R.drawable.ic_warning, Toast.Style.Error)
+        limitJob?.cancel()
         RecordingUploads.markActive(jobId, false)
         throwAway(jobId)
         becomeReady()
@@ -223,6 +257,8 @@ class RecordModel(
     }
 
     companion object {
+        val FREE_LIMIT: Duration = 300.seconds
+        const val MINIMUM_DURATION = 1.0
         const val SHORT_SIDE = 1080
         const val LONG_SIDE = 1920
         const val FPS = 30
