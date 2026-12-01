@@ -305,6 +305,7 @@ private fun AnalyticsContent(
                 }
             }
         }
+        TrendCard(points = data.chart, range = range)
     }
 }
 

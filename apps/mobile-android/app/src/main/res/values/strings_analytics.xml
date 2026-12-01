@@ -2,9 +2,13 @@
 <resources>
     <string name="analytics_cap_title">Cap analytics</string>
     <string name="analytics_caps">Caps</string>
+    <string name="analytics_chart_label">%1$s over time</string>
     <string name="analytics_comments">Comments</string>
     <string name="analytics_filter">Filter</string>
     <string name="analytics_loading">Loading analytics</string>
+    <string name="analytics_no_activity">No activity in this period.</string>
+    <string name="analytics_over_time">Over time</string>
+    <string name="analytics_point">%1$s on %2$s</string>
     <string name="analytics_pro_message">See who watched, where they watched from and how your Caps perform over time with Cap Pro.</string>
     <string name="analytics_pro_title">Analytics is a Cap Pro feature</string>
     <string name="analytics_reactions">Reactions</string>
