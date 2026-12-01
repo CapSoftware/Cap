@@ -56,6 +56,7 @@ import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.ToastHost
+import so.cap.mobile.features.analytics.AnalyticsScreen
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.CapDetailScreen
 import so.cap.mobile.features.edit.EditorOutcome
@@ -357,7 +358,9 @@ fun MainShell(
                                 onBack = { capsStack.removeLastOrNull() },
                             )
                         }
-                        entry<Route.Analytics> { PlaceholderPage(R.string.tab_analytics) }
+                        entry<Route.Analytics> {
+                            AnalyticsScreen(session.analytics, session, onBack = null)
+                        }
                         entry<Route.Settings> {
                             SettingsScreen(
                                 session = session,
@@ -424,14 +427,6 @@ private fun tabColors() =
         selectedTextColor = MaterialTheme.colorScheme.primary,
         indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
     )
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PlaceholderPage(@StringRes title: Int) {
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Box { TopAppBar(title = { Text(stringResource(title)) }) }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
