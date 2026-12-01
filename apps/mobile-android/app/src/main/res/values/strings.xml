@@ -8,7 +8,13 @@
     <string name="cap_public">Public</string>
     <string name="cap_untitled">Untitled</string>
     <string name="error_text_label">Error: %1$s</string>
+    <plurals name="folder_cap_count">
+        <item quantity="one">%d Cap</item>
+        <item quantity="other">%d Caps</item>
+    </plurals>
+    <string name="folder_label">%1$s folder, %2$s</string>
     <string name="home_bootstrap_failed">Couldn\'t load Cap</string>
+    <string name="home_caps_section">Caps</string>
     <string name="home_empty_personal">Upload a video from Photos or Files, or import from Loom. Recordings from Cap for desktop show up here too.</string>
     <string name="home_empty_space">Caps shared to this space will appear here.</string>
     <string name="home_empty_title">No Caps yet</string>

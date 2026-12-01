@@ -16,14 +16,20 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import so.cap.kit.CapId
+import so.cap.kit.Folder
 import so.cap.mobile.R
+import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.EmptyState
 import so.cap.mobile.designsystem.InkButton
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(session: SessionModel, onOpenCap: (CapId) -> Unit) {
+fun HomeScreen(
+    session: SessionModel,
+    onOpenFolder: (Folder, LibraryScope) -> Unit,
+    onOpenCap: (CapId) -> Unit,
+) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column {
             TopAppBar(
@@ -42,6 +48,7 @@ fun HomeScreen(session: SessionModel, onOpenCap: (CapId) -> Unit) {
                         library = session.library(libraryKey),
                         userId = session.credentials.userId,
                         onRefreshSession = session::refreshBootstrap,
+                        onOpenFolder = { onOpenFolder(it, libraryKey.scope) },
                         onOpenCap = onOpenCap,
                     )
                 }

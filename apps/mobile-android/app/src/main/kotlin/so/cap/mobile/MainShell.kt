@@ -38,9 +38,11 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import kotlinx.serialization.Serializable
+import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.ToastHost
+import so.cap.mobile.features.home.FolderScreen
 import so.cap.mobile.features.home.HomeScreen
 
 enum class AppTab(@StringRes val title: Int, @DrawableRes val icon: Int) {
@@ -54,6 +56,8 @@ sealed interface Route : NavKey {
     @Serializable data object Caps : Route
 
     @Serializable data class Cap(val id: String) : Route
+
+    @Serializable data class Folder(val id: String, val name: String, val spaceId: String?) : Route
 
     @Serializable data object Analytics : Route
 
@@ -113,8 +117,31 @@ fun MainShell(session: SessionModel, settings: @Composable () -> Unit) {
                         entry<Route.Caps> {
                             HomeScreen(
                                 session = session,
+                                onOpenFolder = { folder, scope ->
+                                    if (capsStack.lastOrNull() == Route.Caps) {
+                                        capsStack.add(
+                                            Route.Folder(folder.id, folder.name, scope.spaceId)
+                                        )
+                                    }
+                                },
                                 onOpenCap = { id ->
                                     if (capsStack.lastOrNull() == Route.Caps) {
+                                        capsStack.add(Route.Cap(id.rawValue))
+                                    }
+                                },
+                            )
+                        }
+                        entry<Route.Folder> { route ->
+                            FolderScreen(
+                                session = session,
+                                folderId = route.id,
+                                name = route.name,
+                                scope =
+                                    route.spaceId?.let(LibraryScope::Space)
+                                        ?: LibraryScope.Personal,
+                                onBack = { capsStack.removeLastOrNull() },
+                                onOpenCap = { id ->
+                                    if (capsStack.lastOrNull() == route) {
                                         capsStack.add(Route.Cap(id.rawValue))
                                     }
                                 },

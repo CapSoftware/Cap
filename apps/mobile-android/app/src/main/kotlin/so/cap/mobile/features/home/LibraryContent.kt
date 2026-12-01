@@ -34,7 +34,9 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import so.cap.kit.CapFormat
 import so.cap.kit.CapId
+import so.cap.kit.Folder
 import so.cap.mobile.R
 import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.LibraryScope
@@ -42,6 +44,7 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
 import so.cap.mobile.designsystem.InkButton
+import so.cap.mobile.designsystem.SectionHeader
 import so.cap.mobile.designsystem.SkeletonBlock
 import so.cap.mobile.designsystem.SkeletonText
 import so.cap.mobile.designsystem.shimmering
@@ -51,6 +54,7 @@ fun LibraryContent(
     library: LibraryModel,
     userId: String,
     onRefreshSession: () -> Job,
+    onOpenFolder: (Folder) -> Unit,
     onOpenCap: (CapId) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -79,15 +83,24 @@ fun LibraryContent(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding =
-                PaddingValues(
-                    start = CapTheme.spacing,
-                    top = 8.dp,
-                    end = CapTheme.spacing,
-                    bottom = 24.dp,
-                ),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
+            val folders = library.folders
+            if (library.key.folderId == null && folders.isNotEmpty()) {
+                item(key = "folders", contentType = "folders") {
+                    FolderStrip(folders = folders, onOpen = onOpenFolder)
+                }
+                if (caps.isNotEmpty()) {
+                    item(key = "caps-header", contentType = "header") {
+                        SectionHeader(
+                            title = stringResource(R.string.home_caps_section),
+                            modifier = Modifier.padding(horizontal = CapTheme.spacing),
+                            trailing = library.total.takeIf { it > 0 }?.let(CapFormat::count),
+                        )
+                    }
+                }
+            }
             if (status == LibraryModel.Status.Loaded && caps.isEmpty()) {
                 item(key = "empty", contentType = "empty") {
                     EmptyState(
@@ -100,7 +113,8 @@ fun LibraryContent(
                                     R.string.home_folder_empty_title
                                 }
                             ),
-                        modifier = Modifier.padding(top = 40.dp),
+                        modifier =
+                            Modifier.padding(top = 40.dp).padding(horizontal = CapTheme.spacing),
                         description =
                             stringResource(
                                 if (library.key.scope == LibraryScope.Personal) {
@@ -113,7 +127,12 @@ fun LibraryContent(
                 }
             }
             items(rows, key = { (id) -> "cap:$id" }, contentType = { "cap" }) { (id, cap) ->
-                CapCard(cap = cap, userId = userId, onClick = { onOpenCap(id) })
+                CapCard(
+                    cap = cap,
+                    userId = userId,
+                    onClick = { onOpenCap(id) },
+                    modifier = Modifier.padding(horizontal = CapTheme.spacing),
+                )
                 LaunchedEffect(cap.id) { library.loadMoreIfNeeded(cap) }
             }
             if (library.isLoadingMore) {
