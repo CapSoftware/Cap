@@ -619,6 +619,47 @@ pub fn audio_parts_with(library: &Library, meta: &DocMeta, scratch_root: &Path) 
     parts
 }
 
+/// The backup microphone's files (kept and scratch), as the microphone's:
+/// what the engine repairs the stretches taken from the backup from.
+pub fn backup_parts(library: &Library, meta: &DocMeta) -> Vec<AudioPart> {
+    let mut parts = Vec::new();
+    let bases = [
+        (
+            AUDIO_PARTS_KEY,
+            library
+                .audio_dir(&meta.id)
+                .ok()
+                .and_then(|d| d.parent().map(Path::to_path_buf)),
+        ),
+        (SCRATCH_PARTS_KEY, Some(scratch_dir(&meta.id))),
+    ];
+    for (key, base) in bases {
+        let Some(base) = base else {
+            continue;
+        };
+        let listed = meta
+            .meeting
+            .as_ref()
+            .and_then(|m| m.extra.get(key))
+            .and_then(|v| v.as_array());
+        for part in listed.into_iter().flatten() {
+            if part.get("source").and_then(|s| s.as_str()) != Some(super::backup_mic::PART_SOURCE) {
+                continue;
+            }
+            let Some(file) = part_file(part) else {
+                continue;
+            };
+            let offset_ms = part.get("offsetMs").and_then(|v| v.as_u64()).unwrap_or(0);
+            parts.push(AudioPart {
+                source: Source::Mic,
+                path: base.join(file),
+                offset_samples: timeline::ms_to_samples(offset_ms),
+            });
+        }
+    }
+    parts
+}
+
 fn parts_under(meta: &DocMeta, key: &str, base: &Path) -> Vec<AudioPart> {
     meta.meeting
         .as_ref()

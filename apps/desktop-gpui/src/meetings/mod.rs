@@ -3258,6 +3258,9 @@ impl Meetings {
             for part in persist::audio_parts(&library, &meta) {
                 let _ = engine.send(EngineCommand::AudioPart(part));
             }
+            for part in persist::backup_parts(&library, &meta) {
+                let _ = engine.send(EngineCommand::BackupAudio(part));
+            }
             let low_disk = health::free_bytes(&persist::documents_dir())
                 .is_some_and(|free| free < health::LOW_DISK_BYTES);
             if low_disk {
@@ -3750,6 +3753,7 @@ impl Meetings {
     fn health_tick(&mut self, cx: &mut Context<Self>) {
         self.watch_mic(cx);
         self.watch_mic_kind(cx);
+        self.backup_steps_aside(cx);
         self.watch_output(cx);
         // Debug builds: CAP_GPUI_MEETING_FAKE_CALL=1 acts as if a meeting app
         // held the microphone.
@@ -4179,6 +4183,9 @@ impl Meetings {
             runtime: gpui_tokio::Tokio::handle(cx),
             events: engine_tx,
         });
+        for part in persist::backup_parts(&library, &meta) {
+            let _ = engine.send(EngineCommand::BackupAudio(part));
+        }
         let _ = engine.send(EngineCommand::Finish);
         let engine_pump = cx.spawn(async move |this, cx| {
             while let Ok(event) = engine_rx.recv_async().await {

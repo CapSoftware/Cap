@@ -17,19 +17,17 @@ use super::{
     input_kind, lock_meta, persist, timeline,
 };
 
-/// The part list's source for the backup's files: not a track the
-/// transcript or the player reads, kept so its words can be found again.
+/// Not a source the transcript or the player reads: kept so its words can
+/// be found again.
 pub const PART_SOURCE: &str = "mic-backup";
 
-/// What the note shows about its backup microphone.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BackupStatus {
-    /// The note records a backup microphone.
     pub set: bool,
     /// The note's microphone track is taken from it now.
     pub in_use: bool,
     pub health: capture::SourceHealth,
-    /// It is the built-in microphone and the lid is closed: not opened.
+    /// The built-in microphone with the lid closed: not opened.
     pub lid_closed: bool,
 }
 
@@ -49,7 +47,6 @@ pub fn wanted(settings: &RecordingSettings, primary: Option<&str>) -> Option<Str
     Some(name)
 }
 
-/// The capture side of a backup about to open, and what opens it.
 pub struct Planned {
     pub name: String,
     pub sender: flume::Sender<MicrophoneSamples>,
@@ -73,9 +70,9 @@ pub fn plan(name: String, spans: capture::BackupSpans) -> (Planned, BackupInput)
     )
 }
 
-/// The backup microphone's feed, open while the note records. Dropping it
-/// lets the microphone go.
+/// Dropping it lets the microphone go.
 pub struct BackupMic {
+    name: String,
     actor: ActorRef<MicrophoneFeed>,
     runtime: tokio::runtime::Handle,
     _errors: flume::Receiver<cpal::StreamError>,
@@ -91,18 +88,13 @@ impl BackupMic {
         };
         let settings = crate::store::RecordingDeviceSettings::for_microphone(&name);
         let opening = actor.clone();
+        let label = name.clone();
         runtime.spawn(async move {
             if let Err(error) = opening.ask(AddSender(sender)).await {
                 tracing::warn!(%error, "could not attach the backup microphone");
                 return;
             }
-            let opened = match opening
-                .ask(SetInput {
-                    label: name,
-                    settings,
-                })
-                .await
-            {
+            let opened = match opening.ask(SetInput { label, settings }).await {
                 Ok(ready) => ready.await.map(|_| ()).map_err(|error| error.to_string()),
                 Err(error) => Err(error.to_string()),
             };
@@ -112,6 +104,7 @@ impl BackupMic {
             }
         });
         Self {
+            name,
             actor,
             runtime,
             _errors: errors,
@@ -170,6 +163,18 @@ impl Meetings {
                 let Some(recording) = this.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
                     return;
                 };
+                // Automatic may only now have landed on its input.
+                let primary = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+                if primary.as_deref() == Some(planned.name.as_str()) {
+                    tracing::info!(
+                        "the note's microphone is on the backup's input: no backup for this note"
+                    );
+                    if let Some(active) = this.active.as_mut() {
+                        active.backup = BackupStatus::default();
+                    }
+                    this.mark_active(cx);
+                    return;
+                }
                 tracing::info!(?kind, lid_closed, "the backup microphone's kind");
                 planned
                     .zeros
@@ -189,6 +194,31 @@ impl Meetings {
             .ok();
         })
         .detach();
+    }
+
+    /// Once a second: when the note's microphone has been moved onto the
+    /// backup's input (the lid move, the watch, a pick), the backup steps
+    /// aside for the rest of the note, so the two are never one device.
+    pub(super) fn backup_steps_aside(&mut self, cx: &mut Context<Self>) {
+        let primary = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        let Some(recording) = self.recording.as_mut() else {
+            return;
+        };
+        if recording
+            .backup
+            .as_ref()
+            .is_none_or(|backup| primary.as_deref() != Some(backup.name.as_str()))
+        {
+            return;
+        }
+        tracing::info!(
+            "the note's microphone moved onto the backup's input: the backup steps aside"
+        );
+        recording.backup = None;
+        if let Some(active) = self.active.as_mut() {
+            active.backup = BackupStatus::default();
+        }
+        self.mark_active(cx);
     }
 
     pub(super) fn on_backup(
@@ -225,6 +255,13 @@ impl Meetings {
             return;
         };
         let doc_id = recording.doc_id.clone();
+        let _ = recording
+            .engine
+            .send(super::EngineCommand::BackupAudio(super::AudioPart {
+                source: super::Source::Mic,
+                path: path.clone(),
+                offset_samples,
+            }));
         let Some(library) = self.library().cloned() else {
             return;
         };
@@ -258,7 +295,6 @@ impl Meetings {
     }
 }
 
-/// A backup file's entry in the note's part list.
 pub fn part(name: &str, scratch: bool, offset_ms: u64) -> serde_json::Value {
     json!({
         "file": if scratch { name.to_string() } else { format!("{}/{name}", cap_meetings::library::AUDIO_DIR) },

@@ -47,6 +47,9 @@ pub mod reason {
     pub const TAIL: &str = "tail";
     /// Speech in the saved audio that no line covers, found after Stop.
     pub const SWEEP: &str = "sweep";
+    /// Microphone audio taken from the backup microphone: its words are in
+    /// the backup's file, not the microphone track.
+    pub const BACKUP: &str = "backup";
 }
 
 /// The after-Stop sweep's speech detector: 30 ms frames this far above the
@@ -151,6 +154,9 @@ pub enum EngineCommand {
     Append(Vec<LogLine>),
     /// Capture opened another file for a track (after a failed write).
     AudioPart(AudioPart),
+    /// A file of the backup microphone (source Mic): what gaps where the
+    /// microphone track was taken from the backup are repaired from.
+    BackupAudio(AudioPart),
     /// The meeting's echo stretches (start ms, call heard on the microphone),
     /// sent whenever they change and before `Finish`.
     EchoStretches(Vec<(u64, bool)>),
@@ -462,6 +468,9 @@ struct Worker {
     #[cfg(test)]
     hooks: TestHooks,
     backup_spans: super::capture::BackupSpans,
+    backup_audio: Vec<AudioPart>,
+    /// A gap being read is one of [`reason::BACKUP`]'s.
+    reading_backup: bool,
 }
 
 /// Answers a clip in place of the server (tests).
@@ -775,6 +784,8 @@ impl Worker {
             #[cfg(test)]
             hooks: TestHooks::default(),
             backup_spans: Default::default(),
+            backup_audio: Vec::new(),
+            reading_backup: false,
         };
         worker.status.gaps = worker.gaps.len() as u32;
         worker.set_mode(mode, None);
@@ -938,6 +949,11 @@ impl Worker {
         match command {
             EngineCommand::SetMode(mode) => self.set_mode(mode, None),
             EngineCommand::Append(lines) => self.append(&lines),
+            EngineCommand::BackupAudio(part) => {
+                if !self.backup_audio.contains(&part) {
+                    self.backup_audio.push(part);
+                }
+            }
             EngineCommand::AudioPart(part) => {
                 if !self.config.audio.contains(&part) {
                     self.config.audio.push(part);
@@ -1055,6 +1071,11 @@ impl Worker {
     fn open_gap(&mut self, source: Source, segments: Vec<(u64, u64)>, why: &str) {
         let Some(start) = segments.iter().map(|s| s.0).min() else {
             return;
+        };
+        let why = if source == Source::Mic && self.in_backup_span(start) {
+            reason::BACKUP
+        } else {
+            why
         };
         let end = segments.iter().map(|s| s.0 + s.1).max().unwrap_or(start);
         if end <= start {
@@ -1848,8 +1869,7 @@ impl Worker {
     /// The saved file a moment of a track is in: the last one starting at
     /// or before it.
     fn part_at(&self, source: Source, at: u64) -> Option<AudioPart> {
-        self.config
-            .audio
+        self.parts()
             .iter()
             .filter(|p| p.source == source && p.offset_samples <= at)
             .max_by_key(|p| p.offset_samples)
@@ -1877,8 +1897,7 @@ impl Worker {
                 break;
             }
             let Some(next) = self
-                .config
-                .audio
+                .parts()
                 .iter()
                 .filter(|p| {
                     p.source == source
@@ -1926,17 +1945,38 @@ impl Worker {
     /// Where the first of the track's files starting in `(after, before)`
     /// begins.
     fn next_part_start(&self, source: Source, after: u64, before: u64) -> Option<u64> {
-        self.config
-            .audio
+        self.parts()
             .iter()
             .filter(|p| p.source == source && p.offset_samples > after && p.offset_samples < before)
             .map(|p| p.offset_samples)
             .min()
     }
 
+    /// The files a gap is read from: the backup's for one of its gaps.
+    fn parts(&self) -> &[AudioPart] {
+        if self.reading_backup {
+            &self.backup_audio
+        } else {
+            &self.config.audio
+        }
+    }
+
+    fn in_backup_span(&self, at: u64) -> bool {
+        self.backup_spans
+            .lock()
+            .is_ok_and(|spans| spans.iter().any(|(from, to)| at >= *from && at < *to))
+    }
+
+    fn gap_jobs(&mut self, gap: &Gap) -> Option<Vec<SegmentJob>> {
+        self.reading_backup = gap.reason == reason::BACKUP && !self.backup_audio.is_empty();
+        let jobs = self.gap_jobs_from_parts(gap);
+        self.reading_backup = false;
+        jobs
+    }
+
     /// A gap's audio as segments: the exact ones when known, else the
     /// speech found again in the span. None when the audio can't be read.
-    fn gap_jobs(&mut self, gap: &Gap) -> Option<Vec<SegmentJob>> {
+    fn gap_jobs_from_parts(&mut self, gap: &Gap) -> Option<Vec<SegmentJob>> {
         let mut jobs = Vec::new();
         if gap.segments.is_empty() {
             let mut segmenter = Segmenter::new(match gap.source {

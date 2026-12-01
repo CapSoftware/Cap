@@ -1653,3 +1653,26 @@ fn lines_from_the_backup_microphone_say_so_and_no_others() {
         );
     }
 }
+
+#[test]
+fn audio_taken_from_the_backup_waits_in_the_ledger_as_the_backups() {
+    let ran = run_opts(Opts {
+        cloud: Some(Answer::Fail),
+        budget: Duration::ZERO,
+        segments: vec![job()],
+        backup_spans: vec![(START, u64::MAX)],
+        ..Opts::default()
+    });
+    let gaps = ran.transcript.gaps();
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0].reason, reason::BACKUP);
+    // Outside the backup's stretch it stays the microphone's.
+    let ran = run_opts(Opts {
+        cloud: Some(Answer::Fail),
+        budget: Duration::ZERO,
+        segments: vec![job()],
+        backup_spans: vec![(0, START)],
+        ..Opts::default()
+    });
+    assert_eq!(ran.transcript.gaps()[0].reason, reason::CLOUD);
+}
