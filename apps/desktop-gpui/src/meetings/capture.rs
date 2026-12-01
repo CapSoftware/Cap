@@ -4055,4 +4055,40 @@ mod tests {
         assert!(!heard_long_enough(loud_for(3)), "a 300 ms pop");
         assert!(heard_long_enough(loud_for(20)), "2 s of speech");
     }
+
+    #[test]
+    #[ignore]
+    fn dh_trial_on_a_file() {
+        let path = std::env::var("DH_TRIAL_RAW").expect("DH_TRIAL_RAW");
+        let bytes = std::fs::read(path).expect("read");
+        let samples: Vec<f32> = bytes
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        let signal = MicSignal::default();
+        let mut worker = SignalFrames::default();
+        let origin = Instant::now();
+        let input = signal.next_input(origin);
+        for (i, frame) in samples.chunks(4_800).enumerate() {
+            let rms = (frame.iter().map(|x| x * x).sum::<f32>() / frame.len() as f32).sqrt();
+            let peak = frame.iter().fold(0f32, |m, x| m.max(x.abs()));
+            let zeros = frame.iter().filter(|x| **x == 0.0).count();
+            let f = SignalFrame::new(rms, peak);
+            let before = worker.judged.frames;
+            let verdict = worker.push(&signal, origin, 48_000, i as f64 * 0.1, frame);
+            println!(
+                "frame {i:3} t={:.1}s rms {:7.1} peak {:7.1} zeros {zeros:4}/{} counted {} verdict {:?}",
+                i as f64 * 0.1,
+                f.rms_db,
+                f.peak_db,
+                frame.len(),
+                worker.judged.frames > before,
+                verdict
+            );
+            if verdict.is_some() && i > 40 {
+                break;
+            }
+        }
+        println!("judged {:?}", signal.judged(input));
+    }
 }
