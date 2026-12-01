@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="recorder_mode_instant">Instant Mode</string>
+    <string name="recorder_mode_instant_short">Instant</string>
+    <string name="recorder_mode_studio">Studio Mode</string>
+    <string name="recorder_mode_screenshot">Screenshot Mode</string>
+    <string name="recorder_coming_soon">Coming soon</string>
+    <string name="recorder_mode_coming_soon">%1$s is coming soon</string>
+    <string name="recorder_mode_camera">Camera</string>
+    <string name="recorder_mode_screen">Screen</string>
+    <string name="recorder_start">Start recording</string>
+    <string name="recorder_stop">Stop recording</string>
+    <string name="recorder_flip_to_back">Switch to back camera</string>
+    <string name="recorder_flip_to_front">Switch to front camera</string>
+    <string name="recorder_recording">Recording</string>
+    <string name="recorder_camera_unavailable">Camera unavailable</string>
+</resources>

@@ -38,6 +38,7 @@ import so.cap.kit.AuthCallback
 import so.cap.mobile.app.AppModel
 import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.Phase
+import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.UploadCenter
@@ -146,6 +147,7 @@ class MainActivity : ComponentActivity() {
                             sessions,
                             capModels,
                             services.uploadCenter,
+                            services.recordingCoordinator,
                             services.version,
                             ::signInWith,
                         )
@@ -199,6 +201,7 @@ private fun Root(
     sessions: SessionHolder,
     capModels: CapDetailModels,
     uploads: UploadCenter,
+    recordings: RecordingCoordinator,
     version: AppVersion,
     onProvider: (String) -> Unit,
 ) {
@@ -221,6 +224,7 @@ private fun Root(
                             session = session,
                             capModels = capModels,
                             uploads = uploads,
+                            recordings = recordings,
                             shareLink = model.pendingShareLink,
                             onShareLinkOpened = { model.pendingShareLink = null },
                             version = version,

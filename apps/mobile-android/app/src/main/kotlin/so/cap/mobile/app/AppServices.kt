@@ -22,6 +22,7 @@ import so.cap.kit.PendingUploads
 import so.cap.kit.RecordingUploads
 import so.cap.kit.SnapshotCache
 import so.cap.kit.UploadEngine
+import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.UploadWorker
 
 class AppVersion(val name: String, val build: Long)
@@ -76,6 +77,15 @@ class AppServices(
             engine = uploads,
             currentUserId = { vault.credentials?.userId },
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        )
+    }
+
+    val recordingCoordinator: RecordingCoordinator by lazy {
+        RecordingCoordinator(
+            recordings = recordingUploads,
+            api = api,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            startUploads = { RecordingUploadWorker.enqueue(context) },
         )
     }
 

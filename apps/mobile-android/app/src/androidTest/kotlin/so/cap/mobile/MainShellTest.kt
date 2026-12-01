@@ -1,5 +1,6 @@
 package so.cap.mobile
 
+import android.Manifest
 import android.content.Intent
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
@@ -31,6 +32,9 @@ class MainShellTest {
 
     @Before
     fun startSignedIn() {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
+        automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
         scenario =
             ActivityScenario.launch(
                 Intent(app, MainActivity::class.java)
@@ -82,7 +86,7 @@ class MainShellTest {
 
         tab("Record").performClick()
         compose.onNode(hasContentDescription("Close")).assertIsDisplayed()
-        pageTitle("Record").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Instant Mode")).assertIsDisplayed()
         tab("Settings").assertDoesNotExist()
 
         compose.onNode(hasContentDescription("Close")).performClick()

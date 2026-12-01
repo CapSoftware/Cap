@@ -1,0 +1,486 @@
+package so.cap.mobile.features.record
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlinx.coroutines.delay
+import so.cap.media.CameraCapture.Facing
+import so.cap.mobile.R
+import so.cap.mobile.app.RecordingCoordinator
+import so.cap.mobile.app.SessionModel
+import so.cap.mobile.designsystem.CapTheme
+
+private val Glass = Color.White.copy(alpha = 0.16f)
+private val Selected = Color.White.copy(alpha = 0.22f)
+
+@Composable
+fun RecordScreen(
+    session: SessionModel,
+    coordinator: RecordingCoordinator,
+    folderId: String?,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val model = remember {
+        RecordModel(session, coordinator.recordings, coordinator, folderId)
+    }
+    val recorder = remember {
+        CameraRecorder(context.applicationContext, model, coordinator.recordings)
+    }
+    LaunchedEffect(model) { model.commands.collect(recorder::execute) }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        val camera = isGranted(context, Manifest.permission.CAMERA)
+        val microphone = isGranted(context, Manifest.permission.RECORD_AUDIO)
+        model.prepare(camera, microphone)
+    }
+    DisposableEffect(model) {
+        onDispose {
+            model.teardown()
+            recorder.release()
+        }
+    }
+    val configuration = LocalConfiguration.current
+    LaunchedEffect(configuration) {
+        model.setDisplayRotation(ContextCompat.getDisplayOrDefault(context).rotation * 90)
+    }
+    val view = LocalView.current
+    val activity = LocalActivity.current
+    val recording = model.isRecording
+    DisposableEffect(recording) {
+        view.keepScreenOn = recording
+        val insets = activity?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        if (recording) {
+            insets?.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insets?.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            view.keepScreenOn = false
+            insets?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+    val close: () -> Unit = {
+        if (!model.isRecording && model.phase != RecordPhase.Finishing) onClose()
+    }
+    BackHandler(onBack = close)
+
+    CapTheme(darkTheme = true) {
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            val phase = model.phase
+            val live =
+                phase == RecordPhase.Ready ||
+                    phase is RecordPhase.Recording ||
+                    phase == RecordPhase.Finishing
+            val viewfinderAlpha by animateFloatAsState(if (live) 1f else 0f, tween(250))
+            Viewfinder(recorder, Modifier.fillMaxSize().alpha(viewfinderAlpha))
+            when (phase) {
+                is RecordPhase.Unavailable ->
+                    Blocked(
+                        icon = R.drawable.ic_videocam_off,
+                        title = stringResource(R.string.recorder_camera_unavailable),
+                        message = phase.message,
+                    )
+                RecordPhase.Preparing -> CircularProgressIndicator(color = Color.White)
+                else -> Unit
+            }
+            Controls(
+                model,
+                close,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Controls(
+    model: RecordModel,
+    onClose: () -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    val phase = model.phase
+    val finishing = phase == RecordPhase.Finishing
+    Column(
+        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GlassIconButton(
+                icon = R.drawable.ic_close,
+                label =
+                    stringResource(
+                        R.string.recorder_close
+                    ),
+                size = 44,
+                enabled = !finishing,
+                onClick = onClose,
+            )
+            BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                when {
+                    phase is RecordPhase.Recording -> RecordTimer(phase.startedAt)
+                    !finishing -> CaptureModeSwitch(compact = maxWidth < 240.dp)
+                }
+            }
+            Spacer(Modifier.size(44.dp))
+        }
+        Spacer(Modifier.weight(1f))
+        if (!model.isRecording && !finishing) {
+            ModePicker(Modifier.padding(bottom = 20.dp))
+        }
+        Row(
+            Modifier.widthIn(max = 440.dp)
+                .fillMaxWidth()
+                .padding(start = 36.dp, end = 36.dp, bottom = 24.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Spacer(Modifier.size(52.dp))
+            RecordButton(
+                isRecording = model.isRecording,
+                isBusy = finishing,
+                enabled = phase == RecordPhase.Ready || model.isRecording,
+            ) {
+                if (model.isRecording) {
+                    haptics.performHapticFeedback(HapticFeedbackType.ToggleOff)
+                    model.stop()
+                } else {
+                    haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
+                    model.record()
+                }
+            }
+            val turn by
+                animateFloatAsState(
+                    if (model.facing == Facing.BACK) 180f else 0f,
+                    spring(stiffness = 300f),
+                )
+            GlassIconButton(
+                icon = R.drawable.ic_cameraswitch,
+                label =
+                    stringResource(
+                        if (model.facing == Facing.FRONT) R.string.recorder_flip_to_back
+                        else R.string.recorder_flip_to_front
+                    ),
+                size = 52,
+                enabled = !model.isFlipping && (phase == RecordPhase.Ready || model.isRecording),
+                turn = turn,
+                onClick = model::flip,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Viewfinder(recorder: CameraRecorder, modifier: Modifier) {
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            SurfaceView(context).apply {
+                holder.addCallback(
+                    object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) = Unit
+
+                        override fun surfaceChanged(
+                            holder: SurfaceHolder,
+                            format: Int,
+                            width: Int,
+                            height: Int,
+                        ) {
+                            recorder.setViewfinder(holder.surface)
+                        }
+
+                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                            recorder.setViewfinder(null)
+                        }
+                    }
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun GlassIconButton(
+    @DrawableRes icon: Int,
+    label: String,
+    size: Int,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    turn: Float = 0f,
+) {
+    Box(
+        Modifier.size(size.dp)
+            .clip(CircleShape)
+            .background(Glass)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label }
+            .alpha(if (enabled) 1f else 0.5f),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(icon),
+            contentDescription = null,
+            modifier = Modifier.size(20.dp).graphicsLayer { rotationY = turn },
+            tint = Color.White,
+        )
+    }
+}
+
+private enum class CaptureMode(
+    @StringRes val title: Int,
+    @StringRes val shortTitle: Int,
+    @DrawableRes val icon: Int,
+) {
+    Instant(
+        R.string.recorder_mode_instant,
+        R.string.recorder_mode_instant_short,
+        R.drawable.ic_bolt,
+    ),
+    Studio(R.string.recorder_mode_studio, R.string.recorder_mode_studio, R.drawable.ic_movie),
+    Screenshot(
+        R.string.recorder_mode_screenshot,
+        R.string.recorder_mode_screenshot,
+        R.drawable.ic_screenshot_frame,
+    ),
+}
+
+@Composable
+private fun CaptureModeSwitch(compact: Boolean) {
+    val haptics = LocalHapticFeedback.current
+    var comingSoon by remember { mutableStateOf<CaptureMode?>(null) }
+    var taps by remember { mutableIntStateOf(0) }
+    LaunchedEffect(taps) {
+        if (comingSoon == null) return@LaunchedEffect
+        delay(COMING_SOON_MILLIS)
+        comingSoon = null
+    }
+    val switchAlpha by animateFloatAsState(if (comingSoon == null) 1f else 0f, tween(200))
+    Box(
+        Modifier.clip(CircleShape).background(Glass).padding(4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier.alpha(switchAlpha)
+                .then(if (comingSoon == null) Modifier else Modifier.clearAndSetSemantics {}),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val instant = stringResource(CaptureMode.Instant.title)
+            Row(
+                Modifier.height(36.dp)
+                    .clip(CircleShape)
+                    .background(Selected)
+                    .padding(horizontal = 12.dp)
+                    .clearAndSetSemantics {
+                        contentDescription = instant
+                        selected = true
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    painterResource(CaptureMode.Instant.icon),
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = Color.White,
+                )
+                Text(
+                    stringResource(
+                        if (compact) CaptureMode.Instant.shortTitle else CaptureMode.Instant.title
+                    ),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            for (option in listOf(CaptureMode.Studio, CaptureMode.Screenshot)) {
+                val title = stringResource(option.title)
+                val soon = stringResource(R.string.recorder_coming_soon)
+                Box(
+                    Modifier.size(width = 40.dp, height = 36.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = comingSoon == null, role = Role.Button) {
+                            comingSoon = option
+                            taps++
+                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        }
+                        .semantics {
+                            contentDescription = title
+                            stateDescription = soon
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painterResource(option.icon),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = Color.White.copy(alpha = 0.55f),
+                    )
+                }
+            }
+        }
+        val shown = comingSoon
+        if (shown != null) {
+            Text(
+                stringResource(R.string.recorder_mode_coming_soon, stringResource(shown.title)),
+                modifier =
+                    Modifier.padding(horizontal = 8.dp).semantics {
+                        liveRegion = LiveRegionMode.Polite
+                    },
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModePicker(modifier: Modifier) {
+    val soon = stringResource(R.string.recorder_coming_soon)
+    Row(
+        modifier.clip(CircleShape).background(Glass).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(
+            Modifier.height(34.dp)
+                .clip(CircleShape)
+                .background(Selected)
+                .padding(horizontal = 16.dp)
+                .semantics(mergeDescendants = true) { selected = true },
+            contentAlignment = Alignment.Center,
+        ) {
+            ModeTitle(R.string.recorder_mode_camera, Color.White)
+        }
+        Box(
+            Modifier.height(34.dp).padding(horizontal = 16.dp).semantics(mergeDescendants = true) {
+                stateDescription = soon
+            },
+            contentAlignment = Alignment.Center,
+        ) {
+            ModeTitle(R.string.recorder_mode_screen, Color.White.copy(alpha = 0.45f))
+        }
+    }
+}
+
+@Composable
+private fun ModeTitle(@StringRes title: Int, color: Color) {
+    Text(
+        stringResource(title),
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = color,
+    )
+}
+
+@Composable
+private fun Blocked(
+    @DrawableRes icon: Int,
+    title: String,
+    message: String,
+) {
+    Column(
+        Modifier.padding(horizontal = 40.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            painterResource(icon),
+            contentDescription = null,
+            modifier = Modifier.size(44.dp),
+            tint = Color.White.copy(alpha = 0.6f),
+        )
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color.White.copy(alpha = 0.7f),
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+private fun isGranted(context: Context, permission: String): Boolean =
+    ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+private const val COMING_SOON_MILLIS = 2400L

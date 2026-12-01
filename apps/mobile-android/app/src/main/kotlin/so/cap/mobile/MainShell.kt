@@ -52,6 +52,7 @@ import so.cap.kit.CapId
 import so.cap.kit.ShareTarget
 import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.LibraryScope
+import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
@@ -68,6 +69,7 @@ import so.cap.mobile.features.home.FolderScreen
 import so.cap.mobile.features.home.HomeScreen
 import so.cap.mobile.features.home.LoomImportSheet
 import so.cap.mobile.features.home.OpenLinkSheet
+import so.cap.mobile.features.record.RecordScreen
 import so.cap.mobile.features.settings.DeleteAccountScreen
 import so.cap.mobile.features.settings.NotificationSettingsScreen
 import so.cap.mobile.features.settings.OrganizationScreen
@@ -113,6 +115,7 @@ fun MainShell(
     session: SessionModel,
     capModels: CapDetailModels,
     uploads: UploadCenter,
+    recordings: RecordingCoordinator,
     shareLink: ShareTarget?,
     onShareLinkOpened: () -> Unit,
     version: AppVersion,
@@ -121,6 +124,7 @@ fun MainShell(
 ) {
     var tab by rememberSaveable { mutableStateOf(AppTab.Caps) }
     var recorderOpen by rememberSaveable { mutableStateOf(false) }
+    var recorderFolderId by rememberSaveable { mutableStateOf<String?>(null) }
     val capsStack = rememberNavBackStack(Route.Caps)
     val analyticsStack = rememberNavBackStack(Route.Analytics)
     val settingsStack = rememberNavBackStack(Route.Settings)
@@ -132,6 +136,8 @@ fun MainShell(
         }
 
     LaunchedEffect(uploads, session) { uploads.attach(session) }
+
+    LaunchedEffect(recordings, session) { recordings.session = session }
 
     LaunchedEffect(capModels, capsStack) {
         snapshotFlow { (capsStack + analyticsStack).filterIsInstance<Route.Cap>() }
@@ -189,7 +195,10 @@ fun MainShell(
     val addIn: (String?) -> (AddAction) -> Unit = { folderId ->
         { action ->
             when (action) {
-                AddAction.Record -> recorderOpen = true
+                AddAction.Record -> {
+                    recorderFolderId = folderId
+                    recorderOpen = true
+                }
                 AddAction.OpenLink -> linkSheetOpen = true
                 AddAction.UploadPhotos -> {
                     uploadFolderId = folderId
@@ -231,7 +240,10 @@ fun MainShell(
                     TabItem(AppTab.Caps, selected = tab == AppTab.Caps) { tab = AppTab.Caps }
                     NavigationBarItem(
                         selected = false,
-                        onClick = { recorderOpen = true },
+                        onClick = {
+                            recorderFolderId = null
+                            recorderOpen = true
+                        },
                         colors = tabColors(),
                         icon = {
                             Icon(
@@ -427,8 +439,12 @@ fun MainShell(
             enter = slideInVertically { it },
             exit = slideOutVertically { it },
         ) {
-            BackHandler { recorderOpen = false }
-            RecorderPlaceholder(onClose = { recorderOpen = false })
+            RecordScreen(
+                session = session,
+                coordinator = recordings,
+                folderId = recorderFolderId,
+                onClose = { recorderOpen = false },
+            )
         }
     }
 }
@@ -473,26 +489,6 @@ private fun BackPlaceholder(title: String, body: String?, onBack: () -> Unit) {
                 },
             )
             if (body != null) Text(text = body, modifier = Modifier.padding(CapTheme.spacing))
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun RecorderPlaceholder(onClose: () -> Unit) {
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Box {
-            TopAppBar(
-                title = { Text(stringResource(R.string.tab_record)) },
-                navigationIcon = {
-                    IconButton(onClick = onClose) {
-                        Icon(
-                            painterResource(R.drawable.ic_close),
-                            contentDescription = stringResource(R.string.recorder_close),
-                        )
-                    }
-                },
-            )
         }
     }
 }
