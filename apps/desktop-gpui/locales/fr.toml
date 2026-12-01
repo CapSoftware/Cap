@@ -4328,6 +4328,8 @@ hide = "Masquer la transcription"
 listening_hint = "Dites quelque chose et cela apparaîtra ici."
 empty_hint = "La transcription apparaît ici dès que quelqu'un parle."
 mic_auto = "Micro automatique"
+mic_next_note = "Les changements s'appliquent à la prochaine note"
+mic_not_switched = "{name} ne s'est pas ouvert. Cette note garde son micro."
 consent = "Le son reste sur cet ordinateur. Prévenez les participants que vous prenez des notes."
 
 [documents.note]
