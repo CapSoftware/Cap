@@ -1,0 +1,104 @@
+name: Build cache probe
+
+# One-off measurement (scratch branch, not for main): what a warm compiler
+# cache would save a worker job that starts from a wiped target folder.
+#   cold      no cache, empty target (today's job after a take)
+#   sccache   target wiped, sccache warm (a cache the take keeps)
+#   kept      target kept, one source file changed (a kept target folder)
+# for the desktop app (dev and release profiles) and the CLI (release).
+
+on:
+  push:
+    branches:
+      - "ci/build-cache-probe"
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 180
+    env:
+      TARGET: aarch64-apple-darwin
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      SCCACHE_DIR: ${{ runner.temp }}/sccache
+      SCCACHE_CACHE_SIZE: 60G
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@1.88.0
+
+      - name: Tools
+        run: |
+          brew install sccache
+          sccache --version
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+
+      - name: Setup
+        run: |
+          node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          rustup toolchain install 1.95.0 --profile minimal
+
+      - name: Measure
+        shell: bash
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/times.tsv"
+          : > "$out"
+          t() { # t <label> <command...>
+            local label=$1; shift
+            local s=$(date +%s)
+            "$@" > "$RUNNER_TEMP/$label.log" 2>&1
+            local rc=$?
+            local secs=$(( $(date +%s) - s ))
+            printf '%s\t%s\t%s\n' "$label" "$secs" "$rc" | tee -a "$out"
+          }
+          app() { (cd apps/desktop-gpui && cargo +1.95.0 build "$@"); }
+          cli() { cargo build --release -p cap -p cap-muxer; }
+          wipe() { rm -rf apps/desktop-gpui/target/debug apps/desktop-gpui/target/release target/debug target/release; }
+          edit() { printf '\n// probe %s\n' "$(date +%s%N)" >> crates/rendering/src/lib.rs; }
+
+          # Dev profile (what worker jobs build for tests and harnesses).
+          t dev-cold app
+          wipe
+          export RUSTC_WRAPPER=sccache
+          sccache --zero-stats > /dev/null
+          t dev-sccache-fill app
+          wipe
+          sccache --zero-stats > /dev/null
+          t dev-sccache-warm app
+          sccache --show-stats | grep -E 'Cache hits|Cache misses|Non-cacheable' | sed 's/^/  dev warm: /'
+          edit
+          t dev-kept-one-file app
+          git checkout crates/rendering/src/lib.rs
+          unset RUSTC_WRAPPER
+
+          # Release profile (what proofs measure; thin LTO, one codegen unit).
+          wipe
+          t release-cold app --release
+          t cli-release-cold cli
+          wipe
+          export RUSTC_WRAPPER=sccache
+          t release-sccache-fill app --release
+          t cli-release-sccache-fill cli
+          wipe
+          sccache --zero-stats > /dev/null
+          t release-sccache-warm app --release
+          t cli-release-sccache-warm cli
+          sccache --show-stats | grep -E 'Cache hits|Cache misses|Non-cacheable' | sed 's/^/  release warm: /'
+          edit
+          t release-kept-one-file app --release
+          git checkout crates/rendering/src/lib.rs
+
+          echo "sccache dir: $(du -sh "$SCCACHE_DIR" | cut -f1)"
+          echo "app target: $(du -sh apps/desktop-gpui/target | cut -f1)  root target: $(du -sh target | cut -f1)"
+          { echo '| case | seconds | exit |'; echo '|---|---|---|'; awk -F'\t' '{print "| "$1" | "$2" | "$3" |"}' "$out"; } >> "$GITHUB_STEP_SUMMARY"
+          for f in "$RUNNER_TEMP"/*.log; do grep -m3 -E '^error' "$f" && echo "in $f"; done || true
