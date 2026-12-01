@@ -1,2 +1,3 @@
 GATE_SIDES=base,head
 DEV_ROUNDS=1
+DEV_NOOP=1
