@@ -103,7 +103,7 @@ jobs:
       - name: Pack text results
         if: always()
         shell: bash
-        run: mkdir -p res && find out \\( -name '*.json' -o -name '*.txt' \\) -exec sh -c 'mkdir -p res/$(dirname "$1") && cp "$1" res/"$1"' _ {} \;
+        run: mkdir -p res && find out \( -name '*.json' -o -name '*.txt' \) -exec sh -c 'mkdir -p res/$(dirname "$1") && cp "$1" res/"$1"' _ {} \;
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: warphead-results, path: res, retention-days: 5 }
