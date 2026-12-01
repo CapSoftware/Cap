@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v4
         if: runner.os == 'Linux' && steps.gate.outputs.go == 'true'
         with:
-          ref: 98fb6a55bc6960e9eadf280a6434081edb07b131
+          ref: cf3358945084a51cc48c3e160aca58ddd51080bb
           path: cap
           persist-credentials: false
           sparse-checkout: .github
