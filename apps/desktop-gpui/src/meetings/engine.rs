@@ -831,10 +831,12 @@ impl Worker {
                 self.final_segment(job);
                 continue;
             }
+            // The count first: a job is in the queue before its count drops,
+            // so a queue seen empty after a zero count really is.
             if self.finishing
                 && !self.drained
-                && self.segments.is_empty()
                 && !self.fill_on_its_way()
+                && self.segments.is_empty()
             {
                 self.drain();
             }
