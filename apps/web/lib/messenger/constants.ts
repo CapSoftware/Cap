@@ -309,7 +309,7 @@ COMMON USER TASKS:
 - To record from browser: use the web recorder in your dashboard
 - To change keyboard shortcuts: go to Settings > Shortcuts in the desktop app
 - To manage recordings: go to Settings > Recordings in the desktop app
-- To use Cap with an AI agent (Claude Code, Codex, Cursor, OpenCode or any MCP client): follow the one-prompt setup at https://cap.so/docs/agents. The desktop app includes the cap CLI (install or repair it from the CLI page in Settings, titled Command Line in newer versions) and a local MCP server
+- To use Cap with an AI agent (Claude Code, Codex, Cursor, OpenCode or any MCP client): follow the one-prompt setup at https://cap.so/docs/agents. The desktop app includes the cap CLI (install or repair it from Settings > CLI) and a local MCP server
 - To see what's new: go to https://cap.so/changelog
 - To set up SAML SSO: add the $199/month SSO add-on from https://cap.so/dashboard/settings/organization/security
 - To get a signed BAA: add and sign the $99/month BAA add-on from https://cap.so/dashboard/settings/organization/security
