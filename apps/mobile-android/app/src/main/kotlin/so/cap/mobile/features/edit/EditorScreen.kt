@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -31,7 +32,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
+import kotlinx.coroutines.launch
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapTheme
@@ -72,7 +77,12 @@ fun EditorScreen(
 ) {
     LaunchedEffect(model) { model.load() }
     DisposableEffect(model) { onDispose { model.close() } }
-    val cancel = { onFinished(EditorOutcome.Cancelled) }
+    val scope = rememberCoroutineScope()
+    var confirmingDiscard by rememberSaveable { mutableStateOf(false) }
+    var confirmingRestore by rememberSaveable { mutableStateOf(false) }
+    val cancel = {
+        if (model.hasChanges) confirmingDiscard = true else onFinished(EditorOutcome.Cancelled)
+    }
     BackHandler(onBack = cancel)
     CapTheme(darkTheme = true) {
         Column(Modifier.fillMaxSize().background(Color.Black)) {
@@ -80,6 +90,22 @@ fun EditorScreen(
                 title = { Text(stringResource(R.string.editor_title)) },
                 navigationIcon = {
                     TextButton(onClick = cancel) { Text(stringResource(R.string.action_cancel)) }
+                },
+                actions = {
+                    val saveLabel = stringResource(R.string.editor_save)
+                    TextButton(
+                        onClick = {
+                            scope.launch { if (model.save()) onFinished(EditorOutcome.Saved) }
+                        },
+                        enabled = model.hasChanges && !model.isSaving,
+                        modifier = Modifier.semantics { contentDescription = saveLabel },
+                    ) {
+                        if (model.isSaving) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text(saveLabel)
+                        }
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black),
             )
@@ -97,16 +123,80 @@ fun EditorScreen(
                                 }
                             },
                         )
-                    EditorModel.Phase.Ready -> EditorContent(model, preview)
+                    EditorModel.Phase.Ready ->
+                        EditorContent(model, preview, onRestore = { confirmingRestore = true })
                 }
             }
+        }
+        if (confirmingDiscard) {
+            AlertDialog(
+                onDismissRequest = { confirmingDiscard = false },
+                title = { Text(stringResource(R.string.editor_discard_title)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmingDiscard = false
+                            onFinished(EditorOutcome.Cancelled)
+                        }
+                    ) {
+                        Text(
+                            stringResource(R.string.editor_discard),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmingDiscard = false }) {
+                        Text(stringResource(R.string.editor_keep_editing))
+                    }
+                },
+            )
+        }
+        if (confirmingRestore) {
+            AlertDialog(
+                onDismissRequest = { confirmingRestore = false },
+                title = { Text(stringResource(R.string.editor_restore_title)) },
+                text = { Text(stringResource(R.string.editor_restore_message)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmingRestore = false
+                            scope.launch {
+                                if (model.restoreOriginal()) onFinished(EditorOutcome.Restored)
+                            }
+                        }
+                    ) {
+                        Text(
+                            stringResource(R.string.editor_restore),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmingRestore = false }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
+            )
+        }
+        model.errorMessage?.let { message ->
+            AlertDialog(
+                onDismissRequest = { model.errorMessage = null },
+                title = { Text(stringResource(R.string.editor_save_failed)) },
+                text = { Text(message) },
+                confirmButton = {
+                    TextButton(onClick = { model.errorMessage = null }) {
+                        Text(stringResource(R.string.action_ok))
+                    }
+                },
+            )
         }
     }
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun EditorContent(model: EditorModel, preview: EditorPreview?) {
+private fun EditorContent(model: EditorModel, preview: EditorPreview?, onRestore: () -> Unit) {
     val view = LocalView.current
     val clips = model.timeline.clips.size
     var shownClips by remember { mutableIntStateOf(clips) }
@@ -159,7 +249,7 @@ private fun EditorContent(model: EditorModel, preview: EditorPreview?) {
                 ) {
                     HistoryTools(model)
                     EditorTimeline(model, preview, Modifier.weight(1f).padding(horizontal = 6.dp))
-                    ClipTools(model)
+                    ClipTools(model, onRestore)
                 }
             } else {
                 EditorTimeline(model, preview, Modifier.padding(horizontal = 15.dp))
@@ -169,7 +259,7 @@ private fun EditorContent(model: EditorModel, preview: EditorPreview?) {
                 ) {
                     HistoryTools(model)
                     Spacer(Modifier.weight(1f))
-                    ClipTools(model)
+                    ClipTools(model, onRestore)
                 }
             }
         }
@@ -183,7 +273,10 @@ private fun HistoryTools(model: EditorModel) {
 }
 
 @Composable
-private fun ClipTools(model: EditorModel) {
+private fun ClipTools(model: EditorModel, onRestore: () -> Unit) {
+    if (model.state.hasEdits) {
+        ToolButton(R.string.editor_restore, R.drawable.ic_history, !model.isSaving, onRestore)
+    }
     ToolButton(R.string.editor_split, R.drawable.ic_content_cut, model.canSplit, model::split)
     ToolButton(R.string.editor_delete, R.drawable.ic_delete, model.canDelete, model::deleteSelected)
 }

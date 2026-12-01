@@ -8,6 +8,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.filterNotNull
@@ -33,6 +34,7 @@ class CapDetailModels(
 ) : ViewModel() {
     private class Entry(val model: CapDetailModel, val scope: CoroutineScope) {
         var player: CapPlayer? by mutableStateOf(null)
+        var attaching: Job? = null
     }
 
     private class EditorEntry(val model: EditorModel, val scope: CoroutineScope) {
@@ -67,32 +69,50 @@ class CapDetailModels(
         val model = CapDetailModel(target, api, media, session, scope, edits)
         val entry = Entry(model, scope)
         entries[route] = entry
-        scope.launch {
-            val url = snapshotFlow { model.mediaUrl }.filterNotNull().first()
-            val speed = preferences.speed()
-            val captions = preferences.captionsEnabled()
-            val cap = model.detail?.cap
-            val player =
-                CapPlayer(
-                    application,
-                    media,
-                    url,
-                    model.mediaKind,
-                    speed,
-                    captions,
-                    preferences,
-                    title = cap?.title ?: "Cap",
-                    artist = cap?.ownerName?.ifEmpty { null },
-                    knownDuration = cap?.durationSeconds,
-                    pendingStart = target.startTime,
-                    onFailed = model::reportPlaybackFailure,
-                )
-            entry.player = player
-            nowPlaying.attach(application, player)
-            snapshotFlow { player.isPlaying }.first { it }
-            model.playbackStarted()
-        }
+        attachPlayer(entry, target.startTime)
         return model
+    }
+
+    private fun attachPlayer(entry: Entry, start: Double?) {
+        val model = entry.model
+        entry.attaching =
+            entry.scope.launch {
+                val url = snapshotFlow { model.mediaUrl }.filterNotNull().first()
+                val speed = preferences.speed()
+                val captions = preferences.captionsEnabled()
+                val cap = model.detail?.cap
+                val player =
+                    CapPlayer(
+                        application,
+                        media,
+                        url,
+                        model.mediaKind,
+                        speed,
+                        captions,
+                        preferences,
+                        title = cap?.title ?: "Cap",
+                        artist = cap?.ownerName?.ifEmpty { null },
+                        knownDuration = cap?.durationSeconds,
+                        pendingStart = start,
+                        onFailed = model::reportPlaybackFailure,
+                    )
+                entry.player = player
+                nowPlaying.attach(application, player)
+                snapshotFlow { player.isPlaying }.first { it }
+                model.playbackStarted()
+            }
+    }
+
+    fun newVersion(route: Route.Cap) {
+        val entry = entries[route] ?: return
+        entry.attaching?.cancel()
+        entry.player?.let { player ->
+            nowPlaying.detach(player)
+            player.release()
+        }
+        entry.player = null
+        entry.model.prepareForNewVersion()
+        attachPlayer(entry, start = null)
     }
 
     fun player(route: Route.Cap): CapPlayer? = entries[route]?.player

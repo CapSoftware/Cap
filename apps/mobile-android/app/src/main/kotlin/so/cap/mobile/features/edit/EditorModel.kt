@@ -10,6 +10,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApi
+import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.CapEditState
 import so.cap.kit.CapId
@@ -18,6 +19,7 @@ import so.cap.kit.EditTimeline
 import so.cap.kit.PlaybackKind
 import so.cap.kit.SafeUrl
 import so.cap.kit.TrimEdge
+import so.cap.mobile.features.cap.EDITING_BUSY
 
 class EditorModel(
     val capId: CapId,
@@ -53,6 +55,11 @@ class EditorModel(
         private set
 
     var selectedClip: Int? by mutableStateOf(null)
+
+    var isSaving by mutableStateOf(false)
+        private set
+
+    var errorMessage: String? by mutableStateOf(null)
 
     var isScrubbing by mutableStateOf(false)
         private set
@@ -295,6 +302,31 @@ class EditorModel(
         settling = scope.launch {
             delay(SETTLE_DELAY)
             seek()
+        }
+    }
+
+    suspend fun save(): Boolean {
+        if (!hasChanges || isSaving) return false
+        return saving { api.saveEdit(capId, timeline) }
+    }
+
+    suspend fun restoreOriginal(): Boolean {
+        if (isSaving) return false
+        return saving { api.restoreOriginal(capId) }
+    }
+
+    private suspend fun saving(request: suspend () -> Unit): Boolean {
+        isSaving = true
+        return try {
+            request()
+            true
+        } catch (failure: CapApiException) {
+            errorMessage =
+                if (failure.error == CapApiError.Conflict) EDITING_BUSY
+                else failure.error.description
+            false
+        } finally {
+            isSaving = false
         }
     }
 

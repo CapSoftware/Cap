@@ -1,6 +1,7 @@
 package so.cap.mobile.features.cap
 
 import androidx.media3.common.MimeTypes
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -649,6 +650,37 @@ class CapDetailModelTest {
         assertEquals(CapApiError.Server(500).description, session.toasts.current.value?.message)
         assertFalse(model.isOpeningEditor)
         assertEquals(1, requests("GET", "/api/mobile/caps/cap_a/edit"))
+    }
+
+    @Test
+    fun aSavedEditWaitsForTheNewVersionBeforePlaying() = runBlocking {
+        val processing = AtomicBoolean(false)
+        val model = model { request ->
+            when {
+                request.path.endsWith("/playback") ->
+                    json(
+                        """{"kind":"mp4","url":"/api/mobile/caps/cap_a/video.mp4","transcriptUrl":null}"""
+                    )
+                processing.get() ->
+                    json(detail(Samples.cap("cap_a", upload = Samples.processing(10))))
+                else -> json(detail(Samples.cap("cap_a")))
+            }
+        }
+        model.load().join()
+        assertEquals(1, requests("GET", "/api/mobile/caps/cap_a/playback"))
+
+        processing.set(true)
+        model.prepareForNewVersion().join()
+
+        assertNull(model.mediaUrl)
+        assertEquals(1, requests("GET", "/api/mobile/caps/cap_a/playback"))
+        val poll = checkNotNull(model.poll)
+        processing.set(false)
+        clock.advance(6.seconds)
+        poll.join()
+
+        assertEquals(2, requests("GET", "/api/mobile/caps/cap_a/playback"))
+        assertTrue(model.mediaUrl != null)
     }
 
     companion object {

@@ -10,6 +10,7 @@ import org.junit.Test
 import so.cap.kit.CapApi
 import so.cap.kit.CapEditState
 import so.cap.kit.CapId
+import so.cap.kit.CapJson
 import so.cap.kit.EditRange
 import so.cap.kit.TrimEdge
 import so.cap.mobile.app.ApiServer
@@ -164,6 +165,66 @@ class EditorModelTest {
         assertEquals(44.95, model.outputTime, 1e-9)
         model.undo()
         assertTrue(model.timeline.isUnchanged)
+    }
+
+    @Test
+    fun savingPostsTheKeptRanges() = runBlocking {
+        val model = model { request ->
+            if (request.method == "POST") json("""{"success":true}""") else json(MP4)
+        }
+        model.seek(20.0)
+        model.split()
+        model.select(0)
+        model.deleteSelected()
+
+        assertTrue(model.save())
+
+        val body = checkNotNull(server).requests.single { it.method == "POST" }
+        assertEquals("/api/mobile/caps/cap_a/edit", body.path)
+        assertEquals(
+            CapJson.json.parseToJsonElement(
+                """{"sourceDuration":60.0,"keepRanges":[{"start":20.0,"end":60.0}]}"""
+            ),
+            CapJson.json.parseToJsonElement(body.body),
+        )
+        assertFalse(model.isSaving)
+    }
+
+    @Test
+    fun anUnchangedEditIsNotSaved() = runBlocking {
+        val model = model()
+
+        assertFalse(model.save())
+
+        assertEquals(0, checkNotNull(server).count("POST", "/api/mobile/caps/cap_a/edit"))
+    }
+
+    @Test
+    fun anEditAlreadyRenderingIsExplained() = runBlocking {
+        val model = model { json("{}", status = 409) }
+        model.seek(20.0)
+        model.split()
+        model.select(1)
+        model.deleteSelected()
+
+        assertFalse(model.save())
+
+        assertEquals(
+            "An edit is already processing for this Cap. Try again when it's finished.",
+            model.errorMessage,
+        )
+    }
+
+    @Test
+    fun restoringPostsWithoutABody() = runBlocking {
+        val model = model { json("""{"success":true}""") }
+
+        assertTrue(model.restoreOriginal())
+
+        val request = checkNotNull(server).requests.single()
+        assertEquals("POST", request.method)
+        assertEquals("/api/mobile/caps/cap_a/edit/restore", request.path)
+        assertEquals("", request.body)
     }
 
     private companion object {
