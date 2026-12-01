@@ -763,8 +763,17 @@ pub struct CursorMeta {
     #[specta(type = String)]
     pub image_path: RelativePathBuf,
     pub hotspot: XY<f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_cursor_shape")]
     pub shape: Option<cap_cursor_info::CursorShape>,
+}
+
+// A shape a newer version knows reads as none here, instead of failing the
+// whole recording-meta.json and hiding the recording from the library.
+fn known_cursor_shape<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<cap_cursor_info::CursorShape>, D::Error> {
+    let shape = Option::<String>::deserialize(deserializer)?;
+    Ok(shape.and_then(|shape| serde_json::from_value(serde_json::Value::String(shape)).ok()))
 }
 
 impl MultipleSegments {
