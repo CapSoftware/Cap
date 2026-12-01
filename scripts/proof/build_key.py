@@ -4,9 +4,14 @@
     build_key.py key [--repo DIR] [REV]   print the inputs key of REV (default HEAD)
     build_key.py check [--repo DIR]       fail if Rust code reads files outside the inputs
 
-The key hashes the git object ids of the paths in build-inputs.txt, so two
-commits that differ only outside them (web, docs, CI for other jobs) share one
-build. Python 3.9 compatible: it runs on the worker minis' system Python.
+The key hashes two things:
+  - the git object ids of the source paths in build-inputs.txt at the commit,
+    so commits that differ only elsewhere (web, docs, other CI) share a build;
+  - the contents of the build tools themselves (TOOL_FILES, read from this
+    folder, not from the commit), so changing how binaries are built changes
+    every key, while a commit from before these tools existed keys the same as
+    that commit with the tools added on top (how old commits get built).
+Python 3.9 compatible: it runs on the worker minis' system Python.
 """
 
 import argparse
@@ -19,8 +24,18 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 INPUTS_FILE = HERE / "build-inputs.txt"
-KEY_SCHEMA = "cap-bin-key v1"
+KEY_SCHEMA = "cap-bin-key v2"
 KEY_LENGTH = 20
+# How binaries are built and packaged: hashed from this folder.
+TOOL_FILES = ("build-inputs.txt", "build_key.py", "stage_binaries.py", "build-release.sh")
+
+
+def tools_digest():
+    digest = hashlib.sha256()
+    for name in TOOL_FILES:
+        digest.update(name.encode() + b"\n")
+        digest.update((HERE / name).read_bytes())
+    return digest.hexdigest()
 
 
 def read_inputs(path=INPUTS_FILE):
@@ -54,6 +69,7 @@ def inputs_key(repo, rev="HEAD", inputs=None):
     lines = sorted(line for line in out.splitlines() if line.strip())
     digest = hashlib.sha256()
     digest.update((KEY_SCHEMA + "\n").encode())
+    digest.update(("tools " + tools_digest() + "\n").encode())
     for line in lines:
         digest.update((line + "\n").encode())
     return digest.hexdigest()[:KEY_LENGTH], sha, lines

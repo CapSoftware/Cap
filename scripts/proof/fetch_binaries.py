@@ -13,8 +13,9 @@ The last line of output is the folder holding bin/ (and Frameworks/ on macOS).
 Exit codes: 0 ok, 2 bad arguments or verify failure, 3 no build for REV.
 
 Needs git (a Cap clone, default: the one holding this script) and an
-authenticated gh. --build-if-missing dispatches the workflow for REV and waits
-for it (one artifact check a minute).
+authenticated gh. --build-if-missing pushes REV with these tools on top to
+prebuilt/auto/<sha> (needs push rights) and waits for that build (one
+artifact check a minute).
 """
 
 import argparse
@@ -31,7 +32,8 @@ import tempfile
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 import build_key  # noqa: E402
 
 GH_REPO = os.environ.get("CAP_GH_REPO", "CapSoftware/Cap")
@@ -178,15 +180,37 @@ def download(artifact, dest_dir):
     raise SystemExit("could not download {}".format(artifact["name"]))
 
 
-def dispatch(sha, target):
-    log("no build for these inputs yet; dispatching {} for {} ({})".format(WORKFLOW, sha[:10], short_target(target)))
-    result = subprocess.run(
-        ["gh", "workflow", "run", WORKFLOW, "-R", GH_REPO, "--ref", "main",
-         "-f", "ref=" + sha, "-f", "targets=" + short_target(target)],
-    )
-    if result.returncode != 0:
-        log("could not dispatch {} (no rights here, or the workflow is not on main yet)".format(WORKFLOW))
-    return result.returncode == 0
+def request_build(repo, sha, target):
+    """Build a commit no push or pull request built (a release tag, an old
+    merge base): push that commit's tree with these tools on top to
+    prebuilt/auto/<sha>, which the Prebuilt binaries workflow builds. The key
+    covers source paths and the tools in use, so the result keys the same as
+    the commit itself. Returns the pushed commit, or None."""
+    if short_target(target) != "macos":
+        log("on-demand builds are macOS only; dispatch {} with targets={} on a branch".format(WORKFLOW, short_target(target)))
+        return None
+    root = HERE.parents[1]
+    files = [p for p in HERE.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+    files.append(root / ".github" / "workflows" / WORKFLOW)
+    env = dict(os.environ, GIT_INDEX_FILE=str(Path(tempfile.mkdtemp(prefix="cap-bin-index-")) / "index"))
+    try:
+        def git(*args, **kw):
+            return subprocess.run(["git", "-C", str(repo), *args], check=True, stdout=subprocess.PIPE, text=True,
+                                  env=env, **kw).stdout.strip()
+        git("read-tree", sha)
+        for path in files:
+            blob = git("hash-object", "-w", str(path))
+            mode = "100755" if os.access(str(path), os.X_OK) else "100644"
+            git("update-index", "--add", "--cacheinfo", "{},{},{}".format(mode, blob, path.relative_to(root).as_posix()))
+        tree = git("write-tree")
+        commit = git("commit-tree", tree, "-p", sha, "-m", "prebuilt: {} with the build tools".format(sha[:10]))
+        branch = "prebuilt/auto/{}".format(sha[:12])
+        git("push", "--quiet", "origin", "{}:refs/heads/{}".format(commit, branch))
+        log("pushed {} to {} for a build".format(commit[:10], branch))
+        return commit
+    except subprocess.CalledProcessError as error:
+        log("could not push a build request ({}); a build must run some other way".format(error))
+        return None
 
 
 def build_running(sha):
@@ -245,8 +269,8 @@ def main(argv=None):
         # Wait only for a build that exists: one dispatched now, or one
         # already running for this commit. Anything else would wait for ever
         # (for example after build-inputs.txt changed every key).
-        started = args.build_if_missing and dispatch(sha, target)
-        if started or build_running(sha):
+        requested = request_build(Path(args.repo), sha, target) if args.build_if_missing else None
+        if requested or build_running(sha):
             artifact = wait_for(name, args.wait_min)
         else:
             log("no build of {} is running for {}".format(name, sha[:10]))
