@@ -199,6 +199,10 @@ def cmd_baseline(args):
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(out, indent=1, sort_keys=True) + "\n")
     print(baseline_table(out))
+    broken = sorted(row_id for row_id, row in out["rows"].items() if row["errors"] or not row["metrics"])
+    if broken or not out["rows"]:
+        print("baseline not usable: {}".format(", ".join(broken) or "no rows ran"), file=sys.stderr)
+        return 1
     return 0
 
 
@@ -224,10 +228,9 @@ def golden_ready(row, stored):
     return all(n in stored["metrics"] and stored["metrics"][n].get("deterministic") for n in exact)
 
 
-def compare_golden(ctx, row, head_bins, stored, expect):
-    """One head rep, exact outputs only. Bit-identical outputs show no
-    behaviour change on the row with no reps and no noise."""
-    head = interleave(ctx, row, {"head": head_bins}, 1, "golden-" + row.id)["head"]
+def judge_golden(row, stored, head, expect):
+    """Bit-identical outputs from one head rep show no behaviour change on the
+    row, with no reps and no noise."""
     lines, failed = [], []
     for name, kind in row.metrics.items():
         if kind != "equal":
@@ -243,7 +246,7 @@ def compare_golden(ctx, row, head_bins, stored, expect):
     errors = [r["error"] for r in head if r.get("error")]
     if errors:
         failed.append("error")
-    return {"mode": "golden", "failed": failed, "errors": errors, "lines": lines, "head": head}
+    return lines, failed, errors
 
 
 def require_incomplete(row, lines, failed):
@@ -256,77 +259,40 @@ def require_incomplete(row, lines, failed):
             " or ".join(row.require_any))))
 
 
-def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, golden=False):
-    if golden and golden_ready(row, stored):
-        return compare_golden(ctx, row, head_bins, stored, expect)
-    seed = "compare-" + row.id
-    perf = [n for n, k in row.metrics.items() if k != "equal"]
-    base_now = []
-    base_reps = []
-    # Export rows keep their files so the head's encoded export can be
-    # compared with main's (PSNR), the encoder-dependent secondary check.
-    ctx.keep_outputs = row.id.startswith("export.") and bool(ctx.ffmpeg)
-    mode = "stored"
-    if stored is None:
-        mode = "no baseline"
-    if stored is not None:
-        control = max(1, control)
-        first = interleave(ctx, row, {"base": base_bins, "head": head_bins}, control, seed)
-        base_now, head_vals = first["base"], first["head"]
-        if ctx.sequential:
-            rep = 0
-            while len(head_vals) < ctx.max_reps:
-                decided = True
-                for n in perf:
-                    if n not in stored["metrics"]:
-                        continue
-                    m = stored["metrics"][n]
-                    values = [r[n] for r in head_vals if r.get(n) is not None]
-                    if stats.sequential_decision(row.metrics[n], m["median"], values, m["envelope_pct"],
-                                                 max_reps=ctx.max_reps)[0] is None:
-                        decided = False
-                if decided and len(head_vals) >= 3:
-                    break
-                head_vals = head_vals + interleave(ctx, row, {"head": head_bins}, 1, "{}-seq{}".format(seed, rep),
-                                                   first=len(head_vals))["head"]
-                rep += 1
-        else:
-            rest = interleave(ctx, row, {"head": head_bins}, max(0, reps - control), seed + "-rest", first=control)["head"]
-            head_vals = head_vals + rest
-        moved = [n for n in perf if n in stored["metrics"] and stats.precise(stored["metrics"][n]) and stats.drifted(
-            [r[n] for r in base_now if r.get(n) is not None], stored["metrics"][n])]
-        for n, m in stored["metrics"].items():
-            if m["kind"] == "equal" and m.get("deterministic"):
-                now = [r[n] for r in base_now if r.get(n) is not None]
-                if now and any(v != m["value"] for v in now):
-                    moved.append(n)
-        if moved:
-            mode = "drifted ({})".format(", ".join(moved))
-    if mode != "stored":
-        arms = {"base": base_bins, "head": head_bins}
-        if stored is None:
-            arms["base-aa"] = str(aa_copy(base_bins, ctx.work / "compare-aa"))
-        fresh = interleave(ctx, row, arms, reps, seed + "-full")
-        base_reps, head_vals = fresh["base"], fresh["head"]
-        envelopes = {n: stored["metrics"][n] for n in perf if stored and n in stored["metrics"]}
-        base_summary = stats.summarize_row(row.metrics, base_reps, fresh.get("base-aa", []))
-        head_summary = stats.summarize_row(row.metrics, head_vals, [])
-        for n, m in base_summary.items():
-            if m["kind"] == "equal":
-                continue
-            # Without an A/A run on this machine, the noise is at least the
-            # base's own range and the head's spread.
-            values = m["a"]
-            scale = abs(m["median"]) or 1.0
-            m["envelope_pct"] = round(max(m["envelope_pct"], (max(values) - min(values)) / scale * 100,
-                                          (head_summary.get(n) or {}).get("iqr_pct", 0.0),
-                                          envelopes[n]["envelope_pct"] if n in envelopes else 0.0), 2)
-    else:
-        base_summary = stored["metrics"]
-    control_reps = base_now if mode == "stored" else []
+def drift_moved(row, stored, base_now):
+    """Metrics whose control reps of main disagree with the stored baseline."""
+    moved = [n for n, k in row.metrics.items() if k != "equal" and n in stored["metrics"]
+             and stats.precise(stored["metrics"][n])
+             and stats.drifted([r[n] for r in base_now if r.get(n) is not None], stored["metrics"][n])]
+    for n, m in stored["metrics"].items():
+        if m["kind"] == "equal" and m.get("deterministic"):
+            now = [r[n] for r in base_now if r.get(n) is not None]
+            if now and any(v != m["value"] for v in now):
+                moved.append(n)
+    return moved
 
+
+def fresh_summary(row, base_reps, aa_reps, head_vals, stored):
+    """Main measured beside the head. Without an A/A run on this machine, the
+    noise is at least the base's own range and the head's spread."""
+    envelopes = (stored or {}).get("metrics", {})
+    base_summary = stats.summarize_row(row.metrics, base_reps, aa_reps)
+    head_summary = stats.summarize_row(row.metrics, head_vals, [])
+    for n, m in base_summary.items():
+        if m["kind"] == "equal":
+            continue
+        values = m["a"] or m["b"]
+        scale = abs(m["median"]) or 1.0
+        m["envelope_pct"] = round(max(m["envelope_pct"], (max(values) - min(values)) / scale * 100,
+                                      (head_summary.get(n) or {}).get("iqr_pct", 0.0),
+                                      envelopes[n]["envelope_pct"] if n in envelopes else 0.0), 2)
+    return base_summary
+
+
+def judge(row, base_summary, head_vals, control_reps, base_runs, expect):
+    """Verdict lines for one row from measured data. Anything main measured that
+    the head did not, or a main that produced nothing, fails the row."""
     lines, failed = [], []
-    base_runs = base_now + base_reps
     base_errors = [r["error"] for r in base_runs if r.get("error")]
     if not base_summary or (base_runs and len(base_errors) == len(base_runs)):
         failed.append("base")
@@ -350,27 +316,82 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
             if verdict == "CHANGED":
                 failed.append(name)
             lines.append((name, str(base.get("value")), fmt(head_values), "exact", verdict))
-        else:
-            verdict, change = stats.verdict_perf(kind, base["median"], head_values, base["envelope_pct"])
-            note = ""
-            control = [r[name] for r in control_reps if r.get(name) is not None]
-            if verdict in ("REGRESSION", "IMPROVED") and control:
-                # The stored main can sit at one edge of this machine's noise
-                # today. Main's control reps measured now, beside the head, must
-                # agree before a change is called.
-                now_verdict, now_change = stats.verdict_perf(kind, statistics.median(control), head_values,
-                                                             base["envelope_pct"])
-                note = "; vs main now {:+.1f}%".format(now_change) if now_change is not None else ""
-                if now_verdict != verdict:
-                    verdict = "WATCH"
-            if verdict in ("REGRESSION", "IMPROVED") and base["envelope_pct"] > stats.NOISY_PCT:
+            continue
+        verdict, change = stats.verdict_perf(kind, base["median"], head_values, base["envelope_pct"])
+        note = ""
+        control = [r[name] for r in control_reps if r.get(name) is not None]
+        if verdict in ("REGRESSION", "IMPROVED") and control:
+            # The stored main can sit at one edge of this machine's noise today;
+            # main measured beside the head must agree before a change is called.
+            now_verdict, now_change = stats.verdict_perf(kind, statistics.median(control), head_values,
+                                                         base["envelope_pct"])
+            note = "; vs main now {:+.1f}%".format(now_change) if now_change is not None else ""
+            if now_verdict != verdict:
                 verdict = "WATCH"
-                note += "; too noisy on this machine to gate"
-            if verdict == "REGRESSION":
-                failed.append(name)
-            lines.append((name, "{:.4g}".format(base["median"]), "{:.4g}".format(statistics.median(head_values)) if head_values else "-",
-                          "{:+.1f}% (env {}%){}".format(change, base["envelope_pct"], note) if change is not None else "", verdict))
+        if verdict in ("REGRESSION", "IMPROVED") and base["envelope_pct"] > stats.NOISY_PCT:
+            verdict = "WATCH"
+            note += "; too noisy on this machine to gate"
+        if verdict == "REGRESSION":
+            failed.append(name)
+        lines.append((name, "{:.4g}".format(base["median"]), "{:.4g}".format(statistics.median(head_values)),
+                      "{:+.1f}% (env {}%){}".format(change, base["envelope_pct"], note) if change is not None else "",
+                      verdict))
     require_incomplete(row, lines, failed)
+    errors = [r["error"] for r in head_vals if r.get("error")] + ["main: " + e for e in base_errors]
+    if errors:
+        failed.append("error")
+    return lines, failed, errors
+
+
+def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, golden=False):
+    if golden and golden_ready(row, stored):
+        head = interleave(ctx, row, {"head": head_bins}, 1, "golden-" + row.id)["head"]
+        lines, failed, errors = judge_golden(row, stored, head, expect)
+        return {"mode": "golden", "failed": failed, "errors": errors, "lines": lines, "head": head}
+    seed = "compare-" + row.id
+    perf = [n for n, k in row.metrics.items() if k != "equal"]
+    base_now, base_reps, aa_reps = [], [], []
+    # Export rows keep their files so the head's encoded export can be
+    # compared with main's (PSNR), the encoder-dependent secondary check.
+    ctx.keep_outputs = row.id.startswith("export.") and bool(ctx.ffmpeg)
+    mode = "stored" if stored is not None else "no baseline"
+    if stored is not None:
+        first = interleave(ctx, row, {"base": base_bins, "head": head_bins}, max(1, control), seed)
+        base_now, head_vals = first["base"], first["head"]
+        if ctx.sequential:
+            rep = 0
+            while len(head_vals) < ctx.max_reps:
+                decided = True
+                for n in perf:
+                    if n not in stored["metrics"]:
+                        continue
+                    m = stored["metrics"][n]
+                    values = [r[n] for r in head_vals if r.get(n) is not None]
+                    if stats.sequential_decision(row.metrics[n], m["median"], values, m["envelope_pct"],
+                                                 max_reps=ctx.max_reps)[0] is None:
+                        decided = False
+                if decided and len(head_vals) >= 3:
+                    break
+                head_vals = head_vals + interleave(ctx, row, {"head": head_bins}, 1, "{}-seq{}".format(seed, rep),
+                                                   first=len(head_vals))["head"]
+                rep += 1
+        else:
+            rest = interleave(ctx, row, {"head": head_bins}, max(0, reps - control), seed + "-rest", first=control)["head"]
+            head_vals = head_vals + rest
+        moved = drift_moved(row, stored, base_now)
+        if moved:
+            mode = "drifted ({})".format(", ".join(moved))
+    if mode != "stored":
+        arms = {"base": base_bins, "head": head_bins}
+        if stored is None:
+            arms["base-aa"] = str(aa_copy(base_bins, ctx.work / "compare-aa"))
+        fresh = interleave(ctx, row, arms, reps, seed + "-full")
+        base_reps, head_vals, aa_reps = fresh["base"], fresh["head"], fresh.get("base-aa", [])
+        base_summary = fresh_summary(row, base_reps, aa_reps, head_vals, stored)
+    else:
+        base_summary = stored["metrics"]
+    control_reps = base_now if mode == "stored" else []
+    lines, failed, errors = judge(row, base_summary, head_vals, control_reps, base_now + base_reps + aa_reps, expect)
     if ctx.keep_outputs:
         head_out = next((r["_output"] for r in head_vals if r.get("_output")), None)
         base_out = next((r["_output"] for r in (base_now or base_reps) if r.get("_output")), None)
@@ -388,9 +409,6 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
                 if r.get("_output"):
                     shutil.rmtree(Path(r["_output"]).parent, ignore_errors=True)
         ctx.keep_outputs = False
-    errors = [r["error"] for r in head_vals if r.get("error")] + ["main: " + e for e in base_errors]
-    if errors:
-        failed.append("error")
     return {"mode": mode, "failed": failed, "errors": errors, "lines": lines, "head": head_vals}
 
 

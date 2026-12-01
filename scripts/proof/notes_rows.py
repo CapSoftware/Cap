@@ -80,6 +80,9 @@ def cmd_baseline(args):
                 collected.setdefault(row_id, []).append(values)
     out = {"schema": 1, "key": args.key, "sha": args.sha, "machine": "meetings-reliability",
            "runs": [r.name for r in runs], "rows": {}}
+    if not collected:
+        print("no Notes cases found under {}".format(args.runs), file=sys.stderr)
+        return 1
     for row_id, reps in collected.items():
         out["rows"][row_id] = {"metrics": stats.summarize_row(METRICS, reps, []), "n": len(reps)}
     Path(args.out).write_text(json.dumps(out, indent=1, sort_keys=True) + "\n")
@@ -94,6 +97,9 @@ def cmd_compare(args):
     expected = sorted(r for r in baseline["rows"] if r.startswith(prefix))
     lines = ["| row | metric | base | head | change | verdict |", "|---|---|---|---|---|---|"]
     failed = False
+    if not expected:
+        failed = True
+        lines.append("| notes.{} | | | | | INCOMPLETE: the baseline has no main runs for this platform |".format(args.platform))
     for row_id in expected:
         if row_id not in head:
             failed = True
