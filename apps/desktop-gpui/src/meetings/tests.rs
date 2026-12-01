@@ -1667,6 +1667,38 @@ fn stale_scratch_goes_but_a_pending_repair_or_a_live_recording_keeps_its_copy() 
 }
 
 #[test]
+fn a_launch_keeps_scratch_audio_a_finished_note_could_not_take_in() {
+    let (_dir, library, mut meta, root) = note_recorded_both_ways(true);
+    meta.meeting.as_mut().unwrap().ended_at = Some(Utc::now());
+    library.save(&meta).unwrap();
+    let audio = library.audio_dir(&meta.id).unwrap();
+    std::fs::write(audio.join("others-2.ogg"), b"other").unwrap();
+    let scratch = persist::scratch_dir_in(&root, &meta.id);
+    std::fs::create_dir_all(root.join("forgotten")).unwrap();
+    std::fs::write(root.join("forgotten").join("you.ogg"), b"x").unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+    for file in [scratch.join("others-2.ogg"), root.join("forgotten").join("you.ogg")] {
+        let f = std::fs::File::options().write(true).open(file).unwrap();
+        f.set_modified(old).unwrap();
+    }
+
+    let opened = persist::OpenedHere::default();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+
+    let after = library.load(&meta.id).unwrap();
+    assert!(persist::flag(&after, persist::SCRATCH_KEY), "the note still lists its scratch audio");
+    assert!(scratch.join("others-2.ogg").exists(), "audio the person chose to keep is not deleted");
+    assert!(!root.join("forgotten").exists(), "scratch nothing lists still goes");
+
+    std::fs::remove_file(audio.join("others-2.ogg")).unwrap();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+    let after = library.load(&meta.id).unwrap();
+    assert!(!persist::flag(&after, persist::SCRATCH_KEY));
+    assert_eq!(ogg_names(&audio), vec!["others-2.ogg", "you-2.ogg", "you.ogg"]);
+    assert!(!scratch.exists());
+}
+
+#[test]
 fn saved_audio_keeps_every_sample_up_to_a_partial_last_frame() {
     // Opus frames are 20 ms (320 samples here); a meeting stops anywhere.
     for n in [16_000 + 390, 16_000 + 96, 16_000 + 319, 32_000] {
