@@ -344,6 +344,11 @@ impl BackupFile {
         }
     }
 
+    /// Its file holds the audio up to `end` (this recording's samples).
+    fn holds(&self, end: u64) -> bool {
+        self.path_for.is_some() && self.parts == 0 && !self.failed && self.written >= end
+    }
+
     fn close(&mut self) {
         if let Some(mut writer) = self.writer.take()
             && let Err(error) = writer.finish()
@@ -889,10 +894,30 @@ impl Pair {
     fn finish(mut self) -> SourceSummary {
         self.file.close();
         // Stop never waits on the transcriber: what it has not taken goes
-        // in the ledger, repaired from the backup's file.
+        // in the ledger, repaired from the backup's file, when that file
+        // holds it; otherwise its samples wait for the transcriber off this
+        // thread.
+        let mut unsaved = Vec::new();
         for job in std::mem::take(&mut self.fill) {
             let start = job.start_sample - self.out.shared.offset;
-            self.ledger(start, job.samples.len() as u64, false);
+            let end = start + job.samples.len() as u64;
+            if self.file.holds(end) {
+                self.ledger(start, job.samples.len() as u64, false);
+            } else {
+                unsaved.push(job);
+            }
+        }
+        if !unsaved.is_empty() {
+            let segments = self.out.shared.segments.clone();
+            let _ = std::thread::Builder::new()
+                .name("cap-meeting-backup-fill".into())
+                .spawn(move || {
+                    for job in unsaved {
+                        if segments.send(job).is_err() {
+                            break;
+                        }
+                    }
+                });
         }
         self.out.finish()
     }
