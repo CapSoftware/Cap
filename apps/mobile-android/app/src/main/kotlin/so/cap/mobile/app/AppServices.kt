@@ -1,6 +1,7 @@
 package so.cap.mobile.app
 
 import android.content.Context
+import androidx.work.WorkManager
 import coil3.ImageLoader
 import coil3.disk.DiskCache
 import kotlinx.coroutines.Dispatchers
@@ -13,7 +14,10 @@ import okhttp3.OkHttpClient
 import so.cap.kit.CapApi
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CredentialSnapshot
+import so.cap.kit.PendingUploads
 import so.cap.kit.SnapshotCache
+import so.cap.kit.UploadEngine
+import so.cap.mobile.services.UploadWorker
 
 class AppVersion(val name: String, val build: Long)
 
@@ -49,6 +53,12 @@ class AppServices(
 
     val cache = SnapshotCache(context.cacheDir.resolve("snapshots"))
 
+    val uploads = UploadEngine(environment)
+
+    val pendingUploads = PendingUploads(context.noBackupFilesDir.resolve("uploads"))
+
+    val workManager = WorkManager.getInstance(context)
+
     val images: ImageLoader =
         imageLoader(
             context,
@@ -58,7 +68,9 @@ class AppServices(
 
     suspend fun removeLocalData() {
         cache.removeAll()
+        workManager.cancelAllWorkByTag(UploadWorker.TAG)
         withContext(Dispatchers.IO) {
+            pendingUploads.removeAll()
             images.memoryCache?.clear()
             imageCache.clear()
         }
