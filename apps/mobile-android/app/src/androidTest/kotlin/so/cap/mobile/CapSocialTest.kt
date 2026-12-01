@@ -19,6 +19,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.UUID
@@ -165,7 +166,9 @@ class CapSocialTest {
         await { model.threads.single { it.id == "c3" }.replies.any { it.id == "relay_reply_8" } }
 
         checkNotNull(scenario).onActivity { model.highlightedCommentId = "relay_reply_8" }
-        await { model.highlightedCommentId == null }
+        compose.mainClock.advanceTimeUntil(HIGHLIGHT_TIMEOUT_MILLIS) {
+            model.highlightedCommentId == null
+        }
 
         compose.onNode(hasText("Relay reply 8")).assertIsDisplayed()
     }
@@ -215,6 +218,7 @@ class CapSocialTest {
         await { model.transcript is CapDetailModel.Transcript.Loaded }
         reveal(hasText("The first thing you'll notice is the timeline."))
         compose.onNode(hasSetTextAction()).performTextInput("ZOOM handles")
+        Espresso.closeSoftKeyboard()
 
         reveal(hasText("Next up are the new zoom handles."))
         compose.onNode(hasText("Next up are the new zoom handles.")).assertIsDisplayed()
@@ -225,19 +229,19 @@ class CapSocialTest {
 
     @Test
     fun tappingAChapterPlaysFromIt() {
-        open("cap_london")
-        val route = Route.Cap("cap_london")
+        open("cap_stress")
+        val route = Route.Cap("cap_stress")
         await { models.player(route)?.duration != null }
         val player = checkNotNull(models.player(route))
 
         reveal(hasText("Summary") and hasClickAction())
         compose.onNode(hasText("Summary") and hasClickAction()).performClick()
-        reveal(hasContentDescription("Timeline snapping, at 0:38"))
+        reveal(hasContentDescription("Billing, at 0:48"))
         compose.onNode(hasText("Chapters")).assertExists()
-        compose.onNode(hasContentDescription("Timeline snapping, at 0:38")).performClick()
+        compose.onNode(hasContentDescription("Billing, at 0:48")).performClick()
 
-        await { player.currentTime >= 38.0 }
-        assertTrue(player.currentTime < 40.0)
+        await { player.currentTime >= 48.0 }
+        assertTrue(player.currentTime < 50.0)
     }
 
     @Test
@@ -254,3 +258,5 @@ class CapSocialTest {
         compose.onNode(hasSetTextAction() and hasText(text)).assertIsDisplayed()
     }
 }
+
+private const val HIGHLIGHT_TIMEOUT_MILLIS = 10_000L
