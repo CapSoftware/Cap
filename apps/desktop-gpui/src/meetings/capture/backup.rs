@@ -126,6 +126,18 @@ impl Lane {
         start_secs: f64,
         zeroed: bool,
     ) -> Option<u64> {
+        let sound = self.decode(data, format, channels, zeroed)?;
+        self.place(sample_rate, start_secs, sound)
+    }
+
+    /// Decodes a batch into `mono` at its own rate; whether it has sound.
+    fn decode(
+        &mut self,
+        data: &[u8],
+        format: cpal::SampleFormat,
+        channels: u16,
+        zeroed: bool,
+    ) -> Option<bool> {
         self.decoded.clear();
         if !decode_interleaved(data, format, &mut self.decoded) {
             return None;
@@ -147,6 +159,11 @@ impl Lane {
         if sound {
             self.last_sound = now;
         }
+        Some(sound)
+    }
+
+    /// Places the decoded batch on the timeline.
+    fn place(&mut self, sample_rate: u32, start_secs: f64, sound: bool) -> Option<u64> {
         let rate = sample_rate.max(1);
         self.out.clear();
         if self
@@ -636,19 +653,42 @@ impl Pair {
         if zeroed == Some(false) {
             return;
         }
-        let Some(at) = self.primary.ingest(
-            data,
-            format,
-            channels,
-            sample_rate,
-            start_secs,
-            zeroed == Some(true),
-        ) else {
+        let Some(sound) = self
+            .primary
+            .decode(data, format, channels, zeroed == Some(true))
+        else {
+            return;
+        };
+        self.judge_signal(sample_rate.max(1), start_secs, sound);
+        let Some(at) = self.primary.place(sample_rate, start_secs, sound) else {
             return;
         };
         let samples = std::mem::take(&mut self.primary.out);
         self.on_primary_placed(at, &samples);
         self.primary.out = samples;
+    }
+
+    /// The note's own microphone is what a lid move judges and what clears
+    /// the lid line, whichever microphone the track is taken from: the
+    /// primary's audio at its own rate, as the one-microphone capture does.
+    fn judge_signal(&mut self, rate: u32, start_secs: f64, sound: bool) {
+        if sound {
+            self.out.mark(&self.out.counters.sound_at_ms);
+        }
+        let origin = self.out.shared.origin.instant();
+        if let Some((input, alive)) = self.out.signal.push(
+            &self.out.shared.mic_signal,
+            origin,
+            rate,
+            start_secs,
+            &self.primary.mono,
+        ) {
+            let _ = self
+                .out
+                .shared
+                .events
+                .send(CaptureEvent::MicSignal { input, alive });
+        }
     }
 
     fn on_primary_placed(&mut self, at: u64, samples: &[f32]) {
@@ -691,7 +731,6 @@ impl Pair {
         self.out.last_data = Some(now);
         if out.iter().any(|x| x.abs() > SOUND_PEAK) {
             self.out.last_sound = now;
-            self.out.mark(&self.out.counters.sound_at_ms);
         }
         self.out.out = out;
         self.out.place(at as i64);
