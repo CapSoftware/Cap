@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="cap_action_copy_link_at">Copy link at %1$s</string>
+    <string name="cap_action_limit_to_organization">Limit to your organization</string>
+    <string name="cap_action_open_to_anyone">Open to anyone with the link</string>
     <string name="cap_link_at_copied">Link at %1$s copied</string>
     <string name="cap_more">More</string>
 </resources>

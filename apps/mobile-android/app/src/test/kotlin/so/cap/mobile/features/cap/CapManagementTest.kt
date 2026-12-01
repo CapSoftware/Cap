@@ -1,0 +1,197 @@
+package so.cap.mobile.features.cap
+
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import so.cap.kit.CapApi
+import so.cap.kit.CapApiError
+import so.cap.kit.CapId
+import so.cap.kit.LinkAccess
+import so.cap.kit.ShareTarget
+import so.cap.kit.SnapshotCache
+import so.cap.mobile.app.ApiServer
+import so.cap.mobile.app.ApiServer.Companion.json
+import so.cap.mobile.app.HeldReply
+import so.cap.mobile.app.ModelClock
+import so.cap.mobile.app.RecordedRequest
+import so.cap.mobile.app.Reply
+import so.cap.mobile.app.Samples
+import so.cap.mobile.app.SessionModel
+import so.cap.mobile.features.cap.CapDetailModelTest.Companion.detail
+
+class CapManagementTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private val clock = ModelClock()
+    private var server: ApiServer? = null
+    private lateinit var session: SessionModel
+
+    @After
+    fun stopTheServer() {
+        server?.close()
+    }
+
+    private suspend fun loaded(
+        cap: String = Samples.cap("cap_a"),
+        handler: (RecordedRequest) -> Reply?,
+    ): CapDetailModel {
+        val started = ApiServer { request ->
+            handler(request)
+                ?: if (request.method == "GET" && request.path == "/api/mobile/caps/cap_a") {
+                    json(detail(cap))
+                } else {
+                    json("{}", status = 404)
+                }
+        }
+        server = started
+        val api = CapApi(started.environment, "Cap-Android/test", credentials = { Samples.richie })
+        session = SessionModel(api, SnapshotCache(folder.root), Samples.richie, clock.scope)
+        val model =
+            CapDetailModel(
+                ShareTarget(checkNotNull(CapId.parse("cap_a"))),
+                api,
+                OkHttpClient(),
+                session,
+                clock.scope,
+            )
+        model.load().join()
+        return model
+    }
+
+    private fun sent(method: String, path: String) =
+        checkNotNull(server).requests.filter { it.method == method && it.path == path }
+
+    private val toast
+        get() = session.toasts.current.value?.message
+
+    private val CapDetailModel.cap
+        get() = checkNotNull(detail).cap
+
+    private fun withLink(cap: String, access: String, restricted: Boolean) =
+        cap.dropLast(1) + ""","linkAccess":"$access","linkRestricted":$restricted}"""
+
+    @Test
+    fun makingACapPrivateShowsAtOnceAndSaysWhoCanView() = runBlocking {
+        val held =
+            HeldReply(json(Samples.cap("cap_a", isPublic = false, title = "From the server")))
+        val model = loaded { if (it.path.endsWith("/sharing")) held.answer() else null }
+
+        val change = checkNotNull(model.management.setPublic(false))
+        held.arrived.await()
+        assertFalse(model.cap.isPublic)
+        assertTrue(model.management.updatingSharing)
+
+        held.release.complete(Unit)
+        change.join()
+        assertEquals(
+            """{"public":false}""",
+            sent("PATCH", "/api/mobile/caps/cap_a/sharing").single().body,
+        )
+        assertEquals("From the server", model.cap.title)
+        assertFalse(model.management.updatingSharing)
+        assertEquals("Only you and your team can view", toast)
+    }
+
+    @Test
+    fun makingACapPublicSaysAnyoneCanView() = runBlocking {
+        val model =
+            loaded(Samples.cap("cap_a", isPublic = false)) {
+                if (it.path.endsWith("/sharing")) json(Samples.cap("cap_a")) else null
+            }
+
+        model.management.setPublic(true)?.join()
+
+        assertTrue(model.cap.isPublic)
+        assertEquals("Anyone with the link can view", toast)
+    }
+
+    @Test
+    fun aRefusedChangeIsUndoneAndSaysWhy() = runBlocking {
+        val model = loaded { if (it.path.endsWith("/sharing")) json("{}", status = 500) else null }
+
+        model.management.setPublic(false)?.join()
+
+        assertTrue(model.cap.isPublic)
+        assertEquals(CapApiError.Server(500).description, toast)
+    }
+
+    @Test
+    fun aSecondChangeWaitsForTheFirstToFinish() = runBlocking {
+        val held = HeldReply(json(Samples.cap("cap_a", isPublic = false)))
+        val model = loaded { if (it.path.endsWith("/sharing")) held.answer() else null }
+
+        val first = checkNotNull(model.management.setPublic(false))
+        held.arrived.await()
+        assertNull(model.management.setPublic(true))
+
+        held.release.complete(Unit)
+        first.join()
+        assertEquals(1, sent("PATCH", "/api/mobile/caps/cap_a/sharing").size)
+    }
+
+    @Test
+    fun limitingTheLinkToTheOrganizationSaysSo() = runBlocking {
+        val model =
+            loaded(withLink(Samples.cap("cap_a"), "anyone", restricted = false)) {
+                if (it.path.endsWith("/sharing")) {
+                    json(withLink(Samples.cap("cap_a"), "restricted", restricted = true))
+                } else {
+                    null
+                }
+            }
+
+        model.management.setLinkAccess(LinkAccess.RESTRICTED)?.join()
+
+        assertEquals(
+            """{"public":true,"linkAccess":"restricted"}""",
+            sent("PATCH", "/api/mobile/caps/cap_a/sharing").single().body,
+        )
+        assertEquals(LinkAccess.RESTRICTED, model.cap.linkAccess)
+        assertEquals("Only your organization's emails can view", toast)
+    }
+
+    @Test
+    fun openingTheLinkToAnyoneSaysSo() = runBlocking {
+        val model =
+            loaded(withLink(Samples.cap("cap_a"), "restricted", restricted = true)) {
+                if (it.path.endsWith("/sharing")) {
+                    json(withLink(Samples.cap("cap_a"), "anyone", restricted = false))
+                } else {
+                    null
+                }
+            }
+
+        model.management.setLinkAccess(LinkAccess.ANYONE)?.join()
+
+        assertEquals(LinkAccess.ANYONE, model.cap.linkAccess)
+        assertEquals("Anyone with the link can view", toast)
+    }
+
+    @Test
+    fun aRefusedLinkChangeKeepsTheOldAccess() = runBlocking {
+        val model =
+            loaded(withLink(Samples.cap("cap_a"), "anyone", restricted = false)) {
+                if (it.path.endsWith("/sharing")) json("{}", status = 409) else null
+            }
+
+        model.management.setLinkAccess(LinkAccess.RESTRICTED)?.join()
+
+        assertEquals(LinkAccess.ANYONE, model.cap.linkAccess)
+        assertEquals(CapApiError.Conflict.description, toast)
+    }
+
+    @Test
+    fun aPrivateCapHasNoLinkAccessToChange() = runBlocking {
+        val model = loaded(Samples.cap("cap_a", isPublic = false)) { null }
+
+        assertNull(model.management.setLinkAccess(LinkAccess.RESTRICTED))
+        assertEquals(0, sent("PATCH", "/api/mobile/caps/cap_a/sharing").size)
+    }
+}

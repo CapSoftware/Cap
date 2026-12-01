@@ -24,6 +24,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import so.cap.kit.CapDetail
 import so.cap.kit.CapFormat
+import so.cap.kit.LinkAccess
 import so.cap.kit.SafeUrl
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
@@ -43,6 +44,8 @@ internal fun CapMoreActions(
     val environment = LocalCapEnvironment.current
     val cap = detail.cap
     val webUrl = SafeUrl.web(cap.shareUrl)
+    val owned = cap.isOwned(session.credentials.userId)
+    val management = model.management
     var expanded by remember { mutableStateOf(false) }
     if (webUrl != null) {
         IconButton(onClick = { shareCap(context, cap) }) {
@@ -84,6 +87,36 @@ internal fun CapMoreActions(
                             )
                         },
                 )
+            }
+            if (owned) {
+                HorizontalDivider()
+                MoreItem(
+                    stringResource(
+                        if (cap.isPublic) R.string.cap_action_make_private
+                        else R.string.cap_action_make_public
+                    ),
+                    if (cap.isPublic) R.drawable.ic_lock else R.drawable.ic_public,
+                    enabled = !management.updatingSharing,
+                    onClick = pick { management.setPublic(!cap.isPublic) },
+                )
+                val linkAccess = cap.linkAccess
+                if (cap.isPublic && linkAccess != null) {
+                    val anyone = linkAccess == LinkAccess.ANYONE
+                    MoreItem(
+                        stringResource(
+                            if (anyone) R.string.cap_action_limit_to_organization
+                            else R.string.cap_action_open_to_anyone
+                        ),
+                        if (anyone) R.drawable.ic_group else R.drawable.ic_link,
+                        enabled = !management.updatingSharing,
+                        onClick =
+                            pick {
+                                management.setLinkAccess(
+                                    if (anyone) LinkAccess.RESTRICTED else LinkAccess.ANYONE
+                                )
+                            },
+                    )
+                }
             }
             if (webUrl != null) {
                 HorizontalDivider()

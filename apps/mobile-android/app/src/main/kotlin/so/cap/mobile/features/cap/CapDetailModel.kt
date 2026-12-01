@@ -30,6 +30,7 @@ import so.cap.kit.CapApiException
 import so.cap.kit.CapComment
 import so.cap.kit.CapDetail
 import so.cap.kit.CapId
+import so.cap.kit.CapSummary
 import so.cap.kit.CapViewer
 import so.cap.kit.CommentAuthor
 import so.cap.kit.CommentKind
@@ -178,6 +179,13 @@ class CapDetailModel(
 
     val detail: CapDetail?
         get() = (content as? Content.Loaded)?.detail
+
+    val management: CapManagement by lazy { CapManagement(this, session, scope) }
+
+    internal fun capUpdated(cap: CapSummary) {
+        val current = detail ?: return
+        content = Content.Loaded(current.copy(cap = cap))
+    }
 
     val isOwner: Boolean
         get() = detail?.cap?.isOwned(session.credentials.userId) == true

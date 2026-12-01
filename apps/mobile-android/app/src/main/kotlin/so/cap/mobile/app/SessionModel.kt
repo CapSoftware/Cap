@@ -7,8 +7,10 @@ import androidx.lifecycle.ViewModel
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +24,7 @@ import so.cap.kit.CapApiException
 import so.cap.kit.CapId
 import so.cap.kit.CapSummary
 import so.cap.kit.CredentialSnapshot
+import so.cap.kit.LinkAccess
 import so.cap.kit.Organization
 import so.cap.kit.PlanStatus
 import so.cap.kit.SnapshotCache
@@ -230,30 +233,47 @@ class SessionModel(
         }
     }
 
-    fun setPublic(cap: CapSummary, isPublic: Boolean): Job? {
+    fun setPublic(
+        cap: CapSummary,
+        isPublic: Boolean,
+        linkAccess: LinkAccess? = null,
+    ): Deferred<CapSummary?>? {
         val id = CapId.parse(cap.id) ?: return null
         val token = edits.beginVisibility(cap, isPublic)
         libraries.values.forEach { library ->
-            library.update(cap.id) { it.copy(isPublic = isPublic) }
+            library.update(cap.id) {
+                it.copy(isPublic = isPublic, linkAccess = linkAccess ?: it.linkAccess)
+            }
         }
-        return scope.launch {
+        return scope.async {
             try {
-                val updated = api.updateSharing(id, isPublic)
-                if (!edits.visibilitySaved(cap.id, token, updated.isPublic)) return@launch
+                val updated = api.updateSharing(id, isPublic, linkAccess)
+                if (!edits.visibilitySaved(cap.id, token, updated.isPublic)) return@async updated
                 libraries.values.forEach { library -> library.update(cap.id) { updated } }
-                if (updated.isPublic && updated.linkRestricted == true) {
+                val restricted = updated.isPublic && updated.linkRestricted == true
+                if (linkAccess != null) {
+                    if (restricted) {
+                        toasts.show("Only your organization's emails can view", R.drawable.ic_group)
+                    } else if (updated.isPublic) {
+                        toasts.show("Anyone with the link can view", R.drawable.ic_public)
+                    }
+                } else if (restricted) {
                     toasts.show("Only your organization's emails can view", R.drawable.ic_public)
                 } else if (isPublic) {
                     toasts.show("Anyone with the link can view", R.drawable.ic_public)
                 } else {
                     toasts.show("Only you and your team can view", R.drawable.ic_lock)
                 }
+                updated
             } catch (failure: CapApiException) {
-                val shown = edits.visibilityFailed(cap.id, token) ?: return@launch
+                val shown = edits.visibilityFailed(cap.id, token) ?: return@async null
                 libraries.values.forEach { library ->
-                    library.update(cap.id) { it.copy(isPublic = shown) }
+                    library.update(cap.id) {
+                        it.copy(isPublic = shown, linkAccess = cap.linkAccess)
+                    }
                 }
                 toasts.show(failure.error)
+                null
             }
         }
     }
