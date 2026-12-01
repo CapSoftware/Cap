@@ -67,6 +67,38 @@ describe("formatToWebVTT", () => {
 		expect(formatToWebVTT({ words: null })).toBe("WEBVTT\n\n");
 	});
 
+	it("starts a new caption when the speaker changes", () => {
+		const vtt = formatToWebVTT({
+			words: [
+				{ text: "So", start: 0, end: 200, speaker: "A" },
+				{ text: "what", start: 210, end: 400, speaker: "A" },
+				{ text: "yes", start: 420, end: 600, speaker: "B" },
+				{ text: "exactly", start: 610, end: 900, speaker: "B" },
+			],
+		});
+
+		expect(vtt).toBe(
+			"WEBVTT\n\n1\n00:00:00.000 --> 00:00:00.400\nSo what\n\n2\n00:00:00.420 --> 00:00:00.900\nyes exactly\n\n",
+		);
+	});
+
+	it("keeps captions unchanged when words carry no speaker", () => {
+		const words = [
+			{ text: "So", start: 0, end: 200 },
+			{ text: "what", start: 210, end: 400 },
+			{ text: "yes", start: 420, end: 600 },
+		];
+
+		expect(formatToWebVTT({ words })).toBe(
+			formatToWebVTT({
+				words: words.map((word) => ({ ...word, speaker: null })),
+			}),
+		);
+		expect(formatToWebVTT({ words })).toBe(
+			"WEBVTT\n\n1\n00:00:00.000 --> 00:00:00.600\nSo what yes\n\n",
+		);
+	});
+
 	it("generates correct VTT from an AssemblyAI response", () => {
 		const vtt = formatToWebVTT(realAssemblyAIResponse);
 

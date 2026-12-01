@@ -37,6 +37,7 @@ export interface VideoMetadata {
 		startedAt?: string;
 	};
 	transcribeOnView?: boolean;
+	speakerNames?: Record<string, string>;
 	loomPreviewGif?: {
 		status: "pending" | "started" | "complete";
 		startedAt?: string;
