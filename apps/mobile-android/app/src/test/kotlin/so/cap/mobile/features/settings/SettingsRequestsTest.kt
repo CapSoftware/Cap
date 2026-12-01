@@ -58,6 +58,27 @@ class SettingsRequestsTest {
     }
 
     @Test
+    fun aSavedNameReachesTheAppEvenAfterTheScreenIsGone() = runBlocking {
+        val renamed = Samples.bootstrap(userName = "Ricardo")
+        val user = renamed.substringAfter("\"user\":").substringBefore(",\"organizations\"")
+        val held = HeldReply(json(user))
+        val session = session { if (it.path == "/api/mobile/user/profile") held.answer() else null }
+        session.start()?.join()
+        val model = ProfileModel(session)
+        val screen = screen()
+
+        val work = started(screen) { model.save("Ricardo", "", "Invalid", "Saved") }
+        held.arrived.await()
+        screen.cancel()
+        held.release.complete(Unit)
+        work.join()
+
+        assertEquals("Ricardo", session.bootstrap?.user?.name)
+        assertEquals("Saved", session.toasts.current.value?.message)
+        assertFalse(model.isSaving)
+    }
+
+    @Test
     fun anAccountDeletionTheServerAcceptedSignsOutEvenAfterTheScreenIsGone() = runBlocking {
         val held = HeldReply(json("""{"success":true}"""))
         val session = session {

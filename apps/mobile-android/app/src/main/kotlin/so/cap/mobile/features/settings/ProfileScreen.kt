@@ -15,7 +15,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -24,9 +23,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
-import so.cap.kit.CapApiException
-import so.cap.kit.CapUser
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.Avatar
@@ -39,28 +35,11 @@ fun ProfileScreen(session: SessionModel, onBack: () -> Unit) {
     val firstName = rememberTextFieldState()
     val lastName = rememberTextFieldState()
     var loaded by rememberSaveable { mutableStateOf(false) }
-    var isSaving by remember { mutableStateOf(false) }
-    var isUpdatingImage by remember { mutableStateOf(false) }
-    var error by rememberSaveable { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
+    val model = remember(session) { ProfileModel(session) }
     val nameError = stringResource(R.string.profile_name_error)
     val updated = stringResource(R.string.profile_updated)
     val photoUpdated = stringResource(R.string.profile_photo_updated)
     val photoRemoved = stringResource(R.string.profile_photo_removed)
-
-    fun updateImage(change: suspend () -> CapUser, done: String) {
-        isUpdatingImage = true
-        scope.launch {
-            try {
-                session.updateUser(change())
-                session.toasts.show(done, R.drawable.ic_photo_library)
-            } catch (failure: CapApiException) {
-                session.toasts.show(failure.error)
-            } finally {
-                isUpdatingImage = false
-            }
-        }
-    }
 
     LaunchedEffect(user) {
         if (loaded || user == null) return@LaunchedEffect
@@ -74,33 +53,14 @@ fun ProfileScreen(session: SessionModel, onBack: () -> Unit) {
     val hasChanges =
         user != null && (first != user.name.orEmpty() || last != user.lastName.orEmpty())
 
-    fun save() {
-        if (first.isEmpty() || first.length > NAME_LIMIT || last.length > NAME_LIMIT) {
-            error = nameError
-            return
-        }
-        isSaving = true
-        error = null
-        scope.launch {
-            try {
-                session.updateUser(session.api.updateProfile(first, last.ifEmpty { null }))
-                session.toasts.show(updated, R.drawable.ic_person)
-            } catch (failure: CapApiException) {
-                error = failure.error.description
-            } finally {
-                isSaving = false
-            }
-        }
-    }
-
     SettingsPage(
         title = stringResource(R.string.profile_title),
         onBack = onBack,
         actions = {
             SettingsSaveAction(
-                saving = isSaving,
+                saving = model.isSaving,
                 enabled = hasChanges && first.isNotEmpty(),
-                onSave = ::save,
+                onSave = { model.save(first, last, nameError, updated) },
             )
         },
     ) {
@@ -108,12 +68,14 @@ fun ProfileScreen(session: SessionModel, onBack: () -> Unit) {
             ImagePickerControl(
                 title = stringResource(R.string.profile_photo),
                 hasImage = user?.imageUrl != null,
-                isWorking = isUpdatingImage,
+                isWorking = model.isUpdatingImage,
                 toasts = session.toasts,
                 onPick = { image ->
-                    updateImage({ session.api.updateProfileImage(image) }, photoUpdated)
+                    model.updateImage({ session.api.updateProfileImage(image) }, photoUpdated)
                 },
-                onRemove = { updateImage({ session.api.removeProfileImage() }, photoRemoved) },
+                onRemove = {
+                    model.updateImage({ session.api.removeProfileImage() }, photoRemoved)
+                },
             ) {
                 Avatar(name = user?.displayName.orEmpty(), imageUrl = user?.imageUrl, size = 96.dp)
             }
@@ -150,8 +112,6 @@ fun ProfileScreen(session: SessionModel, onBack: () -> Unit) {
                 }
             }
         }
-        error?.let { ErrorText(it, modifier = Modifier.padding(horizontal = 16.dp)) }
+        model.error?.let { ErrorText(it, modifier = Modifier.padding(horizontal = 16.dp)) }
     }
 }
-
-private const val NAME_LIMIT = 255
