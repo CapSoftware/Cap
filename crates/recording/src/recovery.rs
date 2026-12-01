@@ -2180,9 +2180,6 @@ impl RecoveryManager {
                 (video, audio.map(|handle| handle.join()))
             });
             video?;
-            if !matches!(purpose, RecoveryPurpose::Finalize) {
-                Self::hold_still_tail_for_audio(segment, &segment_dir);
-            }
             audio_validations.push(match audio {
                 Some(Ok(audio)) => audio?,
                 Some(Err(_)) => {
@@ -2195,6 +2192,9 @@ impl RecoveryManager {
                     Default::default()
                 }
             });
+            if !matches!(purpose, RecoveryPurpose::Finalize) {
+                Self::hold_still_tail_for_audio(segment, &segment_dir);
+            }
         }
 
         let validating = Instant::now();
