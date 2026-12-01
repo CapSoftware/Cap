@@ -1,0 +1,14 @@
+[package]
+name = "cap-director"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cap-project = { path = "../project" }
+
+serde = { workspace = true }
+serde_json.workspace = true
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[lints]
+workspace = true

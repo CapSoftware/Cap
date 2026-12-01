@@ -200,6 +200,7 @@ struct ClipAudio<'a> {
 impl AudioRenderer {
     pub const SAMPLE_FORMAT: avformat::Sample = AudioData::SAMPLE_FORMAT;
     pub const SAMPLE_RATE: u32 = AudioData::SAMPLE_RATE;
+    const BOUNDARY_NUDGES: u32 = 4;
     pub const CHANNELS: u16 = 2;
 
     pub fn info() -> AudioInfo {
@@ -479,19 +480,35 @@ impl AudioRenderer {
         timeline: &'a TimelineConfiguration,
     ) -> Option<(TimelineFrameMapping<'a>, usize)> {
         let mut mapping_time = self.elapsed_samples_to_playhead();
+        let mut nudges = 0;
         loop {
-            let mapping = timeline.get_frame_mapping(mapping_time)?;
-            let output_end = match mapping {
-                TimelineFrameMapping::Single { output_end, .. }
-                | TimelineFrameMapping::Transition { output_end, .. }
-                | TimelineFrameMapping::Hold { output_end, .. } => output_end,
+            // After a fullscreen-text hold, a clip boundary goes through
+            // `(time - held) + held`, which does not always land back on the
+            // same float. The mapping can then keep answering with the clip
+            // that just ended, or answer nothing in the sliver before a
+            // closing hold. Step a sample past it instead of treating it as
+            // the end of the timeline.
+            let advanced = timeline
+                .get_frame_mapping(mapping_time)
+                .and_then(|mapping| {
+                    let output_end = match mapping {
+                        TimelineFrameMapping::Single { output_end, .. }
+                        | TimelineFrameMapping::Transition { output_end, .. }
+                        | TimelineFrameMapping::Hold { output_end, .. } => output_end,
+                    };
+                    (output_end > mapping_time).then_some((mapping, output_end))
+                });
+            let Some((mapping, output_end)) = advanced else {
+                nudges += 1;
+                if nudges > Self::BOUNDARY_NUDGES {
+                    return None;
+                }
+                mapping_time += f64::from(nudges) / f64::from(Self::SAMPLE_RATE);
+                continue;
             };
             let output_end_samples = self.playhead_to_samples(output_end);
             if output_end_samples > self.elapsed_samples {
                 return Some((mapping, output_end_samples));
-            }
-            if output_end <= mapping_time {
-                return None;
             }
             mapping_time = output_end;
         }
