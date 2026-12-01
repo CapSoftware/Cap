@@ -18,6 +18,7 @@ apps/desktop-gpui
 apps/web/public/backgrounds
 apps/media-server/src/__tests__/fixtures
 scripts/setup.js
+scripts/diagnostic-build.rs
 scripts/build-desktop-binaries.sh
 scripts/build-gpui-binary.sh
 scripts/build-macos-packages.mjs

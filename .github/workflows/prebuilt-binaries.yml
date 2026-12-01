@@ -35,6 +35,7 @@ on:
       - "apps/web/public/backgrounds/**"
       - "apps/media-server/src/__tests__/fixtures/**"
       - "scripts/setup.js"
+      - "scripts/diagnostic-build.rs"
       - "scripts/build-desktop-binaries.sh"
       - "scripts/build-gpui-binary.sh"
       - "scripts/build-macos-packages.mjs"
@@ -58,6 +59,7 @@ on:
       - "apps/web/public/backgrounds/**"
       - "apps/media-server/src/__tests__/fixtures/**"
       - "scripts/setup.js"
+      - "scripts/diagnostic-build.rs"
       - "scripts/build-desktop-binaries.sh"
       - "scripts/build-gpui-binary.sh"
       - "scripts/build-macos-packages.mjs"
@@ -145,13 +147,11 @@ jobs:
             wanted="macos"
           fi
           build="[]"
-          # By workflow name across the repository's runs: a lookup by file
-          # name only finds workflows that are on the default branch.
+          # A lookup by file name only finds workflows on the default branch.
           for status in in_progress queued pending waiting requested; do
             gh api "repos/$GITHUB_REPOSITORY/actions/runs?status=$status&per_page=100" \
-              --jq ".workflow_runs[] | select(.name == \"$GITHUB_WORKFLOW\" and .id < $GITHUB_RUN_ID) | \"\\(.id):\\(.head_sha)\"" || true
+              --jq ".workflow_runs[] | select(.name == \"$GITHUB_WORKFLOW\" and .id < $GITHUB_RUN_ID) | .id" || true
           done | sort -u > "$RUNNER_TEMP/earlier-runs"
-          echo "earlier runs still going: $(wc -l < "$RUNNER_TEMP/earlier-runs")"
           IFS=',' read -ra names <<< "$wanted"
           for name in "${names[@]}"; do
             name="$(echo "$name" | tr -d ' ')"
@@ -164,16 +164,15 @@ jobs:
             artifact="cap-bin-$KEY-$target"
             existing="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$artifact&per_page=20" \
               --jq '[.artifacts[] | select(.expired | not)] | sort_by(.created_at) | last | .workflow_run.id // empty')"
-            # Stacked pull requests share build inputs. An earlier run (lower
-            # id) still going whose commit has the same key builds it; this
-            # run waits for that artifact instead.
+            # Waiting is only safe on a build that is already under way for
+            # this target and key; otherwise building twice is the safe side.
             running=""
-            for line in $(cat "$RUNNER_TEMP/earlier-runs"); do
-              id="${line%%:*}"; sha="${line#*:}"
-              git -C src fetch --quiet --depth=1 --filter=blob:none origin "$sha" 2> /dev/null || { echo "run $id: cannot fetch $sha"; continue; }
-              other="$(python3 tools/scripts/proof/build_key.py key --repo src "$sha" || true)"
-              echo "run $id at ${sha:0:10}: inputs key ${other:-unknown}"
-              if [[ "$other" == "$KEY" ]]; then running="$id"; break; fi
+            for id in $(cat "$RUNNER_TEMP/earlier-runs"); do
+              if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
+                  --jq '.jobs[] | select(.conclusion != "failure" and .conclusion != "cancelled") | .name' \
+                  | grep -qxF "Release binaries ($name, $KEY)"; then
+                running="$id"; break
+              fi
             done
             if [[ -n "$existing" ]]; then
               echo "- $name: reusing \`$artifact\` from run $existing" >> "$GITHUB_STEP_SUMMARY"
