@@ -91,11 +91,16 @@ class AnalyticsModel(
                     is AnalyticsScope.Cap -> api.capAnalytics(scope.id, key.range)
                 }
             } catch (failure: CapApiException) {
-                if (failure.error == CapApiError.Cancelled) return
+                if (
+                    failure.error == CapApiError.Cancelled || key.organizationId != organizationId
+                ) {
+                    return
+                }
                 if (states[key] is State.Loaded) toasts.show(failure.error)
                 else states[key] = State.Failed(failure.error)
                 return
             }
+        if (key.organizationId != organizationId) return
         val data = response.data
         if (!response.available || data == null) {
             states[key] = State.ProRequired
