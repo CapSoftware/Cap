@@ -1,0 +1,204 @@
+{
+ "build": [
+  {
+   "label": "base",
+   "ref": "e02f15dd7c1cf65ea0d64e5ec9a7ad66a9c93195"
+  },
+  {
+   "label": "head",
+   "ref": "d4989fc1899add172f12e591c3a035670d624820"
+  },
+  {
+   "label": "based",
+   "ref": "6a0f395dc5839acedf381a16286651d56e83895c"
+  },
+  {
+   "label": "headd",
+   "ref": "0fea2b6f4fd887e5a8015361ef39408ec8fe7fec"
+  }
+ ],
+ "drive": [
+  {
+   "build": "head",
+   "rows": "rows-dh.txt",
+   "run": "",
+   "devices": "",
+   "slot": "1"
+  },
+  {
+   "build": "base",
+   "rows": "rows-dh.txt",
+   "run": "",
+   "devices": "",
+   "slot": "1"
+  },
+  {
+   "build": "head",
+   "rows": "rows-dh.txt",
+   "run": "",
+   "devices": "",
+   "slot": "2"
+  },
+  {
+   "build": "base",
+   "rows": "rows-dh.txt",
+   "run": "",
+   "devices": "",
+   "slot": "2"
+  },
+  {
+   "build": "head",
+   "rows": "rows-pr2.txt",
+   "run": "",
+   "devices": "",
+   "slot": "r"
+  },
+  {
+   "build": "base",
+   "rows": "rows-pr2.txt",
+   "run": "",
+   "devices": "",
+   "slot": "r"
+  },
+  {
+   "build": "head",
+   "rows": "rows-lb.txt",
+   "run": "",
+   "devices": "",
+   "slot": "b1"
+  },
+  {
+   "build": "head",
+   "rows": "rows-lb.txt",
+   "run": "",
+   "devices": "",
+   "slot": "b2"
+  },
+  {
+   "build": "base",
+   "rows": "rows-lb.txt",
+   "run": "",
+   "devices": "",
+   "slot": "b1"
+  },
+  {
+   "build": "headd",
+   "rows": "rows-pick.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "p1"
+  },
+  {
+   "build": "headd",
+   "rows": "rows-pick.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "p2"
+  },
+  {
+   "build": "based",
+   "rows": "rows-pick.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "p1"
+  },
+  {
+   "build": "base",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "1"
+  },
+  {
+   "build": "head",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "1"
+  },
+  {
+   "build": "head",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "2"
+  },
+  {
+   "build": "base",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "2"
+  },
+  {
+   "build": "base",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "3"
+  },
+  {
+   "build": "head",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "3"
+  },
+  {
+   "build": "head",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "4"
+  },
+  {
+   "build": "base",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "4"
+  },
+  {
+   "build": "base",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "5"
+  },
+  {
+   "build": "head",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "5"
+  },
+  {
+   "build": "head",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "6"
+  },
+  {
+   "build": "base",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "6"
+  },
+  {
+   "build": "head",
+   "rows": "rows-lt.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "w"
+  },
+  {
+   "build": "base",
+   "rows": "rows-lt.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "w"
+  }
+ ]
+}
