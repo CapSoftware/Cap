@@ -35,20 +35,20 @@ record() {
       find squashfs-root -type f -perm -u+x -iname 'cap*' | tee "$OUT/install063.txt"
       libs="$OUT/squashfs-root/usr/lib:$OUT/squashfs-root/usr/lib/cap:$OUT/squashfs-root/usr/lib/x86_64-linux-gnu"
       for cand in $(grep -i -E 'cap-cli$|/cap$' "$OUT/install063.txt"); do
-        if LD_LIBRARY_PATH="$libs:$LD_LIBRARY_PATH" "$cand" --version > "$OUT/v063.txt" 2>&1; then
+        if LD_LIBRARY_PATH="$libs:$LD_LIBRARY_PATH" timeout 20 "$cand" --version > "$OUT/v063.txt" 2>&1; then
           rec="$OUT/$cand"; export LD_LIBRARY_PATH="$libs:$LD_LIBRARY_PATH"; break
         fi
       done
     fi
   fi
-  if [[ -z $rec ]] || ! "$rec" --version > "$OUT/v063.txt" 2>&1; then
+  if [[ -z $rec ]] || ! timeout 20 "$rec" --version > "$OUT/v063.txt" 2>&1; then
     echo "RECORDER: shipped 0.6.3 CLI not usable here, recording with the base CLI" | tee "$OUT/recorder.txt"
     cat "$OUT/v063.txt" 2>/dev/null
     rec=$(cap_bin base)
   else
     echo "RECORDER: shipped 0.6.3 $rec $(tr -d '\r' < "$OUT/v063.txt")" | tee "$OUT/recorder.txt"
   fi
-  "$rec" targets screens --format json > "$OUT/screens.json" 2>&1
+  timeout 30 "$rec" targets screens --format json > "$OUT/screens.json" 2>&1
   cat "$OUT/screens.json"
   screen=$(py -c 'import json,sys
 try:
@@ -60,7 +60,7 @@ print(d[0].get("id","") if d else "")' "$OUT/screens.json")
   echo "screen id: $screen" | tee -a "$OUT/recorder.txt"
   args=(record start --mode studio --path "$OUT/rec063.cap" --duration 60 --fps 30)
   [[ -n $screen ]] && args+=(--screen "$screen")
-  "$rec" "${args[@]}" > "$OUT/record.log" 2>&1
+  TO=timeout; (( WIN )) && TO=""; $TO ${TO:+-k 10 150} "$rec" "${args[@]}" > "$OUT/record.log" 2>&1
   echo "record rc=$?" | tee -a "$OUT/recorder.txt"
   tail -20 "$OUT/record.log"
   find "$OUT/rec063.cap" -type f | sed "s|$OUT/||" | sort | tee -a "$OUT/recorder.txt"

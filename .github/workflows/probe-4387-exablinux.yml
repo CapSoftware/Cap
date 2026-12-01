@@ -1,0 +1,123 @@
+name: Probe 4387 export A/B Linux (temporary)
+
+on:
+  push:
+    branches:
+      - "probe/pr4387-exablinux*"
+
+permissions:
+  contents: read
+
+jobs:
+
+  linux-cli:
+    name: linux cli ${{ matrix.side }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: base
+            sha: 217082d96bd05b1c156a164ecfaf620ff0be22f7
+          - side: head
+            sha: 588aa0d15e3d540458bfb048f18ca933bec74b56
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Select tree
+        shell: bash
+        run: |
+          git -c protocol.version=2 fetch --no-tags --depth 1 "https://github.com/${{ github.repository }}" ${{ matrix.sha }}
+          git checkout -f --detach ${{ matrix.sha }}
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - name: Install desktop dependencies
+        uses: ./.github/actions/install-desktop-deps
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-unknown-linux-gnu
+          prefix-key: v1-rust-release
+          save-cache: "false"
+      - name: Native dependencies
+        env:
+          RUST_TARGET_TRIPLE: x86_64-unknown-linux-gnu
+        run: node scripts/setup.js
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/out/cap-${{ matrix.side }}"; mkdir -p "$out"
+          cargo build --locked --release -p cap
+          cp target/release/cap "$out/"
+          git rev-parse HEAD > "$out/head.sha"
+          sha256sum "$out/cap" | tee "$out/cap.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cli-linux-${{ matrix.side }}
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+
+  ab-linux:
+    name: linux export ab (hosted)
+    needs: linux-cli
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: CapSoftware/cap-performance-fixtures
+          path: performance-fixtures
+          persist-credentials: false
+      - name: Install desktop dependencies
+        uses: ./.github/actions/install-desktop-deps
+      - name: Native dependencies
+        env:
+          RUST_TARGET_TRIPLE: x86_64-unknown-linux-gnu
+        run: node scripts/setup.js
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan1 ffmpeg xvfb pulseaudio pulseaudio-utils x11-utils dbus >/dev/null
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cli-linux-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/bins
+      - name: Record one minute with shipped 0.6.3
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          chmod +x "$RUNNER_TEMP"/bins/cap-*/cap
+          export DISPLAY=:79 XDG_SESSION_TYPE=x11
+          Xvfb "$DISPLAY" -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          sleep 1
+          ffplay -loglevel error -f lavfi -i testsrc2=size=1920x1080:rate=30 -x 1920 -y 1080 -left 0 -top 0 -noborder -window_title moving >/dev/null 2>&1 &
+          pulse_dir=$(mktemp -d)
+          export PULSE_SERVER=unix:$pulse_dir/native
+          pulseaudio -n --daemonize=no --exit-idle-time=-1 -L "module-native-protocol-unix socket=$pulse_dir/native auth-anonymous=1" -L "module-null-sink sink_name=cap_tone" >/dev/null 2>&1 &
+          sleep 2
+          dbus-run-session -- bash .github/pr4387ab/ab.sh record
+      - name: Export A/B
+        timeout-minutes: 90
+        shell: bash
+        run: |
+          chmod +x "$RUNNER_TEMP"/bins/cap-*/cap
+          bash .github/pr4387ab/ab.sh ab
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ab-linux
+          path: |
+            ${{ runner.temp }}/ab/*.tsv
+            ${{ runner.temp }}/ab/*.txt
+            ${{ runner.temp }}/ab/*.log
+            ${{ runner.temp }}/ab/*.json
+          retention-days: 7
+
