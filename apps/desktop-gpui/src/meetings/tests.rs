@@ -1671,8 +1671,6 @@ fn a_launch_keeps_scratch_audio_a_finished_note_could_not_take_in() {
     let (_dir, library, mut meta, root) = note_recorded_both_ways(true);
     meta.meeting.as_mut().unwrap().ended_at = Some(Utc::now());
     library.save(&meta).unwrap();
-    // A file of the same name already sits in the note, so the scratch copy
-    // cannot move in at this launch.
     let audio = library.audio_dir(&meta.id).unwrap();
     std::fs::write(audio.join("others-2.ogg"), b"other").unwrap();
     let scratch = persist::scratch_dir_in(&root, &meta.id);
@@ -1692,7 +1690,6 @@ fn a_launch_keeps_scratch_audio_a_finished_note_could_not_take_in() {
     assert!(scratch.join("others-2.ogg").exists(), "audio the person chose to keep is not deleted");
     assert!(!root.join("forgotten").exists(), "scratch nothing lists still goes");
 
-    // Once the clash is gone, the next launch moves it in.
     std::fs::remove_file(audio.join("others-2.ogg")).unwrap();
     persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
     let after = library.load(&meta.id).unwrap();

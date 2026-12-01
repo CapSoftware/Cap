@@ -687,9 +687,6 @@ fn tail_gaps(library: &Library, meta: &DocMeta, transcript: &Transcript) -> Vec<
     gaps
 }
 
-/// Launch tidy-up after recovery: applies Keep audio to meetings an earlier
-/// run finished, then deletes scratch copies nothing needs any more. Returns
-/// the meetings settled and the repairs still pending.
 pub fn settle_and_sweep_at_launch(
     library: &Library,
     root: &Path,
@@ -714,8 +711,6 @@ pub fn settle_and_sweep_at_launch(
     (settled, pending)
 }
 
-/// Meetings that still list scratch audio, such as a finished note whose
-/// copy could not move in yet: the next launch tries again.
 fn holding_scratch(library: &Library) -> Vec<String> {
     let Ok(listing) = library.list(&ListFilter {
         kind: Some(DocKind::Meeting),
