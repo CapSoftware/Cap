@@ -1086,27 +1086,24 @@ async fn real_app_discard_confirmation_keeps_the_app_running() {
     let project = sandbox.projects().remove(0);
 
     let mut app = sandbox.launch("discard", &[("CAP_GPUI_AUTO_DISCARD", "1")]);
-    wait_for_app(
-        &sandbox,
-        &app,
-        "the discard confirmation",
-        Duration::from_secs(60),
-        || {
-            sandbox
-                .log("discard")
-                .contains("asking to discard the incomplete recording")
-        },
-    )
-    .await;
-    let open_until = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < open_until {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !sandbox
+        .log("discard")
+        .contains("the app updated while the discard question was open")
+    {
         assert!(
             !app.has_exited(),
-            "the app exited while the discard alert was open:\n{}",
+            "the app exited while the discard question was open:\n{}",
+            sandbox.log("discard")
+        );
+        assert!(
+            Instant::now() < deadline,
+            "the app never updated while the discard question was open:\n{}",
             sandbox.log("discard")
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    assert!(!app.has_exited());
     kill(app);
     assert!(project.is_dir());
 }
