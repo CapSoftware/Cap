@@ -46,7 +46,11 @@ def fake_row(speed):
     rng = random.Random(1)
 
     def run(ctx, bins, rep_dir):
-        return {"exit": 0, "sha": "s-" + Path(bins).name.split("-")[0], "wall_s": speed[Path(bins).name] * rng.uniform(0.99, 1.01)}
+        name = Path(bins).name
+        # proof.py's own A/A copy of the base ("bins-aa") runs at the base's speed.
+        wall = speed.get(name, speed["base"])
+        return {"exit": 0, "sha": "s-" + ("base" if name == "bins-aa" else name.split("-")[0]),
+                "wall_s": wall * rng.uniform(0.99, 1.01)}
     return rowlib.Row("fake.row", "fake", [], {"exit": "equal", "sha": "equal", "wall_s": "lower"}, run)
 
 
@@ -56,6 +60,8 @@ class CompareTest(unittest.TestCase):
         self.ctx = proof.Context({}, self.tmp.name)
         self.base = str(Path(self.tmp.name) / "base")
         self.base_aa = str(Path(self.tmp.name) / "base-aa")
+        for name in ("base", "base-aa", "base2", "head"):
+            (Path(self.tmp.name) / name).mkdir()
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -88,7 +94,7 @@ class CompareTest(unittest.TestCase):
 
     def test_no_baseline_measures_both(self):
         row = fake_row({"base": 10.0, "head": 10.0})
-        result = proof.compare_row(self.ctx, row, self.base, str(Path(self.tmp.name) / "head"), None, 3, 2, {"fake.row.sha"})
+        result = proof.compare_row(self.ctx, row, self.base, str(Path(self.tmp.name) / "head"), None, 5, 2, {"fake.row.sha"})
         self.assertEqual(result["mode"], "no baseline")
         self.assertEqual(result["failed"], [])
 
