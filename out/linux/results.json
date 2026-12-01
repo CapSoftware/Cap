@@ -1,0 +1,69 @@
+{
+  "os": "Linux",
+  "flows": {
+    "devices": {
+      "head": [
+        {
+          "kind": "camera",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": false,
+          "unplug": {
+            "rc": 0,
+            "out": ""
+          },
+          "shot_unplugged": "shots/dev-camera-studio-unplugged-head.png",
+          "replug": {
+            "rc": 0,
+            "out": ""
+          },
+          "shot_replugged": "shots/dev-camera-studio-replugged-head.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 3.94,
+          "device_log": [
+            "2026-12-01T17:56:09.061313Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing"
+          ],
+          "log_errors": [],
+          "t_start_mono": 153.309623379,
+          "input_watch": [
+            "2026-12-01T17:56:05.007727Z  INFO cap_gpui::main_window: enumerated capture devices cameras=2 microphones=2 displays=1 windows=1"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/camera.mp4": {
+              "duration": 59.276489,
+              "streams": [
+                [
+                  "video",
+                  "59.276489",
+                  "13427"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.467489,
+              "streams": [
+                [
+                  "video",
+                  "59.467489",
+                  "1784"
+                ]
+              ],
+              "decodes": true
+            }
+          }
+        }
+      ]
+    }
+  },
+  "errors": [
+    {
+      "flow": "devices",
+      "error": "Traceback (most recent call last):\n  File \"/home/runner/work/Cap/Cap/rc064/drive.py\", line 1981, in main\n    fn()\n  File \"/home/runner/work/Cap/Cap/rc064/drive.py\", line 1891, in flow_devices\n    proc = sb.launch(side, f\"dev-{kind}-{mode}\", env)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/runner/work/Cap/Cap/rc064/drive.py\", line 122, in launch\n    proc = subprocess.Popen([str(app_bin(side))], env=e, stdout=handle, stderr=subprocess.STDOUT)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.12/subprocess.py\", line 1026, in __init__\n    self._execute_child(args, executable, preexec_fn, close_fds,\n  File \"/usr/lib/python3.12/subprocess.py\", line 1955, in _execute_child\n    raise child_exception_type(errno_num, err_msg, err_filename)\nFileNotFoundError: [Errno 2] No such file or directory: '/home/runner/work/_temp/apps/s2b/bin/cap-gpui'\n"
+    }
+  ]
+}
