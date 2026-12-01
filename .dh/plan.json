@@ -1,0 +1,26 @@
+{
+ "build": [],
+ "drive": [
+  {
+   "build": "f4680",
+   "rows": "rows-desk.txt",
+   "run": "46643548568",
+   "devices": "many",
+   "slot": "1"
+  },
+  {
+   "build": "main",
+   "rows": "rows-desk.txt",
+   "run": "46643548568",
+   "devices": "many",
+   "slot": "1"
+  },
+  {
+   "build": "base",
+   "rows": "rows-desk.txt",
+   "run": "46640471861",
+   "devices": "many",
+   "slot": "1"
+  }
+ ]
+}
