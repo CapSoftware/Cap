@@ -88,6 +88,8 @@ jobs:
           A="--arm main=bins/main/bin/cap.exe --arm head=bins/head/bin/cap.exe --arm head2=bins/head2/bin/cap.exe"
           python gate/gate064/exptime7.py out/new $A --proj new=proj/new-{side}.cap --kinds p1080 --reps 4 --ff "$FF"
           python gate/gate064/exptime7.py out/old $A --proj old=proj/old.cap --kinds p1080 --reps 4 --ff "$FF"
+          python gate/gate064/exptime7.py out/plain $A --proj plain=proj/motion.cap --kinds p1080 --reps 4 --ff "$FF"
+          python gate/gate064/exptime7.py out/oldnb --arm main=bins/main/bin/cap.exe --arm head=bins/head/bin/cap.exe --proj oldnb=proj/oldnb.cap --kinds p1080 --reps 2 --ff "$FF"
       - name: Debug export per arm (pipeline lines)
         if: always()
         shell: bash
