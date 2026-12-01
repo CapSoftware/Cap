@@ -201,11 +201,14 @@ private fun LoadedContent(
                 !detail.viewer.isScreenshot &&
                 !detail.viewer.overShareLimit &&
                 (player.duration ?: 0.0) > 0
+        val chapters = if (detail.viewer.settings.disableChapters) emptyList() else detail.chapters
+        if (player != null && player.isFullscreen && !model.playbackFailed) {
+            FullscreenPlayer(player, detail.cap.title, chapters)
+        }
         if (player != null && showsTimeline) {
             PlayerTimeline(
                 player = player,
-                chapters =
-                    if (detail.viewer.settings.disableChapters) emptyList() else detail.chapters,
+                chapters = chapters,
                 modifier = Modifier.padding(horizontal = CapTheme.spacing).padding(top = 8.dp),
             )
         }
@@ -255,7 +258,7 @@ private fun PlayerStage(
     ) {
         val playing = !detail.viewer.isScreenshot && !detail.viewer.overShareLimit
         if (playing && player != null && !model.playbackFailed) {
-            CapPlayerSurface(player)
+            if (!player.isFullscreen) CapPlayerSurface(player)
             return@Box
         }
         CapThumbnail(

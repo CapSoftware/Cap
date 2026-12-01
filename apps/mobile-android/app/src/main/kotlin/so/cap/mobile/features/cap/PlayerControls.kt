@@ -1,7 +1,9 @@
 package so.cap.mobile.features.cap
 
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.view.accessibility.AccessibilityManager
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.DrawableRes
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -12,14 +14,18 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ButtonDefaults
@@ -35,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,8 +50,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -53,8 +63,15 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
 import java.text.DecimalFormat
@@ -67,6 +84,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import so.cap.kit.CapViewer
+import so.cap.kit.Chapter
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
@@ -117,13 +135,16 @@ class ControlsState(private val scope: CoroutineScope) {
 
 @OptIn(UnstableApi::class)
 @Composable
-fun CapPlayerSurface(player: CapPlayer, modifier: Modifier = Modifier) {
+fun CapPlayerSurface(
+    player: CapPlayer,
+    modifier: Modifier = Modifier,
+    isFullscreen: Boolean = false,
+    title: String? = null,
+    chapters: List<Chapter> = emptyList(),
+) {
     DisposableEffect(player) {
-        player.presentations += 1
-        onDispose {
-            player.presentations -= 1
-            if (player.presentations == 0) player.player.pause()
-        }
+        player.presented()
+        onDispose { player.dismissed() }
     }
     val label = stringResource(R.string.player_label)
     Box(
@@ -135,7 +156,57 @@ fun CapPlayerSurface(player: CapPlayer, modifier: Modifier = Modifier) {
             modifier = Modifier.aspectRatio(player.videoAspect).clearAndSetSemantics {},
         )
         GestureLayer(player)
-        PlayerControls(player)
+        PlayerControls(player, isFullscreen, title, chapters)
+    }
+}
+
+@Composable
+fun FullscreenPlayer(player: CapPlayer, title: String?, chapters: List<Chapter>) {
+    val activity = LocalActivity.current
+    val density = LocalDensity.current
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    val shownOffset by animateFloatAsState(dragOffset, tween(if (dragOffset == 0f) 250 else 0))
+    Dialog(
+        onDismissRequest = { player.isFullscreen = false },
+        properties =
+            DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        DisposableEffect(window, activity) {
+            val previous = activity?.requestedOrientation
+            if (player.videoAspect > LANDSCAPE_ASPECT) {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+            val insets = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+            insets?.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insets?.hide(WindowInsetsCompat.Type.systemBars())
+            player.controls.show()
+            onDispose {
+                if (previous != null) activity.requestedOrientation = previous
+            }
+        }
+        CapPlayerSurface(
+            player = player,
+            modifier =
+                Modifier.graphicsLayer { translationY = shownOffset }
+                    .pointerInput(player) {
+                        val dismissAt = with(density) { DISMISS_DRAG.toPx() }
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                if (dragOffset > dismissAt) player.isFullscreen = false
+                                dragOffset = 0f
+                            },
+                            onDragCancel = { dragOffset = 0f },
+                        ) { change, amount ->
+                            dragOffset = (dragOffset + amount).coerceAtLeast(0f)
+                            change.consume()
+                        }
+                    },
+            isFullscreen = true,
+            title = title,
+            chapters = chapters,
+        )
     }
 }
 
@@ -188,7 +259,12 @@ private fun GestureLayer(player: CapPlayer) {
 }
 
 @Composable
-private fun PlayerControls(player: CapPlayer) {
+private fun PlayerControls(
+    player: CapPlayer,
+    isFullscreen: Boolean,
+    title: String?,
+    chapters: List<Chapter>,
+) {
     val controls = player.controls
     val visible = controls.visible || !player.isPlaying || rememberTouchExploration()
     val alpha by animateFloatAsState(if (visible) 1f else 0f, tween(200))
@@ -202,7 +278,7 @@ private fun PlayerControls(player: CapPlayer) {
                         Color.Black.copy(alpha = 0.45f),
                         Color.Transparent,
                         Color.Transparent,
-                        Color.Black.copy(alpha = 0.25f),
+                        Color.Black.copy(alpha = if (isFullscreen) 0.55f else 0.25f),
                     )
                 )
             )
@@ -252,12 +328,78 @@ private fun PlayerControls(player: CapPlayer) {
             }
         }
         Row(
-            Modifier.align(Alignment.TopEnd).padding(horizontal = 8.dp).padding(top = 6.dp),
+            Modifier.align(Alignment.TopStart)
+                .fillMaxWidth()
+                .then(if (isFullscreen) Modifier.safeDrawingPadding() else Modifier)
+                .padding(horizontal = if (isFullscreen) 20.dp else 8.dp)
+                .padding(top = if (isFullscreen) 12.dp else 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (isFullscreen) {
+                TopBarButton(
+                    R.drawable.ic_close,
+                    stringResource(R.string.player_close_fullscreen),
+                    enabled = visible,
+                ) {
+                    player.isFullscreen = false
+                }
+                if (title != null) {
+                    Text(
+                        title,
+                        modifier = Modifier.weight(1f, fill = false),
+                        color = Color.White,
+                        style = CapType.headline,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
             SpeedMenu(player, enabled = visible)
+            if (!isFullscreen) {
+                TopBarButton(
+                    R.drawable.ic_fullscreen,
+                    stringResource(R.string.player_fullscreen),
+                    enabled = visible,
+                ) {
+                    player.isFullscreen = true
+                }
+            }
         }
+        if (isFullscreen) {
+            PlayerTimeline(
+                player = player,
+                chapters = chapters,
+                modifier =
+                    Modifier.align(Alignment.BottomCenter)
+                        .safeDrawingPadding()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 12.dp),
+                style = TimelineStyle.Overlay,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun TopBarButton(
+    @DrawableRes icon: Int,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.size(40.dp),
+        colors =
+            IconButtonDefaults.iconButtonColors(
+                contentColor = Color.White,
+                disabledContentColor = Color.White,
+            ),
+    ) {
+        Icon(painterResource(icon), contentDescription = label, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -360,6 +502,8 @@ internal fun rememberTouchExploration(): Boolean {
 }
 
 private const val SKIP_SECONDS = 10.0
+private const val LANDSCAPE_ASPECT = 1.05f
+private val DISMISS_DRAG = 120.dp
 private val FEEDBACK_SHOWN = 650.milliseconds
 private val PLAY_BUTTON = 66.dp
 private val SKIP_BUTTON = 46.dp

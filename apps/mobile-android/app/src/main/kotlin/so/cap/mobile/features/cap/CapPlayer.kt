@@ -49,7 +49,9 @@ class CapPlayer(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var ticker: Job? = null
 
-    var presentations = 0
+    private var presentations = 0
+
+    var isFullscreen by mutableStateOf(false)
 
     val controls = ControlsState(scope)
 
@@ -148,6 +150,17 @@ class CapPlayer(
         hasEnded = false
         player.seekTo((target * 1000).toLong())
         if (play) player.play()
+    }
+
+    fun presented() {
+        presentations += 1
+    }
+
+    fun dismissed() {
+        presentations -= 1
+        scope.launch(Dispatchers.Main) {
+            if (presentations == 0 && !isFullscreen) player.pause()
+        }
     }
 
     fun togglePlay() {
