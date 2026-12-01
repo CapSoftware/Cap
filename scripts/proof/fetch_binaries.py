@@ -2,7 +2,7 @@
 """Fetch and verify the prebuilt release binaries for a commit.
 
     fetch_binaries.py REV [--target TRIPLE] [--dest DIR] [--repo DIR]
-                          [--build-if-missing] [--wait-min N] [--no-smoke]
+                          [--build-if-missing | --wait] [--wait-min N] [--no-smoke]
 
 REV is any commit, tag or branch of the Cap repository. The binaries come from
 the Prebuilt binaries workflow (.github/workflows/prebuilt-binaries.yml), which
@@ -167,13 +167,16 @@ def download(artifact, dest_dir):
     )
 
 
-def dispatch_and_wait(sha, target, name, wait_min):
+def dispatch(sha, target):
     log("no build for these inputs yet; dispatching {} for {} ({})".format(WORKFLOW, sha[:10], short_target(target)))
     subprocess.run(
         ["gh", "workflow", "run", WORKFLOW, "-R", GH_REPO, "--ref", "main",
          "-f", "ref=" + sha, "-f", "targets=" + short_target(target)],
         check=True,
     )
+
+
+def wait_for(name, wait_min):
     deadline = time.time() + wait_min * 60
     while time.time() < deadline:
         time.sleep(60)
@@ -190,7 +193,8 @@ def main(argv=None):
     parser.add_argument("--target", default=None, help="triple or macos/windows/linux (default: this host)")
     parser.add_argument("--dest", default=os.environ.get("CAP_BIN_DIR", str(Path.home() / "cap-bin")))
     parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
-    parser.add_argument("--build-if-missing", action="store_true")
+    parser.add_argument("--build-if-missing", action="store_true", help="dispatch the build when there is none, then wait")
+    parser.add_argument("--wait", action="store_true", help="wait for a build already running (for example a push's own)")
     parser.add_argument("--wait-min", type=int, default=60)
     parser.add_argument("--no-smoke", action="store_true")
     args = parser.parse_args(argv)
@@ -215,7 +219,9 @@ def main(argv=None):
 
     artifact = find_artifact(name)
     if artifact is None and args.build_if_missing:
-        artifact = dispatch_and_wait(sha, target, name, args.wait_min)
+        dispatch(sha, target)
+    if artifact is None and (args.build_if_missing or args.wait):
+        artifact = wait_for(name, args.wait_min)
     if artifact is None:
         log("no prebuilt binaries named {}. Rerun with --build-if-missing, or dispatch {} with ref={}".format(name, WORKFLOW, sha))
         return 3

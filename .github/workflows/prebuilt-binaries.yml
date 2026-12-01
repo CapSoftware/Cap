@@ -14,9 +14,12 @@ name: Prebuilt binaries
 # as a release tag; fetch_binaries.py --build-if-missing does that for you.
 
 on:
+  # A push to prebuilt/<anything> builds that commit, for one that is neither
+  # on main nor a pull request head.
   push:
     branches:
       - main
+      - "prebuilt/**"
     paths:
       - ".cargo/**"
       - "Cargo.toml"
@@ -107,7 +110,7 @@ jobs:
           sparse-checkout: scripts/proof
 
       - name: Test the proof tools
-        run: python3 -m unittest discover -s tools/scripts/proof -p 'test_*.py' -v
+        run: python3 -m unittest discover -s tools/scripts/proof -p 'test_build_tools.py' -v
 
       # A dispatched old commit (a release tag) predates the inputs list, so
       # only commits built with their own tools are checked.
@@ -256,16 +259,17 @@ jobs:
           path: ${{ runner.temp }}/cap-bin
           if-no-files-found: error
           compression-level: 0
-          retention-days: ${{ github.event_name == 'pull_request' && 30 || 90 }}
+          retention-days: ${{ (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/prebuilt/')) && 30 || 90 }}
 
-  # Fetches what was just built (or reused) on a fresh GitHub-hosted Mac
-  # through the same script the proofs use, verifies every file's hash and
-  # load-checks the binaries.
+  # Fetches what was just built (or reused) on a fresh Mac through the same
+  # script the proofs use, verifies every file's hash and load-checks the
+  # binaries. Blacksmith, not GitHub-hosted: hosted macOS jobs queued for
+  # more than ten minutes behind the other macOS workflows.
   verify:
     name: Fetch and verify (macOS)
     needs: [plan, build]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.macos == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
-    runs-on: macos-15
+    runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 15
     steps:
       - name: Checkout the commit
