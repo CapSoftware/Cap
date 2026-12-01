@@ -1,8 +1,14 @@
 package so.cap.kit
 
 import java.io.File
+import java.time.Duration
+import java.time.Instant
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -10,14 +16,133 @@ import org.junit.rules.TemporaryFolder
 class BackgroundUploadTest {
     @get:Rule val folder = TemporaryFolder()
 
-    private fun makeDirectory(): File = folder.newFolder("bg uploads", "Application Support")
+    private fun makeDirectory(): File = File(folder.root, "bg uploads/Application Support")
 
     private fun staged(directory: File, name: String): File =
         File(directory, name).apply { writeText("VIDEO") }
 
+    private fun record(capId: String, source: File, temporaryBody: File? = null) =
+        PendingUpload(
+            capId = capId,
+            shareUrl = "https://cap.so/s/$capId",
+            rawFileKey = "u/$capId/raw-upload.mp4",
+            contentLength = 5,
+            title = "Clip",
+            userId = "user_1",
+            isImage = false,
+            sourceFile = source.path,
+            temporaryBody = temporaryBody?.path,
+        )
+
+    @Test
+    fun recordsSurviveARelaunchAndRemovalDeletesFiles() {
+        val directory = makeDirectory()
+        val uploads = PendingUploads(directory)
+        val source = staged(directory, "a clip.mov")
+        uploads.add(record("cap_a", source))
+
+        val relaunched = PendingUploads(directory)
+        assertEquals(listOf("cap_a"), relaunched.records.map { it.capId })
+        assertEquals(PendingUpload.State.UPLOADING, relaunched.records.first().state)
+
+        relaunched.remove("cap_a")
+        assertTrue(relaunched.records.isEmpty())
+        assertFalse(source.exists())
+        assertTrue(PendingUploads(directory).records.isEmpty())
+    }
+
+    @Test
+    fun savesFromManyThreadsLeaveTheNewestStateOnDisk() {
+        val directory = makeDirectory()
+        val uploads = PendingUploads(directory)
+        val count = 40
+        for (index in 0 until count) {
+            uploads.add(record("cap_$index", staged(directory, "clip $index.mov")))
+        }
+        val threads = Executors.newFixedThreadPool(8)
+        threads.invokeAll(
+            (0 until count).map { index ->
+                Callable { if (index % 2 == 0) uploads.remove("cap_$index") }
+            }
+        )
+        threads.shutdown()
+        val onDisk = PendingUploads(directory).records.map { it.capId }.toSet()
+        assertEquals(uploads.records.map { it.capId }.toSet(), onDisk)
+        assertEquals(count / 2, onDisk.size)
+        assertEquals(
+            (1 until count step 2).map { "clip $it.mov" }.toSet() + "pending.json",
+            directory.list().orEmpty().toSet(),
+        )
+    }
+
+    @Test
+    fun orphanCleanupKeepsReferencedFiles() {
+        val directory = makeDirectory()
+        val uploads = PendingUploads(directory)
+        val kept = staged(directory, "kept clip.mov")
+        val orphan = staged(directory, "orphan.mov")
+        uploads.add(record("cap_b", kept))
+        uploads.removeOrphanedFiles()
+        assertTrue("a file still being prepared must survive", orphan.exists())
+        uploads.removeOrphanedFiles(olderThan = Duration.ofSeconds(-1))
+        assertTrue(kept.exists())
+        assertFalse(orphan.exists())
+        assertEquals(1, uploads.records.size)
+        assertEquals(1, PendingUploads(directory).records.size)
+    }
+
+    @Test
+    fun cancelAllForgetsEverything() {
+        val directory = makeDirectory()
+        val uploads = PendingUploads(directory)
+        val source = staged(directory, "clip.mov")
+        uploads.add(record("cap_c", source))
+        uploads.removeAll()
+        assertTrue(uploads.records.isEmpty())
+        assertTrue(PendingUploads(directory).records.isEmpty())
+        assertFalse(source.exists())
+    }
+
+    @Test
+    fun anUploadedRecordIsKeptForCompletionWithoutItsFiles() {
+        val directory = makeDirectory()
+        val uploads = PendingUploads(directory)
+        val source = staged(directory, "clip.mov")
+        val body = staged(directory, "clip.multipart")
+        val created = Instant.parse("2026-12-01T10:00:00Z")
+        uploads.add(record("cap_late", staged(directory, "late.mov")).copy(createdAt = created))
+        uploads.add(record("cap_d", source, body).copy(createdAt = created.minusSeconds(60)))
+
+        assertNull(uploads.markUploaded("cap_unknown"))
+        val uploaded = uploads.markUploaded("cap_d")
+        assertEquals(PendingUpload.State.UPLOADED, uploaded?.state)
+        assertFalse(source.exists())
+        assertFalse(body.exists())
+
+        val relaunched = PendingUploads(directory)
+        assertEquals(uploads.records, relaunched.records)
+        assertEquals(listOf("cap_d", "cap_late"), relaunched.records.map { it.capId })
+        assertEquals(
+            listOf(PendingUpload.State.UPLOADED, PendingUpload.State.UPLOADING),
+            relaunched.records.map { it.state },
+        )
+        assertEquals(uploaded, relaunched.records.first())
+    }
+
+    @Test
+    fun anUnreadableStoreStartsEmptyAndIsReplaced() {
+        val directory = makeDirectory()
+        directory.mkdirs()
+        File(directory, "pending.json").writeText("{\"cap_x\":{\"capId\":")
+        val uploads = PendingUploads(directory)
+        assertTrue(uploads.records.isEmpty())
+        uploads.add(record("cap_e", staged(directory, "clip.mov")))
+        assertEquals(listOf("cap_e"), PendingUploads(directory).records.map { it.capId })
+    }
+
     @Test
     fun requestsDropCredentialsAndRejectUnsafeTargets() {
-        val directory = makeDirectory()
+        val directory = makeDirectory().apply { mkdirs() }
         val file = staged(directory, "my clip.mp4")
         val engine = UploadEngine(CapEnvironment.PRODUCTION)
         fun prepare(target: UploadTarget, source: File = file) =
@@ -64,7 +189,7 @@ class BackgroundUploadTest {
 
     @Test
     fun requestsCarryOnlyWhatTheTargetAllows() {
-        val directory = makeDirectory()
+        val directory = makeDirectory().apply { mkdirs() }
         val file = staged(directory, "clip.mp4")
         val engine = UploadEngine(CapEnvironment.PRODUCTION)
         val headers =
@@ -150,7 +275,7 @@ class BackgroundUploadTest {
 
     @Test
     fun headersThatCannotBeSentAreRefused() {
-        val directory = makeDirectory()
+        val directory = makeDirectory().apply { mkdirs() }
         val file = staged(directory, "clip.mp4")
         val engine = UploadEngine(CapEnvironment.PRODUCTION)
         for (headers in
