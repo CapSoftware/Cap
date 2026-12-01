@@ -14,6 +14,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import so.cap.kit.ApiKeySession
+import so.cap.kit.AuthConfig
 import so.cap.kit.CapApi
 import so.cap.kit.CapEnvironment
 import so.cap.mobile.app.LoopbackServer
@@ -26,6 +27,8 @@ class SignInModelTest {
     private var server: LoopbackServer? = null
     private val sessions = mutableListOf<ApiKeySession>()
     private var saveFailure: IOException? = null
+    private val callback =
+        "cap://auth?api_key=0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e&user_id=user_richie"
     private val session =
         """{"type":"api_key","apiKey":"0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e","userId":"user_richie"}"""
 
@@ -286,5 +289,185 @@ class SignInModelTest {
         assertEquals("Cap couldn't save your session securely. Try again.", model.errorMessage)
         assertEquals("123456", model.code.text.toString())
         assertNull(model.activity)
+    }
+
+    @Test
+    fun bothProvidersAreOfferedUntilTheServerSaysOtherwise() = runBlocking {
+        val model = model {
+            json(
+                """{"appleAuthAvailable":false,"googleAuthAvailable":true,"workosAuthAvailable":false}"""
+            )
+        }
+        assertEquals(AuthConfig.FALLBACK, model.config)
+
+        model.loadConfig().join()
+
+        val request = requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("/api/mobile/session/config", request.path)
+        assertEquals(
+            AuthConfig(
+                appleAuthAvailable = false,
+                googleAuthAvailable = true,
+                workosAuthAvailable = false,
+            ),
+            model.config,
+        )
+    }
+
+    @Test
+    fun aConfigThatCannotBeLoadedKeepsBothProviders() = runBlocking {
+        val model = model { json("{}", status = 500) }
+
+        model.loadConfig().join()
+
+        assertEquals(AuthConfig.FALLBACK, model.config)
+        assertNull(model.errorMessage)
+    }
+
+    @Test
+    fun startingAProviderSignInGivesTheAddressToOpen() {
+        val model = model { json("{}") }
+
+        val url = model.startProvider("google")
+
+        assertEquals(
+            "${checkNotNull(server).origin}/api/mobile/session/request" +
+                "?redirectUri=cap%3A%2F%2Fauth&provider=google",
+            url,
+        )
+        assertEquals(SignInModel.Activity.Provider("google"), model.activity)
+        assertNull(model.startProvider("apple"))
+        assertEquals(SignInModel.Activity.Provider("google"), model.activity)
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun aProviderSignInIsRefusedWhileACodeIsBeingSent() = runBlocking {
+        val arrived = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val model = model {
+            arrived.complete(Unit)
+            runBlocking { release.await() }
+            json("""{"success":true}""")
+        }
+        model.email.setTextAndPlaceCursorAtEnd("richie@cap.so")
+        val sending = checkNotNull(model.sendCode())
+        arrived.await()
+
+        assertNull(model.startProvider("google"))
+        assertEquals(SignInModel.Activity.Email, model.activity)
+
+        release.complete(Unit)
+        sending.join()
+    }
+
+    @Test
+    fun aCallbackWithASessionHandsItOver() {
+        val model = model { json("{}") }
+        model.startProvider("google")
+
+        model.finishProvider(callback)
+
+        assertEquals(
+            listOf(ApiKeySession("0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e", "user_richie")),
+            sessions,
+        )
+        assertNull(model.activity)
+        assertNull(model.errorMessage)
+    }
+
+    @Test
+    fun aCallbackWithNoProviderSignInPendingIsIgnored() {
+        val model = model { json("{}") }
+
+        model.finishProvider(callback)
+        model.finishProvider("cap://auth?error_description=Access%20denied")
+
+        assertTrue(sessions.isEmpty())
+        assertNull(model.errorMessage)
+    }
+
+    @Test
+    fun aCallbackIsAcceptedOnlyOncePerSignIn() {
+        val model = model { json("{}") }
+        model.startProvider("google")
+
+        model.finishProvider(callback)
+        model.finishProvider(callback)
+
+        assertEquals(1, sessions.size)
+    }
+
+    @Test
+    fun aCallbackAfterTheBrowserWasClosedIsIgnored() {
+        val model = model { json("{}") }
+        model.startProvider("apple")
+
+        model.cancelProvider()
+        assertNull(model.activity)
+        assertNull(model.errorMessage)
+        model.finishProvider(callback)
+
+        assertTrue(sessions.isEmpty())
+    }
+
+    @Test
+    fun aCallbackCarryingAProviderErrorShowsIt() {
+        val model = model { json("{}") }
+        model.startProvider("google")
+
+        model.finishProvider("cap://auth?error_description=Access%20denied")
+
+        assertEquals("Access denied", model.errorMessage)
+        assertNull(model.activity)
+        assertTrue(sessions.isEmpty())
+    }
+
+    @Test
+    fun aCallbackWithoutAPlausibleSessionShowsTheMessage() {
+        val model = model { json("{}") }
+        model.startProvider("google")
+
+        model.finishProvider("cap://auth?api_key=nope&user_id=user_richie")
+
+        assertEquals("Sign in did not return a Cap session. Try again.", model.errorMessage)
+        assertNull(model.activity)
+        assertTrue(sessions.isEmpty())
+    }
+
+    @Test
+    fun aProviderSessionThatCannotBeSavedShowsItsOwnMessage() {
+        saveFailure = IOException("disk full")
+        val model = model { json("{}") }
+        model.startProvider("google")
+
+        model.finishProvider(callback)
+
+        assertEquals("Cap couldn't save your session securely. Try again.", model.errorMessage)
+        assertNull(model.activity)
+    }
+
+    @Test
+    fun aBrowserThatCannotBeOpenedShowsTheMessage() {
+        val model = model { json("{}") }
+        model.startProvider("google")
+
+        model.failProvider()
+
+        assertEquals(
+            "Sign in couldn't start. Check your connection and try again.",
+            model.errorMessage,
+        )
+        assertNull(model.activity)
+    }
+
+    @Test
+    fun aBrowserFailureWithNoProviderSignInPendingSaysNothing() {
+        val model = model { json("{}") }
+
+        model.failProvider()
+
+        assertNull(model.errorMessage)
     }
 }

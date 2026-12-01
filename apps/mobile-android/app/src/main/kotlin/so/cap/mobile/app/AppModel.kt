@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import so.cap.kit.ApiKeySession
 import so.cap.kit.CapApi
 import so.cap.kit.CredentialSnapshot
+import so.cap.kit.DeepLink
 import so.cap.mobile.features.auth.SignInModel
 
 sealed interface Phase {
@@ -27,6 +28,11 @@ class AppModel(
 
     private fun signedOut(): Phase =
         Phase.SignedOut(SignInModel(api, scope, onSession = ::completeSignIn))
+
+    fun open(url: String) {
+        if (DeepLink.parse(url) !is DeepLink.AuthCallback) return
+        (state.value as? Phase.SignedOut)?.signIn?.finishProvider(url)
+    }
 
     fun completeSignIn(session: ApiKeySession) {
         val credentials = CredentialSnapshot(session.apiKey, session.userId)

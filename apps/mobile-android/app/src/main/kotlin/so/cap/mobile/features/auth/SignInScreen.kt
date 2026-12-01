@@ -6,6 +6,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +36,7 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -85,6 +88,7 @@ import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.ErrorText
 import so.cap.mobile.designsystem.InkButton
 import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.designsystem.ProviderButton
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.openInAppBrowser
 
@@ -93,10 +97,13 @@ private val heroMaximum = 300.dp
 private val columnMaximum = 520.dp
 private val legalGap = 16.dp
 private val legalBottom = 8.dp
+private const val APPLE = "apple"
+private const val GOOGLE = "google"
 private val linkLabel = CapType.subheadline.copy(fontWeight = FontWeight.SemiBold)
 
 @Composable
-fun SignInScreen(model: SignInModel) {
+fun SignInScreen(model: SignInModel, onProvider: (String) -> Unit) {
+    LaunchedEffect(model) { model.loadConfig() }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             SignInColumn(
@@ -123,7 +130,7 @@ fun SignInScreen(model: SignInModel) {
                         contentKey = { it is SignInModel.Step.Code },
                     ) { step ->
                         when (step) {
-                            SignInModel.Step.Start -> StartPanel(model)
+                            SignInModel.Step.Start -> StartPanel(model, onProvider)
                             is SignInModel.Step.Code -> CodePanel(model, step.email)
                         }
                     }
@@ -181,10 +188,53 @@ private fun Header(step: SignInModel.Step) {
 }
 
 @Composable
-private fun StartPanel(model: SignInModel) {
+private fun StartPanel(model: SignInModel, onProvider: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         EmailForm(model)
         model.errorMessage?.let { RevealedError(it) }
+        if (model.config.appleAuthAvailable || model.config.googleAuthAvailable) {
+            Row(
+                modifier = Modifier.padding(vertical = 2.dp).clearAndSetSemantics {},
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HorizontalDivider(Modifier.weight(1f))
+                Text(
+                    text = stringResource(R.string.sign_in_or),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = CapType.footnote,
+                )
+                HorizontalDivider(Modifier.weight(1f))
+            }
+        }
+        if (model.config.appleAuthAvailable) {
+            ProviderButton(
+                title = stringResource(R.string.sign_in_apple),
+                isLoading = model.activity == SignInModel.Activity.Provider(APPLE),
+                onClick = { onProvider(APPLE) },
+                enabled = model.activity == null,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_apple),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        if (model.config.googleAuthAvailable) {
+            ProviderButton(
+                title = stringResource(R.string.sign_in_google),
+                isLoading = model.activity == SignInModel.Activity.Provider(GOOGLE),
+                onClick = { onProvider(GOOGLE) },
+                enabled = model.activity == null,
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_google),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
     }
 }
 

@@ -23,6 +23,7 @@ class AppModelTest {
 
     private val session = ApiKeySession("0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e", "user_richie")
     private val credentials = CredentialSnapshot(session.apiKey, session.userId)
+    private val callback = "cap://auth?api_key=${session.apiKey}&user_id=${session.userId}"
     private val clock = ModelClock()
 
     private var server: LoopbackServer? = null
@@ -128,5 +129,53 @@ class AppModelTest {
         assertTrue(model.phase.value is Phase.SignedOut)
         assertEquals("Cap couldn't save your session securely. Try again.", signIn.errorMessage)
         assertNull(vault.credentials)
+    }
+
+    @Test
+    fun anAuthCallbackSignsInWhileAProviderSignInIsPending() {
+        val files = SessionFiles(folder.root)
+        val model = model(files.vault())
+        (model.phase.value as Phase.SignedOut).signIn.startProvider("google")
+
+        model.open(callback)
+
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
+        assertEquals(credentials, files.store().load())
+    }
+
+    @Test
+    fun anAuthCallbackNobodyAskedForIsIgnored() {
+        val files = SessionFiles(folder.root)
+        val model = model(files.vault())
+
+        model.open(callback)
+
+        assertTrue(model.phase.value is Phase.SignedOut)
+        assertNull(files.store().load())
+    }
+
+    @Test
+    fun anAuthCallbackWhileSignedInDoesNotReplaceTheSession() {
+        val files = SessionFiles(folder.root)
+        files.store().save(credentials)
+        val model = model(files.vault())
+
+        model.open("cap://auth?api_key=1f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e&user_id=user_empty")
+
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
+        assertEquals(credentials, files.store().load())
+    }
+
+    @Test
+    fun aLinkThatIsNotAnAuthCallbackDoesNotEndAPendingSignIn() {
+        val model = model(SessionFiles(folder.root).vault())
+        val signIn = (model.phase.value as Phase.SignedOut).signIn
+        signIn.startProvider("google")
+
+        model.open("cap://s/abc123?api_key=${session.apiKey}&user_id=${session.userId}")
+        model.open("https://cap.so/auth?api_key=${session.apiKey}&user_id=${session.userId}")
+
+        assertEquals(SignInModel.Activity.Provider("google"), signIn.activity)
+        assertTrue(model.phase.value is Phase.SignedOut)
     }
 }

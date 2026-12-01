@@ -1,10 +1,13 @@
 package so.cap.mobile
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.browser.auth.AuthTabIntent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.tween
@@ -15,11 +18,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.core.net.toUri
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import so.cap.kit.AuthCallback
 import so.cap.mobile.app.AppModel
 import so.cap.mobile.app.Phase
 import so.cap.mobile.designsystem.CapTheme
@@ -40,6 +45,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var browserClosed = false
+
+    private val authTab =
+        AuthTabIntent.registerActivityResultLauncher(this) { result ->
+            val callback = result.resultUri?.takeIf { result.resultCode == AuthTabIntent.RESULT_OK }
+            when {
+                callback != null -> model.open(callback.toString())
+                result.resultCode == AuthTabIntent.RESULT_CANCELED -> browserClosed = true
+                else -> signIn?.failProvider()
+            }
+        }
+
+    private val signIn
+        get() = (model.phase.value as? Phase.SignedOut)?.signIn
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -48,8 +68,37 @@ class MainActivity : ComponentActivity() {
                 LocalImageLoader provides services.images,
                 LocalCapEnvironment provides services.environment,
             ) {
-                CapTheme { Root(model) }
+                CapTheme { Root(model, ::signInWith) }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.dataString?.let(model::open)
+    }
+
+    // A browser without Auth Tab returns through the cap://auth intent filter, and the platform
+    // delivers the closed tab's cancelled result before that intent. Waiting for onResume, which
+    // always follows onNewIntent, lets the callback be read while the sign-in is still pending.
+    override fun onResume() {
+        super.onResume()
+        if (browserClosed) {
+            browserClosed = false
+            signIn?.cancelProvider()
+        }
+    }
+
+    private fun signInWith(provider: String) {
+        val signIn = signIn ?: return
+        val url = signIn.startProvider(provider) ?: return
+        try {
+            AuthTabIntent.Builder()
+                .setEphemeralBrowsingEnabled(true)
+                .build()
+                .launch(authTab, url.toUri(), AuthCallback.SCHEME)
+        } catch (_: ActivityNotFoundException) {
+            signIn.failProvider()
         }
     }
 }
@@ -57,7 +106,7 @@ class MainActivity : ComponentActivity() {
 private const val PHASE_FADE_MILLIS = 300
 
 @Composable
-private fun Root(model: AppModel) {
+private fun Root(model: AppModel, onProvider: (String) -> Unit) {
     val phase by model.phase.collectAsState()
     AnimatedContent(
         targetState = phase,
@@ -68,7 +117,7 @@ private fun Root(model: AppModel) {
         contentKey = { (it as? Phase.SignedIn)?.credentials?.apiKey },
     ) { current ->
         when (current) {
-            is Phase.SignedOut -> SignInScreen(current.signIn)
+            is Phase.SignedOut -> SignInScreen(current.signIn, onProvider)
             is Phase.SignedIn -> MainShell()
         }
     }

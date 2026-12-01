@@ -16,6 +16,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import so.cap.kit.ApiKeySession
+import so.cap.kit.AuthCallback
+import so.cap.kit.AuthCallbackError
+import so.cap.kit.AuthConfig
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiException
 import so.cap.kit.EmailValidator
@@ -39,6 +42,8 @@ class SignInModel(
         data object Verifying : Activity
 
         data object Resending : Activity
+
+        data class Provider(val name: String) : Activity
     }
 
     var step: Step by mutableStateOf(Step.Start)
@@ -53,6 +58,9 @@ class SignInModel(
     var errorMessage: String? by mutableStateOf(null)
         private set
 
+    var config: AuthConfig by mutableStateOf(AuthConfig.FALLBACK)
+        private set
+
     var resendRemaining: Int by mutableIntStateOf(0)
         private set
 
@@ -63,6 +71,12 @@ class SignInModel(
 
     val canVerify: Boolean
         get() = VerificationCode.isComplete(code.text.toString()) && activity == null
+
+    fun loadConfig(): Job = scope.launch {
+        try {
+            config = api.authConfig()
+        } catch (_: CapApiException) {}
+    }
 
     fun sendCode(): Job? {
         if (activity != null) return null
@@ -116,6 +130,35 @@ class SignInModel(
         errorMessage = null
     }
 
+    fun startProvider(provider: String): String? {
+        if (activity != null) return null
+        activity = Activity.Provider(provider)
+        errorMessage = null
+        return api.sessionRequestUrl(provider)
+    }
+
+    fun finishProvider(callbackUrl: String) {
+        if (activity !is Activity.Provider) return
+        activity = null
+        try {
+            onSession(AuthCallback.session(callbackUrl))
+        } catch (error: AuthCallbackError) {
+            errorMessage = error.message
+        } catch (_: IOException) {
+            errorMessage = SESSION_NOT_SAVED
+        }
+    }
+
+    fun cancelProvider() {
+        if (activity is Activity.Provider) activity = null
+    }
+
+    fun failProvider() {
+        if (activity !is Activity.Provider) return
+        activity = null
+        errorMessage = COULD_NOT_START
+    }
+
     private fun run(
         activity: Activity,
         onFailure: () -> Unit = {},
@@ -159,6 +202,7 @@ class SignInModel(
     private companion object {
         val RESEND_COOLDOWN = 30.seconds
         const val INVALID_EMAIL = "Enter a valid email address."
+        const val COULD_NOT_START = "Sign in couldn't start. Check your connection and try again."
         const val SESSION_NOT_SAVED = "Cap couldn't save your session securely. Try again."
     }
 }

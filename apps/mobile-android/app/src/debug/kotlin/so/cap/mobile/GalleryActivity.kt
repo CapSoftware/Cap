@@ -173,7 +173,7 @@ private fun ButtonSamples() {
     InkButton(onClick = {}, enabled = false) { Text("Verify and sign in") }
     ProviderButton(title = "Continue with Google", isLoading = false, onClick = {}) {
         Image(
-            painterResource(R.drawable.ic_gallery_google),
+            painterResource(R.drawable.ic_google),
             contentDescription = null,
             modifier = Modifier.size(18.dp),
         )
