@@ -98,9 +98,13 @@ jobs:
           FORCE: ${{ inputs.force || github.event_name == 'pull_request' }}
         run: |
           set -euo pipefail
+          # Baseline names end with the machine's display mode, which only the
+          # measuring runner knows; match on the prefix among recent artifacts.
           exists() {
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=proof-baseline-$KEY-$1&per_page=5" \
-              --jq '[.artifacts[] | select(.expired | not)] | length'
+            for page in 1 2 3; do
+              gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100&page=$page" \
+                --jq ".artifacts[] | select((.expired | not) and (.name | startswith(\"proof-baseline-$KEY-$1\"))) | .name"
+            done | grep -v -- '-pr$' | wc -l | tr -d ' '
           }
           for machine in "$MACHINE_MACOS:macos" "meetings-reliability:notes"; do
             name="${machine%%:*}"; out="${machine##*:}"
@@ -161,8 +165,13 @@ jobs:
             "${{ steps.bins.outputs.dir }}/bin/cap" "${{ steps.bins.outputs.dir }}/bin/cap-gpui" \
             "$RUNNER_TEMP/proof-work/bins-aa/bin/cap" "$RUNNER_TEMP/proof-work/bins-aa/bin/cap-gpui"
 
+      - name: Display mode
+        id: display
+        run: echo "tag=$(cd .proof-tools/scripts/proof && python3 -c 'import measure; print(measure.display_tag())')" >> "$GITHUB_OUTPUT"
+
       - name: Measure
         env:
+          MACHINE: ${{ env.MACHINE_MACOS }}-${{ steps.display.outputs.tag }}
           ROWS: ${{ inputs.rows }}
           REPS: ${{ inputs.reps || (github.event_name == 'pull_request' && '2') || '5' }}
           KEY: ${{ needs.plan.outputs.key }}
@@ -172,14 +181,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/baseline"
           python3 .proof-tools/scripts/proof/proof.py baseline \
             --bins "${{ steps.bins.outputs.dir }}" --fixtures .proof-fixtures \
-            --machine "$MACHINE_MACOS" --have display,screen-capture \
+            --machine "$MACHINE" --have display,screen-capture \
             --rows "$ROWS" --reps "$REPS" --key "$KEY" --sha "$SHA" \
             --work "$RUNNER_TEMP/proof-work" --out "$RUNNER_TEMP/baseline/baseline.json" | tee "$RUNNER_TEMP/baseline/baseline.md"
-          { echo "### $MACHINE_MACOS, inputs key \`$KEY\`"; echo; cat "$RUNNER_TEMP/baseline/baseline.md"; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### $MACHINE, inputs key \`$KEY\`"; echo; cat "$RUNNER_TEMP/baseline/baseline.md"; } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: proof-baseline-${{ needs.plan.outputs.key }}-${{ env.MACHINE_MACOS }}${{ github.event_name == 'pull_request' && '-pr' || '' }}
+          name: proof-baseline-${{ needs.plan.outputs.key }}-${{ env.MACHINE_MACOS }}-${{ steps.display.outputs.tag }}${{ github.event_name == 'pull_request' && '-pr' || '' }}
           path: ${{ runner.temp }}/baseline
           retention-days: ${{ github.event_name == 'pull_request' && 7 || 90 }}
 

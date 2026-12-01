@@ -317,6 +317,61 @@ def golden_project_row():
 
 GOLDEN_PROJECT_METRICS = {"project_" + n: "equal" for n in GOLDEN_FIXTURES}
 
+# ---------------------------------------------------------------- above 60 fps
+
+HERE = Path(__file__).resolve().parent
+
+
+def vdisplay_tool(ctx):
+    tool = ctx.work / "vdisplay-bin"
+    if not tool.exists():
+        src = HERE / "vdisplay"
+        subprocess.run(["swiftc", "-O", "-import-objc-header", str(src / "CGVirtualDisplay.h"), str(src / "main.swift"),
+                        "-o", str(tool)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    return str(tool)
+
+
+def high_fps_row(fps=120, seconds=8):
+    """Record a screen that changes every display frame at --fps 120. On a
+    120 Hz main display (the minis since 12-01) that display is recorded; on
+    a slower one a 120 Hz virtual display is created for the row."""
+    def run(ctx, bins, rep_dir):
+        cap = binary(bins, "cap")
+        mode = measure.main_display_mode()
+        real = bool(mode and mode[2] and mode[2] >= fps - 5)
+        args = [vdisplay_tool(ctx), "main", str(seconds + 20)] if real else \
+            [vdisplay_tool(ctx), "1920", "1080", str(fps), str(seconds + 20)]
+        screen = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            line = screen.stdout.readline().strip()
+            if not line.startswith("display "):
+                return {"error": "vdisplay: " + line}
+            display_id = line.split()[1]
+            time.sleep(1.5)
+            path = rep_dir / "rec.cap"
+            out = subprocess.run([cap, "record", "start", "--mode", "studio", "--screen", display_id, "--fps", str(fps),
+                                  "--duration", str(seconds), "--path", str(path), "--format", "json"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=ctx.env(rep_dir),
+                                 timeout=seconds + 90)
+        finally:
+            screen.terminate()
+        stopped = [json.loads(l) for l in out.stdout.splitlines() if '"stopped"' in l]
+        frames = (stopped[-1].get("screenFrames") if stopped else None) or {}
+        if not isinstance(frames, dict):
+            frames = {"written": frames}
+        result = {"exit": out.returncode, "source": 1 if real else 0}
+        if frames.get("written") is not None:
+            result["fps_written"] = round(frames["written"] / seconds, 1)
+        if frames.get("lostInCapture") is not None:
+            result["lost_in_capture"] = frames["lostInCapture"]
+        if not ctx.keep:
+            shutil.rmtree(path, ignore_errors=True)
+        return result
+    return run
+
+
+HIGH_FPS_METRICS = {"exit": "equal", "source": "equal", "fps_written": "higher", "lost_in_capture": "lower"}
+
 ROWS = {}
 
 
@@ -340,5 +395,8 @@ register(Row("golden.project", "each fixture's project as the app reads it (insp
              [], GOLDEN_PROJECT_METRICS, golden_project_row()))
 register(Row("recording.studio", "10 s Studio recording of the main display through the CLI: start, stop, frames",
              ["display", "screen-capture"], RECORDING_METRICS, recording_row("studio")))
+register(Row("recording.120fps", "8 s Studio recording at --fps 120 of a screen changing every frame: a real 120 Hz main "
+             "display where there is one, a 120 Hz virtual display otherwise", ["display", "screen-capture", "high-refresh"],
+             HIGH_FPS_METRICS, high_fps_row()))
 register(Row("recording.instant", "10 s Instant recording through the CLI: start, stop, frames",
              ["display", "screen-capture"], RECORDING_METRICS, recording_row("instant")))
