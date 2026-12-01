@@ -1,0 +1,46 @@
+name: Probe 4387 item 7 (temporary)
+
+on:
+  push:
+    branches: ["probe/pr4387-item7*"]
+
+permissions:
+  contents: read
+
+jobs:
+  perf:
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [playback, export]
+    runs-on: blacksmith-6vcpu-macos-26
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Setup
+        uses: ./.github/actions/engine-verify-setup
+        with:
+          target: aarch64-apple-darwin
+          tier: fast
+      - name: Perf build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: target/perf-verify/
+          key: perf-verify-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-probe
+          restore-keys: |
+            perf-verify-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            perf-verify-v1-
+      - name: Item 7
+        shell: bash
+        run: GROUP=${{ matrix.group }} bash probe-4387/item7-perf.sh 217082d96bd05b1c156a164ecfaf620ff0be22f7 2>&1 | tee "$RUNNER_TEMP/item7.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: item7-${{ matrix.group }}
+          path: |
+            ${{ runner.temp }}/item7.log
+            ${{ runner.temp }}/i7/
+          retention-days: 5
