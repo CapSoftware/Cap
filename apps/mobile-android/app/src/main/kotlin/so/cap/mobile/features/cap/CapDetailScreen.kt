@@ -331,6 +331,7 @@ private fun LoadedContent(
                     }
                     when (current) {
                         Section.Comments -> commentsSection(model, player)
+                        Section.Summary -> summarySection(model, player)
                         Section.Transcript ->
                             transcriptSection(model, player, session.toasts, transcriptQuery) {
                                 transcriptQuery = it

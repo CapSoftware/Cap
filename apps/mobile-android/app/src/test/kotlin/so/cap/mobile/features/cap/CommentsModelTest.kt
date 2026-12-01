@@ -437,17 +437,42 @@ class CommentsModelTest {
     fun theTranscriptSectionFollowsTheOwnersSettings() = runBlocking {
         val open = model(handler = serving())
         open.load().join()
-        assertEquals(listOf(Section.Comments, Section.Transcript), open.sections)
+        assertEquals(listOf(Section.Comments, Section.Summary, Section.Transcript), open.sections)
         server?.close()
 
         val off = model(handler = serving(viewer = """{"settings":{"disableTranscript":true}}"""))
         off.load().join()
-        assertEquals(listOf(Section.Comments), off.sections)
+        assertEquals(listOf(Section.Comments, Section.Summary), off.sections)
         server?.close()
 
         val screenshot = model(handler = serving(viewer = """{"isScreenshot":true}"""))
         screenshot.load().join()
         assertEquals(listOf(Section.Comments), screenshot.sections)
+    }
+
+    @Test
+    fun theSummarySectionHidesOnlyWhenSummaryAndChaptersAreBothOff() = runBlocking {
+        val chaptersOnly =
+            model(handler = serving(viewer = """{"settings":{"disableSummary":true}}"""))
+        chaptersOnly.load().join()
+        assertTrue(Section.Summary in chaptersOnly.sections)
+        server?.close()
+
+        val off =
+            model(
+                handler =
+                    serving(
+                        viewer = """{"settings":{"disableSummary":true,"disableChapters":true}}"""
+                    )
+            )
+        off.load().join()
+        assertEquals(listOf(Section.Comments, Section.Transcript), off.sections)
+        server?.close()
+
+        val generating =
+            model(handler = serving(viewer = """{"aiGenerationStatus":"PROCESSING"}"""))
+        generating.load().join()
+        assertTrue(generating.isGeneratingSummary)
     }
 
     companion object {

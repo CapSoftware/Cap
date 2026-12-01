@@ -198,6 +198,21 @@ class CapSocialTest {
     }
 
     @Test
+    fun tappingAChapterPlaysFromIt() {
+        open("cap_london")
+        val route = Route.Cap("cap_london")
+        await { models.player(route)?.duration != null }
+        val player = checkNotNull(models.player(route))
+
+        compose.onNode(hasText("Summary") and hasClickAction()).performClick()
+        compose.onNode(hasText("Chapters")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Timeline snapping, at 0:38")).performClick()
+
+        await { player.currentTime >= 38.0 }
+        assertTrue(player.currentTime < 40.0)
+    }
+
+    @Test
     fun aFailedSendPutsTheDraftBack() {
         relay.refusesComments = true
         val model = open("cap_london")

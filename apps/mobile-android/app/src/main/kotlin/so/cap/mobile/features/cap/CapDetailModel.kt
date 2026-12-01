@@ -75,6 +75,7 @@ class CapDetailModel(
 
     enum class Section(@StringRes val title: Int) {
         Comments(R.string.cap_section_comments),
+        Summary(R.string.cap_section_summary),
         Transcript(R.string.cap_section_transcript),
     }
 
@@ -188,12 +189,21 @@ class CapDetailModel(
     val transcriptEnabled: Boolean
         get() = !viewer.settings.disableTranscript && !viewer.isScreenshot
 
+    val summaryEnabled: Boolean
+        get() =
+            !(viewer.settings.disableSummary && viewer.settings.disableChapters) &&
+                !viewer.isScreenshot
+
+    val isGeneratingSummary: Boolean
+        get() = detail?.isWaiting == true
+
     var sectionRevealRequests by mutableIntStateOf(0)
         private set
 
     val sections: List<Section>
         get() = buildList {
             if (commentsEnabled) add(Section.Comments)
+            if (summaryEnabled) add(Section.Summary)
             if (transcriptEnabled) add(Section.Transcript)
         }
 

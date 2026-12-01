@@ -44,6 +44,7 @@
     <string name="cap_restricted_title">You don\'t have access</string>
     <string name="cap_section_comments">Comments</string>
     <string name="cap_section_comments_count">Comments %1$s</string>
+    <string name="cap_section_summary">Summary</string>
     <string name="cap_section_transcript">Transcript</string>
     <string name="cap_untitled">Untitled</string>
     <plurals name="cap_view_count">
@@ -178,6 +179,14 @@
     <string name="stat_label">%1$d %2$s</string>
     <string name="stat_reactions">reactions</string>
     <string name="stat_views">views</string>
+    <string name="summary_chapter_label">%1$s, at %2$s</string>
+    <string name="summary_chapter_play">play from this chapter</string>
+    <string name="summary_chapters">Chapters</string>
+    <string name="summary_generating">Generating summary</string>
+    <string name="summary_generating_hint">The summary and chapters appear here when they\'re ready.</string>
+    <string name="summary_none">No summary yet</string>
+    <string name="summary_none_hint">Summaries and chapters appear for Caps with spoken audio.</string>
+    <string name="summary_title">Summary</string>
     <string name="tab_analytics">Analytics</string>
     <string name="tab_caps">Caps</string>
     <string name="tab_record">Record</string>
