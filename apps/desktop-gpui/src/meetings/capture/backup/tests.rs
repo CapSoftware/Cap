@@ -2,7 +2,11 @@ use super::*;
 
 const SECOND: u64 = RATE as u64;
 
-fn shared(segments: flume::Sender<SegmentJob>, events: flume::Sender<CaptureEvent>) -> Shared {
+fn shared(
+    segments: flume::Sender<SegmentJob>,
+    events: flume::Sender<CaptureEvent>,
+    missed: flume::Sender<super::super::super::engine::Missed>,
+) -> Shared {
     Shared {
         origin: Timestamps::now(),
         audio_dir: None,
@@ -11,7 +15,7 @@ fn shared(segments: flume::Sender<SegmentJob>, events: flume::Sender<CaptureEven
         live_partials: false,
         segments,
         partials: flume::bounded(1).0,
-        missed: flume::unbounded().0,
+        missed,
         engine_busy: Arc::new(AtomicBool::new(false)),
         events,
         mic_zeros: Arc::default(),
@@ -22,15 +26,17 @@ struct Rig {
     pair: Pair,
     segments: flume::Receiver<SegmentJob>,
     events: flume::Receiver<CaptureEvent>,
+    missed: flume::Receiver<super::super::super::engine::Missed>,
     spans: BackupSpans,
 }
 
 fn rig() -> Rig {
     let (segments_tx, segments) = flume::unbounded();
     let (events_tx, events) = flume::unbounded();
+    let (missed_tx, missed) = flume::unbounded();
     let spans = BackupSpans::default();
     let pair = Pair::new(
-        shared(segments_tx, events_tx),
+        shared(segments_tx, events_tx, missed_tx),
         Arc::new(SourceCounters::default()),
         None,
         Arc::default(),
@@ -40,6 +46,7 @@ fn rig() -> Rig {
         pair,
         segments,
         events,
+        missed,
         spans,
     }
 }
@@ -315,7 +322,10 @@ fn the_own_microphone_takes_the_track_back_and_the_span_closes() {
     assert_eq!(rig.pair.pick, Pick::Primary);
     let spans = rig.spans.lock().unwrap().via.clone();
     assert_eq!(spans.len(), 1);
-    assert_eq!(spans[0].1, rig.pair.out.aligner.written());
+    // The span closes where the track came back; the microphone's own audio
+    // since then follows from its ring, with no silence put in.
+    assert!(spans[0].1 < rig.pair.out.aligner.written());
+    assert_eq!(rig.pair.out.aligner.stats().padded_samples, 0);
     let told: Vec<bool> = rig
         .events
         .try_iter()
@@ -511,4 +521,55 @@ fn a_gated_backup_quiet_at_the_two_minutes_still_gives_its_earlier_words() {
     );
     assert_eq!(jobs(&rig).len(), 1);
     assert_eq!(rig.spans.lock().unwrap().fill.len(), 1);
+}
+
+#[test]
+fn a_backup_that_goes_hands_the_track_back_at_once_with_no_hole() {
+    let mut rig = rig();
+    feed(&mut rig, Pick::Primary, 0, &noise(91, 0.01, 2.0));
+    feed(&mut rig, Pick::Backup, 0, &noise(92, 0.01, 5.0));
+    let stalled = Instant::now() + STALL_AFTER + Duration::from_millis(100);
+    rig.pair.backup.last_data = Some(stalled);
+    rig.pair.backup.last_sound = stalled;
+    rig.pair.tick(stalled);
+    assert_eq!(rig.pair.pick, Pick::Backup);
+    let at = rig.pair.out.aligner.written();
+    // The microphone delivers again while the backup still covers, then the
+    // backup's feed closes (it stepped aside).
+    feed(&mut rig, Pick::Primary, at, &noise(93, 0.01, 2.0));
+    rig.pair.backup.failed = Some(HealthIssue::NoCallbacks);
+    rig.pair.tick(Instant::now());
+    assert_eq!(rig.pair.pick, Pick::Primary);
+    assert_eq!(
+        rig.pair.out.aligner.written(),
+        at + 2 * SECOND,
+        "its own audio fills it"
+    );
+    assert_eq!(rig.pair.out.aligner.stats().padded_samples, 0);
+}
+
+#[test]
+fn words_older_than_the_ring_go_to_the_ledger_for_the_backups_file() {
+    let mut rig = rig();
+    rig.pair.ring = Ring::new(5 * SECOND as usize);
+    feed(&mut rig, Pick::Primary, 0, &noise(94, 0.000_05, 10.0));
+    let mut heard = utterance(95);
+    heard.extend(utterance(96));
+    heard.extend(noise(97, 0.001, 2.0));
+    feed(&mut rig, Pick::Backup, 0, &heard);
+    let now = Instant::now();
+    rig.pair.primary.last_sound = now - SILENT_AFTER - Duration::from_millis(100);
+    rig.pair.tick(now);
+    assert_eq!(rig.pair.pick, Pick::Backup);
+    let held = rig.pair.ring.start;
+    let missed: Vec<_> = rig.missed.try_iter().collect();
+    assert_eq!(
+        missed.iter().map(|m| m.len).sum::<u64>(),
+        held,
+        "{missed:?}"
+    );
+    assert!(missed.iter().all(|m| m.source == Source::Mic));
+    let spans = rig.spans.lock().unwrap();
+    assert_eq!(spans.fill[0].0, 0);
+    assert!(spans.fill[0].1 >= held);
 }

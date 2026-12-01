@@ -10,10 +10,13 @@ use std::collections::VecDeque;
 
 use super::*;
 
-pub(super) const STEM: &str = "backup";
+pub(super) const STEM: &str = cap_meetings::library::BACKUP_AUDIO_STEM;
 /// The backup's last stretch kept in memory: more than the two minutes the
 /// silence rule waits, so the words of all of it can be found again.
 const RING_SAMPLES: usize = RATE as usize * 180;
+/// The note's own microphone's last stretch, so a hand-back fills the time
+/// the backup stopped before it.
+const OWN_RING_SAMPLES: usize = RATE as usize * 10;
 /// No click at a switch.
 const RAMP_SAMPLES: usize = RATE as usize / 100;
 /// The note's own microphone is taken back once it has been well this
@@ -195,13 +198,27 @@ impl Lane {
     }
 }
 
-#[derive(Default)]
 struct Ring {
     start: u64,
     samples: VecDeque<i16>,
+    cap: usize,
+}
+
+impl Default for Ring {
+    fn default() -> Self {
+        Self::new(RING_SAMPLES)
+    }
 }
 
 impl Ring {
+    fn new(cap: usize) -> Self {
+        Self {
+            start: 0,
+            samples: VecDeque::new(),
+            cap,
+        }
+    }
+
     fn end(&self) -> u64 {
         self.start + self.samples.len() as u64
     }
@@ -227,7 +244,7 @@ impl Ring {
                 .iter()
                 .map(|s| (s.clamp(-1.0, 1.0) * 32_767.0) as i16),
         );
-        let over = self.samples.len().saturating_sub(RING_SAMPLES);
+        let over = self.samples.len().saturating_sub(self.cap);
         if over > 0 {
             self.samples.drain(..over);
             self.start += over as u64;
@@ -402,6 +419,7 @@ struct Pair {
     backup: Lane,
     file: BackupFile,
     ring: Ring,
+    own: Ring,
     pick: Pick,
     ok_since: Option<Instant>,
     taken_at: u64,
@@ -474,6 +492,7 @@ impl Pair {
             backup: Lane::new(backup_zeros, None),
             file,
             ring: Ring::default(),
+            own: Ring::new(OWN_RING_SAMPLES),
             pick: Pick::Primary,
             ok_since: None,
             taken_at: 0,
@@ -566,7 +585,12 @@ impl Pair {
                         self.backup.out = samples;
                     }
                 }
-                Ok(Msg::BackupGone) => backup = None,
+                Ok(Msg::BackupGone) => {
+                    // Its feed closed (it stepped aside, or the note ends):
+                    // the track goes back now, not after the stall rule.
+                    backup = None;
+                    self.backup.failed = Some(HealthIssue::NoCallbacks);
+                }
                 Err(_) => {}
             }
             self.tick(Instant::now());
@@ -618,6 +642,7 @@ impl Pair {
     }
 
     fn on_primary_placed(&mut self, at: u64, samples: &[f32]) {
+        self.own.push(at, samples);
         self.out.mark(&self.out.counters.real_at_ms);
         if self.pick == Pick::Primary {
             self.emit(at, samples);
@@ -693,7 +718,21 @@ impl Pair {
             backup.clone()
         };
         let heard = self.primary.sound_end > self.taken_at;
-        let next = choose(self.pick, &primary, heard, &usable, &mut self.ok_since, now);
+        // The sound test decides only whether the backup takes over: once
+        // covering it stays while its rules say it is well (a gate between
+        // words is not a failure).
+        let backup_now = match self.pick {
+            Pick::Primary => &usable,
+            Pick::Backup => &backup,
+        };
+        let next = choose(
+            self.pick,
+            &primary,
+            heard,
+            backup_now,
+            &mut self.ok_since,
+            now,
+        );
         let changed = next != self.pick || backup != self.backup_health;
         self.backup_health = backup;
         match (self.pick, next) {
@@ -715,14 +754,24 @@ impl Pair {
         let from = self.fill_from(written);
         self.taken_at = self.primary.aligner.written();
         let offset = self.out.shared.offset;
+        // What the ring no longer holds is only in the backup's file.
+        let held_from = if self.ring.samples.is_empty() {
+            written
+        } else {
+            self.ring.start
+        };
+        let fill_end = written.max(held_from);
         if let Ok(mut spans) = self.spans.lock() {
             spans.via.push((offset + from, u64::MAX));
-            if from < written {
-                spans.fill.push((offset + from, offset + written));
+            if from < fill_end {
+                spans.fill.push((offset + from, offset + fill_end));
             }
         }
+        if held_from > from {
+            self.ledger(from, held_from - from);
+        }
         if from < written {
-            self.find_words(from, written);
+            self.find_words(from.max(held_from), written);
         }
         tracing::info!(
             from_ms = timeline::samples_to_ms(offset + from),
@@ -765,6 +814,11 @@ impl Pair {
         self.returned_at = written;
         self.pick = Pick::Primary;
         self.ramp = RAMP_SAMPLES;
+        // Its audio since the backup's last is in its own ring.
+        let (at, kept) = self.own.read(written, self.own.end());
+        if !kept.is_empty() {
+            self.emit(at, &kept);
+        }
         self.tell(written);
     }
 
@@ -802,8 +856,23 @@ impl Pair {
         }
     }
 
-    /// Never through the ledger: it would read the note's own track again,
-    /// which holds the silence.
+    /// A stretch of the backup's file the transcriber gets from the ledger
+    /// (a fill gap is repaired from that file).
+    fn ledger(&self, start: u64, len: u64) {
+        // In pieces no longer than a segment the transcriber takes whole.
+        let piece = u64::from(RATE) * 18;
+        let mut at = start;
+        while at < start + len {
+            let n = piece.min(start + len - at);
+            let _ = self.out.shared.missed.send(super::super::engine::Missed {
+                source: Source::Mic,
+                start_sample: self.out.shared.offset + at,
+                len: n,
+            });
+            at += n;
+        }
+    }
+
     fn send_fill(&mut self) {
         while let Some(job) = self.fill.pop_front() {
             match self.out.shared.segments.try_send(job) {
@@ -822,20 +891,11 @@ impl Pair {
 
     fn finish(mut self) -> SourceSummary {
         self.file.close();
-        let fill = std::mem::take(&mut self.fill);
-        if !fill.is_empty() {
-            // Stop joins this thread on the UI thread: the rest waits for the
-            // transcriber off it.
-            let segments = self.out.shared.segments.clone();
-            let _ = std::thread::Builder::new()
-                .name("cap-meeting-backup-fill".into())
-                .spawn(move || {
-                    for job in fill {
-                        if segments.send(job).is_err() {
-                            break;
-                        }
-                    }
-                });
+        // Stop never waits on the transcriber: what it has not taken goes
+        // in the ledger, repaired from the backup's file.
+        for job in std::mem::take(&mut self.fill) {
+            let start = job.start_sample - self.out.shared.offset;
+            self.ledger(start, job.samples.len() as u64);
         }
         self.out.finish()
     }
