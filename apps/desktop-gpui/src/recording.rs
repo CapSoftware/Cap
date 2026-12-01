@@ -472,6 +472,21 @@ async fn run_instant_operation<T>(
     (true, result)
 }
 
+/// Where the picture of the Studio recording stopped last stops changing,
+/// when its screen capture lost its device. Stop takes it once, for its
+/// notice.
+static SCREEN_STOPPED_UPDATING: Mutex<Option<(PathBuf, std::time::Duration)>> = Mutex::new(None);
+
+pub(crate) fn take_screen_stopped_updating(
+    project: &std::path::Path,
+) -> Option<std::time::Duration> {
+    SCREEN_STOPPED_UPDATING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .and_then(|(recording, at)| (recording == project).then_some(at))
+}
+
 async fn finalize_studio(
     completed: studio_recording::CompletedRecording,
     capture_target: ScreenCaptureTarget,
@@ -480,6 +495,11 @@ async fn finalize_studio(
 ) -> anyhow::Result<PathBuf> {
     let started = std::time::Instant::now();
     let project_path = completed.project_path.clone();
+    *SCREEN_STOPPED_UPDATING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = completed
+        .screen_stopped_updating_at
+        .map(|at| (project_path.clone(), at));
     let needs_remux = matches!(
         completed.meta.status(),
         cap_project::StudioRecordingStatus::NeedsRemux
@@ -5084,6 +5104,7 @@ mod studio_finalization_tests {
             cursor_data: Default::default(),
             clean_stopped: None,
             screen_frames: None,
+            screen_stopped_updating_at: None,
         }
     }
 
@@ -5367,6 +5388,7 @@ mod studio_finalization_tests {
             cursor_data: Default::default(),
             clean_stopped: None,
             screen_frames: None,
+            screen_stopped_updating_at: None,
         }
     }
 
