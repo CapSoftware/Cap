@@ -1437,12 +1437,26 @@ impl Scan {
                 && run.t0 <= limit + 1e-6
                 && similar_reads(&self.readings[seed as usize].text, &reading.text)
             {
-                let moved = Rect::new(
+                // A line drawn clearly larger or smaller than when the value
+                // was read (the page zoomed) carries the mask both moved and
+                // scaled with the line, so its text stays covered either way.
+                let zoom = run.rect.h / line.h.max(1.0);
+                let held = Rect::new(
                     mask.x + run.rect.x - line.x,
                     mask.y + run.rect.y - line.y,
                     mask.w,
                     mask.h,
                 );
+                let moved = if (zoom - 1.0).abs() > HOLD_ZOOM {
+                    held.union(&Rect::new(
+                        run.rect.x + (mask.x - line.x) * zoom,
+                        run.rect.y + (mask.y - line.y) * zoom,
+                        mask.w * zoom,
+                        mask.h * zoom,
+                    ))
+                } else {
+                    held
+                };
                 // The line is alive with a noisy read of the value: held for
                 // the whole run, then for `strict` frames after it.
                 hold = Some((
@@ -1611,6 +1625,9 @@ const STRICT_CATEGORIES: [RedactCategory; 1] = [RedactCategory::Email];
 const STRICT_HOLD_FRAMES: usize = 30;
 /// How close a read must be to the hit read for `strict` to hold the mask.
 const STRICT_SIMILAR: f32 = 0.6;
+/// Change of a held line's height, as a fraction, past which the held mask
+/// also covers its box scaled with the line (the page zoomed).
+const HOLD_ZOOM: f32 = 0.15;
 
 /// Whether two keys cover about the same spot: they share at least half of
 /// the smaller box.
@@ -2256,6 +2273,61 @@ mod tests {
         let masked = |t| regions.iter().any(|region| region.rect_at(t).is_some());
         assert!(masked(7.0), "{regions:?}");
         assert!(!masked(10.0), "{regions:?}");
+    }
+
+    #[test]
+    fn a_held_email_mask_grows_with_a_zoomed_line() {
+        let mut scan = held_frame_scan();
+        scan.end_time = Some(4.0);
+        scan.frame_times = (0..120).map(|i| f64::from(i) / 30.0).collect();
+        let read = |text: &str, own: Vec<Finding>| Reading {
+            text: text.into(),
+            spans: (0..text.len())
+                .map(|i| {
+                    (
+                        i as f32 / text.len() as f32,
+                        (i + 1) as f32 / text.len() as f32,
+                    )
+                })
+                .collect(),
+            own,
+            cut_left: false,
+            cut_right: false,
+            confidence: 1.0,
+        };
+        let hit = Finding {
+            category: RedactCategory::Email,
+            start: 0,
+            end: 15,
+        };
+        scan.readings = vec![
+            read("jo@mail.example", vec![hit]),
+            read("jo@rnail.example", Vec::new()),
+        ];
+        scan.identities[0].findings.insert(0, vec![hit]);
+        scan.identities[0].runs = vec![
+            Run {
+                t0: 0.0,
+                t1: 0.5,
+                rect: Rect::new(100.0, 100.0, 200.0, 20.0),
+                reading: 0,
+            },
+            Run {
+                t0: 0.5,
+                t1: 2.0,
+                rect: Rect::new(100.0, 100.0, 400.0, 40.0),
+                reading: 1,
+            },
+        ];
+        let regions = scan.regions();
+        let width = |t| {
+            regions
+                .iter()
+                .filter_map(|region| region.rect_at(t))
+                .map(|rect| rect.w)
+                .fold(0.0f32, f32::max)
+        };
+        assert!(width(1.5) > width(0.25) * 1.8, "{regions:?}");
     }
 
     /// A scan of one line with a run per `(t0, t1, text, own)`: an email over
