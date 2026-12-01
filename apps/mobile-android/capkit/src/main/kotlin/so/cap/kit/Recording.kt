@@ -95,3 +95,31 @@ data class RecordingJob(
     val isFinished: Boolean
         get() = phase == Phase.COMPLETED || phase == Phase.FAILED
 }
+
+object RecordingTargetPlanner {
+    const val LOOKAHEAD = 8
+    const val MAX_BATCH = 25
+    const val RUNWAY = 3
+
+    fun subpathsToRequest(job: RecordingJob, known: Set<String>): List<String> {
+        val missing =
+            job.segments.filter {
+                it.state != RecordedSegment.State.UPLOADED && it.subpath !in known
+            }
+        var lowRunway = false
+        val upcoming = mutableListOf<String>()
+        if (job.phase == RecordingJob.Phase.RECORDING) {
+            for (track in job.tracks) {
+                val last = job.segments.filter { it.track == track }.maxOfOrNull { it.index } ?: -1
+                val ahead = (last + 1..last + LOOKAHEAD).map { RecordedSegment.subpath(track, it) }
+                if (ahead.take(RUNWAY).any { it !in known }) lowRunway = true
+                upcoming += ahead
+            }
+        }
+        if (missing.isEmpty() && !lowRunway) return emptyList()
+        return (missing.map { it.subpath } + upcoming)
+            .filter { it !in known }
+            .distinct()
+            .take(MAX_BATCH)
+    }
+}

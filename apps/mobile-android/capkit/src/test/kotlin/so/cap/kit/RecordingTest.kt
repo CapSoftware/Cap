@@ -57,6 +57,107 @@ class RecordingTest {
     }
 
     @Test
+    fun plannerPrefetchesTheFirstSegmentsOfEachTrack() {
+        val batch = RecordingTargetPlanner.subpathsToRequest(job(), emptySet())
+        assertEquals(2 * RecordingTargetPlanner.LOOKAHEAD, batch.size)
+        assertTrue("segments/video/init.mp4" in batch)
+        assertTrue("segments/audio/init.mp4" in batch)
+        assertTrue("segments/audio/segment_004.m4s" in batch)
+    }
+
+    @Test
+    fun plannerWaitsWhileThereIsRunwayAndRefillsWhenLow() {
+        val known = RecordingTargetPlanner.subpathsToRequest(job(), emptySet()).toSet()
+        val early =
+            job(
+                segments =
+                    listOf(
+                        segment(RecordingTrack.VIDEO, 0, RecordedSegment.State.UPLOADED),
+                        segment(RecordingTrack.AUDIO, 0, RecordedSegment.State.UPLOADED),
+                        segment(RecordingTrack.VIDEO, 1),
+                        segment(RecordingTrack.AUDIO, 1),
+                    )
+            )
+        assertTrue(RecordingTargetPlanner.subpathsToRequest(early, known).isEmpty())
+
+        val filled = RecordingTargetPlanner.LOOKAHEAD - RecordingTargetPlanner.RUNWAY + 1
+        val later =
+            job(
+                segments =
+                    (0 until filled).flatMap {
+                        listOf(
+                            segment(RecordingTrack.VIDEO, it, RecordedSegment.State.UPLOADED),
+                            segment(RecordingTrack.AUDIO, it, RecordedSegment.State.UPLOADED),
+                        )
+                    }
+            )
+        val refill = RecordingTargetPlanner.subpathsToRequest(later, known)
+        assertEquals(
+            RecordedSegment.subpath(RecordingTrack.VIDEO, RecordingTargetPlanner.LOOKAHEAD),
+            refill.first(),
+        )
+        val furthest = filled + RecordingTargetPlanner.LOOKAHEAD - 1
+        assertTrue(RecordedSegment.subpath(RecordingTrack.AUDIO, furthest) in refill)
+        assertFalse(refill.any { it in known })
+    }
+
+    @Test
+    fun plannerOnlyAsksForWhatIsLeftOnceStopped() {
+        val stopped =
+            job(
+                phase = RecordingJob.Phase.UPLOADING,
+                segments =
+                    listOf(
+                        segment(RecordingTrack.VIDEO, 0, RecordedSegment.State.UPLOADED),
+                        segment(RecordingTrack.VIDEO, 1),
+                        segment(RecordingTrack.AUDIO, 0),
+                    ),
+            )
+        val left = setOf("segments/video/segment_001.m4s", "segments/audio/init.mp4")
+        assertEquals(left, RecordingTargetPlanner.subpathsToRequest(stopped, emptySet()).toSet())
+        assertTrue(RecordingTargetPlanner.subpathsToRequest(stopped, left).isEmpty())
+    }
+
+    @Test
+    fun plannerNeverExceedsTheServerBatchLimit() {
+        val backlog =
+            job(
+                phase = RecordingJob.Phase.UPLOADING,
+                segments = (1..60).map { segment(RecordingTrack.VIDEO, it) },
+            )
+        assertEquals(
+            RecordingTargetPlanner.MAX_BATCH,
+            RecordingTargetPlanner.subpathsToRequest(backlog, emptySet()).size,
+        )
+    }
+
+    @Test
+    fun plannerSkipsAudioWithoutAMicrophone() {
+        val batch = RecordingTargetPlanner.subpathsToRequest(job(hasAudio = false), emptySet())
+        assertFalse(batch.any { "audio" in it })
+    }
+
+    @Test
+    fun plannerAsksForUnfinishedSegmentsBeforeTheOnesAhead() {
+        val recording =
+            job(
+                segments =
+                    listOf(
+                        segment(RecordingTrack.VIDEO, 0, RecordedSegment.State.UPLOADED),
+                        segment(RecordingTrack.VIDEO, 1, RecordedSegment.State.UPLOADING),
+                        segment(RecordingTrack.VIDEO, 2),
+                    ),
+                hasAudio = false,
+            )
+        val batch = RecordingTargetPlanner.subpathsToRequest(recording, emptySet())
+        assertEquals(
+            (1..10).map { RecordedSegment.subpath(RecordingTrack.VIDEO, it) },
+            batch,
+        )
+        assertEquals(batch.size, batch.toSet().size)
+    }
+
+    @Test
     fun segmentNamesAreTheOnesTheServerAndTheWriterUse() {
         val names =
             mapOf(
