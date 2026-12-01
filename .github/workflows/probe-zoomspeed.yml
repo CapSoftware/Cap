@@ -1,0 +1,115 @@
+name: Probe zoom speed (temporary)
+
+on:
+  push:
+    branches:
+      - "probe/zoomspeed*"
+
+permissions:
+  contents: read
+
+env:
+  BASE_SHA: 721903970b8e8319949eda94a1a7a9b41379916f
+  HEAD_SHA: cb3e9d131a32db38ff7dae32b2544e81b065a899
+
+jobs:
+  gpui:
+    name: editor ${{ matrix.os.name }}
+    runs-on: ${{ matrix.os.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - { name: linux, runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/checkout@v4
+        with:
+          repository: CapSoftware/cap-performance-fixtures
+          path: performance-fixtures
+          persist-credentials: false
+      - name: Stage probe scripts
+        shell: bash
+        run: |
+          cp -R .github/zsprobe "$RUNNER_TEMP/zsprobe"
+          mv performance-fixtures "$RUNNER_TEMP/fixtures"
+          python3 "$RUNNER_TEMP/zsprobe/make_projects.py" "$RUNNER_TEMP/fixtures/reference-recording.cap" "$RUNNER_TEMP/projects"
+          for sha in $BASE_SHA $HEAD_SHA; do
+            git -c protocol.version=2 fetch --no-tags --depth 1 "https://github.com/${{ github.repository }}" "$sha"
+          done
+          git checkout -f --detach $BASE_SHA
+      - name: Install desktop dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-desktop-deps
+      - name: Window manager, software Vulkan and capture tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y openbox mesa-vulkan-drivers libvulkan1 imagemagick fonts-noto-cjk
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.os.target }}
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.os.target }}
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Native dependencies
+        shell: bash
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.os.target }}
+        run: |
+          node scripts/setup.js
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Build base and head editor
+        shell: bash
+        run: |
+          set -eo pipefail
+          for side in base head; do
+            sha=$BASE_SHA; [ $side = head ] && sha=$HEAD_SHA
+            git checkout -q -f --detach "$sha"
+            node scripts/sync-desktop-versions.mjs
+            echo "::group::build $side $sha"
+            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked \
+              --target ${{ matrix.os.target }} --bin cap-gpui
+            echo "::endgroup::"
+            mkdir -p "$RUNNER_TEMP/bins/$side"
+            cp "apps/desktop-gpui/target/${{ matrix.os.target }}/debug/cap-gpui" "$RUNNER_TEMP/bins/$side/"
+            echo "$sha" > "$RUNNER_TEMP/bins/$side/sha.txt"
+          done
+          if [ "$RUNNER_OS" = macOS ]; then
+            fw=$(find "$GITHUB_WORKSPACE/target" -maxdepth 4 -name Spacedrive.framework -type d | head -1)
+            echo "framework: $fw"
+            mkdir -p "$RUNNER_TEMP/bins/Frameworks"
+            ln -s "$fw" "$RUNNER_TEMP/bins/Frameworks/Spacedrive.framework"
+          fi
+      - name: Shots and playback (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash "$RUNNER_TEMP/zsprobe/editor.sh" "$RUNNER_TEMP/bins" "$RUNNER_TEMP/projects" "$RUNNER_TEMP/editor-out"
+      - name: Shots and playback (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          Xvfb :99 -screen 0 1920x1080x24 -noreset &
+          export DISPLAY=:99
+          sleep 1
+          openbox &
+          sleep 1
+          bash "$RUNNER_TEMP/zsprobe/editor.sh" "$RUNNER_TEMP/bins" "$RUNNER_TEMP/projects" "$RUNNER_TEMP/editor-out"
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: editor-${{ matrix.os.name }}
+          path: |
+            ${{ runner.temp }}/editor-out/**/*.png
+            ${{ runner.temp }}/editor-out/**/*.txt
+            ${{ runner.temp }}/editor-out/**/*.log
+          retention-days: 7
