@@ -40,3 +40,61 @@ object CommentThreads {
         }
     }
 }
+
+data class TimelineMarker(
+    val id: String,
+    val time: Double,
+    val position: Double,
+    val commentIds: List<String>,
+    val authors: List<CommentAuthor>,
+    val emojis: List<String>,
+    val textCount: Int,
+    val reactionCount: Int,
+) {
+    val count: Int
+        get() = textCount + reactionCount
+
+    val leadingEmoji: String?
+        get() {
+            if (textCount != 0) return null
+            return emojis
+                .groupingBy { it }
+                .eachCount()
+                .entries
+                .maxWithOrNull(
+                    compareBy<Map.Entry<String, Int>> { it.value }.thenByDescending { it.key }
+                )
+                ?.key
+        }
+}
+
+object TimelineMarkers {
+    private const val MAX_AUTHORS = 3
+
+    fun build(comments: List<CapComment>, duration: Double, buckets: Int): List<TimelineMarker> {
+        if (!duration.isFinite() || duration <= 0 || buckets <= 0) return emptyList()
+        val threads = CommentThreads.build(comments).map { it.id }.toSet()
+        val groups = sortedMapOf<Int, MutableList<CapComment>>()
+        for (comment in comments) {
+            val time = comment.timestamp?.takeIf { it.isFinite() && it >= 0 } ?: continue
+            if (comment.type == CommentKind.TEXT && comment.id !in threads) continue
+            val index = minOf(buckets - 1, (minOf(time, duration) / duration * buckets).toInt())
+            groups.getOrPut(index) { mutableListOf() } += comment
+        }
+        return groups.values.map { group ->
+            val items = group.sortedBy { it.timestamp }
+            val time = minOf(items.first().timestamp ?: 0.0, duration)
+            val text = items.filter { it.type == CommentKind.TEXT }
+            TimelineMarker(
+                id = items.first().id,
+                time = time,
+                position = time / duration,
+                commentIds = items.map { it.id },
+                authors = text.map { it.author }.distinctBy { it.id }.take(MAX_AUTHORS),
+                emojis = items.filter { it.type == CommentKind.EMOJI }.map { it.content },
+                textCount = text.size,
+                reactionCount = items.size - text.size,
+            )
+        }
+    }
+}

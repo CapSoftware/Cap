@@ -3,6 +3,7 @@ package so.cap.kit
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -128,5 +129,156 @@ class SocialTest {
         assertFalse(viewer.overShareLimit)
         assertEquals(1.2f, CapViewer.nearestSpeed(Double.NaN))
         assertEquals(1.2f, CapViewer.nearestSpeed(1.16))
+    }
+
+    @Test
+    fun markersBucketNearbyMomentsAndSkipUntimed() {
+        val markers =
+            TimelineMarkers.build(
+                listOf(
+                    comment("c1", at = 10.0, author = "sam"),
+                    comment("c2", at = 11.0, author = "ana"),
+                    comment("r1", CommentKind.EMOJI, content = "😂", at = 12.0),
+                    comment("r2", CommentKind.EMOJI, content = "😂", at = 90.0),
+                    comment("r3", CommentKind.EMOJI, content = "👍", at = 91.0),
+                    comment("r4", CommentKind.EMOJI, content = "😂", at = 92.0),
+                    comment("untimed", at = null),
+                    comment("reply", at = 50.0, parent = "c1"),
+                    comment("late", at = 500.0),
+                ),
+                duration = 100.0,
+                buckets = 20,
+            )
+        assertEquals(3, markers.size)
+        assertEquals(listOf("c1", "c2", "r1"), markers[0].commentIds)
+        assertEquals(2, markers[0].textCount)
+        assertEquals(listOf("sam", "ana"), markers[0].authors.map { it.id })
+        assertNull(markers[0].leadingEmoji)
+        assertEquals("😂", markers[1].leadingEmoji)
+        assertEquals(1.0, markers[2].position, 0.0)
+        assertTrue(
+            TimelineMarkers.build(listOf(comment("c", at = 1.0)), duration = 0.0, buckets = 10)
+                .isEmpty()
+        )
+    }
+
+    @Test
+    fun markersClampOrderAndCountLikeIOS() {
+        val comments =
+            listOf(
+                comment("neg", at = -1.0),
+                comment("nan", at = Double.NaN),
+                comment("inf", at = Double.POSITIVE_INFINITY),
+                comment("zero", at = 0.0, author = "u1"),
+                comment("end", at = 100.0, author = "u2"),
+                comment("almost", at = 99.999, author = "u3"),
+                comment("b1", at = 55.0, author = "u1", minute = 3),
+                comment("b2", at = 54.0, author = "u2", minute = 2),
+                comment("b3", at = 53.0, author = "u3", minute = 1),
+                comment("b4", at = 52.0, author = "u4", minute = 0),
+                comment("b5", at = 51.0, author = "u1", minute = 4),
+                comment("orphan", at = 30.0, parent = "gone"),
+                comment(
+                    "emoji-reply",
+                    CommentKind.EMOJI,
+                    content = "🙌",
+                    at = 31.0,
+                    parent = "gone",
+                ),
+                comment("t1", CommentKind.EMOJI, content = "👍", at = 71.0),
+                comment("t2", CommentKind.EMOJI, content = "😂", at = 72.0),
+                comment("t3", CommentKind.EMOJI, content = "👎", at = 73.0),
+                comment("t4", CommentKind.EMOJI, content = "😂", at = 74.0),
+                comment("t5", CommentKind.EMOJI, content = "👍", at = 74.5),
+            )
+        fun author(id: String) = CommentAuthor(id, id, null)
+        assertEquals(
+            listOf(
+                TimelineMarker(
+                    "zero",
+                    0.0,
+                    0.0,
+                    listOf("zero"),
+                    listOf(author("u1")),
+                    emptyList(),
+                    1,
+                    0,
+                ),
+                TimelineMarker(
+                    "emoji-reply",
+                    31.0,
+                    0.31,
+                    listOf("emoji-reply"),
+                    emptyList(),
+                    listOf("🙌"),
+                    0,
+                    1,
+                ),
+                TimelineMarker(
+                    "b5",
+                    51.0,
+                    0.51,
+                    listOf("b5", "b4", "b3", "b2", "b1"),
+                    listOf(author("u1"), author("u4"), author("u3")),
+                    emptyList(),
+                    5,
+                    0,
+                ),
+                TimelineMarker(
+                    "t1",
+                    71.0,
+                    0.71,
+                    listOf("t1", "t2", "t3", "t4", "t5"),
+                    emptyList(),
+                    listOf("👍", "😂", "👎", "😂", "👍"),
+                    0,
+                    5,
+                ),
+                TimelineMarker(
+                    "almost",
+                    99.999,
+                    0.9999899999999999,
+                    listOf("almost", "end"),
+                    listOf(author("u3"), author("u2")),
+                    emptyList(),
+                    2,
+                    0,
+                ),
+            ),
+            TimelineMarkers.build(comments, duration = 100.0, buckets = 10),
+        )
+        val markers = TimelineMarkers.build(comments, duration = 100.0, buckets = 10)
+        assertEquals(listOf(1, 1, 5, 5, 2), markers.map { it.count })
+        assertEquals(listOf(null, "🙌", null, "👍", null), markers.map { it.leadingEmoji })
+        val one = TimelineMarkers.build(comments, duration = 100.0, buckets = 1).single()
+        assertEquals("zero", one.id)
+        assertEquals(14, one.count)
+        assertEquals(
+            listOf("y", "x", "z"),
+            TimelineMarkers.build(
+                    listOf(
+                        comment("y", at = 5.0),
+                        comment("x", at = 5.0),
+                        comment("z", CommentKind.EMOJI, content = "👍", at = 5.0),
+                    ),
+                    duration = 10.0,
+                    buckets = 4,
+                )
+                .single()
+                .commentIds,
+        )
+        for ((duration, buckets) in
+            listOf(
+                100.0 to 0,
+                100.0 to -1,
+                Double.NaN to 10,
+                Double.POSITIVE_INFINITY to 10,
+                -5.0 to 10,
+            )) {
+            assertTrue(
+                "$duration $buckets",
+                TimelineMarkers.build(comments, duration, buckets).isEmpty(),
+            )
+        }
     }
 }

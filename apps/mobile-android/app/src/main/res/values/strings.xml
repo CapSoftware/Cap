@@ -112,6 +112,16 @@
     <string name="link_open">Open</string>
     <string name="link_paste">Paste</string>
     <string name="link_placeholder">https://cap.so/s/…</string>
+    <string name="marker_and">%1$s and %2$s</string>
+    <plurals name="marker_comments">
+        <item quantity="one">%1$d comment</item>
+        <item quantity="other">%1$d comments</item>
+    </plurals>
+    <string name="marker_label">%1$s at %2$s</string>
+    <plurals name="marker_reactions">
+        <item quantity="one">%1$d reaction</item>
+        <item quantity="other">%1$d reactions</item>
+    </plurals>
     <string name="navigate_back">Back</string>
     <string name="organization_chip_label">Organization, %1$s</string>
     <string name="organization_current">Current</string>

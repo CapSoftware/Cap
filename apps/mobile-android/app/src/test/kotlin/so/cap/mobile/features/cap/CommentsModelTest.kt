@@ -15,6 +15,7 @@ import so.cap.kit.CapApiError
 import so.cap.kit.CapId
 import so.cap.kit.ShareTarget
 import so.cap.kit.SnapshotCache
+import so.cap.kit.TimelineMarkers
 import so.cap.mobile.app.ApiServer
 import so.cap.mobile.app.ApiServer.Companion.json
 import so.cap.mobile.app.HeldReply
@@ -394,6 +395,42 @@ class CommentsModelTest {
             ),
             model.reactionCounts,
         )
+    }
+
+    @Test
+    fun choosingAMarkerHighlightsItsFirstComment() = runBlocking {
+        val model =
+            model(
+                handler =
+                    serving(
+                        listOf(
+                            comment("r1", type = "emoji", content = "🙌", at = 10.0),
+                            comment("c1", at = 11.0),
+                        )
+                    )
+            )
+        model.load().join()
+        val markers = TimelineMarkers.build(checkNotNull(model.detail).comments, 60.0, 6)
+
+        model.markerSelected(markers.single())
+
+        assertEquals("c1", model.highlightedCommentId)
+        assertEquals(Section.Comments, model.section)
+    }
+
+    @Test
+    fun aMarkerOfOnlyReactionsHighlightsNothing() = runBlocking {
+        val model =
+            model(
+                handler = serving(listOf(comment("r1", type = "emoji", content = "🙌", at = 10.0)))
+            )
+        model.load().join()
+
+        model.markerSelected(
+            TimelineMarkers.build(checkNotNull(model.detail).comments, 60.0, 6).single()
+        )
+
+        assertNull(model.highlightedCommentId)
     }
 
     companion object {

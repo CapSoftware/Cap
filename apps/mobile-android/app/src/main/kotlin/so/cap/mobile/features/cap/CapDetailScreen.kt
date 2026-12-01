@@ -267,10 +267,19 @@ private fun LoadedContent(
                 }
             }
             if (player != null && showsTimeline) {
+                MarkerLayer(
+                    comments = detail.comments,
+                    duration = player.duration ?: 0.0,
+                    onSelect = { marker ->
+                        player.seek(marker.time)
+                        model.markerSelected(marker)
+                    },
+                    modifier = Modifier.padding(horizontal = CapTheme.spacing).padding(top = 6.dp),
+                )
                 PlayerTimeline(
                     player = player,
                     chapters = chapters,
-                    modifier = Modifier.padding(horizontal = CapTheme.spacing).padding(top = 8.dp),
+                    modifier = Modifier.padding(horizontal = CapTheme.spacing),
                 )
             }
             PullToRefreshBox(
