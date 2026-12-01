@@ -267,7 +267,6 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
         first = interleave(ctx, row, {"base": base_bins, "head": head_bins}, control, seed)
         base_now, head_vals = first["base"], first["head"]
         if ctx.sequential:
-            # One head rep at a time; stop when every timing metric is clear.
             rep = 0
             while len(head_vals) < ctx.max_reps:
                 decided = True
@@ -299,8 +298,6 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
     if mode != "stored":
         arms = {"base": base_bins, "head": head_bins}
         if stored is None:
-            # No envelope for this machine at all: measure the base against
-            # itself (a second folder of the same binaries) beside the head.
             arms["base-aa"] = str(aa_copy(base_bins, ctx.work / "compare-aa"))
         fresh = interleave(ctx, row, arms, reps, seed + "-full")
         base_reps, head_vals = fresh["base"], fresh["head"]
@@ -322,6 +319,11 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
     control_reps = base_now if mode == "stored" else []
 
     lines, failed = [], []
+    base_runs = base_now + base_reps
+    base_errors = [r["error"] for r in base_runs if r.get("error")]
+    if not base_summary or (base_runs and len(base_errors) == len(base_runs)):
+        failed.append("base")
+        lines.append(("base", "-", "-", "", "INCOMPLETE: main produced no result"))
     for name, kind in row.metrics.items():
         head_values = [r[name] for r in head_vals if r.get(name) is not None]
         base = base_summary.get(name)
@@ -329,6 +331,10 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
             continue
         if base is None:
             lines.append((name, "n/a", fmt(head_values), "", "NEW"))
+            continue
+        if not head_values:
+            failed.append(name)
+            lines.append((name, str(base.get("value", base.get("median"))), "-", "", "INCOMPLETE: head did not measure it"))
             continue
         if kind == "equal":
             verdict = stats.verdict_exact(base, head_values)
@@ -374,7 +380,7 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
                 if r.get("_output"):
                     shutil.rmtree(Path(r["_output"]).parent, ignore_errors=True)
         ctx.keep_outputs = False
-    errors = [r["error"] for r in head_vals if r.get("error")]
+    errors = [r["error"] for r in head_vals if r.get("error")] + ["main: " + e for e in base_errors]
     if errors:
         failed.append("error")
     return {"mode": mode, "failed": failed, "errors": errors, "lines": lines, "head": head_vals}
@@ -402,14 +408,19 @@ def cmd_compare(args):
         report["rows"][row.id] = compare_row(ctx, row, args.base_bins, args.head_bins, stored, args.reps, args.control,
                                              expect, golden=golden)
     report["minutes"] = round((time.time() - started) / 60, 1)
-    report["verdict"] = "FAIL" if any(r["failed"] for r in report["rows"].values()) else "PASS"
+    if any(r["failed"] for r in report["rows"].values()):
+        report["verdict"] = "FAIL"
+    elif report["skipped"] or not report["rows"]:
+        report["verdict"] = "INCOMPLETE"
+    else:
+        report["verdict"] = "PASS"
     table = compare_table(report)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str) + "\n")
     (out / "report.md").write_text(table + "\n")
     print(table)
-    return 0 if report["verdict"] == "PASS" else 1
+    return {"PASS": 0, "FAIL": 1}.get(report["verdict"], 2)
 
 
 def compare_table(report):

@@ -21,10 +21,12 @@ import glob
 import hashlib
 import json
 import os
+import queue
 import re
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -62,7 +64,6 @@ def frame_checksums(ffmpeg, media):
     return len(frames), hashlib.sha256("\n".join(frames).encode()).hexdigest()[:16]
 
 
-# ---------------------------------------------------------------- export
 
 def encoder_input(path):
     """(frames, sha) of the per-frame hashes an export wrote before encoding
@@ -155,13 +156,10 @@ EXPORT_METRICS = {
     "cpu_s": "lower",
 }
 if os.environ.get("CAP_PROOF_ENCODED_EXACT") == "1":
-    # For A/B proofs of the encode path itself: the encoded file's bytes and
-    # its decoded frames must match too.
     EXPORT_METRICS = dict(EXPORT_METRICS, encoded_sha="equal", audio_decoded_sha="equal", video_stream_sha="equal",
                           audio_stream_sha="equal", stream_sha="equal", file_sha="equal")
 PSNR_FLOOR_DB = 40.0
 
-# ---------------------------------------------------------------- playback
 
 PLAY_RE = re.compile(r"playback fps=([\d.]+) frames=(\d+) dropped=(\d+)")
 STATS_RE = re.compile(r"frame stats frames=(\d+) p50_ms=\"?([\d.]+)\"? p99_ms=\"?([\d.]+)\"?")
@@ -242,7 +240,6 @@ PLAYBACK_METRICS = {
     "gpu_busy_pct": "lower",
 }
 
-# ---------------------------------------------------------------- recording
 
 
 def primary_screen(cap):
@@ -287,7 +284,20 @@ def recording_row(mode, seconds=10, fps=60):
         with open(rep_dir / "record.stderr", "w") as err:
             process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=err, stdin=subprocess.DEVNULL,
                                        env=ctx.env(rep_dir), text=True)
-            for line in process.stdout:
+            lines = queue.Queue()
+            reader = threading.Thread(target=lambda: [lines.put(l) for l in process.stdout] + [lines.put(None)],
+                                      daemon=True)
+            reader.start()
+            deadline = measure.now() + seconds + 90
+            timed_out = False
+            while True:
+                try:
+                    line = lines.get(timeout=max(0.1, deadline - measure.now()))
+                except queue.Empty:
+                    timed_out = True
+                    break
+                if line is None:
+                    break
                 try:
                     event = json.loads(line)
                 except ValueError:
@@ -297,11 +307,15 @@ def recording_row(mode, seconds=10, fps=60):
                     started = measure.now()
                 if event.get("type") == "stopped":
                     stopped = event
+            if timed_out:
+                process.kill()
             try:
-                code = process.wait(timeout=seconds + 90)
+                code = process.wait(timeout=max(1.0, deadline - measure.now()))
             except subprocess.TimeoutExpired:
                 process.kill()
                 code = process.wait()
+            if timed_out:
+                code = "timeout"
         ended = measure.now()
         if flicker is not None:
             flicker.terminate()
@@ -328,11 +342,6 @@ RECORDING_METRICS = {
     "stop_ms": "lower",
 }
 
-# ---------------------------------------------------------------- golden outputs
-#
-# Deterministic outputs of main, stored once per inputs key. A head whose
-# outputs are bit-identical has shown no behaviour change on that row, with
-# no reps and no noise; only timing needs statistics.
 
 GOLDEN_TIMES = (0.5, 2.0, 4.5, 7.25, 10.0, 14.0)
 GOLDEN_FIXTURES = ("reference", "zoom", "edited")
@@ -409,7 +418,6 @@ def golden_project_row():
 
 GOLDEN_PROJECT_METRICS = {"project_" + n: "equal" for n in GOLDEN_FIXTURES}
 
-# ---------------------------------------------------------------- above 60 fps
 
 HERE = Path(__file__).resolve().parent
 
