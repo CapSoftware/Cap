@@ -94,7 +94,13 @@ class MapTest(unittest.TestCase):
 
     def test_week_4572_project_config(self):
         plan = self.plan(WEEK["4572"]["files"])
-        self.assertEqual(set(plan["areas"]), {"export", "playback"})
+        self.assertEqual(set(plan["areas"]), {"export", "playback", "render"})
+        # A project-config change cannot change speed: golden outputs only.
+        self.assertEqual(plan["timing_areas"], [])
+
+    def test_rendering_change_keeps_timing(self):
+        plan = self.plan(["crates/rendering/src/composite_frame.rs"])
+        self.assertIn("export", plan["timing_areas"])
 
     def test_week_4666_nvenc(self):
         plan = self.plan(WEEK["4666"]["files"])

@@ -59,8 +59,9 @@ class ImpactMap:
         return cls(json.loads(Path(path).read_text()))
 
     def rows_for(self, files):
-        """{row id: sorted files that need it}, plus files no rule named."""
-        needed, unmapped = {}, []
+        """{row id: sorted files that need it}, files no rule named, and the
+        areas whose timing the change can affect."""
+        needed, unmapped, timing = {}, [], set()
         for path in files:
             matched = False
             for rule, regexes in self.rules:
@@ -68,15 +69,19 @@ class ImpactMap:
                     matched = True
                     for row in rule["rows"]:
                         needed.setdefault(row, set()).add(path)
+                        if rule.get("timing"):
+                            timing.add(row)
             if not matched:
                 if any(r.match(path) for r in self.fallback_res):
                     unmapped.append(path)
                     for row in self.fallback["rows"]:
                         needed.setdefault(row, set()).add(path)
-        return {row: sorted(paths) for row, paths in needed.items()}, unmapped
+                        if self.fallback.get("timing"):
+                            timing.add(row)
+        return {row: sorted(paths) for row, paths in needed.items()}, unmapped, timing
 
     def plan(self, files):
-        needed, unmapped = self.rows_for(files)
+        needed, unmapped, timing = self.rows_for(files)
         groups = {"kit": [], "ci": [], "box": []}
         for row_id in sorted(needed):
             spec = self.rows.get(row_id)
@@ -85,7 +90,8 @@ class ImpactMap:
             entry = dict(spec, id=row_id, files=needed[row_id])
             groups[spec["how"]].append(entry)
         areas = sorted({e["area"] for e in groups["kit"]})
-        return {"files": len(files), "areas": areas, "rows": groups, "unmapped": unmapped}
+        timing_areas = sorted({e["area"] for e in groups["kit"] if e["id"] in timing})
+        return {"files": len(files), "areas": areas, "timing_areas": timing_areas, "rows": groups, "unmapped": unmapped}
 
 
 def changed_files(args):
@@ -104,7 +110,8 @@ def changed_files(args):
 
 
 def render(plan):
-    lines = ["{} files; kit areas: {}".format(plan["files"], ", ".join(plan["areas"]) or "none"), ""]
+    lines = ["{} files; kit areas: {}; timing statistics for: {}".format(
+        plan["files"], ", ".join(plan["areas"]) or "none", ", ".join(plan.get("timing_areas", [])) or "none (golden outputs only)"), ""]
     titles = {"kit": "Run with scripts/proof/kit.py", "ci": "CI runs these by itself (read their results)",
               "box": "Needs a machine the kits do not drive yet"}
     for how in ("kit", "ci", "box"):
