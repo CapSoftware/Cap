@@ -162,11 +162,20 @@ def smoke(root, target):
 
 
 def download(artifact, dest_dir):
+    """Artifact storage throttles bursts (HTTP 503 "Egress is over the
+    account limit" when several runners fetch at once): retry with backoff."""
     run_id = artifact["workflow_run"]["id"]
-    subprocess.run(
-        ["gh", "run", "download", str(run_id), "-R", GH_REPO, "-n", artifact["name"], "-D", str(dest_dir)],
-        check=True,
-    )
+    for attempt, pause in enumerate((20, 60, 120, 0)):
+        result = subprocess.run(
+            ["gh", "run", "download", str(run_id), "-R", GH_REPO, "-n", artifact["name"], "-D", str(dest_dir)])
+        if result.returncode == 0:
+            return
+        if not pause:
+            break
+        log("download failed (attempt {}); retrying in {} s".format(attempt + 1, pause))
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        time.sleep(pause)
+    raise SystemExit("could not download {}".format(artifact["name"]))
 
 
 def dispatch(sha, target):
