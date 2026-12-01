@@ -925,6 +925,38 @@ fn main() {
                 })
                 .expect("failed to arm the target overlay");
         }
+        if let Ok(steps) = std::env::var("CAP_GPUI_BM_STEPS") {
+            let mut steps: Vec<(f64, String)> = steps
+                .split(',')
+                .filter_map(|step| {
+                    let (action, at) = step.trim().split_once('@')?;
+                    Some((at.parse().ok()?, action.to_string()))
+                })
+                .collect();
+            steps.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let t0 = std::time::Instant::now();
+            cx.spawn(async move |cx| {
+                for (at, action) in steps {
+                    let wait =
+                        std::time::Duration::from_secs_f64(at).saturating_sub(t0.elapsed());
+                    cx.background_executor().timer(wait).await;
+                    let ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or_default();
+                    tracing::info!("BM_STEP {action} {ms}");
+                    cx.update(|cx| match action.as_str() {
+                        "start" | "stop" => meetings_ui::live::toggle(cx),
+                        "quit" => cx.quit(),
+                        "settings_notes" => {
+                            app_windows::open_settings(settings_window::Page::Meetings, cx)
+                        }
+                        _ => {}
+                    });
+                }
+            })
+            .detach();
+        }
         // Under the dev loop the app relaunches on every save; activating
         // would yank focus from the code editor each time. The restored
         // windows come forward with `orderFrontRegardless` instead, and the
