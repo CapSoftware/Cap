@@ -1,0 +1,108 @@
+package so.cap.mobile.features.settings
+
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import so.cap.kit.CapApi
+import so.cap.kit.SnapshotCache
+import so.cap.mobile.app.ApiServer
+import so.cap.mobile.app.ApiServer.Companion.json
+import so.cap.mobile.app.HeldReply
+import so.cap.mobile.app.ModelClock
+import so.cap.mobile.app.RecordedRequest
+import so.cap.mobile.app.Reply
+import so.cap.mobile.app.Samples
+import so.cap.mobile.app.SessionModel
+
+class OrganizationSettingsModelTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private val clock = ModelClock()
+    private var server: ApiServer? = null
+    private var switching: () -> Reply = {
+        json(Samples.bootstrap(activeOrganizationId = "org_acme"))
+    }
+    private var stored = mapOf("org_cap" to organization("org_cap", "Cap"))
+
+    @After
+    fun stopTheServer() {
+        server?.close()
+    }
+
+    private fun organization(
+        id: String,
+        name: String,
+        domain: String? = null,
+        icon: String? = "https://cap.so/icon.png",
+    ): String {
+        val allowed = domain?.let { "\"$it\"" } ?: "null"
+        val iconUrl = icon?.let { "\"$it\"" } ?: "null"
+        return """{"id":"$id","name":"$name","role":"owner","canManage":true,""" +
+            """"iconUrl":$iconUrl,"allowedEmailDomain":$allowed,"customDomain":null,""" +
+            """"domainVerified":false}"""
+    }
+
+    private fun session(handler: (RecordedRequest) -> Reply? = { null }): SessionModel {
+        var active = "org_cap"
+        val started = ApiServer { request ->
+            handler(request)
+                ?: when (request.path) {
+                    "/api/mobile/bootstrap" ->
+                        json(Samples.bootstrap(activeOrganizationId = active))
+                    "/api/desktop/plan" -> json(Samples.plan(upgraded = true))
+                    "/api/mobile/user/active-organization" ->
+                        switching().also { active = "org_acme" }
+                    "/api/mobile/organization/settings" -> json(checkNotNull(stored[active]))
+                    else -> json("{}", status = 404)
+                }
+        }
+        server = started
+        val api = CapApi(started.environment, "Cap-Android/test", credentials = { Samples.richie })
+        return SessionModel(api, SnapshotCache(folder.root), Samples.richie, clock.scope)
+    }
+
+    private suspend fun SessionModel.organizationModel(): OrganizationSettingsModel {
+        start()?.join()
+        return OrganizationSettingsModel(this, clock.scope).also { it.load() }
+    }
+
+    private fun saves() =
+        checkNotNull(server).requests.filter {
+            it.method == "PATCH" && it.path == "/api/mobile/organization/settings"
+        }
+
+    @Test
+    fun nothingIsSavedWhileTheOrganizationIsChangingAndTheFormFollowsTheNewOne() = runBlocking {
+        stored = stored + ("org_acme" to organization("org_acme", "Acme Studio"))
+        val held = HeldReply(json(Samples.bootstrap(activeOrganizationId = "org_acme")))
+        switching = held::answer
+        val session = session()
+        val model = session.organizationModel()
+        model.name.setTextAndPlaceCursorAtEnd("Renamed")
+        assertTrue(model.canSave)
+        val acme = checkNotNull(session.bootstrap).organizations.first { it.id == "org_acme" }
+
+        val switch = checkNotNull(session.switchOrganization(acme))
+        held.arrived.await()
+        assertFalse(model.canSave)
+        assertNull(model.save("Saved"))
+        assertNull(model.changeIcon({ error("not sent") }, "Removed"))
+
+        held.release.complete(Unit)
+        switch.join()
+        assertFalse(model.canSave)
+        assertNull(model.save("Saved"))
+
+        model.load()
+        assertEquals("org_acme", model.settings?.id)
+        assertEquals("Acme Studio", model.name.text.toString())
+        assertTrue(saves().isEmpty())
+    }
+}

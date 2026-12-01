@@ -37,6 +37,11 @@ class OrganizationSettingsModel(
     val name = TextFieldState()
     val domain = TextFieldState()
 
+    private var loadedFor: String? = null
+
+    private val isCurrent: Boolean
+        get() = !session.isSwitchingOrganization && loadedFor == session.organizationId
+
     val trimmedName: String
         get() = name.text.trim().toString()
 
@@ -52,6 +57,7 @@ class OrganizationSettingsModel(
     val canSave: Boolean
         get() {
             val current = settings ?: return false
+            if (!isCurrent) return false
             val changed =
                 trimmedName != current.name || normalizedDomain != current.allowedEmailDomain
             return changed && domainIsValid && trimmedName.isNotEmpty()
@@ -64,8 +70,12 @@ class OrganizationSettingsModel(
     }
 
     suspend fun load() {
+        val organization = session.organizationId
         try {
-            apply(session.api.organizationSettings())
+            val loaded = session.api.organizationSettings()
+            if (organization != session.organizationId) return
+            loadedFor = organization
+            apply(loaded)
             loadError = null
         } catch (failure: CapApiException) {
             if (settings == null) loadError = failure.error
@@ -73,7 +83,9 @@ class OrganizationSettingsModel(
     }
 
     fun save(done: String): Job? {
-        if (trimmedName.isEmpty() || trimmedName.length > 255 || !domainIsValid) return null
+        if (!isCurrent || trimmedName.isEmpty() || trimmedName.length > 255 || !domainIsValid) {
+            return null
+        }
         isSaving = true
         error = null
         return scope.launch {
@@ -89,7 +101,8 @@ class OrganizationSettingsModel(
         }
     }
 
-    fun changeIcon(change: suspend () -> OrganizationSettings, done: String): Job {
+    fun changeIcon(change: suspend () -> OrganizationSettings, done: String): Job? {
+        if (!isCurrent) return null
         isUpdatingIcon = true
         return scope.launch {
             try {

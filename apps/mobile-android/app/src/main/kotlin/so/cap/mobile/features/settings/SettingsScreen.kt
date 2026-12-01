@@ -316,6 +316,7 @@ private fun OrganizationSection(session: SessionModel, onOpenSettings: () -> Uni
             icon = R.drawable.ic_tune,
             label = stringResource(R.string.settings_organization_settings),
             onClick = onOpenSettings,
+            enabled = !session.isSwitchingOrganization,
         ) {
             SettingsChevron()
         }

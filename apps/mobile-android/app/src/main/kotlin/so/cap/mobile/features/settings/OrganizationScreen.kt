@@ -51,7 +51,7 @@ fun OrganizationScreen(session: SessionModel, onBack: () -> Unit) {
     val iconUpdated = stringResource(R.string.organization_icon_updated)
     val iconRemoved = stringResource(R.string.organization_icon_removed)
 
-    LaunchedEffect(model) { model.load() }
+    LaunchedEffect(model, session.organizationId) { model.load() }
 
     val current = model.settings
     val domainIsValid = model.domainIsValid
