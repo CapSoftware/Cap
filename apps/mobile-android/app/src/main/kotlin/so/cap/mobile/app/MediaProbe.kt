@@ -41,8 +41,12 @@ fun uploadFileName(suggested: String?, extension: String, fallback: String): Str
 }
 
 fun displayName(resolver: ContentResolver, uri: Uri): String? =
-    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-        if (it.moveToFirst()) it.getString(0)?.substringBeforeLast('.') else null
+    if (uri.scheme == ContentResolver.SCHEME_FILE) {
+        uri.lastPathSegment?.substringBeforeLast('.')
+    } else {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0)?.substringBeforeLast('.') else null
+        }
     }
 
 class MediaProbe(private val resolver: ContentResolver, private val staging: File) {
