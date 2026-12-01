@@ -3116,8 +3116,13 @@ impl Meetings {
             actor: mic_actor,
             own: mic_own,
         } = acquired;
-        let backup = backup_mic::wanted(&self.settings.recording, mic_own.as_deref())
-            .map(|name| backup_mic::plan(name, engine.backup_spans.clone()));
+        let backup = backup_mic::wanted(&self.settings.recording, mic_own.as_deref()).map(|name| {
+            backup_mic::plan(
+                name,
+                engine.backup_spans.clone(),
+                engine.fill_pending.clone(),
+            )
+        });
         let (backup, backup_input) = match backup {
             Some((planned, input)) => (Some(planned), Some(input)),
             None => (None, None),

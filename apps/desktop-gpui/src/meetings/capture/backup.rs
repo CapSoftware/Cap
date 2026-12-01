@@ -436,6 +436,7 @@ struct Pair {
     ramp: usize,
     backup_health: SourceHealth,
     spans: BackupSpans,
+    fill_pending: Arc<std::sync::atomic::AtomicUsize>,
     /// Words found again in the backup for the stretch before a switch,
     /// waiting for room in the transcriber's queue.
     fill: VecDeque<SegmentJob>,
@@ -461,6 +462,7 @@ pub(super) fn spawn(
                     Err(issue) => (None, Some(issue)),
                 };
                 let mut pair = Pair::new(shared, counters, failed, backup.zeros, backup.spans);
+                pair.fill_pending = backup.fill_pending;
                 pair.run(input, backup.input, stop_rx);
                 pair.finish()
             }
@@ -507,6 +509,7 @@ impl Pair {
             ramp: 0,
             backup_health: SourceHealth::Off,
             spans,
+            fill_pending: Arc::default(),
             fill: VecDeque::new(),
             faults: faults(),
         }
@@ -908,16 +911,24 @@ impl Pair {
             }
         }
         if !unsaved.is_empty() {
+            // The engine's final pass waits until each has been handed over.
+            let pending = self.fill_pending.clone();
+            pending.fetch_add(unsaved.len(), Ordering::AcqRel);
             let segments = self.out.shared.segments.clone();
-            let _ = std::thread::Builder::new()
+            let sent = std::thread::Builder::new()
                 .name("cap-meeting-backup-fill".into())
-                .spawn(move || {
-                    for job in unsaved {
-                        if segments.send(job).is_err() {
-                            break;
+                .spawn({
+                    let pending = pending.clone();
+                    move || {
+                        for job in unsaved {
+                            let _ = segments.send(job);
+                            pending.fetch_sub(1, Ordering::AcqRel);
                         }
                     }
                 });
+            if sent.is_err() {
+                pending.store(0, Ordering::Release);
+            }
         }
         self.out.finish()
     }

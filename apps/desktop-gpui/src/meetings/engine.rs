@@ -239,6 +239,9 @@ pub struct EngineHandle {
     pub busy: Arc<AtomicBool>,
     /// Where the microphone track was taken from the backup microphone.
     pub backup_spans: super::capture::BackupSpans,
+    /// Words found again in the backup still on their way at Stop: the
+    /// final pass waits for them.
+    pub fill_pending: Arc<std::sync::atomic::AtomicUsize>,
     commands: Option<flume::Sender<EngineCommand>>,
     thread: Option<JoinHandle<()>>,
     done: flume::Receiver<()>,
@@ -278,6 +281,7 @@ impl EngineHandle {
         let (commands_tx, commands) = flume::unbounded();
         let busy = Arc::new(AtomicBool::new(false));
         let backup_spans = super::capture::BackupSpans::default();
+        let fill_pending = Arc::<std::sync::atomic::AtomicUsize>::default();
         let (done_tx, done) = flume::bounded::<()>(1);
         let thread = std::thread::Builder::new()
             .name("cap-meeting-transcribe".into())
@@ -285,11 +289,13 @@ impl EngineHandle {
             .spawn({
                 let busy = busy.clone();
                 let backup_spans = backup_spans.clone();
+                let fill_pending = fill_pending.clone();
                 move || {
                     crate::transcription::lower_thread_priority();
                     let mut worker =
                         Worker::new(config, segments, partials, missed, commands, busy);
                     worker.backup_spans = backup_spans;
+                    worker.fill_pending = fill_pending;
                     worker.run();
                     let _ = done_tx.send(());
                 }
@@ -301,6 +307,7 @@ impl EngineHandle {
             missed: missed_tx,
             busy,
             backup_spans,
+            fill_pending,
             commands: Some(commands_tx),
             thread,
             done,
@@ -475,6 +482,7 @@ struct Worker {
     hooks: TestHooks,
     backup_spans: super::capture::BackupSpans,
     backup_audio: Vec<AudioPart>,
+    fill_pending: Arc<std::sync::atomic::AtomicUsize>,
     /// A gap being read is one of [`reason::BACKUP`]'s.
     reading_backup: bool,
 }
@@ -792,6 +800,7 @@ impl Worker {
             hooks: TestHooks::default(),
             backup_spans: Default::default(),
             backup_audio,
+            fill_pending: Default::default(),
             reading_backup: false,
         };
         worker.status.gaps = worker.gaps.len() as u32;
@@ -822,7 +831,11 @@ impl Worker {
                 self.final_segment(job);
                 continue;
             }
-            if self.finishing && !self.drained && self.segments.is_empty() {
+            if self.finishing
+                && !self.drained
+                && self.segments.is_empty()
+                && !self.fill_on_its_way()
+            {
                 self.drain();
             }
             if !self.finishing
@@ -910,6 +923,9 @@ impl Worker {
             self.flush_deadline(),
             (!self.unwritten.is_empty()).then(|| Instant::now() + Duration::from_secs(10)),
             self.repair_at.filter(|_| !self.finishing),
+            // Checked again soon while words found in the backup are on their way.
+            (self.finishing && self.fill_on_its_way())
+                .then(|| Instant::now() + Duration::from_millis(100)),
         ]
         .into_iter()
         .flatten()
@@ -938,6 +954,10 @@ impl Worker {
             Some(timeout) => selector.wait_timeout(timeout).unwrap_or(Wake::Timeout),
             None => selector.wait(),
         }
+    }
+
+    fn fill_on_its_way(&self) -> bool {
+        self.fill_pending.load(Ordering::Acquire) > 0
     }
 
     fn flush_deadline(&self) -> Option<Instant> {

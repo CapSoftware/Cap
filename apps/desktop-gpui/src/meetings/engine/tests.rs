@@ -178,6 +178,9 @@ struct Opts {
     backup_spans: Vec<(u64, u64)>,
     /// A backup file is known (its reads go through the `audio` hook).
     backup_file: bool,
+    /// A segment found again in the backup, handed over this long after
+    /// Stop (counted as on its way until then).
+    late_fill: Option<(SegmentJob, Duration)>,
 }
 
 impl Default for Opts {
@@ -201,6 +204,7 @@ impl Default for Opts {
             close_after_caption: None,
             backup_spans: Vec::new(),
             backup_file: false,
+            late_fill: None,
         }
     }
 }
@@ -225,6 +229,7 @@ fn run_opts(opts: Opts) -> Ran {
         close_after_caption,
         backup_spans,
         backup_file,
+        late_fill,
     } = opts;
     let dictionary = dictionary.as_slice();
     let dir = tempfile::tempdir().unwrap();
@@ -252,6 +257,17 @@ fn run_opts(opts: Opts) -> Ran {
         .is_some_and(|(_, silent)| *silent);
     let closes =
         std::sync::Mutex::new(close_after_caption.map(|(job, _)| Some((job, segments_tx.clone()))));
+    let fill_pending = Arc::<std::sync::atomic::AtomicUsize>::default();
+    if let Some((job, after)) = late_fill {
+        fill_pending.store(1, Ordering::SeqCst);
+        let tx = segments_tx.clone();
+        let pending = fill_pending.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            let _ = tx.send(job);
+            pending.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
     drop((segments_tx, partials_tx, commands_tx, missed_tx));
     let config = EngineConfig {
         doc_id: "doc".into(),
@@ -285,6 +301,7 @@ fn run_opts(opts: Opts) -> Ran {
         commands_rx,
         Arc::new(AtomicBool::new(false)),
     );
+    worker.fill_pending = fill_pending;
     worker.backup_spans = Arc::new(std::sync::Mutex::new(super::super::capture::Spans {
         via: backup_spans.clone(),
         fill: backup_spans,
@@ -1789,4 +1806,15 @@ fn a_backup_stretch_over_silence_gives_no_line_and_closes() {
     });
     assert!(ran.saved().is_empty(), "nothing said, nothing written");
     assert_eq!(ran.last_status().unwrap().gaps, 0, "found empty, so closed");
+}
+
+#[test]
+fn backup_words_still_on_their_way_at_stop_are_waited_for() {
+    let ran = run_opts(Opts {
+        mode: EngineMode::Local(local_model()),
+        late_fill: Some((job(), Duration::from_millis(300))),
+        ..Opts::default()
+    });
+    assert_eq!(ran.saved().len(), 1, "the late segment made the transcript");
+    assert!(ran.drained());
 }

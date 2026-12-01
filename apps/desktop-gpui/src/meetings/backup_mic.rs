@@ -57,7 +57,11 @@ pub struct Planned {
     pub zeros: Arc<MicZeros>,
 }
 
-pub fn plan(name: String, spans: capture::BackupSpans) -> (Planned, BackupInput) {
+pub fn plan(
+    name: String,
+    spans: capture::BackupSpans,
+    fill_pending: Arc<std::sync::atomic::AtomicUsize>,
+) -> (Planned, BackupInput) {
     let (sender, input) = flume::bounded::<MicrophoneSamples>(256);
     let zeros = Arc::<MicZeros>::default();
     (
@@ -71,6 +75,7 @@ pub fn plan(name: String, spans: capture::BackupSpans) -> (Planned, BackupInput)
             input,
             zeros,
             spans,
+            fill_pending,
         },
     )
 }

@@ -341,6 +341,9 @@ pub struct BackupInput {
     pub input: flume::Receiver<MicrophoneSamples>,
     pub zeros: Arc<MicZeros>,
     pub spans: BackupSpans,
+    /// Counts the backup's words still on their way to the transcriber after
+    /// Stop (see [`super::engine::EngineHandle::fill_pending`]).
+    pub fill_pending: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 pub type BackupSpans = Arc<std::sync::Mutex<Spans>>;
