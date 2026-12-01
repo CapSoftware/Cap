@@ -889,7 +889,6 @@ fn system_audio_grant() -> health::AudioGrant {
     health::AudioGrant::Granted
 }
 
-/// What Automatic picked while a note records moves it to.
 #[derive(Default)]
 struct AutoPick {
     name: Option<String>,
@@ -2697,8 +2696,6 @@ impl Meetings {
         recording.lid_trial = None;
     }
 
-    /// The feed is on `name` now (its open finished): judge its signal from
-    /// here.
     fn listen_to(recording: &mut Recording, name: &str) {
         let input = recording.mic_signal.next_input(Instant::now());
         recording.signal_for = Some((name.to_string(), input));

@@ -65,7 +65,6 @@ pub fn choose_lid_closed(
     )
 }
 
-/// What ranks the inputs a closed lid may move Auto to, beyond their kind.
 #[derive(Clone, Debug, Default)]
 pub struct LidPrefs {
     /// Inputs a note has heard a second of loud sound from
