@@ -61,7 +61,6 @@ def resolve_commit(repo, rev):
 
 
 def inputs_key(repo, rev="HEAD", inputs=None):
-    """Return (key, commit sha, the ls-tree lines the key hashes)."""
     inputs = read_inputs() if inputs is None else inputs
     sha = resolve_commit(repo, rev)
     out = git(repo, "ls-tree", "--full-tree", sha, "--", *inputs)
@@ -100,7 +99,6 @@ def manifest_dir(file, root):
 
 
 def references(root, scan_dirs):
-    """Yield (source file, referenced path) for every file a build can read."""
     for scan in scan_dirs:
         base = root / scan
         if not base.exists():
@@ -129,7 +127,6 @@ def references(root, scan_dirs):
 
 
 def check(root, inputs=None, scan_dirs=None):
-    """Return the references that fall inside the repo but outside the inputs."""
     root = Path(root).resolve()
     inputs = read_inputs() if inputs is None else inputs
     scan_dirs = [p for p in inputs if (root / p).is_dir()] if scan_dirs is None else scan_dirs

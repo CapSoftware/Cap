@@ -102,7 +102,6 @@ def sha256(path):
 
 
 def verify_tree(root, manifest):
-    """Every file in the manifest is present with its hash; no extra executables."""
     problems = []
     for rel, info in manifest["files"].items():
         path = root / rel
@@ -120,7 +119,6 @@ def verify_tree(root, manifest):
 
 
 def macos_unresolved_libraries(binary):
-    """Libraries a Mach-O binary loads through @rpath/@executable_path that do not exist."""
     load = subprocess.run(["otool", "-l", str(binary)], check=True, stdout=subprocess.PIPE, text=True).stdout
     rpaths = re.findall(r"cmd LC_RPATH\n\s+cmdsize \d+\n\s+path (\S+)", load)
     exe_dir = str(binary.parent)
@@ -143,7 +141,6 @@ def macos_unresolved_libraries(binary):
 
 
 def smoke(root, target):
-    """Load-check the binaries on a matching host without starting the app."""
     if target != host_target():
         log("smoke skipped: {} binaries on a {} host".format(target, host_target()))
         return []
@@ -216,7 +213,6 @@ def request_build(repo, sha, target):
 
 
 def build_running(sha):
-    """A Prebuilt binaries run for this commit that has not finished."""
     # By workflow name across the repository's runs: a lookup by file name
     # only finds workflows that are on the default branch.
     for status in ("in_progress", "queued", "pending", "waiting", "requested"):
@@ -292,7 +288,11 @@ def entry_lock(out, timeout_s=3600):
             lock.mkdir()
             break
         except FileExistsError:
-            if time.time() - lock.stat().st_mtime > timeout_s:
+            try:
+                age = time.time() - lock.stat().st_mtime
+            except FileNotFoundError:
+                continue
+            if age > timeout_s:
                 shutil.rmtree(lock, ignore_errors=True)
                 continue
             if time.time() > deadline:
@@ -323,7 +323,6 @@ def check_cached(out, key, target, no_smoke):
 
 
 def unsafe_member(member):
-    """Archive entries that could write outside the extraction folder."""
     name = member.name
     if name.startswith("/") or ".." in Path(name).parts:
         return "path " + name
