@@ -27,6 +27,8 @@ class SignInModelTest {
     private var server: LoopbackServer? = null
     private val sessions = mutableListOf<ApiKeySession>()
     private var saveFailure: IOException? = null
+    private val pending = mutableListOf<String?>()
+    private var restoredProvider: String? = null
     private val callback =
         "cap://auth?api_key=0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e&user_id=user_richie"
     private val session =
@@ -49,6 +51,8 @@ class SignInModelTest {
             api = CapApi(environment, "Cap-Android/test", credentials = { null }),
             scope = clock.scope,
             timeSource = clock.scheduler.timeSource,
+            pendingProvider = restoredProvider,
+            onProviderPending = { pending += it },
             onSession = { session ->
                 saveFailure?.let { throw it }
                 sessions += session
@@ -375,6 +379,35 @@ class SignInModelTest {
         )
         assertNull(model.activity)
         assertNull(model.errorMessage)
+    }
+
+    @Test
+    fun aRestoredProviderSignInAcceptsItsCallback() {
+        restoredProvider = "google"
+        val model = model { json("{}") }
+
+        assertEquals(SignInModel.Activity.Provider("google"), model.activity)
+        model.finishProvider(callback)
+
+        assertEquals(1, sessions.size)
+        assertNull(model.activity)
+        assertEquals(listOf<String?>(null), pending)
+    }
+
+    @Test
+    fun thePendingProviderIsReportedUntilTheSignInEnds() {
+        val model = model { json("{}") }
+
+        model.startProvider("google")
+        model.cancelProvider()
+        model.startProvider("apple")
+        model.failProvider()
+        model.startProvider("google")
+        model.finishProvider("cap://auth?error_description=Access%20denied")
+        model.cancelProvider()
+        model.failProvider()
+
+        assertEquals(listOf("google", null, "apple", null, "google", null), pending)
     }
 
     @Test

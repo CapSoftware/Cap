@@ -29,6 +29,8 @@ class SignInModel(
     private val api: CapApi,
     private val scope: CoroutineScope,
     private val timeSource: TimeSource = TimeSource.Monotonic,
+    pendingProvider: String? = null,
+    private val onProviderPending: (String?) -> Unit = {},
     private val onSession: (ApiKeySession) -> Unit,
 ) {
     sealed interface Step {
@@ -53,7 +55,7 @@ class SignInModel(
     val email = TextFieldState()
     val code = TextFieldState()
 
-    var activity: Activity? by mutableStateOf(null)
+    var activity: Activity? by mutableStateOf(pendingProvider?.let(Activity::Provider))
         private set
 
     var errorMessage: String? by mutableStateOf(null)
@@ -135,6 +137,7 @@ class SignInModel(
     fun startProvider(provider: String): String? {
         if (activity != null) return null
         activity = Activity.Provider(provider)
+        onProviderPending(provider)
         errorMessage = null
         return api.sessionRequestUrl(provider)
     }
@@ -142,6 +145,7 @@ class SignInModel(
     fun finishProvider(callbackUrl: String) {
         if (activity !is Activity.Provider) return
         activity = null
+        onProviderPending(null)
         try {
             onSession(AuthCallback.session(callbackUrl))
         } catch (error: AuthCallbackError) {
@@ -152,12 +156,15 @@ class SignInModel(
     }
 
     fun cancelProvider() {
-        if (activity is Activity.Provider) activity = null
+        if (activity !is Activity.Provider) return
+        activity = null
+        onProviderPending(null)
     }
 
     fun failProvider() {
         if (activity !is Activity.Provider) return
         activity = null
+        onProviderPending(null)
         errorMessage = COULD_NOT_START
     }
 

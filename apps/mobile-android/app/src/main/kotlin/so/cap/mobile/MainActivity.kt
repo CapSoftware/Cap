@@ -19,6 +19,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.net.toUri
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.CoroutineScope
@@ -48,6 +49,7 @@ class MainActivity : ComponentActivity() {
                     scope,
                     services.unauthorized,
                     services::removeLocalData,
+                    createSavedStateHandle(),
                 )
             }
         }
@@ -71,6 +73,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) intent?.dataString?.let(model::open)
         setContent {
             CompositionLocalProvider(
                 LocalImageLoader provides services.images,

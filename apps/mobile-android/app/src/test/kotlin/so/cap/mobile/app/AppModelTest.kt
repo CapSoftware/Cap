@@ -1,9 +1,11 @@
 package so.cap.mobile.app
 
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.lifecycle.SavedStateHandle
 import java.io.File
 import java.io.IOException
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -60,6 +62,9 @@ class AppModelTest {
             onUnauthorized = { rejectedSessions.trySend(it) },
         )
 
+    private val saved = SavedStateHandle()
+    private var wallClock = 1_800_000_000_000L
+
     private fun model(
         vault: CredentialVault,
         api: CapApi = api(vault, CapEnvironment.PRODUCTION),
@@ -70,7 +75,11 @@ class AppModelTest {
             clock.scope,
             rejectedSessions.receiveAsFlow(),
             removeLocalData = { removals += 1 },
+            saved = saved,
+            now = { wallClock },
         )
+
+    private fun signIn(model: AppModel) = (model.phase.value as Phase.SignedOut).signIn
 
     private fun model(vault: CredentialVault, environment: CapEnvironment) =
         model(vault, api(vault, environment))
@@ -164,6 +173,69 @@ class AppModelTest {
 
         assertEquals(Phase.SignedIn(credentials), model.phase.value)
         assertEquals(credentials, files.store().load())
+    }
+
+    @Test
+    fun aProviderSignInSurvivesTheProcessBeingRecreated() {
+        val files = SessionFiles(folder.root)
+        signIn(model(files.vault())).startProvider("google")
+        wallClock += 9.minutes.inWholeMilliseconds
+
+        val recreated = model(files.vault())
+        assertEquals(SignInModel.Activity.Provider("google"), signIn(recreated).activity)
+        recreated.open(callback)
+
+        assertEquals(Phase.SignedIn(credentials), recreated.phase.value)
+        assertEquals(credentials, files.store().load())
+        assertTrue(saved.keys().isEmpty())
+    }
+
+    @Test
+    fun aProviderSignInOlderThanTenMinutesIsNotRestored() {
+        val files = SessionFiles(folder.root)
+        signIn(model(files.vault())).startProvider("google")
+        wallClock += 10.minutes.inWholeMilliseconds + 1
+
+        val recreated = model(files.vault())
+        recreated.open(callback)
+
+        assertNull(signIn(recreated).activity)
+        assertTrue(recreated.phase.value is Phase.SignedOut)
+        assertNull(files.store().load())
+        assertTrue(saved.keys().isEmpty())
+    }
+
+    @Test
+    fun aProviderSignInStampedInTheFutureIsNotRestored() {
+        val files = SessionFiles(folder.root)
+        signIn(model(files.vault())).startProvider("google")
+        wallClock -= 1
+
+        val recreated = model(files.vault())
+
+        assertNull(signIn(recreated).activity)
+        assertTrue(saved.keys().isEmpty())
+    }
+
+    @Test
+    fun theSavedProviderIsClearedWhenTheSignInEnds() {
+        val model = model(SessionFiles(folder.root).vault())
+        val signIn = signIn(model)
+
+        signIn.startProvider("google")
+        assertEquals("google", saved.get<String>("pendingProvider"))
+        assertEquals(wallClock, saved.get<Long>("pendingProviderSince"))
+        signIn.cancelProvider()
+        assertTrue(saved.keys().isEmpty())
+
+        signIn.startProvider("apple")
+        signIn.failProvider()
+        assertTrue(saved.keys().isEmpty())
+
+        signIn.startProvider("google")
+        model.open("cap://auth?error_description=Access%20denied")
+        assertTrue(saved.keys().isEmpty())
+        assertNull(model(SessionFiles(folder.root).vault()).let(::signIn).activity)
     }
 
     @Test

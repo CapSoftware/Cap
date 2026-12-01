@@ -3,7 +3,9 @@ package so.cap.mobile.app
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -32,9 +34,14 @@ class AppModel(
     private val scope: CoroutineScope,
     unauthorized: Flow<CredentialSnapshot>,
     private val removeLocalData: suspend () -> Unit,
+    private val saved: SavedStateHandle,
+    private val now: () -> Long = System::currentTimeMillis,
 ) : ViewModel(scope) {
     private val state =
-        MutableStateFlow(vault.credentials?.let(Phase::SignedIn) ?: signedOut(notice = null))
+        MutableStateFlow(
+            vault.credentials?.let(Phase::SignedIn)
+                ?: signedOut(notice = null, pendingProvider = restoredProvider())
+        )
 
     val phase: StateFlow<Phase> = state.asStateFlow()
 
@@ -45,8 +52,37 @@ class AppModel(
         scope.launch { unauthorized.collect(::handleUnauthorized) }
     }
 
-    private fun signedOut(notice: String?): Phase =
-        Phase.SignedOut(SignInModel(api, scope, onSession = ::completeSignIn), notice)
+    private fun signedOut(notice: String?, pendingProvider: String? = null): Phase =
+        Phase.SignedOut(
+            SignInModel(
+                api,
+                scope,
+                pendingProvider = pendingProvider,
+                onProviderPending = ::rememberProvider,
+                onSession = ::completeSignIn,
+            ),
+            notice,
+        )
+
+    private fun restoredProvider(): String? {
+        val provider = saved.get<String>(PENDING_PROVIDER)
+        val age = saved.get<Long>(PENDING_SINCE)?.let { now() - it }
+        if (provider != null && age != null && age in 0..PENDING_LIFETIME.inWholeMilliseconds) {
+            return provider
+        }
+        rememberProvider(null)
+        return null
+    }
+
+    private fun rememberProvider(provider: String?) {
+        if (provider == null) {
+            saved.remove<String>(PENDING_PROVIDER)
+            saved.remove<Long>(PENDING_SINCE)
+            return
+        }
+        saved[PENDING_PROVIDER] = provider
+        saved[PENDING_SINCE] = now()
+    }
 
     private fun handleUnauthorized(snapshot: CredentialSnapshot) {
         if (!vault.clear(ifMatching = snapshot)) return
@@ -89,6 +125,9 @@ class AppModel(
 
     private companion object {
         val REVOKE_TIMEOUT = 4.seconds
+        val PENDING_LIFETIME = 10.minutes
+        const val PENDING_PROVIDER = "pendingProvider"
+        const val PENDING_SINCE = "pendingProviderSince"
         const val SESSION_EXPIRED = "Your session expired. Sign in again."
     }
 }
