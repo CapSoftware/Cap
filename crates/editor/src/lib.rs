@@ -6,6 +6,7 @@ mod editor;
 mod editor_instance;
 mod export_audio;
 pub mod hover_analysis;
+mod input_sounds;
 mod join_fade;
 mod playback;
 mod preparing_audio;
@@ -44,13 +45,14 @@ pub use editor::{
     finish_renderer_layers_creation, start_renderer_layers_creation,
 };
 pub use editor_instance::{
-    AudioLoader, EditorInstance, EditorStartupInputs, EditorState, SegmentAudioTimingRepair,
-    SegmentMedia, create_segments, create_segments_without_audio, initial_clip_configuration,
-    segment_audio_timing_repairs,
+    AudioLoader, CursorTimelineMemo, EditorInstance, EditorStartupInputs, EditorState,
+    SegmentAudioTimingRepair, SegmentMedia, create_segments, create_segments_without_audio,
+    initial_clip_configuration, segment_audio_timing_repairs,
 };
 pub use export_audio::{
     ExportAudioError, ExportAudioPreparation, ExportAudioRenderer, ExportAudioValidation,
 };
+pub use input_sounds::{InputSoundPreview, InputSounds, render_input_sound_preview};
 pub use playback::{Playback, PlaybackEvent, PlaybackHandle, PlaybackStartError};
 pub use preparing_editor::{PreparingEditorPhase, PreparingEditorProgress, PreparingPlaybackState};
 pub use preparing_handoff::{
