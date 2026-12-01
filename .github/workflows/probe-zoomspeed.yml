@@ -1,0 +1,78 @@
+name: Probe zoom speed 0.6.3 (temporary)
+
+on:
+  push:
+    branches:
+      - "probe/zoomspeed*"
+
+permissions:
+  contents: read
+
+jobs:
+  v063:
+    name: shipped 0.6.3 opens zoom speed projects
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/checkout@v4
+        with:
+          repository: CapSoftware/cap-performance-fixtures
+          path: performance-fixtures
+          persist-credentials: false
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan1 ffmpeg libfuse2 >/dev/null
+      - name: Projects
+        run: python3 .github/zsprobe/make_projects.py performance-fixtures/reference-recording.cap "$RUNNER_TEMP/projects"
+      - name: Export with shipped 0.6.3
+        shell: bash
+        run: |
+          set -uo pipefail
+          OUT=$RUNNER_TEMP/v063; mkdir -p "$OUT"; cd "$OUT"
+          curl -fsSL -o cap063.AppImage 'https://cdn.crabnebula.app/asset/01M768B4NZD7DHVSKG8TFY8QJB'
+          chmod +x cap063.AppImage
+          ./cap063.AppImage --appimage-extract >/dev/null 2>&1
+          libs="$OUT/squashfs-root/usr/lib:$OUT/squashfs-root/usr/lib/cap:$OUT/squashfs-root/usr/lib/x86_64-linux-gnu"
+          export LD_LIBRARY_PATH="$libs"
+          V063=""
+          for cand in $(find squashfs-root -type f -perm -u+x \( -iname 'cap-cli' -o -iname 'cap' \)); do
+            if "$cand" --version > v063.txt 2>&1; then V063="$OUT/$cand"; break; fi
+          done
+          echo "shipped CLI: ${V063:-none} $(cat v063.txt)" | tee summary.txt
+          [ -n "$V063" ] || exit 1
+          for project in many many_speeds v1 v1_speeds; do
+            work="$OUT/work-$project.cap"; cp -R "$RUNNER_TEMP/projects/$project.cap" "$work"
+            grep -c transitionSpeed "$work/project-config.json" | sed "s/^/$project transitionSpeed fields: /" | tee -a summary.txt
+            "$V063" --log-level info export "$work" -o "$OUT/$project.mov" --format mov --resolution 640x360 > "$project.log" 2>&1
+            rc=$?
+            md5=$(ffmpeg -v error -i "$OUT/$project.mov" -map 0:v -f framemd5 - | grep -v '^#' | md5sum | cut -c1-32)
+            frames=$(ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 "$OUT/$project.mov")
+            echo "$project rc=$rc frames=$frames framemd5=$md5" | tee -a summary.txt
+            [ $rc = 0 ] || tail -15 "$project.log"
+            rm -f "$OUT/$project.mov"
+          done
+          python3 - summary.txt <<'PY' | tee -a summary.txt
+          import re, sys
+          rows = {m.group(1): m.groups()[1:] for m in re.finditer(r"^(\S+) rc=(\d+) frames=(\S+) framemd5=(\S+)$", open(sys.argv[1]).read(), re.M)}
+          ok = all(r[0] == "0" for r in rows.values())
+          for plain in ("many", "v1"):
+              same = rows[plain][2] == rows[plain + "_speeds"][2]
+              ok &= same
+              print(f"V063 {plain} vs {plain}_speeds identical={same}")
+          print("VERDICT", "PASS" if ok else "FAIL")
+          PY
+          grep -q "VERDICT PASS" summary.txt
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v063
+          path: |
+            ${{ runner.temp }}/v063/summary.txt
+            ${{ runner.temp }}/v063/*.log
+          retention-days: 7
