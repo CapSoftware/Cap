@@ -1,0 +1,877 @@
+{
+  "os": "Linux",
+  "flows": {
+    "ux": {
+      "base": [
+        {
+          "what": "editor editor light",
+          "shot": "shots/ux-editor-editor-light-base.png",
+          "log_errors": []
+        },
+        {
+          "what": "editor export light",
+          "shot": "shots/ux-editor-export-light-base.png",
+          "log_errors": [
+            "2026-12-01T20:02:12.609318Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=10249 started=2026-12-01T20:02:05.098Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor export-link light",
+          "shot": "shots/ux-editor-export-link-light-base.png",
+          "log_errors": [
+            "2026-12-01T20:02:20.252536Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=10496 started=2026-12-01T20:02:12.609Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor captions light",
+          "shot": "shots/ux-editor-captions-light-base.png",
+          "log_errors": [
+            "2026-12-01T20:02:28.034639Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=10817 started=2026-12-01T20:02:20.252Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor editor dark",
+          "shot": "shots/ux-editor-editor-dark-base.png",
+          "log_errors": []
+        },
+        {
+          "what": "editor export dark",
+          "shot": "shots/ux-editor-export-dark-base.png",
+          "log_errors": [
+            "2026-12-01T20:02:43.211768Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=11391 started=2026-12-01T20:02:35.646Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor export-link dark",
+          "shot": "shots/ux-editor-export-link-dark-base.png",
+          "log_errors": [
+            "2026-12-01T20:02:50.876196Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=11639 started=2026-12-01T20:02:43.211Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor captions dark",
+          "shot": "shots/ux-editor-captions-dark-base.png",
+          "log_errors": [
+            "2026-12-01T20:02:58.512480Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=11963 started=2026-12-01T20:02:50.876Z version=0.6.3"
+          ]
+        }
+      ],
+      "head": [
+        {
+          "what": "editor editor light",
+          "shot": "shots/ux-editor-editor-light-head.png",
+          "log_errors": []
+        },
+        {
+          "what": "editor export light",
+          "shot": "shots/ux-editor-export-light-head.png",
+          "log_errors": [
+            "2026-12-01T20:03:33.045252Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=12874 started=2026-12-01T20:03:25.440Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor export-link light",
+          "shot": "shots/ux-editor-export-link-light-head.png",
+          "log_errors": [
+            "2026-12-01T20:03:40.682950Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=13126 started=2026-12-01T20:03:33.045Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor captions light",
+          "shot": "shots/ux-editor-captions-light-head.png",
+          "log_errors": [
+            "2026-12-01T20:03:48.215990Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=13454 started=2026-12-01T20:03:40.682Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor editor dark",
+          "shot": "shots/ux-editor-editor-dark-head.png",
+          "log_errors": []
+        },
+        {
+          "what": "editor export dark",
+          "shot": "shots/ux-editor-export-dark-head.png",
+          "log_errors": [
+            "2026-12-01T20:04:03.375197Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=14028 started=2026-12-01T20:03:55.832Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor export-link dark",
+          "shot": "shots/ux-editor-export-link-dark-head.png",
+          "log_errors": [
+            "2026-12-01T20:04:11.057589Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=14278 started=2026-12-01T20:04:03.375Z version=0.6.3"
+          ]
+        },
+        {
+          "what": "editor captions dark",
+          "shot": "shots/ux-editor-captions-dark-head.png",
+          "log_errors": [
+            "2026-12-01T20:04:18.680080Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=14604 started=2026-12-01T20:04:11.057Z version=0.6.3"
+          ]
+        }
+      ]
+    },
+    "playab_source": {
+      "base": [
+        {
+          "label": "playsrc",
+          "mode": "studio",
+          "fps_setting": 60,
+          "secs": 30,
+          "mic": false,
+          "started": true,
+          "recording_resources": {
+            "samples": 26,
+            "cpu_mean_pct": 16.6,
+            "cpu_p95_pct": 18.9,
+            "rss_mean_mb": 315.6,
+            "rss_peak_mb": 315.9,
+            "rss_end_mb": 315.9
+          },
+          "stop_to_complete_s": 0.1,
+          "stop_to_idle_s": 2.12,
+          "log_errors": [],
+          "input_watch": [],
+          "status": {
+            "status": "Complete"
+          },
+          "display": {
+            "content/segments/segment-0/display.mp4": {
+              "frames": 1774,
+              "secs": 29.57,
+              "fps": 60.0,
+              "size": "900x500"
+            }
+          },
+          "project": "/tmp/rc064-20v_51t9/perf-playsrc-base-1796155466/recordings/xmessage (Window) 2026-12-01 08.04 PM.cap"
+        }
+      ]
+    },
+    "playab": {
+      "base": [
+        {
+          "editor_window_s": 0.313,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 522.2,
+            "cpu_p95_pct": 531.7,
+            "rss_mean_mb": 505.0,
+            "rss_peak_mb": 505.5,
+            "rss_end_mb": 505.5
+          },
+          "frame_stats": [
+            "2026-12-01T20:05:20.793013Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=59.9 paints=492 convert_avg=430us over 16.01s painted_frames=492 paint_submitted_fps=30.7)"
+          ],
+          "log_errors": [],
+          "pipeline": [],
+          "round": 0,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.3,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 503.6,
+            "cpu_p95_pct": 518.2,
+            "rss_mean_mb": 504.1,
+            "rss_peak_mb": 504.8,
+            "rss_end_mb": 504.7
+          },
+          "frame_stats": [
+            "2026-12-01T20:05:40.945115Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=60.0 paints=478 convert_avg=386us over 16.01s painted_frames=478 paint_submitted_fps=29.9)"
+          ],
+          "log_errors": [
+            "2026-12-01T20:05:22.857119Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=15377 started=2026-12-01T20:05:02.677Z version=0.6.3"
+          ],
+          "pipeline": [],
+          "round": 0,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.305,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 521.7,
+            "cpu_p95_pct": 532.6,
+            "rss_mean_mb": 503.9,
+            "rss_peak_mb": 503.9,
+            "rss_end_mb": 503.8
+          },
+          "frame_stats": [
+            "2026-12-01T20:07:21.899504Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=491 convert_avg=345us over 16.00s painted_frames=491 paint_submitted_fps=30.7)"
+          ],
+          "log_errors": [],
+          "pipeline": [],
+          "round": 1,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.382,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 513.5,
+            "cpu_p95_pct": 520.5,
+            "rss_mean_mb": 502.0,
+            "rss_peak_mb": 504.2,
+            "rss_end_mb": 504.2
+          },
+          "frame_stats": [
+            "2026-12-01T20:07:42.169202Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=59.9 paints=477 convert_avg=361us over 16.02s painted_frames=477 paint_submitted_fps=29.8)"
+          ],
+          "log_errors": [
+            "2026-12-01T20:07:24.020524Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=16335 started=2026-12-01T20:07:03.855Z version=0.6.3"
+          ],
+          "pipeline": [],
+          "round": 1,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.307,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 512.9,
+            "cpu_p95_pct": 526.6,
+            "rss_mean_mb": 504.6,
+            "rss_peak_mb": 504.7,
+            "rss_end_mb": 504.5
+          },
+          "frame_stats": [
+            "2026-12-01T20:08:02.324894Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=60.0 paints=477 convert_avg=384us over 16.01s painted_frames=477 paint_submitted_fps=29.8)"
+          ],
+          "log_errors": [],
+          "pipeline": [],
+          "round": 2,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.328,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 507.1,
+            "cpu_p95_pct": 512.4,
+            "rss_mean_mb": 507.4,
+            "rss_peak_mb": 507.9,
+            "rss_end_mb": 507.9
+          },
+          "frame_stats": [
+            "2026-12-01T20:08:22.541891Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=59.9 paints=484 convert_avg=338us over 16.02s painted_frames=484 paint_submitted_fps=30.2)"
+          ],
+          "log_errors": [
+            "2026-12-01T20:08:04.403476Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=16651 started=2026-12-01T20:07:44.247Z version=0.6.3"
+          ],
+          "pipeline": [],
+          "round": 2,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.316,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 519.2,
+            "cpu_p95_pct": 529.8,
+            "rss_mean_mb": 504.5,
+            "rss_peak_mb": 506.3,
+            "rss_end_mb": 506.2
+          },
+          "frame_stats": [
+            "2026-12-01T20:10:03.873422Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=60.0 paints=492 convert_avg=405us over 16.00s painted_frames=492 paint_submitted_fps=30.7)"
+          ],
+          "log_errors": [],
+          "pipeline": [],
+          "round": 3,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.3,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 522.9,
+            "cpu_p95_pct": 529.1,
+            "rss_mean_mb": 503.3,
+            "rss_peak_mb": 503.5,
+            "rss_end_mb": 503.5
+          },
+          "frame_stats": [
+            "2026-12-01T20:10:24.042765Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=60.0 paints=491 convert_avg=422us over 16.01s painted_frames=491 paint_submitted_fps=30.7)"
+          ],
+          "log_errors": [
+            "2026-12-01T20:10:05.967992Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=17666 started=2026-12-01T20:09:45.792Z version=0.6.3"
+          ],
+          "pipeline": [],
+          "round": 3,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.317,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 525.0,
+            "cpu_p95_pct": 533.2,
+            "rss_mean_mb": 511.9,
+            "rss_peak_mb": 513.7,
+            "rss_end_mb": 513.6
+          },
+          "frame_stats": [
+            "2026-12-01T20:10:44.200586Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=491 convert_avg=423us over 16.00s painted_frames=491 paint_submitted_fps=30.7)"
+          ],
+          "log_errors": [],
+          "pipeline": [],
+          "round": 4,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.304,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 519.1,
+            "cpu_p95_pct": 530.4,
+            "rss_mean_mb": 506.1,
+            "rss_peak_mb": 507.8,
+            "rss_end_mb": 507.8
+          },
+          "frame_stats": [
+            "2026-12-01T20:11:04.402107Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=59.9 paints=480 convert_avg=387us over 16.02s painted_frames=480 paint_submitted_fps=30.0)"
+          ],
+          "log_errors": [
+            "2026-12-01T20:10:46.311439Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=17981 started=2026-12-01T20:10:26.129Z version=0.6.3"
+          ],
+          "pipeline": [],
+          "round": 4,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.363,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 524.8,
+            "cpu_p95_pct": 532.1,
+            "rss_mean_mb": 509.0,
+            "rss_peak_mb": 509.7,
+            "rss_end_mb": 509.7
+          },
+          "frame_stats": [
+            "2026-12-01T20:12:45.931781Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=959 rendered_fps=59.9 paints=483 convert_avg=401us over 16.00s painted_frames=483 paint_submitted_fps=30.2)"
+          ],
+          "log_errors": [],
+          "pipeline": [],
+          "round": 5,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.326,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 514.7,
+            "cpu_p95_pct": 525.1,
+            "rss_mean_mb": 506.2,
+            "rss_peak_mb": 507.2,
+            "rss_end_mb": 507.2
+          },
+          "frame_stats": [
+            "2026-12-01T20:13:06.199422Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=59.9 paints=487 convert_avg=374us over 16.02s painted_frames=487 paint_submitted_fps=30.4)"
+          ],
+          "log_errors": [
+            "2026-12-01T20:12:48.063416Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=18944 started=2026-12-01T20:12:27.726Z version=0.6.3"
+          ],
+          "pipeline": [],
+          "round": 5,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        }
+      ],
+      "head": [
+        {
+          "editor_window_s": 0.296,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 519.2,
+            "cpu_p95_pct": 545.0,
+            "rss_mean_mb": 520.5,
+            "rss_peak_mb": 524.0,
+            "rss_end_mb": 520.3
+          },
+          "frame_stats": [
+            "2026-12-01T20:06:01.123087Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=930 convert_avg=9us over 16.01s painted_frames=930 paint_submitted_fps=58.1)"
+          ],
+          "log_errors": [],
+          "pipeline": [],
+          "round": 0,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.274,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 533.2,
+            "cpu_p95_pct": 552.5,
+            "rss_mean_mb": 520.6,
+            "rss_peak_mb": 522.8,
+            "rss_end_mb": 519.2
+          },
+          "frame_stats": [
+            "2026-12-01T20:06:21.287076Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=929 convert_avg=33us over 16.01s painted_frames=929 paint_submitted_fps=58.0)"
+          ],
+          "log_errors": [
+            "2026-12-01T20:06:03.180229Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=15698 started=2026-12-01T20:05:43.024Z version=0.6.3"
+          ],
+          "pipeline": [],
+          "round": 0,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.236,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 509.8,
+            "cpu_p95_pct": 538.4,
+            "rss_mean_mb": 524.6,
+            "rss_peak_mb": 528.9,
+            "rss_end_mb": 525.4
+          },
+          "frame_stats": [
+            "2026-12-01T20:06:41.513404Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=913 convert_avg=26us over 16.01s painted_frames=913 paint_submitted_fps=57.0)"
+          ],
+          "log_errors": [],
+          "pipeline": [],
+          "round": 1,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.289,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 502.8,
+            "cpu_p95_pct": 510.1,
+            "rss_mean_mb": 532.6,
+            "rss_peak_mb": 533.1,
+            "rss_end_mb": 533.1
+          },
+          "frame_stats": [
+            "2026-12-01T20:07:01.720947Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=60.0 paints=942 convert_avg=4us over 16.01s painted_frames=942 paint_submitted_fps=58.8)"
+          ],
+          "log_errors": [
+            "2026-12-01T20:06:43.602414Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=16019 started=2026-12-01T20:06:23.421Z version=0.6.3"
+          ],
+          "pipeline": [],
+          "round": 1,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.33,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 533.9,
+            "cpu_p95_pct": 554.1,
+            "rss_mean_mb": 525.6,
+            "rss_peak_mb": 528.8,
+            "rss_end_mb": 528.8
+          },
+          "frame_stats": [
+            "2026-12-01T20:08:42.808980Z  INFO cap_gpui::editor_window: playback fps=59.8 frames=958 dropped=0 (rendered=959 rendered_fps=59.9 paints=714 convert_avg=39us over 16.01s painted_frames=714 paint_submitted_fps=44.6)"
+          ],
+          "log_errors": [],
+          "pipeline": [],
+          "round": 2,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.338,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 527.5,
+            "cpu_p95_pct": 544.4,
+            "rss_mean_mb": 519.4,
+            "rss_peak_mb": 523.2,
+            "rss_end_mb": 519.7
+          },
+          "frame_stats": [
+            "2026-12-01T20:09:03.106372Z  INFO cap_gpui::editor_window: playback fps=59.8 frames=958 dropped=0 (rendered=959 rendered_fps=59.9 paints=691 convert_avg=47us over 16.01s painted_frames=691 paint_submitted_fps=43.1)"
+          ],
+          "log_errors": [
+            "2026-12-01T20:08:44.892865Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=16961 started=2026-12-01T20:08:24.596Z version=0.6.3"
+          ],
+          "pipeline": [],
+          "round": 2,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.327,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 529.0,
+            "cpu_p95_pct": 539.6,
+            "rss_mean_mb": 521.9,
+            "rss_peak_mb": 526.2,
+            "rss_end_mb": 522.8
+          },
+          "frame_stats": [
+            "2026-12-01T20:09:23.411606Z  INFO cap_gpui::editor_window: playback fps=60.0 frames=960 dropped=0 (rendered=960 rendered_fps=60.0 paints=693 convert_avg=46us over 16.01s painted_frames=693 paint_submitted_fps=43.3)"
+          ],
+          "log_errors": [],
+          "pipeline": [],
+          "round": 3,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.333,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 538.5,
+            "cpu_p95_pct": 544.8,
+            "rss_mean_mb": 522.6,
+            "rss_peak_mb": 525.3,
+            "rss_end_mb": 518.6
+          },
+          "frame_stats": [
+            "2026-12-01T20:09:43.696025Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=59.9 paints=814 convert_avg=26us over 16.02s painted_frames=814 paint_submitted_fps=50.8)"
+          ],
+          "log_errors": [
+            "2026-12-01T20:09:25.496263Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=17347 started=2026-12-01T20:09:05.203Z version=0.6.3"
+          ],
+          "pipeline": [],
+          "round": 3,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.317,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 534.2,
+            "cpu_p95_pct": 544.5,
+            "rss_mean_mb": 518.2,
+            "rss_peak_mb": 521.6,
+            "rss_end_mb": 521.6
+          },
+          "frame_stats": [
+            "2026-12-01T20:11:24.647471Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=60.0 paints=761 convert_avg=47us over 16.01s painted_frames=761 paint_submitted_fps=47.5)"
+          ],
+          "log_errors": [],
+          "pipeline": [],
+          "round": 4,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.327,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 528.3,
+            "cpu_p95_pct": 543.8,
+            "rss_mean_mb": 522.3,
+            "rss_peak_mb": 525.5,
+            "rss_end_mb": 522.1
+          },
+          "frame_stats": [
+            "2026-12-01T20:11:44.922263Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=959 rendered_fps=59.9 paints=773 convert_avg=40us over 16.00s painted_frames=773 paint_submitted_fps=48.3)"
+          ],
+          "log_errors": [
+            "2026-12-01T20:11:26.759872Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=18292 started=2026-12-01T20:11:06.485Z version=0.6.3"
+          ],
+          "pipeline": [],
+          "round": 4,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.371,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 532.6,
+            "cpu_p95_pct": 548.6,
+            "rss_mean_mb": 520.4,
+            "rss_peak_mb": 523.2,
+            "rss_end_mb": 519.7
+          },
+          "frame_stats": [
+            "2026-12-01T20:12:05.265930Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=60.0 paints=717 convert_avg=53us over 16.01s painted_frames=717 paint_submitted_fps=44.8)"
+          ],
+          "log_errors": [],
+          "pipeline": [],
+          "round": 5,
+          "warm": false,
+          "camera": false,
+          "hover": []
+        },
+        {
+          "editor_window_s": 0.362,
+          "windows": [
+            [
+              645,
+              40,
+              1275,
+              800,
+              "Cap Editor"
+            ]
+          ],
+          "playback_resources": {
+            "samples": 8,
+            "cpu_mean_pct": 540.7,
+            "cpu_p95_pct": 549.1,
+            "rss_mean_mb": 527.8,
+            "rss_peak_mb": 532.8,
+            "rss_end_mb": 526.0
+          },
+          "frame_stats": [
+            "2026-12-01T20:12:25.612926Z  INFO cap_gpui::editor_window: playback fps=59.9 frames=959 dropped=0 (rendered=960 rendered_fps=60.0 paints=758 convert_avg=19us over 16.01s painted_frames=758 paint_submitted_fps=47.3)"
+          ],
+          "log_errors": [
+            "2026-12-01T20:12:07.393673Z ERROR cap_gpui::crash_capture: the previous Cap session ended without a clean quit previous=pid=18616 started=2026-12-01T20:11:47.053Z version=0.6.3"
+          ],
+          "pipeline": [],
+          "round": 5,
+          "warm": true,
+          "camera": false,
+          "hover": []
+        }
+      ]
+    }
+  }
+}
