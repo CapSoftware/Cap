@@ -1,12 +1,29 @@
 package so.cap.kit
 
+import java.io.File
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.SerializationStrategy
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Encoder
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class FormattingTest {
     @Test
@@ -225,4 +242,181 @@ class FormattingTest {
         assertEquals("", CapFormat.regionName("", Locale.ENGLISH))
         assertEquals("not a code", CapFormat.regionName("not a code", Locale.ENGLISH))
     }
+}
+
+class DiskCacheTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private val counts = MapSerializer(String.serializer(), Int.serializer())
+
+    @Test
+    fun namespacesAndRejectsUnsafeNamespaces() = runTest {
+        val base = folder.newFolder()
+        val cache = SnapshotCache(File(base, "snap"))
+        cache.write(counts, mapOf("a" to 1), "user_1", "caps/org_1")
+        assertEquals(mapOf("a" to 1), cache.read(counts, "user_1", "caps/org_1"))
+        assertNull(cache.read(counts, "user_2", "caps/org_1"))
+        cache.write(counts, mapOf("a" to 1), "../evil", "x")
+        assertFalse(File(base, "evil").exists())
+        cache.removeAll()
+        assertNull(cache.read(counts, "user_1", "caps/org_1"))
+    }
+
+    @Test
+    fun keysBecomeFileNamesThatCannotLeaveTheNamespace() = runTest {
+        val root = folder.newFolder()
+        val cache = SnapshotCache(root)
+        val names =
+            mapOf(
+                "caps/org_1" to "caps_org_1",
+                "caps-org_1-personal-root" to "caps-org_1-personal-root",
+                "a.b" to "a_b",
+                ".." to "__",
+                "../../x" to "______x",
+                "a b" to "a_b",
+                "a\u0000b" to "a_b",
+                "\uD83D\uDE00" to "_",
+                "\u00E9" to "\u00E9",
+                "\u4E2D\u6587" to "\u4E2D\u6587",
+                "\u00BD\u00B2\u2167\u0663" to "\u00BD\u00B2\u2167\u0663",
+                "k".repeat(200) to "k".repeat(200),
+            )
+        for ((key, name) in names) {
+            cache.write(counts, mapOf(key to 1), "user_1", key)
+            assertTrue(key, File(root, "user_1/$name.json").isFile)
+            assertEquals(key, mapOf(key to 1), cache.read(counts, "user_1", key))
+        }
+        val before = File(root, "user_1").list()!!.toSet()
+        for (key in listOf("", "k".repeat(201))) {
+            cache.write(counts, mapOf("a" to 1), "user_1", key)
+            assertNull(cache.read(counts, "user_1", key))
+        }
+        assertEquals(before, File(root, "user_1").list()!!.toSet())
+        assertEquals(listOf("user_1"), root.list()!!.toList())
+    }
+
+    @Test
+    fun namespacesMustBeIds() = runTest {
+        val root = folder.newFolder()
+        val cache = SnapshotCache(root)
+        for (namespace in listOf("", "..", ".", "a/b", "a\\b", "user 1", "u".repeat(129))) {
+            cache.write(counts, mapOf("a" to 1), namespace, "caps")
+            assertNull(namespace, cache.read(counts, namespace, "caps"))
+        }
+        assertEquals(emptyList<String>(), root.list()!!.toList())
+        cache.write(counts, mapOf("a" to 1), "u".repeat(128), "caps")
+        assertEquals(listOf("u".repeat(128)), root.list()!!.toList())
+    }
+
+    @Test
+    fun aNewSnapshotReplacesTheOldOneAndLeavesNothingElseBehind() = runTest {
+        val root = folder.newFolder()
+        val cache = SnapshotCache(root)
+        cache.write(counts, mapOf("a" to 1), "user_1", "caps")
+        cache.write(counts, mapOf("b" to 2), "user_1", "caps")
+        assertEquals(mapOf("b" to 2), cache.read(counts, "user_1", "caps"))
+        assertEquals(listOf("caps.json"), File(root, "user_1").list()!!.toList())
+    }
+
+    @Test
+    fun writesToOneKeyDoNotInterleave() = runTest {
+        val root = folder.newFolder()
+        val cache = SnapshotCache(root)
+        val snapshots = (0 until 64).map { index -> (0..index).associate { "key$it" to index } }
+        snapshots
+            .map { launch(Dispatchers.Default) { cache.write(counts, it, "user_1", "caps") } }
+            .joinAll()
+        assertTrue(cache.read(counts, "user_1", "caps") in snapshots)
+        assertEquals(listOf("caps.json"), File(root, "user_1").list()!!.toList())
+    }
+
+    @Test
+    fun removesOneSnapshotOrAllOfThem() = runTest {
+        val root = folder.newFolder()
+        val cache = SnapshotCache(root)
+        cache.write(counts, mapOf("a" to 1), "user_1", "bootstrap")
+        cache.write(counts, mapOf("b" to 2), "user_1", "caps")
+        cache.write(counts, mapOf("c" to 3), "user_2", "caps")
+        cache.remove("user_1", "caps")
+        cache.remove("user_1", "never-written")
+        cache.remove("../evil", "caps")
+        assertNull(cache.read(counts, "user_1", "caps"))
+        assertEquals(mapOf("a" to 1), cache.read(counts, "user_1", "bootstrap"))
+        assertEquals(mapOf("c" to 3), cache.read(counts, "user_2", "caps"))
+        cache.removeAll()
+        assertFalse(root.exists())
+        cache.removeAll()
+        assertNull(cache.read(counts, "user_1", "bootstrap"))
+        cache.write(counts, mapOf("d" to 4), "user_1", "bootstrap")
+        assertEquals(mapOf("d" to 4), cache.read(counts, "user_1", "bootstrap"))
+    }
+
+    @Test
+    fun unreadableSnapshotsReadAsMissing() = runTest {
+        val root = folder.newFolder()
+        val cache = SnapshotCache(root)
+        cache.write(counts, mapOf("a" to 1), "user_1", "caps")
+        assertNull(cache.read(CapsPage.serializer(), "user_1", "caps"))
+        File(root, "user_1/caps.json").writeText("{\"a\":")
+        assertNull(cache.read(counts, "user_1", "caps"))
+        File(root, "user_1/caps.json").writeText("")
+        assertNull(cache.read(counts, "user_1", "caps"))
+        File(root, "user_1/caps.json").delete()
+        File(root, "user_1/caps.json").mkdir()
+        assertNull(cache.read(counts, "user_1", "caps"))
+    }
+
+    @Test
+    fun aCacheThatCannotBeWrittenStaysQuiet() = runTest {
+        val blocked = folder.newFile()
+        val cache = SnapshotCache(blocked)
+        cache.write(counts, mapOf("a" to 1), "user_1", "caps")
+        assertNull(cache.read(counts, "user_1", "caps"))
+        cache.remove("user_1", "caps")
+        assertTrue(blocked.isFile)
+    }
+
+    @Test
+    fun aFailedWriteRemovesWhatItCouldNotReplace() = runTest {
+        val root = folder.newFolder()
+        val cache = SnapshotCache(root)
+        cache.write(counts, mapOf("a" to 1), "user_1", "caps")
+        cache.write(Unencodable, 1, "user_1", "caps")
+        assertEquals(mapOf("a" to 1), cache.read(counts, "user_1", "caps"))
+        File(root, "user_1/bootstrap.json").mkdirs()
+        File(root, "user_1/bootstrap.json/stale").writeText("x")
+        cache.write(counts, mapOf("b" to 2), "user_1", "bootstrap")
+        assertEquals(listOf("caps.json"), File(root, "user_1").list()!!.toList())
+        cache.write(counts, mapOf("b" to 2), "user_1", "bootstrap")
+        assertEquals(mapOf("b" to 2), cache.read(counts, "user_1", "bootstrap"))
+    }
+
+    @Test
+    fun libraryAndSessionSnapshotsSurviveTheDisk() = runTest {
+        val cache = SnapshotCache(folder.newFolder())
+        val page = CapJson.json.decodeFromString<CapsPage>(fixture("caps"))
+        val bootstrap = CapJson.json.decodeFromString<Bootstrap>(fixture("bootstrap"))
+        val analytics = CapJson.json.decodeFromString<AnalyticsResponse>(fixture("analytics"))
+        cache.write(CapsPage.serializer(), page, "user_123", "caps-org_123-personal-root")
+        cache.write(Bootstrap.serializer(), bootstrap, "user_123", "bootstrap")
+        cache.write(AnalyticsResponse.serializer(), analytics, "user_123", "analytics-org_123")
+        assertEquals(
+            page,
+            cache.read(CapsPage.serializer(), "user_123", "caps-org_123-personal-root"),
+        )
+        assertEquals(bootstrap, cache.read(Bootstrap.serializer(), "user_123", "bootstrap"))
+        assertEquals(
+            analytics,
+            cache.read(AnalyticsResponse.serializer(), "user_123", "analytics-org_123"),
+        )
+        assertNull(cache.read(Bootstrap.serializer(), "user_123", "caps-org_123-personal-root"))
+    }
+}
+
+private object Unencodable : SerializationStrategy<Int> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("so.cap.kit.Unencodable", PrimitiveKind.INT)
+
+    override fun serialize(encoder: Encoder, value: Int) =
+        throw SerializationException("Cannot be encoded")
 }
