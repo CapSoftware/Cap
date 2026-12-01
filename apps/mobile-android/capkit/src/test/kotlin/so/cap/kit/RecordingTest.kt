@@ -1,0 +1,148 @@
+package so.cap.kit
+
+import java.time.Instant
+import java.util.Locale
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RecordingTest {
+    private fun job(
+        phase: RecordingJob.Phase = RecordingJob.Phase.RECORDING,
+        hasAudio: Boolean = true,
+        segments: List<RecordedSegment> = emptyList(),
+    ) =
+        RecordingJob(
+            userId = testCredentials.userId,
+            title = "Cap Recording",
+            format = RecordingJob.Format(width = 1080, height = 1920, fps = 30),
+            organizationId = null,
+            folderId = null,
+            hasAudio = hasAudio,
+            phase = phase,
+            segments = segments,
+        )
+
+    private fun segment(
+        track: RecordingTrack,
+        index: Int,
+        state: RecordedSegment.State = RecordedSegment.State.PENDING,
+        duration: Double = 2.0,
+    ) = RecordedSegment(track, index, if (index == 0) 0.0 else duration, bytes = 100, state = state)
+
+    @Test
+    fun subpathsMatchTheServerPattern() {
+        val pattern = Regex("^segments/(?:video|audio)/(?:init\\.mp4|segment_[0-9]{3,6}\\.m4s)$")
+        val cases =
+            listOf(
+                RecordingTrack.VIDEO to 0,
+                RecordingTrack.AUDIO to 1,
+                RecordingTrack.VIDEO to 42,
+                RecordingTrack.AUDIO to 999,
+                RecordingTrack.VIDEO to 1000,
+                RecordingTrack.VIDEO to 18_000,
+            )
+        for ((track, index) in cases) {
+            assertTrue(pattern.matches(RecordedSegment.subpath(track, index)))
+        }
+        assertEquals(
+            "segments/video/segment_007.m4s",
+            RecordedSegment.subpath(RecordingTrack.VIDEO, 7),
+        )
+        assertEquals(
+            "audio_init.mp4",
+            RecordedSegment(RecordingTrack.AUDIO, 0, duration = 0.0, bytes = 1).fileName,
+        )
+    }
+
+    @Test
+    fun segmentNamesAreTheOnesTheServerAndTheWriterUse() {
+        val names =
+            mapOf(
+                segment(RecordingTrack.VIDEO, 0) to ("segments/video/init.mp4" to "video_init.mp4"),
+                segment(RecordingTrack.AUDIO, 0) to ("segments/audio/init.mp4" to "audio_init.mp4"),
+                segment(RecordingTrack.VIDEO, 1) to
+                    ("segments/video/segment_001.m4s" to "video_000001.m4s"),
+                segment(RecordingTrack.AUDIO, 999) to
+                    ("segments/audio/segment_999.m4s" to "audio_000999.m4s"),
+                segment(RecordingTrack.VIDEO, 1000) to
+                    ("segments/video/segment_1000.m4s" to "video_001000.m4s"),
+                segment(RecordingTrack.AUDIO, 18_000) to
+                    ("segments/audio/segment_18000.m4s" to "audio_018000.m4s"),
+            )
+        for ((segment, expected) in names) {
+            assertEquals(expected, segment.subpath to segment.fileName)
+            assertEquals(segment.index == 0, segment.isInitialization)
+        }
+    }
+
+    @Test
+    fun segmentNamesUseTheSameDigitsInEveryLocale() {
+        val saved = Locale.getDefault()
+        try {
+            for (tag in listOf("ar-EG", "fa-IR", "hi-IN-u-nu-deva", "th-TH-u-nu-thai")) {
+                Locale.setDefault(Locale.forLanguageTag(tag))
+                val segment = segment(RecordingTrack.VIDEO, 42)
+                assertEquals(tag, "segments/video/segment_042.m4s", segment.subpath)
+                assertEquals(tag, "video_000042.m4s", segment.fileName)
+            }
+        } finally {
+            Locale.setDefault(saved)
+        }
+    }
+
+    @Test
+    fun aJobReadsBackFromItsSavedForm() {
+        val saved =
+            """
+            {"id":"job_1","userId":"user_123","title":"Cap Recording",
+            "format":{"width":1080,"height":1920,"fps":30},"hasAudio":true,
+            "createdAt":"2026-12-01T10:00:00Z","capId":"cap_rec",
+            "shareUrl":"https://cap.so/s/cap_rec","phase":"uploading",
+            "segments":[
+            {"track":"video","index":0,"duration":0.0,"bytes":650,"state":"uploaded","attempts":0},
+            {"track":"audio","index":1,"duration":2.005333,"bytes":24000,"state":"pending","attempts":3}
+            ],"durationSeconds":2.4}
+            """
+                .trimIndent()
+                .replace("\n", "")
+        val job =
+            job(
+                    phase = RecordingJob.Phase.UPLOADING,
+                    segments =
+                        listOf(
+                            RecordedSegment(
+                                RecordingTrack.VIDEO,
+                                index = 0,
+                                duration = 0.0,
+                                bytes = 650,
+                                state = RecordedSegment.State.UPLOADED,
+                            ),
+                            RecordedSegment(
+                                RecordingTrack.AUDIO,
+                                index = 1,
+                                duration = 2.005333,
+                                bytes = 24_000,
+                                attempts = 3,
+                            ),
+                        ),
+                )
+                .copy(
+                    id = "job_1",
+                    createdAt = Instant.parse("2026-12-01T10:00:00Z"),
+                    capId = "cap_rec",
+                    shareUrl = "https://cap.so/s/cap_rec",
+                    durationSeconds = 2.4,
+                )
+        assertEquals(job, CapJson.json.decodeFromString<RecordingJob>(saved))
+        assertEquals(saved, CapJson.json.encodeToString(job))
+        assertEquals(24_650L, job.totalBytes)
+        assertEquals(650L, job.uploadedBytes)
+        assertEquals(listOf(RecordingTrack.VIDEO, RecordingTrack.AUDIO), job.tracks)
+        assertEquals(listOf(RecordingTrack.VIDEO), job(hasAudio = false).tracks)
+        assertFalse(job.isFinished)
+        assertTrue(job.copy(phase = RecordingJob.Phase.FAILED).isFinished)
+        assertTrue(job.copy(phase = RecordingJob.Phase.COMPLETED).isFinished)
+    }
+}
