@@ -51,6 +51,9 @@ class SessionModel(
     var plan: PlanStatus? by mutableStateOf(null)
         private set
 
+    var planError: CapApiError? by mutableStateOf(null)
+        private set
+
     var libraryScope: LibraryScope by mutableStateOf(LibraryScope.Personal)
         private set
 
@@ -135,7 +138,10 @@ class SessionModel(
     fun refreshPlan(): Job = scope.launch {
         try {
             plan = api.plan()
-        } catch (_: CapApiException) {}
+            planError = null
+        } catch (failure: CapApiException) {
+            planError = failure.error
+        }
     }
 
     // The remembered scope is read before anything changes, so that the bootstrap, the dropped

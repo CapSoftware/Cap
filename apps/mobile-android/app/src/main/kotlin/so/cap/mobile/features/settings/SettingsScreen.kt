@@ -28,15 +28,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -46,16 +50,22 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import so.cap.kit.CapUser
 import so.cap.kit.Organization
+import so.cap.mobile.BuildConfig
 import so.cap.mobile.R
 import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.Avatar
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.capCardBackground
 import so.cap.mobile.designsystem.monospacedDigit
+import so.cap.mobile.designsystem.openInBrowser
 
 @Composable
 fun SettingsScreen(
@@ -65,8 +75,29 @@ fun SettingsScreen(
     onSignOut: () -> Unit,
 ) {
     var confirming by rememberSaveable { mutableStateOf(false) }
-    SettingsPage(title = stringResource(R.string.tab_settings)) {
-        SettingsSection { ProfileRow(session.bootstrap?.user) }
+    val context = LocalContext.current
+    val environment = LocalCapEnvironment.current
+    LifecycleResumeEffect(session) {
+        if (session.plan?.upgraded == false) session.refreshPlan()
+        onPauseOrDispose {}
+    }
+    SettingsPage(
+        title = stringResource(R.string.tab_settings),
+        onRefresh = { joinAll(session.refreshBootstrap(), session.refreshPlan()) },
+    ) {
+        SettingsSection {
+            ProfileRow(session.bootstrap?.user)
+            PlanRow(session)
+            if (BuildConfig.WEB_UPGRADE && session.plan?.upgraded == false) {
+                SettingsRow(
+                    icon = R.drawable.ic_open_in_new,
+                    label = stringResource(R.string.settings_upgrade),
+                    detail = stringResource(R.string.settings_upgrade_detail),
+                    onClick = { openInBrowser(context, environment.upgradeUrl) },
+                    onClickLabel = stringResource(R.string.settings_upgrade_action),
+                )
+            }
+        }
         OrganizationSection(session)
         SettingsSection(title = stringResource(R.string.settings_app)) {
             SettingsRow(
@@ -154,6 +185,39 @@ private fun ProfileRow(user: CapUser?) {
 }
 
 @Composable
+private fun PlanRow(session: SessionModel) {
+    val plan = session.plan
+    SettingsRow(
+        icon = R.drawable.ic_star,
+        label = stringResource(R.string.settings_plan),
+        modifier = Modifier.semantics(mergeDescendants = true) {},
+        detail =
+            if (plan?.upgraded == false) stringResource(R.string.settings_plan_free_detail)
+            else null,
+    ) {
+        when {
+            plan != null ->
+                Text(
+                    text =
+                        stringResource(
+                            if (plan.upgraded) R.string.settings_plan_pro
+                            else R.string.settings_plan_free
+                        ),
+                    color =
+                        if (plan.upgraded) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = CapType.subheadline.copy(fontWeight = FontWeight.SemiBold),
+                )
+            session.planError != null ->
+                TextButton(onClick = { session.refreshPlan() }) {
+                    Text(stringResource(R.string.settings_retry))
+                }
+            else -> SettingsSpinner()
+        }
+    }
+}
+
+@Composable
 private fun OrganizationSection(session: SessionModel) {
     val bootstrap = session.bootstrap ?: return
     val active = bootstrap.activeOrganization
@@ -230,9 +294,12 @@ private fun OrganizationPicker(
 internal fun SettingsPage(
     title: String,
     onBack: (() -> Unit)? = null,
+    onRefresh: (suspend () -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
+    var isRefreshing by remember { mutableStateOf(false) }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column {
             TopAppBar(
@@ -249,15 +316,32 @@ internal fun SettingsPage(
                 },
                 actions = actions,
             )
-            Column(
-                modifier =
-                    Modifier.fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = CapTheme.spacing)
-                        .padding(top = 8.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-                content = content,
-            )
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    val refresh = onRefresh ?: return@PullToRefreshBox
+                    scope.launch {
+                        isRefreshing = true
+                        try {
+                            refresh()
+                        } finally {
+                            isRefreshing = false
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+                enabled = onRefresh != null,
+            ) {
+                Column(
+                    modifier =
+                        Modifier.fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = CapTheme.spacing)
+                            .padding(top = 8.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                    content = content,
+                )
+            }
         }
     }
 }

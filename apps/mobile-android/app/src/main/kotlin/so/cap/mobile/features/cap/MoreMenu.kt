@@ -34,6 +34,7 @@ import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.designsystem.openInBrowser
 import so.cap.mobile.features.home.DeleteCapDialog
 import so.cap.mobile.features.home.copyCapLink
 import so.cap.mobile.features.home.shareCap

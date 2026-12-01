@@ -194,8 +194,16 @@
     <string name="settings_app">App</string>
     <string name="settings_cancel">Cancel</string>
     <string name="settings_organization">Organization</string>
+    <string name="settings_plan">Plan</string>
+    <string name="settings_plan_free">Free</string>
+    <string name="settings_plan_free_detail">Recordings up to 5 minutes</string>
+    <string name="settings_plan_pro">Cap Pro</string>
+    <string name="settings_retry">Retry</string>
     <string name="settings_sign_out">Sign out</string>
     <string name="settings_sign_out_title">Sign out of Cap on this device?</string>
+    <string name="settings_upgrade">Upgrade to Cap Pro</string>
+    <string name="settings_upgrade_action">open your Cap dashboard in your browser</string>
+    <string name="settings_upgrade_detail">You can upgrade in your Cap dashboard</string>
     <string name="settings_version">Version</string>
     <string name="settings_version_value">%1$s (%2$d)</string>
     <string name="sign_in_apple">Continue with Apple</string>
