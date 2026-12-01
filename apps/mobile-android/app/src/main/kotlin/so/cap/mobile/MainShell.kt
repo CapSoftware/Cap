@@ -145,11 +145,17 @@ fun MainShell(
     var uploadFolderId by rememberSaveable { mutableStateOf<String?>(null) }
     val photos =
         rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            uri?.let { uploads.enqueue(it, UploadSource.Photos, uploadFolderId) }
+            uri?.let {
+                uploads.enqueue(it, UploadSource.Photos, uploadFolderId)
+                askForNotifications()
+            }
         }
     val files =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            uri?.let { uploads.enqueue(it, UploadSource.Files, uploadFolderId) }
+            uri?.let {
+                uploads.enqueue(it, UploadSource.Files, uploadFolderId)
+                askForNotifications()
+            }
         }
     val addIn: (String?) -> (AddAction) -> Unit = { folderId ->
         { action ->
