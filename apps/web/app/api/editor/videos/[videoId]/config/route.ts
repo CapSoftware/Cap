@@ -113,17 +113,6 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 								: null;
 						const restored = restoreEditorCaptionConfig(input, priorCache);
 						if (!restored) return yield* new HttpApiError.Conflict();
-						if (staleRevision) {
-							// A retry of a write that was stored but whose response was
-							// lost carries the old revision with the stored content.
-							if (
-								priorProject &&
-								JSON.stringify(restored) === JSON.stringify(priorConfig)
-							) {
-								return { saved: true, savedAt: priorProject.savedAt };
-							}
-							return yield* new HttpApiError.Conflict();
-						}
 						if (!video.captionsEnabled && hasEditorCaptionContent(restored)) {
 							return yield* new HttpApiError.Forbidden();
 						}
@@ -143,6 +132,17 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 							)
 								? preserveEditorCaptionContent(restored, priorConfig)
 								: restored;
+						if (staleRevision) {
+							// A retry of a write that was stored but whose response was
+							// lost carries the old revision with the stored content.
+							if (
+								priorProject &&
+								JSON.stringify(storedConfig) === JSON.stringify(priorConfig)
+							) {
+								return { saved: true, savedAt: priorProject.savedAt };
+							}
+							return yield* new HttpApiError.Conflict();
+						}
 						const storedProject = yield* Effect.try({
 							try: () => encodeWebEditorProject(storedConfig).project,
 							catch: () => new HttpApiError.ServiceUnavailable(),

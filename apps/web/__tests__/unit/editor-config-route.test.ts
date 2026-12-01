@@ -1,5 +1,6 @@
 import type { HttpApi } from "@effect/platform";
 import { afterAll, beforeEach, expect, it, vi } from "vitest";
+import { stripEditorCaptionContent } from "@/lib/editor-caption-access";
 import { encodeWebEditorProject } from "@/lib/editor-project-storage";
 
 const videoId = "123e4567-e89b-42d3-a456-426614174000";
@@ -146,4 +147,32 @@ it("saves edits made against the current revision", async () => {
 	});
 	expect(response.status).toBe(200);
 	expect(mocks.writes).toHaveLength(1);
+});
+
+it("accepts a retried save whose captions the server kept", async () => {
+	const captioned = {
+		...structuredClone(stored),
+		captions: {
+			segments: [{ id: "c1", start: 0, end: 1, text: "Hello" }],
+			settings: { enabled: true, exportWithSubtitles: false },
+		},
+		timeline: {
+			...structuredClone(stored.timeline),
+			captionSegments: [{ id: "c1", start: 0, end: 1, text: "Hello" }],
+		},
+	};
+	const { project } = encodeWebEditorProject(captioned);
+	project.savedAt = "2026-01-01T00:00:01.000Z";
+	mocks.metadata = { webEditorProject: project };
+	const response = await put({
+		config: stripEditorCaptionContent(structuredClone(captioned)),
+		expectedSavedAt: "2026-01-01T00:00:00.000Z",
+		preserveExistingPaidCaptions: true,
+	});
+	expect(response.status).toBe(200);
+	expect(await response.json()).toEqual({
+		saved: true,
+		savedAt: "2026-01-01T00:00:01.000Z",
+	});
+	expect(mocks.writes).toEqual([]);
 });
