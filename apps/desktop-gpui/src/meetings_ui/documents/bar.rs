@@ -1036,6 +1036,7 @@ impl RecordingBar {
             audio_failed: false,
             low_disk: false,
             lid_closed: false,
+            backup: Default::default(),
         };
         match kind {
             "countdown" => {

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::detect::{BrowserPolicy, DetectConfig};
 use crate::dictionary::{self, Entry};
 use crate::prompt::{AutoRecord, PromptConfig};
-use crate::serde_util::lenient;
+use crate::serde_util::{lenient, lenient_option};
 use crate::session::SessionConfig;
 
 #[cfg(test)]
@@ -108,6 +108,13 @@ pub struct RecordingSettings {
     pub audio_retention_days: Option<u32>,
     #[serde(deserialize_with = "lenient")]
     pub microphone: Microphone,
+    /// Recorded beside the microphone and used for the note while that one
+    /// fails. Off (`None`) by default.
+    #[serde(
+        deserialize_with = "lenient_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub backup_microphone: Option<String>,
     pub show_indicator: bool,
     pub sounds: bool,
     pub pause_media_on_join: bool,
@@ -121,6 +128,7 @@ impl Default for RecordingSettings {
             keep_audio: true,
             audio_retention_days: None,
             microphone: Microphone::Auto,
+            backup_microphone: None,
             show_indicator: true,
             sounds: true,
             pause_media_on_join: false,

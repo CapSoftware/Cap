@@ -1298,6 +1298,7 @@ pub(crate) fn active_meeting() -> super::ActiveMeeting {
         audio_failed: false,
         low_disk: false,
         lid_closed: false,
+        backup: Default::default(),
     }
 }
 
@@ -3023,4 +3024,213 @@ fn deleting_a_voices_lines_updates_the_notes_lists_count(cx: &mut gpui::TestAppC
         .and_then(|m| m.speaker_count());
     assert_eq!(count, Some(1));
     assert!(told.get(), "the notes list hears the count changed");
+}
+
+/// A note recording with a backup microphone, its files in the note
+/// (`kept`) or in its scratch copy, finished before Keep audio settles it.
+fn note_with_backup(kept: bool) -> (tempfile::TempDir, Library, DocMeta, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let scratch_root = dir.path().join("scratch");
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 14).unwrap();
+    let folder = if kept {
+        library.audio_dir(&meta.id).unwrap()
+    } else {
+        persist::scratch_dir_in(&scratch_root, &meta.id)
+    };
+    let backup = super::capture::backup_file_name("");
+    let jumped = super::capture::backup_file_name(".r1");
+    for name in ["you.ogg", "others.ogg", backup.as_str(), jumped.as_str()] {
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut writer = OpusOggWriter::create(&folder.join(name)).unwrap();
+        for chunk in tone(1.0).chunks(320) {
+            writer.write(chunk).unwrap();
+        }
+        writer.finish().unwrap();
+        drop(writer);
+    }
+    let file = |name: &str| {
+        if kept {
+            format!("audio/{name}")
+        } else {
+            name.to_string()
+        }
+    };
+    let parts = serde_json::json!([
+        { "file": file("you.ogg"), "source": "mic", "offsetMs": 0 },
+        { "file": file("others.ogg"), "source": "system", "offsetMs": 0 },
+        super::backup_mic::part(&backup, !kept, 0),
+        super::backup_mic::part(&jumped, !kept, 40_000),
+    ]);
+    let mut details = MeetingDetails::default();
+    if kept {
+        details.extra.insert(persist::AUDIO_PARTS_KEY.into(), parts);
+        details
+            .extra
+            .insert(persist::KEPT_FROM_KEY.into(), serde_json::json!(0));
+    } else {
+        details
+            .extra
+            .insert(persist::SCRATCH_PARTS_KEY.into(), parts);
+        details
+            .extra
+            .insert(persist::SCRATCH_KEY.into(), serde_json::json!(true));
+    }
+    meta.meeting = Some(details);
+    library.save(&meta).unwrap();
+    (dir, library, meta, scratch_root)
+}
+
+#[test]
+fn keep_audio_off_takes_the_backup_microphones_files_too() {
+    for kept in [true, false] {
+        let (_dir, library, mut meta, root) = note_with_backup(kept);
+        assert!(persist::settle_audio_in(&library, &root, &mut meta, false));
+        assert!(
+            ogg_names(&library.audio_dir(&meta.id).unwrap()).is_empty(),
+            "kept={kept}"
+        );
+        assert!(
+            !persist::scratch_dir_in(&root, &meta.id).exists(),
+            "kept={kept}"
+        );
+    }
+}
+
+#[test]
+fn keep_audio_on_keeps_the_backup_beside_the_tracks_but_never_as_one() {
+    for kept in [true, false] {
+        let (_dir, library, mut meta, root) = note_with_backup(kept);
+        persist::settle_audio_in(&library, &root, &mut meta, true);
+        let names = ogg_names(&library.audio_dir(&meta.id).unwrap());
+        assert_eq!(
+            names,
+            vec!["backup.ogg", "backup.r1.ogg", "others.ogg", "you.ogg"],
+            "kept={kept}"
+        );
+        assert!(!persist::scratch_dir_in(&root, &meta.id).exists());
+        // Not a track the transcript repairs from, nor one the player plays.
+        let parts = persist::audio_parts_with(&library, &meta, &root);
+        assert_eq!(parts.len(), 2, "kept={kept}: {parts:?}");
+        let tracks = persist::audio_tracks(&library, &meta.id);
+        assert_eq!(tracks.len(), 2, "kept={kept}: {tracks:?}");
+        assert!(tracks.iter().all(|t| !t.file.contains("backup")));
+    }
+}
+
+#[test]
+fn the_backup_is_never_the_notes_own_microphone() {
+    use cap_meetings::settings::{Microphone, RecordingSettings};
+    let mut settings = RecordingSettings::default();
+    assert_eq!(
+        super::backup_mic::wanted(&settings, Some("Desk")),
+        None,
+        "off by default"
+    );
+    settings.backup_microphone = Some("Desk".into());
+    assert_eq!(
+        super::backup_mic::wanted(&settings, Some("Desk")),
+        None,
+        "Automatic is on it"
+    );
+    assert_eq!(
+        super::backup_mic::wanted(&settings, Some("Headset")),
+        Some("Desk".to_string())
+    );
+    assert_eq!(
+        super::backup_mic::wanted(&settings, None),
+        Some("Desk".to_string())
+    );
+    settings.microphone = Microphone::Named("Desk".into());
+    assert_eq!(super::backup_mic::wanted(&settings, Some("Desk")), None);
+    settings.microphone = Microphone::Named("Headset".into());
+    assert_eq!(
+        super::backup_mic::wanted(&settings, Some("Headset")),
+        Some("Desk".to_string())
+    );
+}
+
+#[test]
+fn the_backup_line_stands_in_for_the_microphones_own_and_only_then() {
+    use super::capture::{HealthIssue, SourceHealth};
+    use super::health::{Concern, concerns};
+    let mut active = active_meeting();
+    active.backup.set = true;
+    active.backup.health = SourceHealth::Ok;
+    for failing in [
+        SourceHealth::Silent,
+        SourceHealth::Error(HealthIssue::NoCallbacks),
+        SourceHealth::Error(HealthIssue::NoInputDevice),
+        SourceHealth::Error(HealthIssue::Failed("x".into())),
+    ] {
+        active.mic.health = failing.clone();
+        active.lid_closed = true;
+        active.backup.in_use = true;
+        let lines = concerns(&active);
+        assert_eq!(lines.first(), Some(&Concern::OnBackup), "{failing:?}");
+        assert!(
+            !lines.iter().any(|c| matches!(
+                c,
+                Concern::MicSilent
+                    | Concern::MicNotWorking
+                    | Concern::NoMicrophone
+                    | Concern::LidClosed
+                    | Concern::BackupNotWorking
+            )),
+            "{failing:?}: {lines:?}"
+        );
+        // Both failing: the lines of a note with no backup, and no more.
+        active.backup.in_use = false;
+        active.backup.health = SourceHealth::Error(HealthIssue::NoCallbacks);
+        let mut alone = active.clone();
+        alone.backup = Default::default();
+        assert_eq!(concerns(&active), concerns(&alone), "{failing:?}");
+        active.backup.health = SourceHealth::Ok;
+    }
+    // The microphone is fine: the backup's own trouble is said, last.
+    active.mic.health = SourceHealth::Ok;
+    active.lid_closed = false;
+    active.backup.health = SourceHealth::Error(HealthIssue::NoCallbacks);
+    assert_eq!(concerns(&active), vec![Concern::BackupNotWorking]);
+    active.backup.lid_closed = true;
+    assert_eq!(concerns(&active), vec![Concern::BackupLidClosed]);
+    active.backup = Default::default();
+    assert!(concerns(&active).is_empty());
+}
+
+#[test]
+fn a_line_heard_on_its_own_microphone_is_written_as_before() {
+    let line = Utterance {
+        id: "m1".into(),
+        source: Source::Mic,
+        text: "hello".into(),
+        is_final: true,
+        ..Default::default()
+    };
+    let json = serde_json::to_string(&line).unwrap();
+    assert!(!json.contains("via"), "{json}");
+    let marked = Utterance {
+        via: Some(engine::BACKUP_VIA.into()),
+        ..line
+    };
+    let json = serde_json::to_string(&marked).unwrap();
+    assert!(json.contains("\"via\":\"backup\""), "{json}");
+    let back: Utterance = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.via.as_deref(), Some("backup"));
+}
+
+#[test]
+fn settings_with_no_backup_are_written_as_before() {
+    let settings = cap_meetings::settings::RecordingSettings::default();
+    let json = serde_json::to_string(&settings).unwrap();
+    assert!(!json.contains("backup"), "{json}");
+    let set = cap_meetings::settings::RecordingSettings {
+        backup_microphone: Some("Desk".into()),
+        ..settings
+    };
+    let json = serde_json::to_string(&set).unwrap();
+    assert!(json.contains("\"backupMicrophone\":\"Desk\""), "{json}");
+    let odd: cap_meetings::settings::RecordingSettings =
+        serde_json::from_str(r#"{"backupMicrophone": 7}"#).unwrap();
+    assert_eq!(odd.backup_microphone, None);
 }

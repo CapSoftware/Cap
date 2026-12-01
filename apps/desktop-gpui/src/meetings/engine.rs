@@ -23,6 +23,8 @@ use super::{
 };
 
 const SEGMENT_QUEUE: usize = 128;
+/// An utterance's `via` when its words came from the backup microphone.
+pub const BACKUP_VIA: &str = "backup";
 /// Transcript lines held while the file can't be written (a full disk), so
 /// they reach it once it can.
 const UNWRITTEN_MAX: usize = 20_000;
@@ -223,6 +225,8 @@ pub struct EngineHandle {
     /// Segments capture could not queue: they go in the ledger.
     pub missed: flume::Sender<Missed>,
     pub busy: Arc<AtomicBool>,
+    /// Where the microphone track was taken from the backup microphone.
+    pub backup_spans: super::capture::BackupSpans,
     commands: Option<flume::Sender<EngineCommand>>,
     thread: Option<JoinHandle<()>>,
     done: flume::Receiver<()>,
@@ -261,15 +265,20 @@ impl EngineHandle {
         let (missed_tx, missed) = flume::unbounded();
         let (commands_tx, commands) = flume::unbounded();
         let busy = Arc::new(AtomicBool::new(false));
+        let backup_spans = super::capture::BackupSpans::default();
         let (done_tx, done) = flume::bounded::<()>(1);
         let thread = std::thread::Builder::new()
             .name("cap-meeting-transcribe".into())
             .stack_size(crate::MEDIA_THREAD_STACK_SIZE)
             .spawn({
                 let busy = busy.clone();
+                let backup_spans = backup_spans.clone();
                 move || {
                     crate::transcription::lower_thread_priority();
-                    Worker::new(config, segments, partials, missed, commands, busy).run();
+                    let mut worker =
+                        Worker::new(config, segments, partials, missed, commands, busy);
+                    worker.backup_spans = backup_spans;
+                    worker.run();
                     let _ = done_tx.send(());
                 }
             })
@@ -279,6 +288,7 @@ impl EngineHandle {
             partials: partials_tx,
             missed: missed_tx,
             busy,
+            backup_spans,
             commands: Some(commands_tx),
             thread,
             done,
@@ -451,6 +461,7 @@ struct Worker {
     live_meeting: crate::transcription::LiveMeeting,
     #[cfg(test)]
     hooks: TestHooks,
+    backup_spans: super::capture::BackupSpans,
 }
 
 /// Answers a clip in place of the server (tests).
@@ -763,6 +774,7 @@ impl Worker {
             live_meeting: crate::transcription::LiveMeeting::start(),
             #[cfg(test)]
             hooks: TestHooks::default(),
+            backup_spans: Default::default(),
         };
         worker.status.gaps = worker.gaps.len() as u32;
         worker.set_mode(mode, None);
@@ -1405,7 +1417,8 @@ impl Worker {
             .remove(&(source_index(source), start_sample))
             .map(|p| p.ids)
             .unwrap_or_default();
-        let lines = self.utterances(source, start_sample, words, true);
+        let mut lines = self.utterances(source, start_sample, words, true);
+        self.mark_backup(source, &mut lines);
         self.caption_answered(source, start_sample, lines.is_empty());
         let kept: HashSet<&str> = lines.iter().map(|u| u.id.as_str()).collect();
         let stale: Vec<String> = shown
@@ -1507,6 +1520,26 @@ impl Worker {
                 doc_id: self.config.doc_id.clone(),
                 ids: vec![utterance_id(source, start_sample)],
             });
+        }
+    }
+
+    /// Lines with words the backup microphone heard say so.
+    fn mark_backup(&self, source: Source, lines: &mut [Utterance]) {
+        if source != Source::Mic {
+            return;
+        }
+        let Ok(spans) = self.backup_spans.lock() else {
+            return;
+        };
+        if spans.is_empty() {
+            return;
+        }
+        for line in lines {
+            let start = timeline::ms_to_samples(line.start_ms);
+            let end = timeline::ms_to_samples(line.end_ms.max(line.start_ms));
+            if spans.iter().any(|(from, to)| start < *to && end >= *from) {
+                line.via = Some(BACKUP_VIA.into());
+            }
         }
     }
 
@@ -2521,6 +2554,7 @@ pub fn utterance(
         text: text.to_string(),
         is_final,
         words,
+        via: None,
     })
 }
 

@@ -21,6 +21,8 @@ use super::{
     timeline::{self, Aligner, Level, RATE, decode_interleaved},
 };
 
+mod backup;
+
 const SOURCE_CHANNEL: usize = 256;
 /// A capture clock that jumps further than this (a sleep the app was not
 /// told about, a device that stalled) leaves a hole between two files rather
@@ -198,6 +200,18 @@ pub enum CaptureEvent {
         path: PathBuf,
         offset_samples: u64,
     },
+    /// The backup microphone's health, and whether the note's microphone
+    /// track is taken from it since `at_sample` (meeting timeline).
+    Backup {
+        in_use: bool,
+        health: SourceHealth,
+        at_sample: u64,
+    },
+    /// The backup microphone's file goes on in a new part from this point.
+    BackupPart {
+        path: PathBuf,
+        offset_samples: u64,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -318,6 +332,30 @@ pub struct CaptureConfig {
     pub engine_busy: Arc<AtomicBool>,
     pub events: flume::Sender<CaptureEvent>,
     pub mic_zeros: Arc<MicZeros>,
+    /// The backup microphone, recorded beside the note's own one (the
+    /// setting is on). `None` keeps the one-microphone capture.
+    pub backup: Option<BackupInput>,
+}
+
+pub struct BackupInput {
+    pub input: flume::Receiver<MicrophoneSamples>,
+    pub zeros: Arc<MicZeros>,
+    /// Where on the meeting timeline the note's microphone track was taken
+    /// from the backup (end `u64::MAX` while it still is). The engine marks
+    /// the lines it finishes there.
+    pub spans: BackupSpans,
+}
+
+pub type BackupSpans = Arc<std::sync::Mutex<Vec<(u64, u64)>>>;
+
+pub fn backup_file_name(suffix: &str) -> String {
+    format!("{}{suffix}.ogg", backup::STEM)
+}
+
+/// The backup microphone's files: kept beside the note's tracks, never one
+/// of them.
+pub fn is_backup_file(name: &str) -> bool {
+    name.starts_with(backup::STEM)
 }
 
 pub fn audio_stem(source: Source) -> &'static str {
@@ -387,8 +425,9 @@ impl MeetingCapture {
             mic_zeros: config.mic_zeros.clone(),
         };
 
-        let mic = match config.mic {
-            Ok(input) => Some(spawn_source(
+        let mic = match (config.mic, config.backup) {
+            (primary, Some(backup)) => Some(backup::spawn(shared.clone(), primary, backup)),
+            (Ok(input), None) => Some(spawn_source(
                 Source::Mic,
                 shared.clone(),
                 match input {
@@ -396,7 +435,7 @@ impl MeetingCapture {
                     MicInput::Raw(rx) => SourceInput::Raw(rx),
                 },
             )),
-            Err(issue) => {
+            (Err(issue), None) => {
                 let _ = shared.events.send(CaptureEvent::Health {
                     source: Source::Mic,
                     health: SourceHealth::Error(issue),

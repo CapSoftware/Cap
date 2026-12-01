@@ -1,0 +1,374 @@
+use super::*;
+
+const SECOND: u64 = RATE as u64;
+
+fn shared(segments: flume::Sender<SegmentJob>, events: flume::Sender<CaptureEvent>) -> Shared {
+    Shared {
+        origin: Timestamps::now(),
+        audio_dir: None,
+        suffix: String::new(),
+        offset: 0,
+        live_partials: false,
+        segments,
+        partials: flume::bounded(1).0,
+        missed: flume::unbounded().0,
+        engine_busy: Arc::new(AtomicBool::new(false)),
+        events,
+        mic_zeros: Arc::default(),
+    }
+}
+
+struct Rig {
+    pair: Pair,
+    segments: flume::Receiver<SegmentJob>,
+    events: flume::Receiver<CaptureEvent>,
+    spans: BackupSpans,
+}
+
+fn rig() -> Rig {
+    let (segments_tx, segments) = flume::unbounded();
+    let (events_tx, events) = flume::unbounded();
+    let spans = BackupSpans::default();
+    let pair = Pair::new(
+        shared(segments_tx, events_tx),
+        Arc::new(SourceCounters::default()),
+        None,
+        Arc::default(),
+        spans.clone(),
+    );
+    Rig {
+        pair,
+        segments,
+        events,
+        spans,
+    }
+}
+
+/// Noise at `amplitude`, `seconds` long: loud noise is speech to the
+/// segmenter, quiet noise its floor.
+fn noise(seed: u32, amplitude: f32, seconds: f64) -> Vec<f32> {
+    let mut state = seed | 1;
+    (0..(seconds * f64::from(RATE)) as usize)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state as f32 / u32::MAX as f32 * 2.0 - 1.0) * amplitude
+        })
+        .collect()
+}
+
+/// A second of floor, two of speech, a second of floor.
+fn utterance(seed: u32) -> Vec<f32> {
+    let mut out = noise(seed, 0.001, 1.0);
+    out.extend(noise(seed.wrapping_add(1), 0.3, 2.0));
+    out.extend(noise(seed.wrapping_add(2), 0.001, 1.0));
+    out
+}
+
+/// Hands `samples` to a lane in 10 ms batches from `at`, as if they had
+/// just arrived.
+fn feed(rig: &mut Rig, pick: Pick, at: u64, samples: &[f32]) {
+    let mut position = at;
+    for chunk in samples.chunks(160) {
+        let now = Instant::now();
+        let sound = chunk.iter().any(|x| x.abs() > SOUND_PEAK);
+        let lane = match pick {
+            Pick::Primary => &mut rig.pair.primary,
+            Pick::Backup => &mut rig.pair.backup,
+        };
+        lane.last_data = Some(now);
+        if chunk.iter().any(|x| *x != 0.0) {
+            lane.last_nonzero = now;
+        }
+        if sound {
+            lane.last_sound = now;
+            lane.sound_end = position + chunk.len() as u64;
+        }
+        match pick {
+            Pick::Primary => rig.pair.on_primary_placed(position, chunk),
+            Pick::Backup => rig.pair.on_backup(position, chunk),
+        }
+        position += chunk.len() as u64;
+    }
+}
+
+fn jobs(rig: &Rig) -> Vec<SegmentJob> {
+    rig.segments.try_iter().collect()
+}
+
+#[test]
+fn the_backup_is_picked_only_while_the_own_microphone_fails_and_it_is_well() {
+    let now = Instant::now();
+    let error = SourceHealth::Error(HealthIssue::NoCallbacks);
+    let mut since = None;
+    for (primary, backup, picked) in [
+        (SourceHealth::Ok, SourceHealth::Ok, Pick::Primary),
+        (SourceHealth::Starting, SourceHealth::Ok, Pick::Primary),
+        (error.clone(), SourceHealth::Ok, Pick::Backup),
+        (SourceHealth::Silent, SourceHealth::Ok, Pick::Backup),
+        (error.clone(), SourceHealth::Starting, Pick::Primary),
+        (error.clone(), SourceHealth::Silent, Pick::Primary),
+        (error.clone(), error.clone(), Pick::Primary),
+    ] {
+        assert_eq!(
+            choose(Pick::Primary, &primary, &backup, &mut since, now),
+            picked,
+            "{primary:?} with a backup {backup:?}"
+        );
+    }
+}
+
+#[test]
+fn the_own_microphone_comes_back_after_three_seconds_well() {
+    let now = Instant::now();
+    let mut since = None;
+    let ok = SourceHealth::Ok;
+    assert_eq!(
+        choose(Pick::Backup, &ok, &ok, &mut since, now),
+        Pick::Backup
+    );
+    assert_eq!(
+        choose(
+            Pick::Backup,
+            &ok,
+            &ok,
+            &mut since,
+            now + Duration::from_millis(2_900)
+        ),
+        Pick::Backup
+    );
+    // Failing again starts the wait over.
+    assert_eq!(
+        choose(
+            Pick::Backup,
+            &SourceHealth::Silent,
+            &ok,
+            &mut since,
+            now + Duration::from_secs(3)
+        ),
+        Pick::Backup
+    );
+    assert_eq!(
+        choose(
+            Pick::Backup,
+            &ok,
+            &ok,
+            &mut since,
+            now + Duration::from_secs(4)
+        ),
+        Pick::Backup
+    );
+    assert_eq!(
+        choose(
+            Pick::Backup,
+            &ok,
+            &ok,
+            &mut since,
+            now + Duration::from_secs(7)
+        ),
+        Pick::Primary
+    );
+    // A backup that fails hands the track back at once.
+    let mut since = None;
+    let error = SourceHealth::Error(HealthIssue::NoCallbacks);
+    assert_eq!(
+        choose(Pick::Backup, &error, &error, &mut since, now),
+        Pick::Primary
+    );
+}
+
+#[test]
+fn both_well_the_words_are_the_own_microphones_only() {
+    let mut rig = rig();
+    let own = utterance(7);
+    let other = utterance(99);
+    feed(&mut rig, Pick::Primary, 0, &own);
+    feed(&mut rig, Pick::Backup, 0, &other);
+    rig.pair.tick(Instant::now());
+    let segments = jobs(&rig);
+    assert_eq!(rig.pair.pick, Pick::Primary);
+    assert_eq!(segments.len(), 1);
+    let start = segments[0].start_sample as usize;
+    assert_eq!(
+        segments[0].samples,
+        own[start..start + segments[0].samples.len()].to_vec()
+    );
+    assert!(rig.spans.lock().unwrap().is_empty());
+    assert_eq!(rig.pair.out.aligner.written(), own.len() as u64);
+}
+
+#[test]
+fn a_stalled_own_microphone_is_filled_from_the_backup_with_no_gap() {
+    let mut rig = rig();
+    let own = noise(3, 0.01, 2.0);
+    feed(&mut rig, Pick::Primary, 0, &own);
+    // The backup keeps going for four more seconds, with words in them.
+    let mut other = noise(5, 0.01, 2.0);
+    other.extend(utterance(11));
+    feed(&mut rig, Pick::Backup, 0, &other);
+    let stalled = Instant::now() + STALL_AFTER + Duration::from_millis(100);
+    rig.pair.primary.last_data = Some(Instant::now());
+    rig.pair.backup.last_data = Some(stalled);
+    rig.pair.tick(stalled);
+    assert_eq!(rig.pair.pick, Pick::Backup);
+    let written = rig.pair.out.aligner.written();
+    assert_eq!(
+        written,
+        other.len() as u64,
+        "the track runs on to the backup's end"
+    );
+    assert_eq!(
+        rig.pair.out.aligner.stats().padded_samples,
+        0,
+        "no silence at the join"
+    );
+    // The fill is the backup's own words, from where the own one stopped.
+    let segments = jobs(&rig);
+    assert_eq!(segments.len(), 1);
+    assert!(segments[0].start_sample >= own.len() as u64 - RATE as u64 / 2);
+    assert_eq!(
+        rig.spans.lock().unwrap().as_slice(),
+        [(own.len() as u64, u64::MAX)]
+    );
+}
+
+#[test]
+fn a_silent_own_microphone_gets_the_backups_words_after_its_last_sound_once() {
+    let mut rig = rig();
+    // The own microphone says something, then goes to exact zeros.
+    let said = utterance(21);
+    feed(&mut rig, Pick::Primary, 0, &said);
+    let zeros = vec![0.0f32; 6 * SECOND as usize];
+    feed(&mut rig, Pick::Primary, said.len() as u64, &zeros);
+    let own_words = jobs(&rig);
+    assert_eq!(own_words.len(), 1);
+    let own_end = own_words[0].start_sample + own_words[0].samples.len() as u64;
+    // The backup heard the same words, then more while the own one was cut.
+    let mut heard = said.clone();
+    heard.extend(utterance(33));
+    heard.extend(noise(34, 0.001, 2.0));
+    feed(&mut rig, Pick::Backup, 0, &heard);
+    // The cut-off rule says so.
+    let now = Instant::now();
+    rig.pair.primary.zeros_from.set(true);
+    rig.pair.primary.health(now);
+    rig.pair.primary.last_nonzero = now - ZEROS_AFTER;
+    rig.pair.tick(now);
+    assert_eq!(rig.pair.pick, Pick::Backup);
+    let filled = jobs(&rig);
+    assert_eq!(
+        filled.len(),
+        1,
+        "the words said while cut off, and nothing twice"
+    );
+    assert!(
+        filled[0].start_sample >= own_end,
+        "found again from {} but the own words end at {own_end}",
+        filled[0].start_sample
+    );
+    let span = rig.spans.lock().unwrap()[0];
+    assert!(span.0 >= own_end && span.0 <= said.len() as u64 + AFTER_LAST_SOUND);
+}
+
+#[test]
+fn the_own_microphone_takes_the_track_back_and_the_span_closes() {
+    let mut rig = rig();
+    feed(&mut rig, Pick::Primary, 0, &noise(1, 0.01, 1.0));
+    feed(&mut rig, Pick::Backup, 0, &noise(2, 0.01, 5.0));
+    let later = Instant::now() + STALL_AFTER + Duration::from_millis(100);
+    rig.pair.backup.last_data = Some(later);
+    rig.pair.tick(later);
+    assert_eq!(rig.pair.pick, Pick::Backup);
+    let back_at = rig.pair.out.aligner.written();
+    // The own one delivers again and stays well three seconds.
+    feed(&mut rig, Pick::Primary, back_at, &noise(4, 0.01, 0.5));
+    let now = Instant::now();
+    rig.pair.backup.last_data = Some(now);
+    rig.pair.tick(now);
+    assert_eq!(rig.pair.pick, Pick::Backup);
+    rig.pair.primary.last_data = Some(now + RETURN_AFTER);
+    rig.pair.backup.last_data = Some(now + RETURN_AFTER);
+    rig.pair.tick(now + RETURN_AFTER);
+    assert_eq!(rig.pair.pick, Pick::Primary);
+    let spans = rig.spans.lock().unwrap().clone();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].1, rig.pair.out.aligner.written());
+    let told: Vec<bool> = rig
+        .events
+        .try_iter()
+        .filter_map(|e| match e {
+            CaptureEvent::Backup { in_use, .. } => Some(in_use),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.iter().filter(|u| **u).count(), 1);
+    assert_eq!(told.last(), Some(&false));
+}
+
+#[test]
+fn a_switch_fades_the_incoming_microphone_in_over_ten_ms() {
+    let mut rig = rig();
+    feed(&mut rig, Pick::Primary, 0, &[0.5; 1600]);
+    rig.pair.pick = Pick::Backup;
+    rig.pair.ramp = RAMP_SAMPLES;
+    rig.pair.emit(1600, &[0.5; 320]);
+    let out = &rig.pair.out.out;
+    assert_eq!(out.len(), 320);
+    assert_eq!(out[0], 0.0);
+    assert!(out[RAMP_SAMPLES / 2] > 0.2 && out[RAMP_SAMPLES / 2] < 0.3);
+    assert_eq!(out[RAMP_SAMPLES], 0.5);
+    assert_eq!(rig.pair.out.aligner.written(), 1920);
+}
+
+#[test]
+fn audio_the_track_already_holds_is_not_written_twice() {
+    let mut rig = rig();
+    feed(&mut rig, Pick::Primary, 0, &noise(1, 0.01, 1.0));
+    rig.pair.emit(SECOND - 80, &[0.1; 160]);
+    assert_eq!(rig.pair.out.aligner.written(), SECOND + 80);
+    assert_eq!(rig.pair.out.aligner.stats().skipped_samples, 0);
+}
+
+#[test]
+fn the_ring_keeps_the_last_stretch_by_position() {
+    let mut ring = Ring::default();
+    ring.push(100, &[0.5; 10]);
+    ring.push(120, &[0.25; 10]);
+    assert_eq!(ring.start, 100);
+    assert_eq!(ring.end(), 130);
+    let (at, samples) = ring.read(105, 125);
+    assert_eq!(at, 105);
+    assert_eq!(samples.len(), 20);
+    assert!((samples[0] - 0.5).abs() < 1e-3);
+    assert_eq!(samples[6], 0.0);
+    assert!((samples[19] - 0.25).abs() < 1e-3);
+    ring.push(130, &vec![0.0; RING_SAMPLES]);
+    assert_eq!(ring.samples.len(), RING_SAMPLES);
+    assert_eq!(ring.end(), 130 + RING_SAMPLES as u64);
+    assert_eq!(ring.start, 130);
+    // A jump longer than the timeline pads starts the ring over.
+    ring.push(ring.end() + MAX_PAD_SAMPLES + 1, &[0.5; 4]);
+    assert_eq!(ring.samples.len(), 4);
+}
+
+#[test]
+fn faults_read_lane_kind_and_window() {
+    assert_eq!(
+        parse_faults("primary:stall@20000-40000; backup:zeros@5000;bad;primary:x@1"),
+        vec![
+            Fault {
+                backup: false,
+                zeros: false,
+                from: Duration::from_secs(20),
+                to: Some(Duration::from_secs(40)),
+            },
+            Fault {
+                backup: true,
+                zeros: true,
+                from: Duration::from_secs(5),
+                to: None,
+            },
+        ]
+    );
+}

@@ -21,6 +21,8 @@ pub enum Concern {
     LidClosed,
     /// The microphone stopped delivering audio, or failed.
     MicNotWorking,
+    /// The microphone is failing and the note is taken from the backup one.
+    OnBackup,
     SystemPermission,
     /// A call is on but no audio comes from it.
     NotHearingApp(Option<String>),
@@ -45,6 +47,10 @@ pub enum Concern {
     MicSilent,
     NoModel,
     TapUnsupported,
+    /// The backup microphone is the built-in one and the lid is closed.
+    BackupLidClosed,
+    /// The backup microphone stopped, or never opened.
+    BackupNotWorking,
 }
 
 impl Concern {
@@ -52,7 +58,9 @@ impl Concern {
     /// when they persist wait; ones that are simply true show at once.
     fn delay(&self) -> Duration {
         match self {
-            Concern::MicNotWorking | Concern::CloudCatchingUp => Duration::from_secs(5),
+            Concern::MicNotWorking | Concern::CloudCatchingUp | Concern::BackupNotWorking => {
+                Duration::from_secs(5)
+            }
             Concern::CloudLocal => Duration::from_secs(10),
             _ => Duration::ZERO,
         }
@@ -63,7 +71,7 @@ impl Concern {
             Concern::MicPermission => 0,
             Concern::NoMicrophone => 1,
             Concern::LidClosed => 2,
-            Concern::MicNotWorking => 3,
+            Concern::MicNotWorking | Concern::OnBackup => 3,
             Concern::SystemPermission => 4,
             Concern::NotHearingApp(_) => 5,
             Concern::SystemFailed(_) => 6,
@@ -78,6 +86,8 @@ impl Concern {
             Concern::MicSilent => 15,
             Concern::NoModel => 16,
             Concern::TapUnsupported => 17,
+            Concern::BackupLidClosed => 18,
+            Concern::BackupNotWorking => 19,
         }
     }
 
@@ -160,7 +170,11 @@ pub fn concerns(active: &ActiveMeeting) -> Vec<Concern> {
 /// up and the timeline filled the time with silence).
 pub fn concerns_with(active: &ActiveMeeting, audio_missed: bool) -> Vec<Concern> {
     let mut out = Vec::new();
+    // While the backup microphone stands in, its line says so in place of
+    // the microphone's own.
+    let covered = active.backup.in_use;
     match &active.mic.health {
+        _ if covered => out.push(Concern::OnBackup),
         SourceHealth::Error(HealthIssue::MissingPermission) => out.push(Concern::MicPermission),
         SourceHealth::Error(HealthIssue::NoInputDevice) => out.push(Concern::NoMicrophone),
         SourceHealth::Error(HealthIssue::NoCallbacks | HealthIssue::Failed(_)) => {
@@ -193,11 +207,25 @@ pub fn concerns_with(active: &ActiveMeeting, audio_missed: bool) -> Vec<Concern>
     if active.engine.unrepairable > 0 || audio_missed {
         out.push(Concern::WordsMissing);
     }
-    if active.lid_closed {
+    if active.lid_closed && !covered {
         out.push(Concern::LidClosed);
     }
-    if active.mic.health == SourceHealth::Silent {
+    if active.mic.health == SourceHealth::Silent && !covered {
         out.push(Concern::MicSilent);
+    }
+    // Said only while the microphone itself is fine: when both fail, the
+    // lines are the ones a note without a backup shows.
+    let mic_fine = !active.lid_closed
+        && matches!(active.mic.health, SourceHealth::Ok | SourceHealth::Starting);
+    if active.backup.set && !covered && mic_fine {
+        if active.backup.lid_closed {
+            out.push(Concern::BackupLidClosed);
+        } else if matches!(
+            active.backup.health,
+            SourceHealth::Error(_) | SourceHealth::Silent
+        ) {
+            out.push(Concern::BackupNotWorking);
+        }
     }
     if active.engine.kind == EngineKind::None && active.engine.issue.is_some() {
         out.push(Concern::NoModel);

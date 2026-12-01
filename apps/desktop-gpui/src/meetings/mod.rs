@@ -5,6 +5,7 @@
 pub mod access;
 pub mod accounts;
 pub(crate) mod audio_file;
+pub mod backup_mic;
 pub mod calendar;
 pub mod capture;
 pub mod cloud;
@@ -15,7 +16,7 @@ mod echo_periods;
 pub mod engine;
 pub mod generate;
 pub mod health;
-mod input_kind;
+pub(crate) mod input_kind;
 mod mic_watch;
 pub(crate) mod persist;
 pub mod speakers;
@@ -294,6 +295,7 @@ pub struct ActiveMeeting {
     /// The lid is closed and Auto found nothing but the built-in microphone,
     /// which can't hear with it closed.
     pub lid_closed: bool,
+    pub backup: backup_mic::BackupStatus,
 }
 
 impl ActiveMeeting {
@@ -609,6 +611,8 @@ struct Recording {
     /// was last told about.
     mic_zeros: std::sync::Arc<capture::MicZeros>,
     mic_zeros_for: Option<String>,
+    /// The backup microphone's feed, once open.
+    backup: Option<backup_mic::BackupMic>,
     restore_mic: Option<(Option<String>, Option<String>)>,
     awaiting_mode: bool,
     voices: LiveVoices,
@@ -3111,6 +3115,12 @@ impl Meetings {
             actor: mic_actor,
             own: mic_own,
         } = acquired;
+        let backup = backup_mic::wanted(&self.settings.recording, mic_own.as_deref())
+            .map(|name| backup_mic::plan(name, engine.backup_spans.clone()));
+        let (backup, backup_input) = match backup {
+            Some((planned, input)) => (Some(planned), Some(input)),
+            None => (None, None),
+        };
         let restore_mic = self.pending_restore_mic.take();
         // Audio the person doesn't keep is still saved as a scratch copy
         // outside the note, so lost words can be repaired; it goes once the
@@ -3155,6 +3165,7 @@ impl Meetings {
             engine_busy: engine.busy.clone(),
             events: capture_tx,
             mic_zeros: mic_zeros.clone(),
+            backup: backup_input,
         });
         if !capture.has_source(Source::Mic) && !capture.has_source(Source::System) {
             let reason = mic_issue
@@ -3221,6 +3232,10 @@ impl Meetings {
                             }));
                         }
                     }
+                    if backup.is_some() {
+                        let name = capture::backup_file_name(&suffix);
+                        parts.push(backup_mic::part(&name, scratch, offset_ms));
+                    }
                     meeting
                         .extra
                         .insert(key.into(), serde_json::Value::Array(parts));
@@ -3283,6 +3298,10 @@ impl Meetings {
                 audio_failed: false,
                 low_disk,
                 lid_closed: false,
+                backup: backup_mic::BackupStatus {
+                    set: backup.is_some(),
+                    ..Default::default()
+                },
             };
             for source in [Source::Mic, Source::System] {
                 active.source_mut(source).health = if capture.has_source(source) {
@@ -3317,6 +3336,7 @@ impl Meetings {
                 mic_return: mic_watch::OwnReturn::default(),
                 mic_zeros,
                 mic_zeros_for: None,
+                backup: None,
                 restore_mic,
                 awaiting_mode,
                 voices: live_voices,
@@ -3362,6 +3382,9 @@ impl Meetings {
             this.apply_prompt_actions(actions, cx);
             this.apply_lifecycle(cx);
             this.watch_speaking(doc_id.clone(), cx);
+            if let Some(planned) = backup {
+                this.open_backup(doc_id.clone(), planned, cx);
+            }
             cx.emit(MeetingEvent::RecordingStarted {
                 doc_id: doc_id.clone(),
             });
@@ -3664,6 +3687,15 @@ impl Meetings {
                 path,
                 offset_samples,
             } => self.add_audio_part(source, path, offset_samples),
+            CaptureEvent::Backup {
+                in_use,
+                health,
+                at_sample,
+            } => self.on_backup(in_use, health, at_sample),
+            CaptureEvent::BackupPart {
+                path,
+                offset_samples,
+            } => self.add_backup_part(path, offset_samples),
         }
         self.refresh_counters();
         self.mark_active(cx);

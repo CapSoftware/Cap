@@ -573,7 +573,7 @@ pub fn audio_tracks(library: &Library, id: &str) -> Vec<AudioTrack> {
     let mut files: Vec<String> = entries
         .filter_map(|e| e.ok())
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".ogg") && !n.starts_with('.'))
+        .filter(|n| n.ends_with(".ogg") && !n.starts_with('.') && !capture::is_backup_file(n))
         .collect();
     files.sort();
     files
