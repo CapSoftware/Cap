@@ -34,14 +34,9 @@ export function CapEmbedPoster({
 					type="button"
 					onClick={() => setPlaying(true)}
 					aria-label={`Play video: ${title}`}
-					className="group absolute inset-0 size-full cursor-pointer"
+					className="group absolute inset-0 bg-center bg-cover size-full cursor-pointer"
+					style={{ backgroundImage: `url("${poster}")` }}
 				>
-					{/* biome-ignore lint/performance/noImgElement: inline data URI poster, next/image adds nothing */}
-					<img
-						src={poster}
-						alt=""
-						className="absolute inset-0 object-cover size-full"
-					/>
 					<span className="flex absolute inset-0 justify-center items-center m-auto bg-blue-500 rounded-full transition-colors group-hover:bg-blue-600 size-12 xs:size-20">
 						<svg
 							aria-hidden="true"
