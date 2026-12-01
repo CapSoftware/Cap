@@ -14,9 +14,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -100,6 +103,7 @@ fun RecordScreen(
     coordinator: RecordingCoordinator,
     folderId: String?,
     onClose: () -> Unit,
+    onOpenCap: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -133,7 +137,9 @@ fun RecordScreen(
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.pause() }
     DisposableEffect(model) {
+        coordinator.isRecorderVisible = true
         onDispose {
+            coordinator.isRecorderVisible = false
             model.teardown()
             recorder.release()
         }
@@ -223,6 +229,8 @@ fun RecordScreen(
             }
             Controls(
                 model,
+                coordinator,
+                onOpenCap,
                 close,
             )
         }
@@ -232,6 +240,8 @@ fun RecordScreen(
 @Composable
 private fun Controls(
     model: RecordModel,
+    coordinator: RecordingCoordinator,
+    onOpenCap: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -264,6 +274,17 @@ private fun Controls(
                 }
             }
             Spacer(Modifier.size(44.dp))
+        }
+        AnimatedVisibility(
+            visible = !model.isRecording && coordinator.recent.isNotEmpty(),
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            RecentRecordingsList(
+                coordinator,
+                onOpenCap,
+                Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+            )
         }
         Spacer(Modifier.weight(1f))
         if (model.limit != null && !model.isRecording && !finishing) {

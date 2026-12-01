@@ -133,6 +133,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             RecordingUploadWorker.enqueueIfUnfinished(applicationContext, services.recordingUploads)
         }
+        services.recordingCoordinator.start()
         setContent {
             CompositionLocalProvider(
                 LocalImageLoader provides services.images,

@@ -169,6 +169,7 @@ class RecordModel(
         recordingRotation = rotation
         stopping = false
         RecordingUploads.markActive(job.id, true)
+        coordinator.activeModel = this
         recordings.begin(job)
         send(RecorderCommand.Start(job))
         phase = RecordPhase.Recording(timeSource.markNow())
@@ -200,6 +201,10 @@ class RecordModel(
         RecordingUploads.markActive(jobId, false)
         throwAway(jobId)
         becomeReady()
+    }
+
+    fun uploadFailed(jobId: String) {
+        if (jobId == this.jobId && isRecording) discard()
     }
 
     fun recordingFinished(result: Result<Double>) {

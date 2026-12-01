@@ -444,6 +444,11 @@ fun MainShell(
                 coordinator = recordings,
                 folderId = recorderFolderId,
                 onClose = { recorderOpen = false },
+                onOpenCap = { id ->
+                    recorderOpen = false
+                    tab = AppTab.Caps
+                    capsStack.add(Route.Cap(id))
+                },
             )
         }
     }

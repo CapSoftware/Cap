@@ -1,5 +1,7 @@
 package so.cap.mobile.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import androidx.work.WorkManager
 import coil3.ImageLoader
@@ -22,6 +24,7 @@ import so.cap.kit.PendingUploads
 import so.cap.kit.RecordingUploads
 import so.cap.kit.SnapshotCache
 import so.cap.kit.UploadEngine
+import so.cap.mobile.R
 import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.UploadWorker
 
@@ -85,6 +88,13 @@ class AppServices(
             recordings = recordingUploads,
             api = api,
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            clipboard = { url ->
+                context
+                    .getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(
+                        ClipData.newPlainText(context.getString(R.string.cap_link_clip_label), url)
+                    )
+            },
             startUploads = { RecordingUploadWorker.enqueue(context) },
         )
     }
