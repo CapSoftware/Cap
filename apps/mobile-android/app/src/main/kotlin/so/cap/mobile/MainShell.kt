@@ -65,6 +65,7 @@ import so.cap.mobile.features.home.FolderScreen
 import so.cap.mobile.features.home.HomeScreen
 import so.cap.mobile.features.home.LoomImportSheet
 import so.cap.mobile.features.home.OpenLinkSheet
+import so.cap.mobile.features.settings.DeleteAccountScreen
 import so.cap.mobile.features.settings.NotificationSettingsScreen
 import so.cap.mobile.features.settings.OrganizationScreen
 import so.cap.mobile.features.settings.ProfileScreen
@@ -380,6 +381,8 @@ fun MainShell(
                                     NotificationSettingsScreen(session.notificationSettings) {
                                         back()
                                     }
+                                SettingsDestination.DeleteAccount ->
+                                    DeleteAccountScreen(session, onSignOut) { back() }
                             }
                         }
                     },

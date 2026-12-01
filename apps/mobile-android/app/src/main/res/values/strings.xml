@@ -88,6 +88,15 @@
     <string name="composer_send">Send comment</string>
     <string name="composer_send_reply">Send reply</string>
     <string name="composer_unpin">Don\'t pin to a time</string>
+    <string name="delete_account_body">This removes your Cap account, your Caps, comments and analytics. Organizations you own are deleted for everyone in them. This can\'t be undone.</string>
+    <string name="delete_account_confirm">Delete account</string>
+    <string name="delete_account_confirm_message">You\'ll be signed out on this device.</string>
+    <string name="delete_account_confirm_title">Delete your Cap account?</string>
+    <string name="delete_account_footer">Cap Support completes deletion requests and will email you when it\'s done.</string>
+    <string name="delete_account_heading">Permanently delete your account</string>
+    <string name="delete_account_placeholder">Type DELETE to confirm</string>
+    <string name="delete_account_request">Request account deletion</string>
+    <string name="delete_account_title">Delete account</string>
     <string name="editor_clip_label">Clip %1$d, %2$s</string>
     <string name="editor_delete">Delete</string>
     <string name="editor_discard">Discard changes</string>
@@ -241,6 +250,7 @@
     <string name="settings_active_organization">Active organization</string>
     <string name="settings_app">App</string>
     <string name="settings_cancel">Cancel</string>
+    <string name="settings_delete_account">Delete account</string>
     <string name="settings_notifications">Notifications</string>
     <string name="settings_organization">Organization</string>
     <string name="settings_organization_settings">Organization settings</string>

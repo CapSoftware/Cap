@@ -79,6 +79,7 @@ enum class SettingsDestination {
     Profile,
     Organization,
     Notifications,
+    DeleteAccount,
 }
 
 @Composable
@@ -148,6 +149,16 @@ fun SettingsScreen(
                 enabled = !signingOut,
             ) {
                 if (signingOut) SettingsSpinner()
+            }
+        }
+        SettingsSection {
+            SettingsRow(
+                icon = R.drawable.ic_person_remove,
+                label = stringResource(R.string.settings_delete_account),
+                color = MaterialTheme.colorScheme.error,
+                onClick = { onOpen(SettingsDestination.DeleteAccount) },
+            ) {
+                SettingsChevron()
             }
         }
     }
