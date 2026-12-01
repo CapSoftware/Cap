@@ -15,9 +15,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -26,6 +31,9 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import so.cap.kit.CapId
 import so.cap.mobile.R
 import so.cap.mobile.app.LibraryModel
@@ -42,6 +50,7 @@ import so.cap.mobile.designsystem.shimmering
 fun LibraryContent(
     library: LibraryModel,
     userId: String,
+    onRefreshSession: () -> Job,
     onOpenCap: (CapId) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -52,7 +61,22 @@ fun LibraryContent(
     val caps = library.caps
     val rows = remember(caps) { caps.mapNotNull { cap -> CapId.parse(cap.id)?.let { it to cap } } }
     val status = library.status
-    Box(modifier.fillMaxSize()) {
+    val scope = rememberCoroutineScope()
+    var isRefreshing by remember { mutableStateOf(false) }
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = {
+            scope.launch {
+                isRefreshing = true
+                try {
+                    joinAll(library.refresh(), onRefreshSession())
+                } finally {
+                    isRefreshing = false
+                }
+            }
+        },
+        modifier = modifier.fillMaxSize(),
+    ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding =

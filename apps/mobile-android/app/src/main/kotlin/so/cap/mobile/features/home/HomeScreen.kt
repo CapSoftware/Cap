@@ -41,6 +41,7 @@ fun HomeScreen(session: SessionModel, onOpenCap: (CapId) -> Unit) {
                     LibraryContent(
                         library = session.library(libraryKey),
                         userId = session.credentials.userId,
+                        onRefreshSession = session::refreshBootstrap,
                         onOpenCap = onOpenCap,
                     )
                 }
