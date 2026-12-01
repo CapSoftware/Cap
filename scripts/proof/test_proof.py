@@ -83,6 +83,20 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(result["mode"], "stored")
         self.assertEqual(result["failed"], ["wall_s"])
 
+    def test_a_busier_machine_within_the_envelope_is_not_a_regression(self):
+        # Stored main at 10.0; today main and head both run about 9% slower:
+        # inside the envelope for main (no drift), outside it for the head
+        # against the stored value. The control reps say it is the machine.
+        speed = {"base": 10.0, "base-aa": 10.0, "head": 10.0}
+        row = fake_row(speed)
+        stored = self.stored(row)
+        stored["metrics"]["wall_s"]["envelope_pct"] = 9.5
+        speed["base"] = 10.85
+        speed["head"] = 11.0
+        result = proof.compare_row(self.ctx, row, self.base, str(Path(self.tmp.name) / "head"), stored, 4, 2, {"fake.row.sha"})
+        self.assertEqual(result["mode"], "stored")
+        self.assertNotIn("wall_s", result["failed"])
+
     def test_drifted_machine_remeasures_the_base(self):
         speed = {"base": 10.0, "base-aa": 10.0, "head": 10.0}
         row = fake_row(speed)
@@ -136,6 +150,15 @@ class SequentialTest(unittest.TestCase):
         self.assertGreater(mean_close, mean_none)
 
 
+class DisplayTagTest(unittest.TestCase):
+    def test_modes_parse_with_and_without_refresh(self):
+        import measure
+        m = measure.DISPLAY_RE.search("1920 x 1080 @ 120.00Hz")
+        self.assertEqual((m.group(1), m.group(2), m.group(3)), ("1920", "1080", "120.00"))
+        m = measure.DISPLAY_RE.search("3840 x 2160 (2160p/4K UHD 1 - Ultra High Definition)")
+        self.assertEqual((m.group(1), m.group(2), m.group(3)), ("3840", "2160", None))
+
+
 class FixturesTest(unittest.TestCase):
     def test_presets_are_deterministic(self):
         config = {"timeline": {"segments": [{"recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 16.6}]}}
@@ -147,7 +170,7 @@ class FixturesTest(unittest.TestCase):
 
     def test_every_row_declares_known_needs_and_kinds(self):
         for row in rowlib.ROWS.values():
-            self.assertLessEqual(row.needs, {"display", "screen-capture", "gpu-counter", "audio-device", "ffmpeg"}, row.id)
+            self.assertLessEqual(row.needs, {"display", "screen-capture", "gpu-counter", "audio-device", "ffmpeg", "high-refresh"}, row.id)
             for kind in row.metrics.values():
                 self.assertIn(kind, ("lower", "higher", "equal"), row.id)
 

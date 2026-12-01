@@ -33,7 +33,7 @@ import impact  # noqa: E402
 GH_REPO = "CapSoftware/Cap"
 MINI_ROWS = {
     "playback.gpu-mini": ["playback.reference", "playback.zoom"],
-    "recording.mini": ["recording.studio", "recording.instant"],
+    "recording.mini": ["recording.studio", "recording.instant", "recording.120fps"],
 }
 REMOTE_REPO = "~/github/Cap"
 
@@ -63,7 +63,10 @@ def mini_shares(plan, minis):
 
 
 def run_on_mini(owner, rows, args):
-    take = subprocess.run(["minipick", "take", owner] + (["--device"] if args.device else []),
+    needs = ["mac", "display"]
+    if any(r.endswith("120fps") for r in rows):
+        needs.append("hz>=120")  # a real 120 Hz panel (the minis since 12-01)
+    take = subprocess.run(["minipick", "take", owner, "--needs", ",".join(needs)] + (["--device"] if args.device else []),
                           stdout=subprocess.PIPE, text=True)
     host = take.stdout.strip().splitlines()[-1] if take.returncode == 0 and take.stdout.strip() else None
     if not host:

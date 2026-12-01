@@ -38,12 +38,13 @@ sys.path.insert(0, str(HERE))
 import build_key  # noqa: E402
 import fetch_binaries  # noqa: E402
 import impact  # noqa: E402
+import measure  # noqa: E402
 
 GH_REPO = os.environ.get("CAP_GH_REPO", "CapSoftware/Cap")
 PROOF_ROWS = {
     "export": ["export.reference", "export.zoom", "export.edited"],
     "playback": ["playback.reference", "playback.zoom"],
-    "recording": ["recording.studio", "recording.instant"],
+    "recording": ["recording.studio", "recording.instant", "recording.120fps"],
     "render": ["golden.frames", "golden.project"],
 }
 AREAS = ["export", "playback", "recording", "notes"]
@@ -249,6 +250,10 @@ def main(argv=None):
     if not args.machine and not args.plan_json:
         parser.error("give --machine (or set CAP_PROOF_MACHINE): blacksmith-macos-15 on CI, mini-m4 on a worker mini")
 
+    # Baselines are per machine class and main display mode: a 60 Hz and a
+    # 120 Hz box are different machines for timing rows.
+    if args.machine and not args.machine.endswith("hz") and args.machine != "meetings-reliability":
+        args.machine = "{}-{}".format(args.machine, measure.display_tag())
     started = time.time()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

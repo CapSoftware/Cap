@@ -64,7 +64,9 @@ def fingerprint():
         fp["mem_gb"] = round(int(sh("sysctl", "-n", "hw.memsize") or 0) / 2**30)
         displays = sh("system_profiler", "SPDisplaysDataType")
         fp["gpu"] = next((l.split(":", 1)[1].strip() for l in displays.splitlines() if "Chipset Model" in l), "")
-        fp["display"] = next((l.split(":", 1)[1].strip() for l in displays.splitlines() if "Resolution" in l), "")
+        # Resolution and refresh rate of the main display: a 60 Hz and a
+        # 120 Hz box are different machines for every timing row.
+        fp["display"] = measure.display_tag()
     else:
         fp["os"] = platform.release()
         fp["cpu"] = platform.processor()
@@ -100,6 +102,8 @@ def available(ctx, have):
         caps.add("ffmpeg")
     if ctx.gpu_counter:
         caps.add("gpu-counter")
+    if sys.platform == "darwin" and shutil.which("swiftc"):
+        caps.add("high-refresh")  # a real 120 Hz main display, or a virtual one
     return caps
 
 
@@ -245,6 +249,7 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
         return compare_golden(ctx, row, head_bins, stored, expect)
     seed = "compare-" + row.id
     perf = [n for n, k in row.metrics.items() if k != "equal"]
+    base_now = []
     mode = "stored"
     if stored is None:
         mode = "no baseline"
@@ -304,6 +309,7 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
                                           envelopes[n]["envelope_pct"] if n in envelopes else 0.0), 2)
     else:
         base_summary = stored["metrics"]
+    control_reps = base_now if mode == "stored" else []
 
     lines, failed = [], []
     for name, kind in row.metrics.items():
@@ -323,10 +329,21 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
             lines.append((name, str(base.get("value")), fmt(head_values), "exact", verdict))
         else:
             verdict, change = stats.verdict_perf(kind, base["median"], head_values, base["envelope_pct"])
+            note = ""
+            control = [r[name] for r in control_reps if r.get(name) is not None]
+            if verdict in ("REGRESSION", "IMPROVED") and control:
+                # The stored main can sit at one edge of this machine's noise
+                # today. Main's control reps measured now, beside the head, must
+                # agree before a change is called.
+                now_verdict, now_change = stats.verdict_perf(kind, statistics.median(control), head_values,
+                                                             base["envelope_pct"])
+                note = "; vs main now {:+.1f}%".format(now_change) if now_change is not None else ""
+                if now_verdict != verdict:
+                    verdict = "WATCH"
             if verdict == "REGRESSION":
                 failed.append(name)
             lines.append((name, "{:.4g}".format(base["median"]), "{:.4g}".format(statistics.median(head_values)) if head_values else "-",
-                          "{:+.1f}% (env {}%)".format(change, base["envelope_pct"]) if change is not None else "", verdict))
+                          "{:+.1f}% (env {}%){}".format(change, base["envelope_pct"], note) if change is not None else "", verdict))
     errors = [r["error"] for r in head_vals if r.get("error")]
     if errors:
         failed.append("error")

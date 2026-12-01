@@ -162,6 +162,12 @@
    "area": "render",
    "machine": "hosted-macos",
    "summary": "Each fixture's project as the app reads it, exactly against main"
+  },
+  "recording.120fps": {
+   "how": "kit",
+   "area": "recording",
+   "machine": "hosted-macos",
+   "summary": "Recording at 120 fps of a screen changing every frame: real 120 Hz on the minis, a virtual 120 Hz display on hosted Macs"
   }
  },
  "rules": [
@@ -338,7 +344,8 @@
     "ci.engine-verify",
     "recording.studio",
     "recording.instant",
-    "recording.mini"
+    "recording.mini",
+    "recording.120fps"
    ],
    "evidence": "#4517 #4525 #4545 #4557 #4574 #4581 #4585 #4588 #4606 #4638 #4666 #4670: stop time, frames and recovery found every recording defect this week",
    "timing": true
@@ -383,7 +390,8 @@
     "recording.studio",
     "export.reference",
     "golden.frames",
-    "golden.project"
+    "golden.project",
+    "recording.120fps"
    ],
    "evidence": "#4588 #4606: recovery then export, stop by length",
    "timing": true
@@ -400,7 +408,8 @@
     "ci.recording-verify",
     "recording.studio",
     "recording.instant",
-    "recording.mini"
+    "recording.mini",
+    "recording.120fps"
    ],
    "evidence": "#4666 #4715",
    "timing": true
