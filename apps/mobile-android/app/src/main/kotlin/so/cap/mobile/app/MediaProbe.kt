@@ -40,6 +40,11 @@ fun uploadFileName(suggested: String?, extension: String, fallback: String): Str
     return "${if (base.isEmpty()) fallback else base.take(120)}.$extension"
 }
 
+fun displayName(resolver: ContentResolver, uri: Uri): String? =
+    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        if (it.moveToFirst()) it.getString(0)?.substringBeforeLast('.') else null
+    }
+
 class MediaProbe(private val resolver: ContentResolver, private val staging: File) {
     fun prepare(uri: Uri): PreparedUpload {
         val type =
@@ -47,18 +52,13 @@ class MediaProbe(private val resolver: ContentResolver, private val staging: Fil
                 ?: MimeTypeMap.getSingleton()
                     .getMimeTypeFromExtension(MimeTypeMap.getFileExtensionFromUrl(uri.toString()))
                     .orEmpty()
-        val name = displayName(uri)
+        val name = displayName(resolver, uri)
         return when {
             type.startsWith("image/") -> prepareImage(uri, name)
             type.startsWith("video/") -> prepareVideo(uri, name, type)
             else -> throw UploadPreparationException(UploadPreparationException.UNSUPPORTED)
         }
     }
-
-    private fun displayName(uri: Uri): String? =
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0)?.substringBeforeLast('.') else null
-        }
 
     private fun stagingFile(extension: String): File {
         staging.mkdirs()

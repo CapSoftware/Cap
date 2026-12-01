@@ -37,6 +37,11 @@ sealed interface UploadPhase {
     data class Failed(val message: String) : UploadPhase
 }
 
+enum class UploadSource {
+    Photos,
+    Files,
+}
+
 class UploadJob(val fileName: String) {
     var phase: UploadPhase by mutableStateOf(UploadPhase.Preparing)
     var capId: String? by mutableStateOf(null)
@@ -100,9 +105,19 @@ class UploadCenter(private val services: AppServices, private val resolver: Cont
         if (!job.isActive) jobs.remove(job)
     }
 
-    fun enqueue(uri: Uri, displayName: String, folderId: String?) {
+    fun enqueue(uri: Uri, source: UploadSource, folderId: String?) {
         val session = session ?: return
-        val job = UploadJob(displayName)
+        val name =
+            when (source) {
+                UploadSource.Photos ->
+                    if (resolver.getType(uri).orEmpty().startsWith("image/")) {
+                        "Photo"
+                    } else {
+                        "Video from Photos"
+                    }
+                UploadSource.Files -> displayName(resolver, uri) ?: "Video"
+            }
+        val job = UploadJob(name)
         jobs += job
         tasks[job] = scope.launch { run(job, session, uri, folderId) }
     }

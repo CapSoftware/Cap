@@ -1,6 +1,9 @@
 package so.cap.mobile
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
@@ -45,6 +48,7 @@ import so.cap.kit.ShareTarget
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.UploadCenter
+import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.ToastHost
 import so.cap.mobile.features.cap.CapDetailModels
@@ -117,13 +121,37 @@ fun MainShell(
     }
 
     var linkSheetOpen by rememberSaveable { mutableStateOf(false) }
-    val add: (AddAction) -> Unit = { action ->
-        when (action) {
-            AddAction.Record -> recorderOpen = true
-            AddAction.OpenLink -> linkSheetOpen = true
-            else -> capsStack.add(Route.Pending(action))
+    var uploadFolderId by rememberSaveable { mutableStateOf<String?>(null) }
+    val photos =
+        rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            uri?.let { uploads.enqueue(it, UploadSource.Photos, uploadFolderId) }
+        }
+    val files =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            uri?.let { uploads.enqueue(it, UploadSource.Files, uploadFolderId) }
+        }
+    val addIn: (String?) -> (AddAction) -> Unit = { folderId ->
+        { action ->
+            when (action) {
+                AddAction.Record -> recorderOpen = true
+                AddAction.OpenLink -> linkSheetOpen = true
+                AddAction.UploadPhotos -> {
+                    uploadFolderId = folderId
+                    photos.launch(
+                        PickVisualMediaRequest(
+                            ActivityResultContracts.PickVisualMedia.ImageAndVideo
+                        )
+                    )
+                }
+                AddAction.UploadFiles -> {
+                    uploadFolderId = folderId
+                    files.launch(arrayOf("video/*", "image/*"))
+                }
+                else -> capsStack.add(Route.Pending(action))
+            }
         }
     }
+    val add = addIn(null)
     if (linkSheetOpen) {
         OpenLinkSheet(
             onOpen = { id ->
@@ -204,7 +232,7 @@ fun MainShell(
                                         capsStack.add(Route.Cap(id.rawValue))
                                     }
                                 },
-                                onAdd = add,
+                                onAdd = addIn(route.id),
                             )
                         }
                         entry<Route.Cap> { route ->
