@@ -9,6 +9,7 @@
     <string name="cap_action_open_to_anyone">Open to anyone with the link</string>
     <string name="cap_action_rename">Rename</string>
     <string name="cap_action_report">Report Cap</string>
+    <string name="cap_action_save_to_device">Save to device</string>
     <string name="cap_block_confirm">Block</string>
     <string name="cap_block_message">You won\'t see their Caps or comments in Cap for Android.</string>
     <string name="cap_block_someone">this user</string>

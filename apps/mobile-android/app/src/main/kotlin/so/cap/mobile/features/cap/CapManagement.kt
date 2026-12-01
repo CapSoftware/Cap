@@ -3,25 +3,33 @@ package so.cap.mobile.features.cap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiException
 import so.cap.kit.ContentReportReason
 import so.cap.kit.LinkAccess
+import so.cap.kit.SafeUrl
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.Toast
 
 class CapManagement(
     private val model: CapDetailModel,
     private val api: CapApi,
+    private val media: OkHttpClient,
     private val session: SessionModel,
     private val scope: CoroutineScope,
 ) {
     var updatingSharing by mutableStateOf(false)
+        private set
+
+    var isSaving by mutableStateOf(false)
         private set
 
     fun setPublic(isPublic: Boolean): Job? = updateSharing(isPublic, linkAccess = null)
@@ -100,6 +108,44 @@ class CapManagement(
             } catch (failure: CapApiException) {
                 session.toasts.show(failure.error)
                 false
+            }
+        }
+    }
+
+    fun saveToDevice(videos: DeviceVideos): Job? {
+        if (isSaving) return null
+        isSaving = true
+        session.toasts.show("Saving to your device…", R.drawable.ic_download, Toast.Style.Info)
+        return scope.launch {
+            val saved =
+                try {
+                    val link = api.download(model.id)
+                    val url =
+                        SafeUrl.web(link.url)
+                            ?: SafeUrl.media(link.url, api.environment)
+                            ?: throw IOException("Refused the download address")
+                    val file = media.downloadVideo(url, link.fileName, videos.scratch)
+                    try {
+                        videos.add(file, videoDisplayName(link.fileName))
+                    } finally {
+                        file.delete()
+                    }
+                    true
+                } catch (_: CapApiException) {
+                    false
+                } catch (_: IOException) {
+                    false
+                } finally {
+                    isSaving = false
+                }
+            if (saved) {
+                session.toasts.show("Saved to your device", R.drawable.ic_check_circle)
+            } else {
+                session.toasts.show(
+                    "The video couldn't be saved. Try again.",
+                    R.drawable.ic_warning,
+                    Toast.Style.Error,
+                )
             }
         }
     }

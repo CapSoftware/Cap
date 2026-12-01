@@ -52,6 +52,7 @@ internal fun CapMoreActions(
     val owned = cap.isOwned(session.credentials.userId)
     val management = model.management
     val scope = rememberCoroutineScope()
+    val videos = remember(context) { DeviceVideos(context.applicationContext) }
     var expanded by remember { mutableStateOf(false) }
     var dialog by rememberSaveable { mutableStateOf<MoreDialog?>(null) }
     when (dialog) {
@@ -180,6 +181,15 @@ internal fun CapMoreActions(
                     ),
                     R.drawable.ic_key,
                     onClick = pick { dialog = MoreDialog.Password },
+                )
+            }
+            if (detail.viewer.canDownload && !detail.viewer.isScreenshot) {
+                HorizontalDivider()
+                MoreItem(
+                    stringResource(R.string.cap_action_save_to_device),
+                    R.drawable.ic_download,
+                    enabled = !management.isSaving && !cap.isProcessing,
+                    onClick = pick { management.saveToDevice(videos) },
                 )
             }
             if (webUrl != null) {
