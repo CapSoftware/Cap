@@ -18,6 +18,7 @@ use cap_timestamp::Timestamps;
 
 use super::{
     audio_file::OpusOggWriter,
+    input_kind::{SIGNAL_FRAMES, SignalFrame, real_signal},
     timeline::{self, Aligner, Level, RATE, decode_interleaved},
 };
 
@@ -99,6 +100,115 @@ impl MicZeros {
     fn get(&self) -> (u64, bool) {
         let value = self.0.load(Ordering::Relaxed);
         (value >> 1, value & 1 == 1)
+    }
+}
+
+/// Whether the input the meeting's microphone feed is on carries a real
+/// signal ([`real_signal`] over its first 3 s, or any 3 s after), judged
+/// afresh for each input it is told about, from that input's audio only.
+#[derive(Debug, Default)]
+pub struct MicSignal {
+    input: AtomicU64,
+    judged: std::sync::Mutex<SignalJudged>,
+}
+
+/// What is known of one input: its number, the frames heard, and whether
+/// any 3 s of them held a real signal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SignalJudged {
+    pub input: u64,
+    pub frames: u32,
+    pub alive: bool,
+}
+
+impl MicSignal {
+    /// The feed is now on a new input: judge it from here. Its number.
+    pub fn next_input(&self) -> u64 {
+        self.input.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn judged(&self, input: u64) -> Option<SignalJudged> {
+        let judged = *self.judged.lock().unwrap_or_else(|e| e.into_inner());
+        (judged.input == input).then_some(judged)
+    }
+
+    fn store(&self, judged: SignalJudged) {
+        *self.judged.lock().unwrap_or_else(|e| e.into_inner()) = judged;
+    }
+}
+
+/// The capture's side of [`MicSignal`]: 100 ms frames of the input it was
+/// last told about. The first frame after it was told may still hold the
+/// input before, so it is left out.
+#[derive(Debug, Default)]
+struct SignalFrames {
+    input: u64,
+    sum_sq: f64,
+    peak: f32,
+    samples: usize,
+    skipped: bool,
+    window: std::collections::VecDeque<SignalFrame>,
+    judged: SignalJudged,
+}
+
+impl SignalFrames {
+    /// Takes `mono` at `rate`. The verdict, when the first 3 s are judged
+    /// or the input turns out to carry a real signal later.
+    fn push(&mut self, signal: &MicSignal, rate: u32, mono: &[f32]) -> Option<(u64, bool)> {
+        let input = signal.input.load(Ordering::Acquire);
+        if input == 0 {
+            return None;
+        }
+        if input != self.input {
+            *self = Self {
+                input,
+                judged: SignalJudged {
+                    input,
+                    ..SignalJudged::default()
+                },
+                ..Self::default()
+            };
+        }
+        let frame_len = (rate / 10).max(1) as usize;
+        let mut verdict = None;
+        let mut counted = false;
+        for &x in mono {
+            self.sum_sq += f64::from(x * x);
+            self.peak = self.peak.max(x.abs());
+            self.samples += 1;
+            if self.samples < frame_len {
+                continue;
+            }
+            let frame =
+                SignalFrame::new((self.sum_sq / self.samples as f64).sqrt() as f32, self.peak);
+            self.sum_sq = 0.0;
+            self.peak = 0.0;
+            self.samples = 0;
+            if !self.skipped {
+                self.skipped = true;
+                continue;
+            }
+            if self.window.len() == SIGNAL_FRAMES {
+                self.window.pop_front();
+            }
+            self.window.push_back(frame);
+            self.judged.frames = self.judged.frames.saturating_add(1);
+            counted = true;
+            if self.judged.alive {
+                continue;
+            }
+            let full = self.window.len() == SIGNAL_FRAMES;
+            if frame.loud() || (full && real_signal(self.window.make_contiguous())) {
+                self.judged.alive = true;
+                verdict = Some((input, true));
+            } else if self.judged.frames == SIGNAL_FRAMES as u32 {
+                verdict = Some((input, false));
+            }
+        }
+        if counted {
+            signal.store(self.judged);
+        }
+        verdict
     }
 }
 
@@ -197,6 +307,12 @@ pub enum CaptureEvent {
         source: Source,
         path: PathBuf,
         offset_samples: u64,
+    },
+    /// The microphone's input number `input` ([`MicSignal`]) has had its
+    /// first 3 s judged, or turned out to carry a real signal later.
+    MicSignal {
+        input: u64,
+        alive: bool,
     },
 }
 
@@ -318,6 +434,7 @@ pub struct CaptureConfig {
     pub engine_busy: Arc<AtomicBool>,
     pub events: flume::Sender<CaptureEvent>,
     pub mic_zeros: Arc<MicZeros>,
+    pub mic_signal: Arc<MicSignal>,
 }
 
 pub fn audio_stem(source: Source) -> &'static str {
@@ -385,6 +502,7 @@ impl MeetingCapture {
             engine_busy: config.engine_busy.clone(),
             events: config.events.clone(),
             mic_zeros: config.mic_zeros.clone(),
+            mic_signal: config.mic_signal.clone(),
         };
 
         let mic = match config.mic {
@@ -544,6 +662,7 @@ struct Shared {
     engine_busy: Arc<AtomicBool>,
     events: flume::Sender<CaptureEvent>,
     mic_zeros: Arc<MicZeros>,
+    mic_signal: Arc<MicSignal>,
 }
 
 enum SourceInput {
@@ -612,6 +731,7 @@ struct SourceWorker {
     /// anything but exact zeros (or that answer came).
     zeros: (u64, bool),
     last_nonzero: Instant,
+    signal: SignalFrames,
     last_level_sent: Option<(Instant, f32)>,
     since_partial: u64,
     last_partial: Option<(u64, usize)>,
@@ -646,6 +766,7 @@ impl SourceWorker {
             last_sound: now,
             zeros: (0, false),
             last_nonzero: now,
+            signal: SignalFrames::default(),
             last_level_sent: None,
             since_partial: 0,
             last_partial: None,
@@ -836,6 +957,14 @@ impl SourceWorker {
         self.last_data = Some(now);
         if self.source == Source::Mic {
             self.mark(&self.counters.real_at_ms);
+            if let Some((input, alive)) =
+                self.signal.push(&self.shared.mic_signal, rate, &self.mono)
+            {
+                let _ = self
+                    .shared
+                    .events
+                    .send(CaptureEvent::MicSignal { input, alive });
+            }
         }
         if self.mono.iter().any(|x| *x != 0.0) {
             self.last_nonzero = now;
@@ -3120,6 +3249,7 @@ mod tests {
             engine_busy: Arc::new(AtomicBool::new(false)),
             events: flume::unbounded().0,
             mic_zeros: Arc::default(),
+            mic_signal: Arc::default(),
         }
     }
 
@@ -3735,5 +3865,44 @@ mod tests {
         // The stopped meetings' looks end as they stop.
         let next_ms: u128 = field("next_ms").parse().unwrap();
         assert!(next_ms < 4_000, "{result}");
+    }
+
+    #[test]
+    fn an_input_is_judged_from_its_own_audio_once_told_about() {
+        let signal = MicSignal::default();
+        let mut frames = SignalFrames::default();
+        let frame = |level: f32| vec![level; 4_800];
+        let floor = 10f32.powf(-80.0 / 20.0);
+        assert_eq!(
+            frames.push(&signal, 48_000, &frame(0.5)),
+            None,
+            "nothing to judge yet"
+        );
+        let kt = signal.next_input();
+        assert_eq!(
+            frames.push(&signal, 48_000, &frame(0.5)),
+            None,
+            "the frame that may still hold the input before"
+        );
+        let mut verdict = None;
+        for _ in 0..SIGNAL_FRAMES {
+            verdict = frames.push(&signal, 48_000, &frame(floor)).or(verdict);
+        }
+        assert_eq!(verdict, Some((kt, false)), "a flat floor for 3 s");
+        assert_eq!(
+            signal.judged(kt),
+            Some(SignalJudged {
+                input: kt,
+                frames: SIGNAL_FRAMES as u32,
+                alive: false
+            })
+        );
+        assert_eq!(frames.push(&signal, 48_000, &frame(0.1)), Some((kt, true)));
+        assert_eq!(frames.push(&signal, 48_000, &frame(0.1)), None, "said once");
+        let usb = signal.next_input();
+        assert_eq!(frames.push(&signal, 48_000, &frame(0.1)), None);
+        assert_eq!(signal.judged(kt).map(|j| j.alive), Some(true));
+        assert_eq!(frames.push(&signal, 48_000, &frame(0.1)), Some((usb, true)));
+        assert_eq!(signal.judged(kt), None, "only the input now judged");
     }
 }
