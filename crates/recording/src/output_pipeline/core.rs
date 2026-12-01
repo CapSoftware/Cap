@@ -44,14 +44,6 @@ pub const VIDEO_START_GATE_TIMEOUT: Duration = Duration::from_millis(500);
 /// before releasing the last pre-arm frame as the recording's first frame.
 const STATIC_SOURCE_RELEASE_DELAY: Duration = Duration::from_millis(50);
 const STATIC_SOURCE_RELEASE_POLL: Duration = Duration::from_millis(10);
-/// A still screen delivers no frames, and the encoder and the open fragment
-/// each hold the last ones until another arrives, so the last frame is sent
-/// again at this interval: what was captured reaches disk and survives a
-/// crash instead of waiting for the screen to change.
-const STILL_SCREEN_REPEAT_INTERVAL: Duration = Duration::from_secs(1);
-/// Repeats are stamped this far behind the wall clock, so a frame captured
-/// just before one and delivered after it still lands later on the track.
-const STILL_SCREEN_REPEAT_LAG: Duration = Duration::from_millis(100);
 
 fn remap_video_timestamp(
     source_clock: &mut SourceClockState,
@@ -3633,15 +3625,6 @@ fn estimate_video_frame_duration_ns(video_info: &VideoInfo) -> u64 {
     1_000_000_000 / fps as u64
 }
 
-/// Where a repeat of the last frame goes while the screen is still: behind
-/// the wall clock by [`STILL_SCREEN_REPEAT_LAG`], and only once that is at
-/// least half a repeat interval past the last frame on the track.
-fn still_screen_repeat_timestamp(last_timestamp: Duration, now: Duration) -> Option<Duration> {
-    let timestamp = now.saturating_sub(STILL_SCREEN_REPEAT_LAG);
-    (timestamp >= last_timestamp.saturating_add(STILL_SCREEN_REPEAT_INTERVAL / 2))
-        .then_some(timestamp)
-}
-
 fn static_video_tail_timestamp(
     last_timestamp: Duration,
     stopped_at: Duration,
@@ -3836,7 +3819,6 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
         let source_clock = source_clock.detecting_skipped_frames();
         let mut source_clock = source_clock;
         let mut dropped_during_pause: u64 = 0;
-        let mut still_repeats: u64 = 0;
         let mut last_frame = None;
         let mut first_frame_offset = None;
         let mut start_gate = start_gate;
@@ -3877,45 +3859,7 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
                             }
                         }
                     } else {
-                        let repeats = <TVideo::Frame as VideoFrame>::repeats_while_still()
-                            && start_gate.is_none()
-                            && last_frame.is_some();
-                        let received = if repeats {
-                            tokio::select! {
-                                biased;
-                                received = next_frame(&mut video_rx) => Some(received),
-                                _ = tokio::time::sleep(STILL_SCREEN_REPEAT_INTERVAL) => None,
-                            }
-                        } else {
-                            Some(next_frame(&mut video_rx).await)
-                        };
-                        let Some((next, waited)) = received else {
-                            let (is_paused, total_pause_duration) = shared_pause.check();
-                            if !is_paused
-                                && let Some(offset) = first_frame_offset
-                                && let Some((_, last_timestamp)) = timestamp_span.get()
-                                && let Some(timestamp) = still_screen_repeat_timestamp(
-                                    last_timestamp,
-                                    timestamps
-                                        .instant()
-                                        .elapsed()
-                                        .saturating_sub(total_pause_duration)
-                                        .saturating_sub(offset),
-                                )
-                                && let Some(repeat) =
-                                    last_frame.as_ref().and_then(VideoFrame::duplicate)
-                            {
-                                muxer
-                                    .lock()
-                                    .await
-                                    .send_video_frame(repeat, timestamp)
-                                    .map_err(|error| video_mux_send_error(frame_count + 1, error))?;
-                                timestamp_span.record(timestamp);
-                                frame_count += 1;
-                                still_repeats += 1;
-                            }
-                            continue;
-                        };
+                        let (next, waited) = next_frame(&mut video_rx).await;
                         waited_for_frame = waited;
                         match next {
                             Some(frame) => (frame, false),
@@ -4316,10 +4260,6 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
                 total_pause_ms = final_pause_duration.as_millis(),
                 "Video frames dropped during pause"
             );
-        }
-
-        if still_repeats > 0 {
-            info!(still_repeats, "Repeated the last frame while the screen was still");
         }
 
         anomaly_tracker.log_stats_if_notable();
@@ -5892,15 +5832,6 @@ pub trait VideoFrame: Send + 'static {
         Self: Sized,
     {
         None
-    }
-
-    /// Whether the source goes quiet while its content does not change, so
-    /// the pipeline repeats the last frame until the next one arrives.
-    fn repeats_while_still() -> bool
-    where
-        Self: Sized,
-    {
-        false
     }
 }
 
@@ -9828,123 +9759,6 @@ mod tests {
             }
             let timestamps = sent.lock().unwrap().clone();
             assert_eq!(timestamps.first(), Some(&Duration::ZERO));
-        }
-
-        #[derive(Clone, Copy)]
-        struct StillScreenFrame {
-            timestamp: Timestamp,
-        }
-
-        impl VideoFrame for StillScreenFrame {
-            fn timestamp(&self) -> Timestamp {
-                self.timestamp
-            }
-
-            fn duplicate(&self) -> Option<Self> {
-                Some(*self)
-            }
-
-            fn repeats_while_still() -> bool {
-                true
-            }
-        }
-
-        struct StillScreenMuxer {
-            timestamps: Arc<std::sync::Mutex<Vec<Duration>>>,
-        }
-
-        impl Muxer for StillScreenMuxer {
-            type Config = Arc<std::sync::Mutex<Vec<Duration>>>;
-
-            async fn setup(
-                timestamps: Self::Config,
-                _output_path: PathBuf,
-                _video_config: Option<VideoInfo>,
-                _audio_config: Option<AudioInfo>,
-                _pause_flag: Arc<AtomicBool>,
-                _tasks: &mut TaskPool,
-            ) -> anyhow::Result<Self> {
-                Ok(Self { timestamps })
-            }
-
-            fn finish(&mut self, _timestamp: Duration) -> anyhow::Result<anyhow::Result<()>> {
-                Ok(Ok(()))
-            }
-        }
-
-        impl VideoMuxer for StillScreenMuxer {
-            type VideoFrame = StillScreenFrame;
-
-            fn send_video_frame(
-                &mut self,
-                _frame: Self::VideoFrame,
-                timestamp: Duration,
-            ) -> anyhow::Result<()> {
-                self.timestamps.lock().unwrap().push(timestamp);
-                Ok(())
-            }
-        }
-
-        impl AudioMuxer for StillScreenMuxer {
-            fn send_audio_frame(
-                &mut self,
-                _frame: AudioFrame,
-                _timestamp: Duration,
-            ) -> anyhow::Result<()> {
-                Ok(())
-            }
-        }
-
-        /// A still screen sends its first frame and then nothing: the last
-        /// frame keeps reaching the muxer while it stays still, so a crash
-        /// before Stop does not lose everything since the screen last changed.
-        #[tokio::test]
-        async fn still_screen_keeps_repeating_its_last_frame_before_stop() {
-            let temp_dir = tempfile::tempdir().unwrap();
-            let (sender, receiver) = flume::bounded(4);
-            let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let pipeline = OutputPipeline::builder(temp_dir.path().join("still.mp4"))
-                .with_video::<ChannelVideoSource<StillScreenFrame>>(ChannelVideoSourceConfig::new(
-                    VideoInfo::from_raw(cap_media_info::RawVideoFormat::Bgra, 16, 16, 30),
-                    receiver,
-                ))
-                .with_timestamps(Timestamps::now())
-                .build::<StillScreenMuxer>(sent.clone())
-                .await
-                .unwrap();
-
-            sender
-                .send_async(StillScreenFrame {
-                    timestamp: Timestamp::Instant(Instant::now()),
-                })
-                .await
-                .unwrap();
-            tokio::time::sleep(Duration::from_millis(2_600)).await;
-            let before_stop = sent.lock().unwrap().clone();
-            pipeline.stop().await.unwrap();
-
-            assert!(before_stop.len() >= 3, "{before_stop:?}");
-            assert!(
-                before_stop.windows(2).all(|pair| pair[1] > pair[0]),
-                "{before_stop:?}"
-            );
-            let last = *before_stop.last().unwrap();
-            assert!(
-                last >= Duration::from_millis(1_500) && last <= Duration::from_millis(2_600),
-                "{before_stop:?}"
-            );
-        }
-
-        #[test]
-        fn still_screen_repeat_lands_behind_the_clock_and_past_the_last_frame() {
-            assert_eq!(
-                still_screen_repeat_timestamp(Duration::ZERO, Duration::from_secs(1)),
-                Some(Duration::from_millis(900))
-            );
-            assert_eq!(
-                still_screen_repeat_timestamp(Duration::from_millis(600), Duration::from_secs(1)),
-                None
-            );
         }
 
         #[tokio::test]

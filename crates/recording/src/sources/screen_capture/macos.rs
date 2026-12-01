@@ -373,10 +373,6 @@ impl output_pipeline::VideoFrame for VideoFrame {
             capture: None,
         })
     }
-
-    fn repeats_while_still() -> bool {
-        true
-    }
 }
 
 struct CaptureLossTracker {
