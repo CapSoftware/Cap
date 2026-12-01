@@ -161,6 +161,8 @@ class CapDetailModel(
     private var lastBurst: TimeMark? = null
 
     private var deletedCommentIds = emptySet<String>()
+    private var commentEdits = 0
+    private var createdComments = emptyList<Pair<Int, CapComment>>()
 
     internal var poll: Job? = null
         private set
@@ -252,6 +254,7 @@ class CapDetailModel(
     private suspend fun performLoad() {
         if (content is Content.Loaded) return
         content = Content.Loading
+        val asked = commentEdits
         val fresh =
             try {
                 api.cap(id)
@@ -261,7 +264,7 @@ class CapDetailModel(
                     else Content.Unavailable(failure.error)
                 return
             }
-        apply(fresh)
+        apply(fresh, asked)
         attachPlaybackIfNeeded(fresh)
     }
 
@@ -276,19 +279,18 @@ class CapDetailModel(
         else Content.Restricted
     }
 
-    private fun apply(fresh: CapDetail) {
+    private fun apply(fresh: CapDetail, asked: Int) {
         val deleted = deletedCommentIds
-        content =
-            Content.Loaded(
-                if (deleted.isEmpty()) fresh
-                else
-                    fresh.copy(
-                        comments =
-                            fresh.comments.filter {
-                                it.id !in deleted && it.parentCommentId !in deleted
-                            }
-                    )
-            )
+        val served = fresh.comments.mapTo(HashSet()) { it.id }
+        val pending = detail?.comments.orEmpty().filter { it.id in pendingCommentIds }
+        val createdSince = createdComments.filter { (edit, comment) ->
+            edit > asked && comment.id !in served
+        }
+        val comments =
+            (fresh.comments + createdSince.map { it.second } + pending).filter {
+                it.id !in deleted && it.parentCommentId !in deleted
+            }
+        content = Content.Loaded(fresh.copy(comments = comments))
         if (fresh.cap.isOwned(session.credentials.userId)) session.capChanged(fresh.cap)
         startPollingIfNeeded(fresh)
     }
@@ -304,6 +306,7 @@ class CapDetailModel(
             var wait = POLL_FIRST
             repeat(POLL_ATTEMPTS) {
                 delay(wait)
+                val asked = commentEdits
                 val fresh =
                     try {
                         api.cap(id)
@@ -312,7 +315,7 @@ class CapDetailModel(
                     }
                 poll = null
                 val attached = mediaUrl != null
-                apply(fresh)
+                apply(fresh, asked)
                 attachPlaybackIfNeeded(fresh)
                 if (
                     fresh.transcriptionStatus == TranscriptionStatus.COMPLETE &&
@@ -542,6 +545,8 @@ class CapDetailModel(
 
     private fun replaceLocal(localId: String, comment: CapComment) {
         pendingCommentIds = pendingCommentIds - localId
+        commentEdits += 1
+        createdComments = createdComments + (commentEdits to comment)
         val detail = detail ?: return
         val others = detail.comments.filter { it.id != comment.id }
         val index = others.indexOfFirst { it.id == localId }
@@ -595,6 +600,7 @@ class CapDetailModel(
     }
 
     fun refresh(): Job = scope.launch {
+        val asked = commentEdits
         val fresh =
             try {
                 api.cap(id)
@@ -603,7 +609,7 @@ class CapDetailModel(
                 return@launch
             }
         val attached = mediaUrl != null
-        apply(fresh)
+        apply(fresh, asked)
         attachPlaybackIfNeeded(fresh)
         if (
             attached &&

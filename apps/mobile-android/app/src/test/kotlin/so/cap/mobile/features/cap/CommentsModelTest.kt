@@ -373,6 +373,49 @@ class CommentsModelTest {
     }
 
     @Test
+    fun aRefreshFromBeforeASendKeepsTheSentComment() = runBlocking {
+        val stale = HeldReply(json(detail(Samples.cap("cap_a"), comments = "[]")))
+        val holding = AtomicBoolean(false)
+        val model = model { request ->
+            when {
+                request.method == "POST" ->
+                    json(comment("c_new", content = "Hello", author = "user_richie"))
+                holding.get() && request.path == "/api/mobile/caps/cap_a" -> stale.answer()
+                else -> serving()(request)
+            }
+        }
+        model.load().join()
+        holding.set(true)
+
+        val refresh = model.refresh()
+        stale.arrived.await()
+        model.draft = "Hello"
+        checkNotNull(model.sendComment()).join()
+        stale.release.complete(Unit)
+        refresh.join()
+
+        assertEquals(listOf("c_new"), model.detail?.comments?.map { it.id })
+    }
+
+    @Test
+    fun aRefreshWhileACommentSendsKeepsItsPlaceholder() = runBlocking {
+        val held = HeldReply(json(comment("c_new", content = "Hello", author = "user_richie")))
+        val model = model(handler = serving(post = { held.answer() }))
+        model.load().join()
+        model.draft = "Hello"
+        val send = checkNotNull(model.sendComment())
+        held.arrived.await()
+
+        model.refresh().join()
+        assertEquals(model.pendingCommentIds, model.threads.map { it.id }.toSet())
+        assertEquals(1, model.pendingCommentIds.size)
+
+        held.release.complete(Unit)
+        send.join()
+        assertEquals(listOf("c_new"), model.threads.map { it.id })
+    }
+
+    @Test
     fun aFailedDeleteKeepsTheComment() = runBlocking {
         val model = model { request ->
             if (request.method == "DELETE") json("{}", status = 500)
