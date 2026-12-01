@@ -11,7 +11,6 @@ const CELLS = [
 	{ x: "right", y: "bottom", label: "Bottom right" },
 ] as const;
 
-/// Values are `x:y`, such as `left:bottom`; anything else selects no cell.
 export function CameraPositionGrid(props: {
 	value: string;
 	onChange: (value: string) => void;
