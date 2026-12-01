@@ -180,9 +180,12 @@ class CapDetailModel(
     val detail: CapDetail?
         get() = (content as? Content.Loaded)?.detail
 
-    val management: CapManagement by lazy { CapManagement(this, api, media, session, scope) }
+    val management: CapManagement by lazy {
+        CapManagement(this, api, media, session, session.scope)
+    }
 
     internal fun capUpdated(cap: CapSummary) {
+        if (!scope.isActive) return
         val current = detail ?: return
         content = Content.Loaded(current.copy(cap = cap))
     }

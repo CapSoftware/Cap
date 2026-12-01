@@ -1,5 +1,8 @@
 package so.cap.mobile.features.cap
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -20,6 +23,7 @@ import so.cap.kit.SnapshotCache
 import so.cap.mobile.app.ApiServer
 import so.cap.mobile.app.ApiServer.Companion.json
 import so.cap.mobile.app.HeldReply
+import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.ModelClock
 import so.cap.mobile.app.RecordedRequest
 import so.cap.mobile.app.Reply
@@ -41,6 +45,7 @@ class CapManagementTest {
 
     private suspend fun loaded(
         cap: String = Samples.cap("cap_a"),
+        capScope: CoroutineScope = clock.scope,
         handler: (RecordedRequest) -> Reply?,
     ): CapDetailModel {
         val started = ApiServer { request ->
@@ -60,7 +65,7 @@ class CapManagementTest {
                 api,
                 OkHttpClient(),
                 session,
-                clock.scope,
+                capScope,
             )
         model.load().join()
         return model
@@ -160,6 +165,67 @@ class CapManagementTest {
 
         assertFalse(checkNotNull(model.management.delete()).await())
         assertFalse(model.management.isGone)
+    }
+
+    private suspend fun libraryOf(): LibraryModel {
+        session.start()?.join()
+        val library = session.library(checkNotNull(session.currentLibraryKey))
+        library.loadIfNeeded().join()
+        return library
+    }
+
+    private fun libraryRoutes(request: RecordedRequest, vararg caps: String): Reply? =
+        when {
+            request.path.startsWith("/api/mobile/caps?") -> json(Samples.page(caps.toList()))
+            request.path == "/api/mobile/bootstrap" -> json(Samples.bootstrap())
+            request.path == "/api/desktop/plan" -> json(Samples.plan(upgraded = true))
+            else -> null
+        }
+
+    @Test
+    fun aRenameFinishesInTheLibraryAfterThePageIsGone() = runBlocking {
+        val capScope = CoroutineScope(clock.scope.coroutineContext + SupervisorJob())
+        val held = HeldReply(json(Samples.cap("cap_a", title = "Renamed")))
+        val walkthrough = Samples.cap("cap_a", title = "Walkthrough")
+        val model =
+            loaded(walkthrough, capScope) {
+                if (it.path.endsWith("/title")) held.answer() else libraryRoutes(it, walkthrough)
+            }
+        val library = libraryOf()
+
+        val renaming = checkNotNull(model.management.rename("Renamed"))
+        held.arrived.await()
+        capScope.cancel()
+        held.release.complete(Unit)
+        renaming.join()
+
+        assertEquals(listOf("Renamed"), library.caps.map { it.title })
+        assertEquals("Title updated", toast)
+    }
+
+    @Test
+    fun aBlockFinishesInTheLibraryAfterThePageIsGone() = runBlocking {
+        val capScope = CoroutineScope(clock.scope.coroutineContext + SupervisorJob())
+        val held = HeldReply(json("""{"success":true}"""))
+        val someoneElses = Samples.cap("cap_a", owned = false)
+        val model =
+            loaded(someoneElses, capScope) {
+                if (it.path == "/api/mobile/user/blocks") {
+                    held.answer()
+                } else {
+                    libraryRoutes(it, someoneElses)
+                }
+            }
+        val library = libraryOf()
+
+        val blocking = checkNotNull(model.management.blockOwner())
+        held.arrived.await()
+        capScope.cancel()
+        held.release.complete(Unit)
+        blocking.join()
+
+        assertEquals(emptyList<String>(), library.caps.map { it.id })
+        assertEquals("User blocked", toast)
     }
 
     @Test
