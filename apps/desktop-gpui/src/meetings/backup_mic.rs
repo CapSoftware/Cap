@@ -146,20 +146,25 @@ const OWN_FIRST_CHECKS: u32 = 40;
 const ASIDE_WAIT: Duration = Duration::from_secs(10);
 
 impl Meetings {
-    /// Opens the backup once the note's own microphone has delivered (or
-    /// had its chance to), unless it is the built-in microphone with the
-    /// lid closed, which can't hear.
+    /// Opens the backup once the note's own microphone has delivered, failed
+    /// to open, or had its chance to, unless it is the built-in microphone
+    /// with the lid closed, which can't hear.
     pub(super) fn open_backup(&mut self, doc_id: String, planned: Planned, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             for _ in 0..OWN_FIRST_CHECKS {
                 let heard = this
                     .update(cx, |this, _| {
-                        this.recording
-                            .as_ref()
-                            .filter(|r| r.doc_id == doc_id)
-                            .and_then(|r| r.capture.as_ref())
-                            .and_then(|capture| capture.stats().mic)
-                            .is_none_or(|mic| mic.real_at_ms > 0)
+                        let failed = this.active.as_ref().is_some_and(|active| {
+                            matches!(active.mic.health, capture::SourceHealth::Error(_))
+                        });
+                        failed
+                            || this
+                                .recording
+                                .as_ref()
+                                .filter(|r| r.doc_id == doc_id)
+                                .and_then(|r| r.capture.as_ref())
+                                .and_then(|capture| capture.stats().mic)
+                                .is_none_or(|mic| mic.real_at_ms > 0)
                     })
                     .unwrap_or(true);
                 if heard {
