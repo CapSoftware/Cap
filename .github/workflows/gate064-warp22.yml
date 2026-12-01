@@ -1,0 +1,59 @@
+name: gate064 2B windows-2022 WARP export, main vs E with debug logs
+
+on:
+  push:
+    branches: ["ci/gate064-warp22"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  warp:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: cli-windows, run-id: 46656871372, github-token: "${{ github.token }}", path: dl/main }
+      - uses: actions/download-artifact@v4
+        with: { name: cli-windows, run-id: 46656870012, github-token: "${{ github.token }}", path: dl/e }
+      - name: Unpack and make the bench project
+        shell: bash
+        run: |
+          set -euo pipefail
+          for s in main e; do mkdir -p bins/$s && tar -xzf dl/$s/*.tgz -C bins/$s && cat bins/$s/commit.txt; done
+          choco install ffmpeg -y --no-progress >/dev/null
+          mkdir -p proj/bench.cap/content
+          ffmpeg -v error -f lavfi -i "testsrc=duration=10:size=1920x1080:rate=30" -c:v libx264 -pix_fmt yuv420p proj/bench.cap/content/display.mp4
+          cat > proj/bench.cap/recording-meta.json <<'J'
+          {"pretty_name": "Export Benchmark Test", "sharing": null, "display": {"path": "content/display.mp4", "fps": 30}, "camera": null, "audio": null, "cursor": null}
+          J
+          cat > proj/bench.cap/project-config.json <<'J'
+          {"aspectRatio": null, "background": {"source": {"type": "color", "value": [30, 30, 46]}, "blur": 0.0, "padding": 0.0, "rounding": 0.0, "inset": 0, "shadow": 50.0},
+           "camera": {"hide": true, "mirror": false, "position": {}, "rounding": 100.0, "shadow": 40.0, "size": 30.0}, "audio": {"mute": true},
+           "cursor": {"hideWhenIdle": false, "size": 100, "type": "pointer", "tension": 170.0, "mass": 1.0, "friction": 18.0, "raw": false},
+           "hotkeys": {"show": true}, "timeline": {"segments": [{"recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0}], "zoomSegments": []}}
+          J
+      - name: Export, interleaved, debug logs
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p logs
+          S='{"format":"Mp4","fps":30,"resolution_base":{"x":1920,"y":1080},"compression":"Maximum","custom_bpp":null}'
+          for rep in 1 2 3; do
+            for s in main e; do
+              rm -rf work && cp -r proj/bench.cap work
+              t0=$(date +%s.%N)
+              bins/$s/bin/cap.exe --log-level debug export work --output out-$s-$rep.mp4 --settings-json "$S" > logs/$s-$rep.log 2>&1
+              rc=$?
+              t1=$(date +%s.%N)
+              echo "ROW $s rep $rep rc $rc s $(echo "$t1 - $t0" | bc) bytes $(stat -c %s out-$s-$rep.mp4 2>/dev/null)" | tee -a logs/rows.txt
+            done
+          done
+          for s in main e; do echo "== $s"; grep -iE "adapter|composite|pipeline|plain|nv12|convert|shader|wgpu" logs/$s-1.log | sed -E 's/^[^ ]+ +//' | sort | uniq -c | sort -rn | head -40; done | tee logs/keylines.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: warp22-logs
+          path: logs
+          retention-days: 5
