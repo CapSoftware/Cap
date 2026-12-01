@@ -1403,22 +1403,23 @@ impl Scan {
         for (run_index, run) in identity.runs.iter().enumerate() {
             let reading = &self.readings[run.reading as usize];
             let ranges = self.strict_hits(identity, run.reading, category, known);
-            let read_plain = plain(&reading.text);
-            let piece_of_coming = ranges.is_empty()
-                && !reading.spans.is_empty()
-                && read_plain.chars().count() >= 4
-                && identity.runs[run_index + 1..]
+            let piece_of_coming = if ranges.is_empty() && !reading.spans.is_empty() {
+                let coming = identity.runs[run_index + 1..]
                     .iter()
                     .zip(&hit_values[run_index + 1..])
                     .take_while(|(later, _)| {
                         later.t0 <= self.nth_frame_after(run.t1, self.switches.strict) + 1e-6
                     })
-                    .any(|(_, values)| values.iter().any(|value| value.contains(&read_plain)));
+                    .flat_map(|(_, values)| values.iter().map(String::as_str))
+                    .collect::<Vec<_>>();
+                typed_piece(&reading.text, reading.spans.len(), &coming)
+            } else {
+                None
+            };
             let mut hit = (false, false, false);
-            let (rect, t1) = if piece_of_coming {
+            let (rect, t1) = if let Some(piece) = piece_of_coming {
                 hit.2 = true;
-                let whole = [(0, reading.spans.len())];
-                (self.span_rect(run.rect, reading, &whole), run.t1)
+                (self.span_rect(run.rect, reading, &[piece]), run.t1)
             } else if !ranges.is_empty() {
                 let len = reading.spans.len();
                 let own = ranges.iter().any(|&(start, end)| {
@@ -1635,6 +1636,45 @@ fn same_spot(a: &RedactionKey, b: &RedactionKey) -> bool {
     let h = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
     let smaller = (a.w * a.h).min(b.w * b.h);
     w > 0.0 && h > 0.0 && smaller > 0.0 && w * h >= smaller * 0.5
+}
+
+/// The characters of `text` (at most `len`) that are a piece of a value still
+/// being typed, given the values read on the line soon after (`coming`,
+/// lower case, no whitespace): the whole line when it sits inside one, else
+/// the longest tail from a word start that one begins with, so a label in
+/// front of the field does not stop it. Four characters at least.
+fn typed_piece(text: &str, len: usize, coming: &[&str]) -> Option<(usize, usize)> {
+    let longest = coming.iter().map(|value| value.len()).max()?;
+    let chars = text.chars().collect::<Vec<_>>();
+    // The line once without whitespace, lower case, with where each
+    // character starts in it: every tail is a slice, and only tails no
+    // longer than a value are compared, so a long line costs one pass.
+    let mut plain = String::with_capacity(text.len());
+    let mut at = Vec::with_capacity(chars.len());
+    for c in &chars {
+        at.push(plain.len());
+        if !c.is_whitespace() {
+            plain.extend(c.to_lowercase());
+        }
+    }
+    if plain.len() <= longest
+        && plain.chars().count() >= 4
+        && coming.iter().any(|value| value.contains(plain.as_str()))
+    {
+        return Some((0, len));
+    }
+    let word_start = |start: usize| {
+        let before = chars[start - 1];
+        !chars[start].is_whitespace()
+            && (before.is_whitespace() || !(before.is_alphanumeric() || "._%+'-@".contains(before)))
+    };
+    (1..chars.len().min(len))
+        .filter(|&start| plain.len() - at[start] <= longest && word_start(start))
+        .find(|&start| {
+            let tail = &plain[at[start]..];
+            tail.chars().count() >= 4 && coming.iter().any(|value| value.starts_with(tail))
+        })
+        .map(|start| (start, len))
 }
 
 /// Whether two reads of a line are the same text read with some noise:
@@ -2499,6 +2539,110 @@ mod tests {
         let masked = |t| regions.iter().any(|region| region.rect_at(t).is_some());
         assert!(masked(0.15), "{regions:?}");
         assert!(masked(0.75), "{regions:?}");
+    }
+
+    #[test]
+    fn a_typed_piece_after_a_label_is_masked_before_the_at() {
+        let mut scan = Scan::new(0, 1000, 500, 960);
+        scan.fps_estimate = 30.0;
+        scan.end_time = Some(4.0);
+        scan.frame_times = (0..120).map(|i| f64::from(i) / 30.0).collect();
+        let mut identity = Identity::default();
+        let line = Rect::new(100.0, 100.0, 270.0, 20.0);
+        for (index, (t0, t1, text)) in [
+            (0.0, 0.5, "Email: jane.doe"),
+            (0.5, 1.0, "Email: jane.doe@example.com"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let own = classify_line(text)
+                .into_iter()
+                .filter(|f| f.category == RedactCategory::Email)
+                .collect::<Vec<_>>();
+            assert_eq!(own.is_empty(), index == 0, "{text}: {own:?}");
+            let len = text.chars().count();
+            scan.readings.push(Reading {
+                text: text.into(),
+                spans: (0..len)
+                    .map(|i| (i as f32 / len as f32, (i + 1) as f32 / len as f32))
+                    .collect(),
+                own: own.clone(),
+                cut_left: false,
+                cut_right: false,
+                confidence: 1.0,
+            });
+            if !own.is_empty() {
+                identity.findings.insert(index as u32, own);
+            }
+            // The line grows as the address is typed in.
+            let rect = Rect::new(line.x, line.y, line.w * len as f32 / 27.0, line.h);
+            identity.runs.push(Run {
+                t0,
+                t1,
+                rect,
+                reading: index as u32,
+            });
+        }
+        scan.identities.push(identity);
+        let regions = scan.regions();
+        // "jane.doe" is characters 7..15 of the 15 the first read shows.
+        let typed = Rect::new(
+            line.x + line.w * 7.0 / 27.0,
+            line.y,
+            line.w * 8.0 / 27.0,
+            line.h,
+        );
+        for t in [0.1, 0.25, 0.4] {
+            let covered = regions
+                .iter()
+                .filter_map(|region| region.rect_at(t))
+                .any(|m| {
+                    m.x * 1000.0 <= typed.x + 0.5
+                        && (m.x + m.w) * 1000.0 >= typed.right() - 0.5
+                        && m.y * 500.0 <= typed.y + 0.5
+                        && (m.y + m.h) * 500.0 >= typed.bottom() - 0.5
+                });
+            assert!(covered, "{t} {regions:?}");
+        }
+    }
+
+    #[test]
+    fn a_label_alone_is_not_a_typed_piece() {
+        assert_eq!(
+            typed_piece("Email: jane.doe", 15, &["jane.doe@example.com"]),
+            Some((7, 15))
+        );
+        assert_eq!(
+            typed_piece("Email:jane.doe", 14, &["jane.doe@example.com"]),
+            Some((6, 14))
+        );
+        assert_eq!(typed_piece("Email: ja", 9, &["jane.doe@example.com"]), None);
+        assert_eq!(
+            typed_piece("Email: jane.doe", 15, &["john@example.com"]),
+            None
+        );
+        assert_eq!(typed_piece("jo@exa", 6, &["jo@example.com"]), Some((0, 6)));
+        assert_eq!(typed_piece("Email: jane.doe", 15, &[]), None);
+    }
+
+    #[test]
+    fn a_long_line_is_looked_at_once() {
+        // Twenty thousand characters of short words, then the typed piece.
+        let mut text = "ab ".repeat(6_664);
+        text.push_str("Email: jane.doe");
+        let len = text.chars().count();
+        let start = std::time::Instant::now();
+        assert_eq!(
+            typed_piece(&text, len, &["jane.doe@example.com"]),
+            Some((len - 8, len))
+        );
+        assert_eq!(typed_piece(&text, len, &["john@example.com"]), None);
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(250),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
