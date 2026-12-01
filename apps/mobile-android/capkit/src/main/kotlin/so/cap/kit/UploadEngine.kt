@@ -15,7 +15,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.Response
+import okio.Buffer
 import okio.BufferedSink
+import okio.ForwardingSink
+import okio.buffer
 import okio.source
 
 sealed interface UploadError {
@@ -143,11 +146,19 @@ class UploadEngine(private val environment: CapEnvironment) {
         }
     }
 
-    suspend fun send(prepared: PreparedUploadRequest) {
+    suspend fun send(
+        prepared: PreparedUploadRequest,
+        onProgress: (sent: Long, total: Long) -> Unit = { _, _ -> },
+    ) {
+        val request = prepared.request
+        val counted = request.body?.let { ProgressBody(it, onProgress) }
         val status =
-            client.newCall(prepared.request).status().getOrElse {
-                throw UploadException(UploadError.Transport(CapApiError.from(it)))
-            }
+            client
+                .newCall(request.newBuilder().method(request.method, counted).build())
+                .status()
+                .getOrElse {
+                    throw UploadException(UploadError.Transport(CapApiError.from(it)))
+                }
         if (status !in 200..299) throw UploadException(UploadError.Rejected(status))
     }
 
@@ -208,5 +219,32 @@ private class FileBody(private val file: File) : RequestBody() {
 
     override fun writeTo(sink: BufferedSink) {
         file.source().use { sink.writeAll(it) }
+    }
+}
+
+private class ProgressBody(
+    private val body: RequestBody,
+    private val onProgress: (sent: Long, total: Long) -> Unit,
+) : RequestBody() {
+    override fun contentType(): MediaType? = body.contentType()
+
+    override fun contentLength(): Long = body.contentLength()
+
+    override fun isOneShot(): Boolean = body.isOneShot()
+
+    override fun writeTo(sink: BufferedSink) {
+        val total = contentLength()
+        var sent = 0L
+        val counting =
+            object : ForwardingSink(sink) {
+                    override fun write(source: Buffer, byteCount: Long) {
+                        super.write(source, byteCount)
+                        sent += byteCount
+                        onProgress(sent, total)
+                    }
+                }
+                .buffer()
+        body.writeTo(counting)
+        counting.flush()
     }
 }

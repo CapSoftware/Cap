@@ -12,6 +12,16 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlin.math.min
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import so.cap.kit.CapApiException
+import so.cap.kit.CapId
 import so.cap.kit.CapJson
 import so.cap.kit.PendingUpload
 import so.cap.kit.UploadError
@@ -23,6 +33,9 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
     CoroutineWorker(context, parameters) {
     private val services
         get() = (applicationContext as CapApplication).services
+
+    private var lastFraction = -1.0
+    private val serverReports = ProgressThrottle(5.seconds)
 
     override suspend fun doWork(): Result {
         val capId = inputData.getString(CAP_ID) ?: return Result.failure()
@@ -63,8 +76,13 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
         prepared.temporaryBody?.let {
             services.pendingUploads.add(record.copy(temporaryBody = it.path))
         }
+        val sent = MutableStateFlow(0L)
         try {
-            services.uploads.send(prepared)
+            coroutineScope {
+                val reporting = launch { sent.collect { reportProgress(record, it) } }
+                services.uploads.send(prepared) { bytes, _ -> sent.value = bytes }
+                reporting.cancel()
+            }
         } catch (error: UploadException) {
             val reason = error.error
             if (reason is UploadError.Transport && reason.error.isRetryable) return Result.retry()
@@ -77,11 +95,26 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
         return null
     }
 
+    private suspend fun reportProgress(record: PendingUpload, sent: Long) {
+        val total = record.contentLength
+        val fraction = if (total > 0) min(1.0, sent.toDouble() / total) else 0.0
+        if (fraction >= 1 || fraction - lastFraction >= 0.005) {
+            lastFraction = fraction
+            setProgress(workDataOf(FRACTION to fraction))
+        }
+        if (record.isImage || !serverReports.shouldReport(finished = sent >= total)) return
+        val capId = CapId.parse(record.capId) ?: return
+        try {
+            services.api.updateUploadProgress(capId, sent, total)
+        } catch (_: CapApiException) {}
+    }
+
     private fun failure(message: String) = Result.failure(workDataOf(MESSAGE to message))
 
     companion object {
         const val TAG = "upload"
         const val MESSAGE = "message"
+        const val FRACTION = "fraction"
         private const val CAP_ID = "capId"
         private const val FILE_NAME = "fileName"
         private const val CONTENT_TYPE = "contentType"
@@ -116,5 +149,19 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
                     .build()
             workManager.enqueueUniqueWork(workName(record.capId), ExistingWorkPolicy.KEEP, request)
         }
+    }
+}
+
+class ProgressThrottle(
+    private val interval: Duration,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
+) {
+    private var last: TimeMark? = null
+
+    fun shouldReport(finished: Boolean): Boolean {
+        val previous = last
+        if (!finished && previous != null && previous.elapsedNow() < interval) return false
+        last = timeSource.markNow()
+        return true
     }
 }
