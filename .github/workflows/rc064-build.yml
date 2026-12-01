@@ -38,6 +38,10 @@ jobs:
             ref: 5a1b9c73a5b63fe6ab349a1c849c579c961f645a
           - name: ship
             ref: 5a1b9c73a5b63fe6ab349a1c849c579c961f645a
+          - name: ship063
+            ref: cap-v0.6.3
+          - name: shipfin
+            ref: cf3358945084a51cc48c3e160aca58ddd51080bb
           - name: ship9eff
             ref: 9eff8a80c1ff24cf22e5feedd956465a862bda5e
           - name: shipab

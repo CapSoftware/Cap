@@ -1447,6 +1447,8 @@ def perf_playback(side, sb, project):
     env = {"CAP_GPUI_AUTO_EDITOR": str(project), "CAP_GPUI_AUTO_PLAYBACK": "16"}
     if os.environ.get("GATE_FRAME_STATS") == "1":
         env["CAP_GPUI_AUTO_FRAME_STATS"] = "14"
+    if os.environ.get("GATE_PLAY_RUST_LOG"):
+        env["RUST_LOG"] = os.environ["GATE_PLAY_RUST_LOG"]
     proc = sb.launch(side, "perf-play", env)
     entry = {}
     elapsed, _ = wait_window(proc, 90, min_size=400)
@@ -1461,6 +1463,7 @@ def perf_playback(side, sb, project):
         time.sleep(5)
     entry["frame_stats"] = tail(proc, 4, grep=["frame stats", "playback fps"])
     entry["log_errors"] = tail(proc, 6, grep=["ERROR", "panicked"])
+    entry["pipeline"] = tail(proc, 3, grep=["composite pipelines", "full composite pipeline"])
     kill(proc)
     return entry
 
