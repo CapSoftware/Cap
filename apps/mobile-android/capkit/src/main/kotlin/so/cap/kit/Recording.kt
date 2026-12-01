@@ -131,11 +131,16 @@ sealed interface RecordingError {
 
     data object MissingSegments : RecordingError
 
+    data object TooLong : RecordingError
+
     val description: String
         get() =
             when (this) {
                 Empty -> "Nothing was recorded."
                 MissingSegments -> "Part of the recording is missing, so it can't be finished."
+                TooLong ->
+                    "Recordings on the free plan can be up to 5 minutes. " +
+                        "Upgrade to Cap Pro for longer ones."
             }
 }
 
