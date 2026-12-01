@@ -204,6 +204,7 @@ class CapDetailModel(
             } else {
                 mediaKind = playback.kind
                 mediaUrl = url
+                playbackFailed = false
             }
         } catch (_: CapApiException) {
             playbackFailed = !detail.cap.isProcessing

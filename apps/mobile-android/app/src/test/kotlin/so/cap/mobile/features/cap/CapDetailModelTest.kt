@@ -522,6 +522,21 @@ class CapDetailModelTest {
     }
 
     @Test
+    fun aVideoThatAttachesOnRefreshClearsTheFailure() = runBlocking {
+        var refused = true
+        val model =
+            model(handler = serving(playbackUrl = { if (refused) null else "$it/media/demo.mp4" }))
+        model.load().join()
+        assertTrue(model.playbackFailed)
+
+        refused = false
+        model.refresh().join()
+
+        assertEquals("${checkNotNull(server).environment.baseUrl}/media/demo.mp4", model.mediaUrl)
+        assertFalse(model.playbackFailed)
+    }
+
+    @Test
     fun refreshingAttachesTheVideoOnce() = runBlocking {
         val model = model(handler = serving())
         model.load().join()
