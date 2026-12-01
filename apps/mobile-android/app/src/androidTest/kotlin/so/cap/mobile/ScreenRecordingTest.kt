@@ -1,0 +1,112 @@
+package so.cap.mobile
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import java.util.regex.Pattern
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import so.cap.mobile.services.ScreenRecordingService
+import so.cap.mobile.services.ScreenRecordingState
+
+@RunWith(AndroidJUnit4::class)
+class ScreenRecordingTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private val app = ApplicationProvider.getApplicationContext<CapApplication>()
+    private val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+    private val fixture =
+        InstrumentationRegistry.getArguments().getString("capFixtureUrl") ?: "http://localhost:4310"
+    private lateinit var scenario: ActivityScenario<MainActivity>
+
+    @Before
+    fun openScreenMode() {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
+        automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            automation.grantRuntimePermission(
+                app.packageName,
+                Manifest.permission.POST_NOTIFICATIONS,
+            )
+        }
+        scenario =
+            ActivityScenario.launch(
+                Intent(app, MainActivity::class.java)
+                    .putExtra(LaunchArguments.API_BASE_URL, fixture)
+                    .putExtra(
+                        LaunchArguments.DEBUG_SESSION,
+                        "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie",
+                    )
+            )
+        compose.onNode(hasText("Record") and isSelectable()).performClick()
+        compose.onNode(hasText("Screen")).performClick()
+    }
+
+    @After
+    fun signOut() {
+        ScreenRecordingService.stop(app)
+        runBlocking { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
+        scenario.close()
+        app.services.vault.clear()
+    }
+
+    @Test
+    fun stoppingFromTheNotificationEndsTheRecordingAndOpensCap() {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        runBlocking {
+            ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+        }
+        device.pressHome()
+        device.openNotification()
+        val stop = device.wait(Until.findObject(By.text(STOP)), WAIT_MILLIS)
+        assertNotNull(stop)
+        stop.click()
+        runBlocking { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
+
+        assertTrue(device.wait(Until.hasObject(By.pkg(app.packageName).depth(0)), WAIT_MILLIS))
+    }
+
+    private fun acceptCaptureConsent() {
+        val entireScreen = By.text(ENTIRE_SCREEN)
+        val singleApp = device.wait(Until.findObject(By.text(SINGLE_APP)), CHOICE_MILLIS)
+        if (singleApp != null) {
+            singleApp.click()
+            device.wait(Until.findObject(entireScreen), WAIT_MILLIS)?.click()
+        }
+        val start = device.wait(Until.findObject(By.text(START)), WAIT_MILLIS)
+        assertNotNull(start)
+        start.click()
+    }
+
+    private companion object {
+        const val WAIT_MILLIS = 10_000L
+        const val CHOICE_MILLIS = 3_000L
+        val STOP: Pattern = Pattern.compile("Stop", Pattern.CASE_INSENSITIVE)
+        val SINGLE_APP: Pattern = Pattern.compile("A single app", Pattern.CASE_INSENSITIVE)
+        val ENTIRE_SCREEN: Pattern =
+            Pattern.compile("(Entire|Full) screen", Pattern.CASE_INSENSITIVE)
+        val START: Pattern =
+            Pattern.compile("Start( now| recording)?|Share screen", Pattern.CASE_INSENSITIVE)
+    }
+}
