@@ -44,6 +44,7 @@ class CameraRecorder(
             }
             is RecorderCommand.Start -> start(command.job)
             RecorderCommand.Stop -> stop()
+            RecorderCommand.Cancel -> cancel()
         }
     }
 
@@ -54,6 +55,7 @@ class CameraRecorder(
 
     fun release() {
         released = true
+        cancel()
         camera?.close()
         camera = null
         settle()
@@ -141,6 +143,22 @@ class CameraRecorder(
                     model.recordingFinished(result)
                     settle()
                 }
+            }
+        }
+    }
+
+    private fun cancel() {
+        val writer = writer ?: return
+        val renderer = renderer ?: return
+        this.writer = null
+        microphone?.stop()
+        microphone = null
+        pending++
+        renderer.stopEncoding {
+            writer.cancel()
+            main.post {
+                pending--
+                settle()
             }
         }
     }

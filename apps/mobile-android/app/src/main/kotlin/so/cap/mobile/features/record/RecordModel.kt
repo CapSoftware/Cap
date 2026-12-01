@@ -51,6 +51,8 @@ sealed interface RecorderCommand {
     data class Start(val job: RecordingJob) : RecorderCommand
 
     data object Stop : RecorderCommand
+
+    data object Cancel : RecorderCommand
 }
 
 class RecordModel(
@@ -113,6 +115,7 @@ class RecordModel(
     }
 
     fun teardown() {
+        if (isRecording) discard()
         wantsCamera = false
         cameraRunning = false
         send(RecorderCommand.Close)
@@ -176,6 +179,16 @@ class RecordModel(
         limitJob?.cancel()
         phase = RecordPhase.Finishing
         send(RecorderCommand.Stop)
+    }
+
+    fun discard() {
+        val jobId = jobId ?: return
+        if (!isRecording && phase != RecordPhase.Finishing) return
+        limitJob?.cancel()
+        send(RecorderCommand.Cancel)
+        RecordingUploads.markActive(jobId, false)
+        throwAway(jobId)
+        becomeReady()
     }
 
     fun recordingFinished(result: Result<Double>) {

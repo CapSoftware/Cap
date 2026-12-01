@@ -35,12 +35,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -155,12 +157,43 @@ fun RecordScreen(
             insets?.show(WindowInsetsCompat.Type.systemBars())
         }
     }
+    var confirmingDiscard by remember { mutableStateOf(false) }
     val close: () -> Unit = {
-        if (!model.isRecording && model.phase != RecordPhase.Finishing) onClose()
+        if (model.isRecording) {
+            confirmingDiscard = true
+        } else if (model.phase != RecordPhase.Finishing) {
+            onClose()
+        }
     }
     BackHandler(onBack = close)
 
     CapTheme(darkTheme = true) {
+        if (confirmingDiscard) {
+            AlertDialog(
+                onDismissRequest = { confirmingDiscard = false },
+                title = { Text(stringResource(R.string.recorder_discard_title)) },
+                text = { Text(stringResource(R.string.recorder_discard_message)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmingDiscard = false
+                            model.discard()
+                            onClose()
+                        }
+                    ) {
+                        Text(
+                            stringResource(R.string.recorder_discard),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmingDiscard = false }) {
+                        Text(stringResource(R.string.recorder_keep))
+                    }
+                },
+            )
+        }
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
             val phase = model.phase
             val live =
@@ -216,7 +249,8 @@ private fun Controls(
                 icon = R.drawable.ic_close,
                 label =
                     stringResource(
-                        R.string.recorder_close
+                        if (model.isRecording) R.string.recorder_discard_recording
+                        else R.string.recorder_close
                     ),
                 size = 44,
                 enabled = !finishing,

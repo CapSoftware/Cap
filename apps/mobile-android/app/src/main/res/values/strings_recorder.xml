@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="recorder_discard_recording">Discard recording</string>
     <string name="recorder_mode_instant">Instant Mode</string>
     <string name="recorder_mode_instant_short">Instant</string>
     <string name="recorder_mode_studio">Studio Mode</string>
@@ -19,4 +20,8 @@
     <string name="recorder_open_settings">Open Settings</string>
     <string name="recorder_microphone_off">Microphone off</string>
     <string name="recorder_free_limit">Free plan recordings stop at 5 minutes.\nCap Pro has no limit.</string>
+    <string name="recorder_discard_title">Discard this recording?</string>
+    <string name="recorder_discard_message">It will be deleted and its link will stop working.</string>
+    <string name="recorder_discard">Discard</string>
+    <string name="recorder_keep">Keep recording</string>
 </resources>
