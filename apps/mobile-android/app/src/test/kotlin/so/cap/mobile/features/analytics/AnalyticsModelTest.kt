@@ -117,6 +117,29 @@ class AnalyticsModelTest {
     }
 
     @Test
+    fun switchingOrganizationCancelsTheLoadForTheOneLeft() = runBlocking {
+        val held = HeldReply(available(42))
+        val model = model { held.answer() }
+
+        val load = checkNotNull(model.load())
+        held.arrived.await()
+        model.organizationChanged("org_other")
+        load.join()
+        held.release.complete(Unit)
+
+        assertTrue(load.isCancelled)
+        model.organizationChanged("org_cap")
+        assertEquals(State.Loading, model.state)
+        assertNull(
+            cache.read(
+                AnalyticsData.serializer(),
+                Samples.richie.userId,
+                "analytics-org_cap-all-7d",
+            )
+        )
+    }
+
+    @Test
     fun analyticsThatAreNotAvailableNeedCapPro() = runBlocking {
         val model = model { json("""{"available":false,"data":null}""") }
 

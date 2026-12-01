@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import so.cap.kit.AnalyticsData
@@ -48,6 +49,7 @@ class AnalyticsModel(
 
     private val states = mutableStateMapOf<Key, State>()
     private val refreshing = mutableStateMapOf<Key, Unit>()
+    private val loads = mutableMapOf<Key, Job>()
 
     val key: Key
         get() = Key(organizationId, range, spaceId)
@@ -59,7 +61,10 @@ class AnalyticsModel(
         get() = key in refreshing
 
     fun organizationChanged(id: String?) {
-        if (id != organizationId) spaceId = null
+        if (id != organizationId) {
+            spaceId = null
+            loads.values.toList().forEach { it.cancel() }
+        }
         organizationId = id
     }
 
@@ -68,13 +73,18 @@ class AnalyticsModel(
         if (key.organizationId == null || key in refreshing) return null
         if (!force && states[key] is State.Loaded) return null
         refreshing[key] = Unit
-        return coroutineScope.launch {
-            try {
-                fetch(key)
-            } finally {
-                refreshing.remove(key)
+        val job =
+            coroutineScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    fetch(key)
+                } finally {
+                    refreshing.remove(key)
+                    loads.remove(key)
+                }
             }
-        }
+        loads[key] = job
+        job.start()
+        return job
     }
 
     private suspend fun fetch(key: Key) {
