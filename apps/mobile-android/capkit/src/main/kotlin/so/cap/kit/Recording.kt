@@ -94,7 +94,52 @@ data class RecordingJob(
 
     val isFinished: Boolean
         get() = phase == Phase.COMPLETED || phase == Phase.FAILED
+
+    val isReadyToComplete: Boolean
+        get() =
+            phase == Phase.UPLOADING &&
+                capId != null &&
+                durationSeconds != null &&
+                segments.isNotEmpty() &&
+                segments.all { it.state == RecordedSegment.State.UPLOADED }
+
+    fun completion(): RecordingCompletion {
+        val duration = durationSeconds
+        if (duration == null || !(duration > 0)) throw RecordingException(RecordingError.Empty)
+        val video = media(RecordingTrack.VIDEO)
+        if (video.isEmpty()) throw RecordingException(RecordingError.Empty)
+        return RecordingCompletion(duration, totalBytes, video, media(RecordingTrack.AUDIO))
+    }
+
+    private fun media(track: RecordingTrack): List<RecordingCompletion.Segment> {
+        val items =
+            segments.filter { it.track == track && !it.isInitialization }.sortedBy { it.index }
+        val hasInitialization = segments.any { it.track == track && it.isInitialization }
+        val contiguous = items.withIndex().all { (position, item) -> item.index == position + 1 }
+        if ((items.isNotEmpty() && !hasInitialization) || !contiguous) {
+            throw RecordingException(RecordingError.MissingSegments)
+        }
+        return items.map {
+            val duration = if (it.duration >= 0.001) minOf(it.duration, 10.0) else 0.001
+            RecordingCompletion.Segment(it.index, duration)
+        }
+    }
 }
+
+sealed interface RecordingError {
+    data object Empty : RecordingError
+
+    data object MissingSegments : RecordingError
+
+    val description: String
+        get() =
+            when (this) {
+                Empty -> "Nothing was recorded."
+                MissingSegments -> "Part of the recording is missing, so it can't be finished."
+            }
+}
+
+class RecordingException(val error: RecordingError) : Exception(error.description)
 
 object RecordingTargetPlanner {
     const val LOOKAHEAD = 8

@@ -158,6 +158,144 @@ class RecordingTest {
     }
 
     @Test
+    fun completionListsContiguousSegments() {
+        val recorded =
+            job(
+                    phase = RecordingJob.Phase.UPLOADING,
+                    segments =
+                        listOf(
+                            segment(RecordingTrack.VIDEO, 0),
+                            segment(RecordingTrack.VIDEO, 2, duration = 0.4),
+                            segment(RecordingTrack.VIDEO, 1),
+                            segment(RecordingTrack.AUDIO, 0),
+                            segment(RecordingTrack.AUDIO, 1, duration = 0.0),
+                        ),
+                )
+                .copy(durationSeconds = 2.4)
+        val completion = recorded.completion()
+        assertEquals(listOf(1, 2), completion.videoSegments.map { it.index })
+        assertEquals(0.4, completion.videoSegments.last().duration, 0.0)
+        assertEquals(
+            "zero-length tails are clamped so the server accepts them",
+            0.001,
+            completion.audioSegments.first().duration,
+            0.0,
+        )
+        assertEquals(500L, completion.totalBytes)
+    }
+
+    @Test
+    fun completionRejectsGapsAndMissingInits() {
+        val gap =
+            job(
+                    phase = RecordingJob.Phase.UPLOADING,
+                    segments =
+                        listOf(
+                            segment(RecordingTrack.VIDEO, 0),
+                            segment(RecordingTrack.VIDEO, 1),
+                            segment(RecordingTrack.VIDEO, 3),
+                        ),
+                )
+                .copy(durationSeconds = 6.0)
+        assertEquals(RecordingError.MissingSegments, recordingFailure { gap.completion() })
+
+        val noInit =
+            job(
+                    phase = RecordingJob.Phase.UPLOADING,
+                    segments = listOf(segment(RecordingTrack.VIDEO, 1)),
+                )
+                .copy(durationSeconds = 2.0)
+        assertEquals(RecordingError.MissingSegments, recordingFailure { noInit.completion() })
+
+        val empty =
+            job(
+                    phase = RecordingJob.Phase.UPLOADING,
+                    segments = listOf(segment(RecordingTrack.VIDEO, 0)),
+                )
+                .copy(durationSeconds = 1.0)
+        assertEquals(RecordingError.Empty, recordingFailure { empty.completion() })
+    }
+
+    @Test
+    fun completionOnlySendsWhatTheServerAccepts() {
+        val video =
+            listOf(
+                segment(RecordingTrack.VIDEO, 0),
+                segment(RecordingTrack.VIDEO, 1, duration = 12.0),
+                segment(RecordingTrack.VIDEO, 2, duration = -1.0),
+                segment(RecordingTrack.VIDEO, 3, duration = Double.NaN),
+                segment(RecordingTrack.VIDEO, 4, duration = Double.POSITIVE_INFINITY),
+                segment(RecordingTrack.VIDEO, 5, duration = 0.0005),
+                segment(RecordingTrack.VIDEO, 6, duration = 10.0),
+            )
+        val recorded = job(RecordingJob.Phase.UPLOADING, segments = video)
+        val completion = recorded.copy(durationSeconds = 20.0).completion()
+        assertEquals(
+            listOf(10.0, 0.001, 0.001, 10.0, 0.001, 10.0),
+            completion.videoSegments.map { it.duration },
+        )
+        assertEquals((1..6).toList(), completion.videoSegments.map { it.index })
+        assertTrue(completion.audioSegments.isEmpty())
+
+        for (duration in listOf(null, 0.0, -2.0, Double.NaN)) {
+            val unfinished = recorded.copy(durationSeconds = duration)
+            assertEquals(RecordingError.Empty, recordingFailure { unfinished.completion() })
+        }
+
+        val audioInitOnly =
+            recorded.copy(
+                durationSeconds = 20.0,
+                segments = video + segment(RecordingTrack.AUDIO, 0),
+            )
+        assertTrue(audioInitOnly.completion().audioSegments.isEmpty())
+        val broken =
+            listOf(
+                listOf(segment(RecordingTrack.AUDIO, 1)),
+                listOf(segment(RecordingTrack.AUDIO, 0), segment(RecordingTrack.AUDIO, 2)),
+                listOf(
+                    segment(RecordingTrack.AUDIO, 0),
+                    segment(RecordingTrack.AUDIO, 1),
+                    segment(RecordingTrack.AUDIO, 1),
+                ),
+            )
+        for (audio in broken) {
+            val damaged = recorded.copy(durationSeconds = 20.0, segments = video + audio)
+            assertEquals(
+                RecordingError.MissingSegments,
+                recordingFailure { damaged.completion() },
+            )
+        }
+    }
+
+    @Test
+    fun aJobIsReadyToCompleteOnceStoppedAndFullyUploaded() {
+        val uploaded =
+            listOf(
+                segment(RecordingTrack.VIDEO, 0, RecordedSegment.State.UPLOADED),
+                segment(RecordingTrack.VIDEO, 1, RecordedSegment.State.UPLOADED),
+            )
+        val ready =
+            job(RecordingJob.Phase.UPLOADING, segments = uploaded)
+                .copy(capId = "cap_rec", durationSeconds = 2.0)
+        assertTrue(ready.isReadyToComplete)
+        val notReady =
+            listOf(
+                ready.copy(phase = RecordingJob.Phase.RECORDING),
+                ready.copy(phase = RecordingJob.Phase.COMPLETING),
+                ready.copy(phase = RecordingJob.Phase.FAILED),
+                ready.copy(capId = null),
+                ready.copy(durationSeconds = null),
+                ready.copy(segments = emptyList()),
+                ready.copy(segments = uploaded + segment(RecordingTrack.VIDEO, 2)),
+                ready.copy(
+                    segments =
+                        uploaded + segment(RecordingTrack.VIDEO, 2, RecordedSegment.State.UPLOADING)
+                ),
+            )
+        for (job in notReady) assertFalse(job.toString(), job.isReadyToComplete)
+    }
+
+    @Test
     fun segmentNamesAreTheOnesTheServerAndTheWriterUse() {
         val names =
             mapOf(
@@ -246,4 +384,13 @@ class RecordingTest {
         assertTrue(job.copy(phase = RecordingJob.Phase.FAILED).isFinished)
         assertTrue(job.copy(phase = RecordingJob.Phase.COMPLETED).isFinished)
     }
+}
+
+internal fun recordingFailure(block: () -> Unit): RecordingError {
+    try {
+        block()
+    } catch (exception: RecordingException) {
+        return exception.error
+    }
+    throw AssertionError("Expected a RecordingException")
 }
