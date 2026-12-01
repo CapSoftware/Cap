@@ -14,7 +14,7 @@ use super::*;
 pub(super) const STEM: &str = "backup";
 /// The backup's last stretch kept in memory: more than the two minutes the
 /// silence rule waits, so the words of all of it can be found again.
-const RING_SAMPLES: usize = RATE as usize * 125;
+const RING_SAMPLES: usize = RATE as usize * 180;
 /// A switch fades the incoming microphone in over 10 ms: no click.
 const RAMP_SAMPLES: usize = RATE as usize / 100;
 /// The note's own microphone is taken back once it has been well this
@@ -691,7 +691,11 @@ impl Pair {
     /// sent on their own.
     fn to_backup(&mut self) {
         let written = self.out.aligner.written();
-        let from = (self.primary.sound_end + AFTER_LAST_SOUND).min(written);
+        // One that never sounded has given no words: all of it is found again.
+        let from = match self.primary.sound_end {
+            0 => 0,
+            end => (end + AFTER_LAST_SOUND).min(written),
+        };
         let offset = self.out.shared.offset;
         if let Ok(mut spans) = self.spans.lock() {
             spans.push((offset + from, u64::MAX));

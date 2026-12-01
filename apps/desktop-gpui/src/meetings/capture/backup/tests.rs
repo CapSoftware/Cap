@@ -372,3 +372,35 @@ fn faults_read_lane_kind_and_window() {
         ]
     );
 }
+
+#[test]
+fn a_microphone_muted_from_the_start_gets_every_word_from_second_zero() {
+    let mut rig = rig();
+    // A muted microphone's floor, under the silence rule's -80 dBFS.
+    feed(&mut rig, Pick::Primary, 0, &noise(41, 0.000_05, 6.0));
+    let mut heard = utterance(43);
+    heard.extend(noise(44, 0.001, 2.0));
+    feed(&mut rig, Pick::Backup, 0, &heard);
+    assert!(jobs(&rig).is_empty(), "nothing under the person's name yet");
+    let now = Instant::now();
+    rig.pair.primary.last_sound = now - SILENT_AFTER - Duration::from_millis(100);
+    rig.pair.tick(now);
+    assert_eq!(rig.pair.pick, Pick::Backup);
+    let filled = jobs(&rig);
+    assert_eq!(filled.len(), 1);
+    // The utterance's speech starts a second in, after its floor.
+    assert!(
+        filled[0].start_sample < SECOND,
+        "{}",
+        filled[0].start_sample
+    );
+    assert_eq!(rig.spans.lock().unwrap()[0].0, 0);
+}
+
+#[test]
+fn the_ring_holds_more_than_the_silence_rule_waits_with_room_to_spare() {
+    assert!(
+        RING_SAMPLES as u64
+            >= timeline::ms_to_samples(SILENT_AFTER.as_millis() as u64) + 60 * SECOND
+    );
+}
