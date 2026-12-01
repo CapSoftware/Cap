@@ -1,0 +1,126 @@
+name: gate064 fast-mode one-job export (main vs E vs J, windows-2022)
+
+on:
+  push:
+    branches: ["ci/gate064-fastmode"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  buildj:
+    name: J release CLI (windows)
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 150
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: 0d734d463c825a76f59c54b84adfe34da983f86d, fetch-depth: 1, persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with: { targets: x86_64-pc-windows-msvc }
+      - name: Native deps
+        shell: bash
+        env: { RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc }
+        run: env -u PSModulePath node scripts/setup.js
+      - name: Build and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release -p cap-muxer --target "$TARGET"
+          cargo build --release -p cap --target "$TARGET"
+          pkg="$RUNNER_TEMP/pkg"; mkdir -p "$pkg/bin"; rel="target/$TARGET/release"
+          git rev-parse HEAD > "$pkg/commit.txt"
+          cp "$rel/cap.exe" "$rel/cap-muxer.exe" "$pkg/bin/"
+          for d in target/ffmpeg/bin target/native-deps/dxc target/native-deps/onnxruntime/lib target/native-deps/vcruntime "$rel"; do
+            if [ -d "$d" ]; then find "$d" -maxdepth 1 -iname '*.dll' -exec cp {} "$pkg/bin/" \; ; fi
+          done
+          (cd "$pkg" && tar -czf "../cli-j.tgz" .)
+      - uses: actions/upload-artifact@v4
+        with: { name: cli-j, path: "${{ runner.temp }}/cli-j.tgz", retention-days: 5 }
+
+  fast:
+    name: one-job compare ${{ matrix.n }}
+    needs: buildj
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: cli-windows, run-id: 46656871372, github-token: "${{ github.token }}", path: dl/main }
+      - uses: actions/download-artifact@v4
+        with: { name: cli-windows, run-id: 46656870012, github-token: "${{ github.token }}", path: dl/e }
+      - uses: actions/download-artifact@v4
+        with: { name: cli-j, path: dl/j }
+      - name: Unpack, bench project, zoom projects
+        shell: bash
+        run: |
+          set -euo pipefail
+          for s in main e j; do mkdir -p bins/$s && tar -xzf dl/$s/*.tgz -C bins/$s && echo "$s $(cat bins/$s/commit.txt)"; done
+          grep -m1 -E "model name|Processor" /proc/cpuinfo 2>/dev/null || true
+          powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name" | tee cpu.txt
+          mkdir -p p/bench.cap/content
+          bins/main/bin/ffmpeg.exe -version >/dev/null 2>&1 && FF=bins/main/bin/ffmpeg.exe || { choco install ffmpeg -y --no-progress >/dev/null; FF=ffmpeg; }
+          echo "$FF" > ff.txt
+          $FF -v error -f lavfi -i "testsrc=duration=10:size=1920x1080:rate=30" -c:v libx264 -pix_fmt yuv420p p/bench.cap/content/display.mp4
+          printf '%s' '{"pretty_name": "Export Benchmark Test", "sharing": null, "display": {"path": "content/display.mp4", "fps": 30}, "camera": null, "audio": null, "cursor": null}' > p/bench.cap/recording-meta.json
+          printf '%s' '{"aspectRatio": null, "background": {"source": {"type": "color", "value": [30, 30, 46]}, "blur": 0.0, "padding": 0.0, "rounding": 0.0, "inset": 0, "shadow": 50.0}, "camera": {"hide": true, "mirror": false, "position": {}, "rounding": 100.0, "shadow": 40.0, "size": 30.0}, "audio": {"mute": true}, "cursor": {"hideWhenIdle": false, "size": 100, "type": "pointer", "tension": 170.0, "mass": 1.0, "friction": 18.0, "raw": false}, "hotkeys": {"show": true}, "timeline": {"segments": [{"recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0}], "zoomSegments": []}}' > p/bench.cap/project-config.json
+          for v in zoom zoomnb; do
+            cp -r p/bench.cap p/$v.cap
+            python - "$v" <<'PY'
+          import json, sys
+          v = sys.argv[1]
+          p = f"p/{v}.cap/project-config.json"
+          c = json.load(open(p))
+          c["timeline"]["zoomSegments"] = [{"start": 2.0, "end": 6.0, "amount": 2.0, "mode": {"manual": {"x": 0.3, "y": 0.4}}}]
+          if v == "zoomnb":
+              c["screenMotionBlur"] = 0.0
+              c["cursor"]["motionBlur"] = 0.0
+          json.dump(c, open(p, "w"))
+          PY
+          done
+      - name: Probe main once (fast mode or not)
+        id: probe
+        shell: bash
+        run: |
+          set -uo pipefail
+          S='{"format":"Mp4","fps":30,"resolution_base":{"x":1920,"y":1080},"compression":"Maximum","custom_bpp":null}'
+          echo "$S" > s.json
+          rm -rf w && cp -r p/bench.cap w
+          t0=$(date +%s.%N); timeout 300 bins/main/bin/cap.exe export w --output probe.mp4 --settings-json "$S" > probe.log 2>&1; rc=$?; t1=$(date +%s.%N)
+          s=$(awk "BEGIN{print $t1 - $t0}")
+          echo "PROBE main rc $rc s $s cpu $(cat cpu.txt)" | tee result.txt
+          if awk "BEGIN{exit !($s < 80)}"; then echo "fast=1" >> "$GITHUB_OUTPUT"; echo "MODE fast" | tee -a result.txt; else echo "fast=0" >> "$GITHUB_OUTPUT"; echo "MODE slow, exiting" | tee -a result.txt; fi
+      - name: Interleaved main / E / J (fast mode only)
+        if: steps.probe.outputs.fast == '1'
+        shell: bash
+        run: |
+          set -uo pipefail
+          S=$(cat s.json)
+          run() {  # proj arm rep
+            rm -rf w && cp -r p/$1.cap w
+            t0=$(date +%s.%N); timeout 600 bins/$2/bin/cap.exe export w --output out-$1-$2-$3.mp4 --settings-json "$S" > log-$1-$2-$3.txt 2>&1; rc=$?; t1=$(date +%s.%N)
+            echo "ROW $1 $2 rep $3 rc $rc s $(awk "BEGIN{print $t1 - $t0}") md5 $(md5sum out-$1-$2-$3.mp4 2>/dev/null | cut -c1-16) bytes $(stat -c %s out-$1-$2-$3.mp4 2>/dev/null)" | tee -a result.txt
+          }
+          for rep in 1 2 3; do
+            case $rep in 1) o="main e j";; 2) o="e j main";; 3) o="j main e";; esac
+            for a in $o; do run bench $a $rep; done
+          done
+          for a in main e j; do run zoomnb $a 1; done
+          for a in main e j; do run zoom $a 1; done
+          FF=$(cat ff.txt)
+          for x in bench-e-1 bench-j-1 zoomnb-e-1 zoomnb-j-1 zoom-e-1 zoom-j-1; do
+            b=${x%-*-*}; base=out-$b-main-1.mp4
+            d=$(cmp -s $base out-$x.mp4 && echo identical || echo differ)
+            fm=$( { $FF -v error -i $base -map 0:v -f framemd5 - ; } | grep -v '^#' | awk -F, '{print $NF}' > a.txt; $FF -v error -i out-$x.mp4 -map 0:v -f framemd5 - | grep -v '^#' | awk -F, '{print $NF}' > b.txt; paste a.txt b.txt | awk '$1!=$2' | wc -l)
+            echo "BYTES $x vs main: $d, frames differing $fm" | tee -a result.txt
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "fast-${{ matrix.n }}", path: result.txt, retention-days: 5 }
