@@ -20,7 +20,7 @@ jobs:
           - side: base
             sha: 217082d96bd05b1c156a164ecfaf620ff0be22f7
           - side: head
-            sha: 82319bd58e2a7e9c0c5fff443d8519c0285d9371
+            sha: 588aa0d15e3d540458bfb048f18ca933bec74b56
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,7 +78,7 @@ jobs:
           - side: base
             sha: 217082d96bd05b1c156a164ecfaf620ff0be22f7
           - side: head
-            sha: 82319bd58e2a7e9c0c5fff443d8519c0285d9371
+            sha: 588aa0d15e3d540458bfb048f18ca933bec74b56
     steps:
       - uses: actions/checkout@v4
         with:
@@ -201,7 +201,7 @@ jobs:
           - side: base
             sha: 217082d96bd05b1c156a164ecfaf620ff0be22f7
           - side: head
-            sha: 82319bd58e2a7e9c0c5fff443d8519c0285d9371
+            sha: 588aa0d15e3d540458bfb048f18ca933bec74b56
     steps:
       - uses: actions/checkout@v4
         with:
