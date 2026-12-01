@@ -630,6 +630,8 @@ struct Recording {
     mic_signal: std::sync::Arc<capture::MicSignal>,
     signal_for: Option<(String, u64)>,
     lid_trial: Option<LidTrial>,
+    /// The microphone's last-sound mark when the lid line was shown.
+    lid_line_after_ms: u64,
     restore_mic: Option<(Option<String>, Option<String>)>,
     awaiting_mode: bool,
     voices: LiveVoices,
@@ -919,7 +921,6 @@ fn auto_pick(current: Option<String>, heard: Vec<String>) -> AutoPick {
     }
 }
 
-/// The feed's input has finished opening, and it opened.
 fn mic_opened(feeds: &crate::feeds::Feeds) -> bool {
     use futures_util::FutureExt as _;
     feeds
@@ -1331,11 +1332,8 @@ impl Meetings {
                 if let Some(built_in) = pick.moved_off {
                     this.start_lid_trial(&doc_id, &name, built_in, Vec::new(), cx);
                 }
-                if pick.only_built_in
-                    && let Some(active) = this.active.as_mut()
-                {
-                    active.lid_closed = true;
-                    this.mark_active(cx);
+                if pick.only_built_in {
+                    this.show_lid_line(cx);
                 }
             })
             .ok();
@@ -2436,9 +2434,8 @@ impl Meetings {
                                 this.mark_active(cx);
                             }
                         }
-                        if only_built_in && let Some(active) = this.active.as_mut() {
-                            active.lid_closed = true;
-                            this.mark_active(cx);
+                        if only_built_in {
+                            this.show_lid_line(cx);
                         }
                     })
                     .ok();
@@ -2506,12 +2503,7 @@ impl Meetings {
                     input_kind::LidClosedMove::MoveTo(name) => {
                         this.lid_move_to(&doc_id, name, judged.clone(), Vec::new(), cx);
                     }
-                    input_kind::LidClosedMove::OnlyBuiltIn => {
-                        if let Some(active) = this.active.as_mut() {
-                            active.lid_closed = true;
-                            this.mark_active(cx);
-                        }
-                    }
+                    input_kind::LidClosedMove::OnlyBuiltIn => this.show_lid_line(cx),
                 }
             })
             .ok();
@@ -2629,7 +2621,7 @@ impl Meetings {
     /// The feed is on `name` now (its open finished): judge its signal from
     /// here.
     fn listen_to(recording: &mut Recording, name: &str) {
-        let input = recording.mic_signal.next_input();
+        let input = recording.mic_signal.next_input(Instant::now());
         recording.signal_for = Some((name.to_string(), input));
     }
 
@@ -2774,6 +2766,22 @@ impl Meetings {
         self.update_settings(|s| s.recording.heard_inputs.push(name), cx);
     }
 
+    /// The lid line: only the cut-off built-in microphone is left. It goes
+    /// once the microphone sounds after this, not on sound from before.
+    fn show_lid_line(&mut self, cx: &mut Context<Self>) {
+        if let Some(recording) = self.recording.as_mut() {
+            recording.lid_line_after_ms = recording
+                .capture
+                .as_ref()
+                .and_then(|capture| capture.stats().mic)
+                .map_or(0, |mic| mic.sound_at_ms);
+        }
+        if let Some(active) = self.active.as_mut() {
+            active.lid_closed = true;
+        }
+        self.mark_active(cx);
+    }
+
     /// The lid-closed move to `to` did not open, so the feed kept the built-in
     /// microphone: it is named again, so its silence is judged, and the lid
     /// line says why. A pick made since stands.
@@ -2798,10 +2806,7 @@ impl Meetings {
             recording.mic_moved = None;
             recording.lid_trial = None;
         }
-        if let Some(active) = self.active.as_mut() {
-            active.lid_closed = true;
-        }
-        self.mark_active(cx);
+        self.show_lid_line(cx);
     }
 
     /// Hands the meeting's sender to the microphone feed, on `name` unless a
@@ -3654,6 +3659,7 @@ impl Meetings {
                 mic_signal,
                 signal_for: None,
                 lid_trial: None,
+                lid_line_after_ms: 0,
                 restore_mic,
                 awaiting_mode,
                 voices: live_voices,
@@ -4019,6 +4025,7 @@ impl Meetings {
             return;
         };
         let stats = capture.stats();
+        let lid_line_after_ms = recording.lid_line_after_ms;
         // What the tap has delivered, once it has run long enough to judge.
         let heard = stats
             .tap
@@ -4040,7 +4047,11 @@ impl Meetings {
         if let Some(tap) = stats.tap {
             active.system.dropped_batches += tap.dropped;
         }
-        if active.lid_closed && stats.mic.is_some_and(|mic| mic.sound_at_ms > 0) {
+        if active.lid_closed
+            && stats
+                .mic
+                .is_some_and(|mic| mic.sound_at_ms > lid_line_after_ms)
+        {
             active.lid_closed = false;
         }
         if let Some(health) = heard.and_then(|heard| {

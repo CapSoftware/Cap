@@ -105,15 +105,15 @@ impl MicZeros {
 
 /// Whether the input the meeting's microphone feed is on carries a real
 /// signal ([`real_signal`] over its first 3 s, or any 3 s after), judged
-/// afresh for each input it is told about, from that input's audio only.
+/// afresh for each input it is told about. Only audio captured after it was
+/// told counts: the queue can still hold the input before.
 #[derive(Debug, Default)]
 pub struct MicSignal {
     input: AtomicU64,
+    since: std::sync::Mutex<(u64, Option<Instant>)>,
     judged: std::sync::Mutex<SignalJudged>,
 }
 
-/// What is known of one input: its number, the frames heard, and whether
-/// any 3 s of them held a real signal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SignalJudged {
     pub input: u64,
@@ -122,9 +122,17 @@ pub struct SignalJudged {
 }
 
 impl MicSignal {
-    /// The feed is now on a new input: judge it from here. Its number.
-    pub fn next_input(&self) -> u64 {
-        self.input.fetch_add(1, Ordering::AcqRel) + 1
+    pub fn next_input(&self, since: Instant) -> u64 {
+        let mut guard = self.since.lock().unwrap_or_else(|e| e.into_inner());
+        let input = guard.0 + 1;
+        *guard = (input, Some(since));
+        self.input.store(input, Ordering::Release);
+        input
+    }
+
+    fn since(&self, input: u64) -> Option<Instant> {
+        let guard = self.since.lock().unwrap_or_else(|e| e.into_inner());
+        (guard.0 == input).then_some(guard.1).flatten()
     }
 
     pub fn judged(&self, input: u64) -> Option<SignalJudged> {
@@ -138,36 +146,51 @@ impl MicSignal {
 }
 
 /// The capture's side of [`MicSignal`]: 100 ms frames of the input it was
-/// last told about. The first frame after it was told may still hold the
-/// input before, so it is left out.
+/// last told about.
 #[derive(Debug, Default)]
 struct SignalFrames {
     input: u64,
+    /// When that input was told about, in seconds on the capture's clock.
+    since_secs: f64,
     sum_sq: f64,
     peak: f32,
     samples: usize,
-    skipped: bool,
     window: std::collections::VecDeque<SignalFrame>,
     judged: SignalJudged,
 }
 
 impl SignalFrames {
-    /// Takes `mono` at `rate`. The verdict, when the first 3 s are judged
-    /// or the input turns out to carry a real signal later.
-    fn push(&mut self, signal: &MicSignal, rate: u32, mono: &[f32]) -> Option<(u64, bool)> {
+    /// Takes `mono` at `rate`, captured from `start_secs` on the clock that
+    /// starts at `origin`. The verdict, when the first 3 s are judged or the
+    /// input turns out to carry a real signal later.
+    fn push(
+        &mut self,
+        signal: &MicSignal,
+        origin: Instant,
+        rate: u32,
+        start_secs: f64,
+        mono: &[f32],
+    ) -> Option<(u64, bool)> {
         let input = signal.input.load(Ordering::Acquire);
         if input == 0 {
             return None;
         }
         if input != self.input {
+            let since_secs = signal.since(input).map_or(f64::INFINITY, |since| {
+                since.saturating_duration_since(origin).as_secs_f64()
+            });
             *self = Self {
                 input,
+                since_secs,
                 judged: SignalJudged {
                     input,
                     ..SignalJudged::default()
                 },
                 ..Self::default()
             };
+        }
+        if start_secs < self.since_secs {
+            return None;
         }
         let frame_len = (rate / 10).max(1) as usize;
         let mut verdict = None;
@@ -184,10 +207,6 @@ impl SignalFrames {
             self.sum_sq = 0.0;
             self.peak = 0.0;
             self.samples = 0;
-            if !self.skipped {
-                self.skipped = true;
-                continue;
-            }
             if self.window.len() == SIGNAL_FRAMES {
                 self.window.pop_front();
             }
@@ -957,9 +976,13 @@ impl SourceWorker {
         self.last_data = Some(now);
         if self.source == Source::Mic {
             self.mark(&self.counters.real_at_ms);
-            if let Some((input, alive)) =
-                self.signal.push(&self.shared.mic_signal, rate, &self.mono)
-            {
+            if let Some((input, alive)) = self.signal.push(
+                &self.shared.mic_signal,
+                self.shared.origin.instant(),
+                rate,
+                start_secs,
+                &self.mono,
+            ) {
                 let _ = self
                     .shared
                     .events
@@ -3868,25 +3891,27 @@ mod tests {
     }
 
     #[test]
-    fn an_input_is_judged_from_its_own_audio_once_told_about() {
+    fn an_input_is_judged_only_from_audio_captured_after_it_was_told_about() {
         let signal = MicSignal::default();
         let mut frames = SignalFrames::default();
+        let origin = Instant::now();
         let frame = |level: f32| vec![level; 4_800];
         let floor = 10f32.powf(-80.0 / 20.0);
-        assert_eq!(
-            frames.push(&signal, 48_000, &frame(0.5)),
-            None,
-            "nothing to judge yet"
-        );
-        let kt = signal.next_input();
-        assert_eq!(
-            frames.push(&signal, 48_000, &frame(0.5)),
-            None,
-            "the frame that may still hold the input before"
-        );
+        let push = |frames: &mut SignalFrames, at: f64, level: f32| {
+            frames.push(&signal, origin, 48_000, at, &frame(level))
+        };
+        assert_eq!(push(&mut frames, 0.0, 0.5), None, "nothing to judge yet");
+        let kt = signal.next_input(origin + Duration::from_secs(10));
+        for i in 0..40 {
+            assert_eq!(
+                push(&mut frames, 6.0 + f64::from(i) * 0.1, 0.5),
+                None,
+                "the input before, still queued"
+            );
+        }
         let mut verdict = None;
-        for _ in 0..SIGNAL_FRAMES {
-            verdict = frames.push(&signal, 48_000, &frame(floor)).or(verdict);
+        for i in 0..SIGNAL_FRAMES {
+            verdict = push(&mut frames, 10.0 + i as f64 * 0.1, floor).or(verdict);
         }
         assert_eq!(verdict, Some((kt, false)), "a flat floor for 3 s");
         assert_eq!(
@@ -3897,12 +3922,12 @@ mod tests {
                 alive: false
             })
         );
-        assert_eq!(frames.push(&signal, 48_000, &frame(0.1)), Some((kt, true)));
-        assert_eq!(frames.push(&signal, 48_000, &frame(0.1)), None, "said once");
-        let usb = signal.next_input();
-        assert_eq!(frames.push(&signal, 48_000, &frame(0.1)), None);
+        assert_eq!(push(&mut frames, 13.0, 0.1), Some((kt, true)));
+        assert_eq!(push(&mut frames, 13.1, 0.1), None, "said once");
+        let usb = signal.next_input(origin + Duration::from_secs(14));
+        assert_eq!(push(&mut frames, 13.9, 0.1), None, "captured before");
         assert_eq!(signal.judged(kt).map(|j| j.alive), Some(true));
-        assert_eq!(frames.push(&signal, 48_000, &frame(0.1)), Some((usb, true)));
+        assert_eq!(push(&mut frames, 14.0, 0.1), Some((usb, true)));
         assert_eq!(signal.judged(kt), None, "only the input now judged");
     }
 }

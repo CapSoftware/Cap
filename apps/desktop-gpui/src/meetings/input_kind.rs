@@ -131,7 +131,6 @@ impl SignalFrame {
         }
     }
 
-    /// Loud enough on its own to be a real signal.
     pub fn loud(&self) -> bool {
         self.rms_db > ALIVE_FRAME_RMS_DB || self.peak_db > ALIVE_PEAK_DB
     }
