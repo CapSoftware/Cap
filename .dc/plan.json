@@ -1,0 +1,66 @@
+{
+ "build": [
+  {
+   "label": "newh",
+   "ref": "035cfa8a2746dde6dc758b27ba4687be4e5810ef"
+  }
+ ],
+ "drive": [
+  {
+   "build": "newh",
+   "rows": "f2s",
+   "run": "",
+   "slot": "1",
+   "only": ""
+  },
+  {
+   "build": "combo",
+   "rows": "f2s",
+   "run": "46529604077",
+   "slot": "1",
+   "only": ""
+  },
+  {
+   "build": "newh",
+   "rows": "f2s",
+   "run": "",
+   "slot": "2",
+   "only": ""
+  },
+  {
+   "build": "combo",
+   "rows": "f2s",
+   "run": "46529604077",
+   "slot": "2",
+   "only": ""
+  },
+  {
+   "build": "base",
+   "rows": "f2s",
+   "run": "46529604077",
+   "slot": "1",
+   "only": ""
+  },
+  {
+   "build": "newh",
+   "rows": "hogs",
+   "run": "",
+   "slot": "1",
+   "only": ""
+  },
+  {
+   "build": "combo",
+   "rows": "hogs",
+   "run": "46529604077",
+   "slot": "1",
+   "only": ""
+  },
+  {
+   "build": "base",
+   "rows": "hogs",
+   "run": "46529604077",
+   "slot": "1",
+   "only": ""
+  }
+ ]
+}

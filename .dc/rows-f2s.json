@@ -1,0 +1,202 @@
+[
+ {
+  "name": "F2S-R0",
+  "store_mic": "BlackHole 2ch",
+  "mic": "auto",
+  "lid": "closed",
+  "kinds": {
+   "BlackHole 2ch": "builtin",
+   "BlackHole 16ch": "other",
+   "BlackHole 64ch": "other",
+   "DC Agg W": "wired"
+  },
+  "default": "BlackHole 2ch",
+  "silent": [
+   "A"
+  ],
+  "secs": 15,
+  "linger": 4,
+  "timeout": 120,
+  "pre": [
+   [
+    "add",
+    "DC Agg W",
+    "BlackHole 64ch"
+   ]
+  ],
+  "actions": [
+   [
+    "R0",
+    "del",
+    "DC Agg W"
+   ],
+   [
+    "R0",
+    "kind",
+    "DC Agg W",
+    "-"
+   ]
+  ],
+  "reps": 3
+ },
+ {
+  "name": "F2S-R30",
+  "store_mic": "BlackHole 2ch",
+  "mic": "auto",
+  "lid": "closed",
+  "kinds": {
+   "BlackHole 2ch": "builtin",
+   "BlackHole 16ch": "other",
+   "BlackHole 64ch": "other",
+   "DC Agg W": "wired"
+  },
+  "default": "BlackHole 2ch",
+  "silent": [
+   "A"
+  ],
+  "secs": 15,
+  "linger": 4,
+  "timeout": 120,
+  "pre": [
+   [
+    "add",
+    "DC Agg W",
+    "BlackHole 64ch"
+   ]
+  ],
+  "actions": [
+   [
+    "R30",
+    "del",
+    "DC Agg W"
+   ],
+   [
+    "R30",
+    "kind",
+    "DC Agg W",
+    "-"
+   ]
+  ],
+  "reps": 3
+ },
+ {
+  "name": "F2S-R60",
+  "store_mic": "BlackHole 2ch",
+  "mic": "auto",
+  "lid": "closed",
+  "kinds": {
+   "BlackHole 2ch": "builtin",
+   "BlackHole 16ch": "other",
+   "BlackHole 64ch": "other",
+   "DC Agg W": "wired"
+  },
+  "default": "BlackHole 2ch",
+  "silent": [
+   "A"
+  ],
+  "secs": 15,
+  "linger": 4,
+  "timeout": 120,
+  "pre": [
+   [
+    "add",
+    "DC Agg W",
+    "BlackHole 64ch"
+   ]
+  ],
+  "actions": [
+   [
+    "R60",
+    "del",
+    "DC Agg W"
+   ],
+   [
+    "R60",
+    "kind",
+    "DC Agg W",
+    "-"
+   ]
+  ],
+  "reps": 3
+ },
+ {
+  "name": "F2S-R100",
+  "store_mic": "BlackHole 2ch",
+  "mic": "auto",
+  "lid": "closed",
+  "kinds": {
+   "BlackHole 2ch": "builtin",
+   "BlackHole 16ch": "other",
+   "BlackHole 64ch": "other",
+   "DC Agg W": "wired"
+  },
+  "default": "BlackHole 2ch",
+  "silent": [
+   "A"
+  ],
+  "secs": 15,
+  "linger": 4,
+  "timeout": 120,
+  "pre": [
+   [
+    "add",
+    "DC Agg W",
+    "BlackHole 64ch"
+   ]
+  ],
+  "actions": [
+   [
+    "R100",
+    "del",
+    "DC Agg W"
+   ],
+   [
+    "R100",
+    "kind",
+    "DC Agg W",
+    "-"
+   ]
+  ],
+  "reps": 3
+ },
+ {
+  "name": "F2S-R150",
+  "store_mic": "BlackHole 2ch",
+  "mic": "auto",
+  "lid": "closed",
+  "kinds": {
+   "BlackHole 2ch": "builtin",
+   "BlackHole 16ch": "other",
+   "BlackHole 64ch": "other",
+   "DC Agg W": "wired"
+  },
+  "default": "BlackHole 2ch",
+  "silent": [
+   "A"
+  ],
+  "secs": 15,
+  "linger": 4,
+  "timeout": 120,
+  "pre": [
+   [
+    "add",
+    "DC Agg W",
+    "BlackHole 64ch"
+   ]
+  ],
+  "actions": [
+   [
+    "R150",
+    "del",
+    "DC Agg W"
+   ],
+   [
+    "R150",
+    "kind",
+    "DC Agg W",
+    "-"
+   ]
+  ],
+  "reps": 3
+ }
+]

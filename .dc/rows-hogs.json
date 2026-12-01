@@ -1,0 +1,66 @@
+[
+ {
+  "name": "H-hog-15",
+  "reps": 3,
+  "store_mic": "BlackHole 2ch",
+  "mic": "auto",
+  "lid": "closed",
+  "kinds": {
+   "BlackHole 2ch": "builtin",
+   "BlackHole 16ch": "other",
+   "BlackHole 64ch": "other",
+   "DC Agg H": "wired"
+  },
+  "default": "BlackHole 2ch",
+  "silent": [
+   "A"
+  ],
+  "secs": 15,
+  "linger": 4,
+  "timeout": 120,
+  "pre": [
+   [
+    "add",
+    "DC Agg H",
+    "BlackHole 64ch"
+   ],
+   [
+    "sleep",
+    500
+   ],
+   [
+    "hog",
+    "DC Agg H"
+   ]
+  ],
+  "hogs": [
+   "DC Agg H"
+  ]
+ },
+ {
+  "name": "H-nohog-control",
+  "store_mic": "BlackHole 2ch",
+  "mic": "auto",
+  "lid": "closed",
+  "kinds": {
+   "BlackHole 2ch": "builtin",
+   "BlackHole 16ch": "other",
+   "BlackHole 64ch": "other",
+   "DC Agg H": "wired"
+  },
+  "default": "BlackHole 2ch",
+  "silent": [
+   "A"
+  ],
+  "secs": 15,
+  "linger": 4,
+  "pre": [
+   [
+    "add",
+    "DC Agg H",
+    "BlackHole 64ch"
+   ]
+  ],
+  "timeout": 120
+ }
+]
