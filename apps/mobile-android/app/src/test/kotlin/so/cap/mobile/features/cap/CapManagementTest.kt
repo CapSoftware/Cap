@@ -194,4 +194,47 @@ class CapManagementTest {
         assertNull(model.management.setLinkAccess(LinkAccess.RESTRICTED))
         assertEquals(0, sent("PATCH", "/api/mobile/caps/cap_a/sharing").size)
     }
+
+    @Test
+    fun renamingTrimsTheTitleAndKeepsTheFirst255Characters() = runBlocking {
+        val long = "a".repeat(300)
+        val model = loaded {
+            if (it.path.endsWith("/title")) {
+                json(Samples.cap("cap_a", title = long.take(255)))
+            } else {
+                null
+            }
+        }
+
+        model.management.rename("  $long  ")?.join()
+
+        assertEquals(
+            """{"title":"${long.take(255)}"}""",
+            sent("PATCH", "/api/mobile/caps/cap_a/title").single().body,
+        )
+        assertEquals(long.take(255), model.cap.title)
+        assertEquals("Title updated", toast)
+    }
+
+    @Test
+    fun aBlankOrUnchangedTitleIsNotSent() = runBlocking {
+        val model = loaded(Samples.cap("cap_a", title = "Walkthrough")) { null }
+
+        assertNull(model.management.rename("   "))
+        assertNull(model.management.rename(" Walkthrough "))
+        assertEquals(0, sent("PATCH", "/api/mobile/caps/cap_a/title").size)
+    }
+
+    @Test
+    fun aRefusedRenameKeepsTheTitleAndSaysWhy() = runBlocking {
+        val model =
+            loaded(Samples.cap("cap_a", title = "Walkthrough")) {
+                if (it.path.endsWith("/title")) json("{}", status = 500) else null
+            }
+
+        model.management.rename("Roadmap")?.join()
+
+        assertEquals("Walkthrough", model.cap.title)
+        assertEquals(CapApiError.Server(500).description, toast)
+    }
 }

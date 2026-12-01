@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -47,6 +48,19 @@ internal fun CapMoreActions(
     val owned = cap.isOwned(session.credentials.userId)
     val management = model.management
     var expanded by remember { mutableStateOf(false) }
+    var dialog by rememberSaveable { mutableStateOf<MoreDialog?>(null) }
+    when (dialog) {
+        MoreDialog.Rename ->
+            RenameDialog(
+                title = cap.title,
+                onSave = { title ->
+                    dialog = null
+                    management.rename(title)
+                },
+                onDismiss = { dialog = null },
+            )
+        null -> {}
+    }
     if (webUrl != null) {
         IconButton(onClick = { shareCap(context, cap) }) {
             Icon(
@@ -117,6 +131,11 @@ internal fun CapMoreActions(
                             },
                     )
                 }
+                MoreItem(
+                    stringResource(R.string.cap_action_rename),
+                    R.drawable.ic_edit,
+                    onClick = pick { dialog = MoreDialog.Rename },
+                )
             }
             if (webUrl != null) {
                 HorizontalDivider()
@@ -128,6 +147,10 @@ internal fun CapMoreActions(
             }
         }
     }
+}
+
+private enum class MoreDialog {
+    Rename,
 }
 
 @Composable

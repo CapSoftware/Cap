@@ -6,11 +6,15 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import so.cap.kit.CapApi
+import so.cap.kit.CapApiException
 import so.cap.kit.LinkAccess
+import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 
 class CapManagement(
     private val model: CapDetailModel,
+    private val api: CapApi,
     private val session: SessionModel,
     private val scope: CoroutineScope,
 ) {
@@ -35,5 +39,25 @@ class CapManagement(
                 updatingSharing = false
             }
         }
+    }
+
+    fun rename(title: String): Job? {
+        val cap = model.detail?.cap ?: return null
+        val trimmed = title.trim()
+        if (trimmed.isEmpty() || trimmed == cap.title) return null
+        return scope.launch {
+            try {
+                val updated = api.updateTitle(model.id, trimmed.take(MAX_TITLE))
+                model.capUpdated(updated)
+                session.capChanged(updated)
+                session.toasts.show("Title updated", R.drawable.ic_edit)
+            } catch (failure: CapApiException) {
+                session.toasts.show(failure.error)
+            }
+        }
+    }
+
+    private companion object {
+        const val MAX_TITLE = 255
     }
 }

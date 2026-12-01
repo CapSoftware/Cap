@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="action_save">Save</string>
     <string name="cap_action_copy_link_at">Copy link at %1$s</string>
     <string name="cap_action_limit_to_organization">Limit to your organization</string>
     <string name="cap_action_open_to_anyone">Open to anyone with the link</string>
+    <string name="cap_action_rename">Rename</string>
     <string name="cap_link_at_copied">Link at %1$s copied</string>
     <string name="cap_more">More</string>
+    <string name="cap_rename_field">Title</string>
+    <string name="cap_rename_title">Rename Cap</string>
 </resources>
