@@ -26,7 +26,7 @@ internal class VideoEncoder(
     private val onParameters: (sps: ByteArray, pps: ByteArray) -> Unit,
     private val onSample: (data: ByteArray, timeUs: Long, sync: Boolean) -> Unit,
     private val onEnd: () -> Unit,
-    private val onError: (MediaCodec.CodecException) -> Unit,
+    private val onError: (IllegalStateException) -> Unit,
 ) {
     private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
     @Volatile private var released = false
@@ -112,20 +112,24 @@ internal class VideoEncoder(
                 info: MediaCodec.BufferInfo,
             ) {
                 if (released) return
-                val buffer = codec.getOutputBuffer(index)
-                if (buffer != null && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
-                    buffer.position(info.offset).limit(info.offset + info.size)
-                    val sample = H264.lengthPrefixed(buffer)
-                    if (sample.isNotEmpty()) {
-                        onSample(
-                            sample,
-                            info.presentationTimeUs,
-                            info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0,
-                        )
+                try {
+                    val buffer = codec.getOutputBuffer(index)
+                    if (buffer != null && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                        buffer.position(info.offset).limit(info.offset + info.size)
+                        val sample = H264.lengthPrefixed(buffer)
+                        if (sample.isNotEmpty()) {
+                            onSample(
+                                sample,
+                                info.presentationTimeUs,
+                                info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0,
+                            )
+                        }
                     }
+                    codec.releaseOutputBuffer(index, false)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) onEnd()
+                } catch (error: IllegalStateException) {
+                    onError(error)
                 }
-                codec.releaseOutputBuffer(index, false)
-                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) onEnd()
             }
 
             override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {

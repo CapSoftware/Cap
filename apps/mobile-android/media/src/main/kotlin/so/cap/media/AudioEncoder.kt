@@ -10,7 +10,7 @@ internal class AudioEncoder(
     private val onConfiguration: (ByteArray) -> Unit,
     private val onPacket: (data: ByteArray, time: Long) -> Unit,
     private val onEnd: () -> Unit,
-    private val onError: (MediaCodec.CodecException) -> Unit,
+    private val onError: (IllegalStateException) -> Unit,
 ) {
     private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
     private val pending = ArrayDeque<ByteArray>()
@@ -97,7 +97,7 @@ internal class AudioEncoder(
                 inputs.addLast(index)
                 try {
                     drain()
-                } catch (error: MediaCodec.CodecException) {
+                } catch (error: IllegalStateException) {
                     onError(error)
                 }
             }
@@ -108,25 +108,29 @@ internal class AudioEncoder(
                 info: MediaCodec.BufferInfo,
             ) {
                 if (released) return
-                val buffer = codec.getOutputBuffer(index)
-                if (
-                    buffer != null &&
-                        info.size > 0 &&
-                        info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
-                ) {
-                    if (dropped < PRIMING_PACKETS) {
-                        dropped += 1
-                    } else {
-                        val time = packets * FRAMES_PER_PACKET
-                        packets += 1
-                        if (time < cutoff) {
-                            buffer.position(info.offset).limit(info.offset + info.size)
-                            onPacket(ByteArray(info.size).also(buffer::get), time)
+                try {
+                    val buffer = codec.getOutputBuffer(index)
+                    if (
+                        buffer != null &&
+                            info.size > 0 &&
+                            info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
+                    ) {
+                        if (dropped < PRIMING_PACKETS) {
+                            dropped += 1
+                        } else {
+                            val time = packets * FRAMES_PER_PACKET
+                            packets += 1
+                            if (time < cutoff) {
+                                buffer.position(info.offset).limit(info.offset + info.size)
+                                onPacket(ByteArray(info.size).also(buffer::get), time)
+                            }
                         }
                     }
+                    codec.releaseOutputBuffer(index, false)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) onEnd()
+                } catch (error: IllegalStateException) {
+                    onError(error)
                 }
-                codec.releaseOutputBuffer(index, false)
-                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) onEnd()
             }
 
             override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
