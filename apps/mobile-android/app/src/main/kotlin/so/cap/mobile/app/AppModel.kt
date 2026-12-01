@@ -25,7 +25,8 @@ class AppModel(
 
     val phase: StateFlow<Phase> = state.asStateFlow()
 
-    private fun signedOut(): Phase = Phase.SignedOut(SignInModel(api, scope))
+    private fun signedOut(): Phase =
+        Phase.SignedOut(SignInModel(api, scope, onSession = ::completeSignIn))
 
     fun completeSignIn(session: ApiKeySession) {
         val credentials = CredentialSnapshot(session.apiKey, session.userId)

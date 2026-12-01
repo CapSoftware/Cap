@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,9 +46,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -74,12 +78,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import so.cap.kit.VerificationCode
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.ErrorText
 import so.cap.mobile.designsystem.InkButton
 import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.openInAppBrowser
 
 private val heroMinimum = 96.dp
@@ -87,6 +93,7 @@ private val heroMaximum = 300.dp
 private val columnMaximum = 520.dp
 private val legalGap = 16.dp
 private val legalBottom = 8.dp
+private val linkLabel = CapType.subheadline.copy(fontWeight = FontWeight.SemiBold)
 
 @Composable
 fun SignInScreen(model: SignInModel) {
@@ -201,11 +208,7 @@ private fun EmailForm(model: SignInModel) {
             enabled = model.canSubmitEmail,
         ) {
             if (model.activity == SignInModel.Activity.Email) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp).clearAndSetSemantics {},
-                    color = LocalContentColor.current,
-                    strokeWidth = 2.dp,
-                )
+                ButtonSpinner()
             } else {
                 Icon(
                     painter = painterResource(R.drawable.ic_mail),
@@ -280,6 +283,12 @@ private fun EmailField(state: TextFieldState, onSubmit: () -> Unit) {
 
 @Composable
 private fun CodePanel(model: SignInModel, email: String) {
+    val codeFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { codeFocus.requestFocus() }
+    LaunchedEffect(model) {
+        snapshotFlow { model.code.text.toString() }
+            .collect { if (VerificationCode.isComplete(it)) model.verify() }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         val sentTo = stringResource(R.string.sign_in_code_sent_to, email)
         Text(
@@ -300,13 +309,48 @@ private fun CodePanel(model: SignInModel, email: String) {
             style = CapType.subheadline,
             textAlign = TextAlign.Center,
         )
-        TextButton(onClick = model::useDifferentEmail) {
-            Text(
-                text = stringResource(R.string.sign_in_different_email),
-                style = CapType.subheadline.copy(fontWeight = FontWeight.SemiBold),
-            )
+        OneTimeCodeField(
+            state = model.code,
+            enabled = model.activity != SignInModel.Activity.Verifying,
+            modifier = Modifier.focusRequester(codeFocus),
+        )
+        model.errorMessage?.let { RevealedError(it) }
+        InkButton(onClick = { model.verify() }, enabled = model.canVerify) {
+            if (model.activity == SignInModel.Activity.Verifying) ButtonSpinner()
+            Text(stringResource(R.string.sign_in_verify))
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            val idle = model.activity == null
+            TextButton(onClick = model::useDifferentEmail, enabled = idle) {
+                Text(stringResource(R.string.sign_in_different_email), style = linkLabel)
+            }
+            TextButton(onClick = { model.resend() }, enabled = idle && model.resendRemaining == 0) {
+                when {
+                    model.activity == SignInModel.Activity.Resending -> ButtonSpinner()
+                    model.resendRemaining > 0 ->
+                        Text(
+                            text =
+                                stringResource(R.string.sign_in_resend_in, model.resendRemaining),
+                            style = linkLabel.monospacedDigit(),
+                        )
+                    else -> Text(stringResource(R.string.sign_in_resend), style = linkLabel)
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun ButtonSpinner() {
+    CircularProgressIndicator(
+        modifier = Modifier.size(20.dp).clearAndSetSemantics {},
+        color = LocalContentColor.current,
+        strokeWidth = 2.dp,
+    )
 }
 
 @Composable

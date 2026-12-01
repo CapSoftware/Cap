@@ -1,17 +1,32 @@
 package so.cap.mobile.features.auth
 
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.io.IOException
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import so.cap.kit.ApiKeySession
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiException
 import so.cap.kit.EmailValidator
+import so.cap.kit.VerificationCode
 
-class SignInModel(private val api: CapApi, private val scope: CoroutineScope) {
+class SignInModel(
+    private val api: CapApi,
+    private val scope: CoroutineScope,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
+    private val onSession: (ApiKeySession) -> Unit,
+) {
     sealed interface Step {
         data object Start : Step
 
@@ -20,12 +35,17 @@ class SignInModel(private val api: CapApi, private val scope: CoroutineScope) {
 
     sealed interface Activity {
         data object Email : Activity
+
+        data object Verifying : Activity
+
+        data object Resending : Activity
     }
 
     var step: Step by mutableStateOf(Step.Start)
         private set
 
     val email = TextFieldState()
+    val code = TextFieldState()
 
     var activity: Activity? by mutableStateOf(null)
         private set
@@ -33,8 +53,16 @@ class SignInModel(private val api: CapApi, private val scope: CoroutineScope) {
     var errorMessage: String? by mutableStateOf(null)
         private set
 
+    var resendRemaining: Int by mutableIntStateOf(0)
+        private set
+
+    private var cooldown: Job? = null
+
     val canSubmitEmail: Boolean
         get() = EmailValidator.isValid(email.text.toString()) && activity == null
+
+    val canVerify: Boolean
+        get() = VerificationCode.isComplete(code.text.toString()) && activity == null
 
     fun sendCode(): Job? {
         if (activity != null) return null
@@ -44,26 +72,93 @@ class SignInModel(private val api: CapApi, private val scope: CoroutineScope) {
             return null
         }
         val normalized = EmailValidator.normalize(typed)
-        activity = Activity.Email
-        errorMessage = null
-        return scope.launch {
+        return run(Activity.Email) {
+            api.requestEmailCode(normalized)
+            code.clearText()
+            startCooldown()
+            step = Step.Code(normalized)
+        }
+    }
+
+    fun resend(): Job? {
+        val current = step as? Step.Code ?: return null
+        if (activity != null || resendRemaining > 0) return null
+        return run(Activity.Resending) {
+            api.requestEmailCode(current.email)
+            code.clearText()
+            startCooldown()
+        }
+    }
+
+    fun verify(): Job? {
+        val current = step as? Step.Code ?: return null
+        if (!canVerify) return null
+        val typed = code.text.toString()
+        return run(
+            Activity.Verifying,
+            onFailure = {
+                code.clearText()
+                stopCooldown()
+            },
+        ) {
+            val session = api.verifyEmailCode(current.email, typed)
             try {
-                api.requestEmailCode(normalized)
-                step = Step.Code(normalized)
-            } catch (error: CapApiException) {
-                errorMessage = error.error.description
-            } finally {
-                activity = null
+                onSession(session)
+            } catch (_: IOException) {
+                errorMessage = SESSION_NOT_SAVED
             }
         }
     }
 
     fun useDifferentEmail() {
         step = Step.Start
+        code.clearText()
         errorMessage = null
     }
 
+    private fun run(
+        activity: Activity,
+        onFailure: () -> Unit = {},
+        request: suspend () -> Unit,
+    ): Job {
+        this.activity = activity
+        errorMessage = null
+        return scope.launch {
+            try {
+                request()
+            } catch (error: CapApiException) {
+                onFailure()
+                errorMessage = error.error.description
+            } finally {
+                this@SignInModel.activity = null
+            }
+        }
+    }
+
+    private fun startCooldown() {
+        cooldown?.cancel()
+        val available = timeSource.markNow() + RESEND_COOLDOWN
+        cooldown =
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                while (true) {
+                    val left = -available.elapsedNow()
+                    if (!left.isPositive()) break
+                    val seconds = ((left.inWholeMilliseconds + 999) / 1000).toInt()
+                    resendRemaining = seconds
+                    delay(maxOf(left - (seconds - 1).seconds, 1.milliseconds))
+                }
+                resendRemaining = 0
+            }
+    }
+
+    private fun stopCooldown() {
+        cooldown?.cancel()
+        resendRemaining = 0
+    }
+
     private companion object {
+        val RESEND_COOLDOWN = 30.seconds
         const val INVALID_EMAIL = "Enter a valid email address."
+        const val SESSION_NOT_SAVED = "Cap couldn't save your session securely. Try again."
     }
 }

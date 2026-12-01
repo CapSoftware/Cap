@@ -1,14 +1,19 @@
 package so.cap.mobile.features.auth
 
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import java.io.IOException
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import so.cap.kit.ApiKeySession
 import so.cap.kit.CapApi
 import so.cap.kit.CapEnvironment
 import so.cap.mobile.app.LoopbackServer
@@ -19,6 +24,10 @@ import so.cap.mobile.app.Reply
 class SignInModelTest {
     private val clock = ModelClock()
     private var server: LoopbackServer? = null
+    private val sessions = mutableListOf<ApiKeySession>()
+    private var saveFailure: IOException? = null
+    private val session =
+        """{"type":"api_key","apiKey":"0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e","userId":"user_richie"}"""
 
     @After
     fun stopTheServer() {
@@ -34,9 +43,23 @@ class SignInModelTest {
         val environment =
             checkNotNull(CapEnvironment.parse(started.origin, allowInsecureLocalhost = true))
         return SignInModel(
-            CapApi(environment, "Cap-Android/test", credentials = { null }),
-            clock.scope,
+            api = CapApi(environment, "Cap-Android/test", credentials = { null }),
+            scope = clock.scope,
+            timeSource = clock.scheduler.timeSource,
+            onSession = { session ->
+                saveFailure?.let { throw it }
+                sessions += session
+            },
         )
+    }
+
+    private fun codeFlow(verify: Reply): (RecordedRequest) -> Reply = { request ->
+        if (request.path.endsWith("/verify")) verify else json("""{"success":true}""")
+    }
+
+    private suspend fun SignInModel.reachTheCodeStep() {
+        email.setTextAndPlaceCursorAtEnd("richie@cap.so")
+        checkNotNull(sendCode()).join()
     }
 
     private val requests: List<RecordedRequest>
@@ -120,5 +143,148 @@ class SignInModelTest {
         assertEquals(SignInModel.Step.Start, model.step)
         assertEquals("richie@cap.so", model.email.text.toString())
         assertNull(model.errorMessage)
+    }
+
+    @Test
+    fun differentEmailClearsATypedCode() = runBlocking {
+        val model = model(codeFlow(json(session)))
+        model.reachTheCodeStep()
+        model.code.setTextAndPlaceCursorAtEnd("123")
+
+        model.useDifferentEmail()
+
+        assertEquals("", model.code.text.toString())
+    }
+
+    @Test
+    fun sendingACodeStartsAThirtySecondCountdown() = runBlocking {
+        val model = model(codeFlow(json(session)))
+        model.reachTheCodeStep()
+
+        assertEquals(30, model.resendRemaining)
+        clock.advance(1.seconds)
+        assertEquals(29, model.resendRemaining)
+        clock.advance(500.milliseconds)
+        assertEquals(29, model.resendRemaining)
+        clock.advance(28.seconds)
+        assertEquals(1, model.resendRemaining)
+        clock.advance(499.milliseconds)
+        assertEquals(1, model.resendRemaining)
+        clock.advance(1.milliseconds)
+        assertEquals(0, model.resendRemaining)
+    }
+
+    @Test
+    fun resendIsRefusedUntilTheCountdownEnds() = runBlocking {
+        val model = model(codeFlow(json(session)))
+        model.reachTheCodeStep()
+
+        clock.advance(29.seconds)
+        assertNull(model.resend())
+        assertEquals(1, requests.size)
+
+        clock.advance(1.seconds)
+        model.code.setTextAndPlaceCursorAtEnd("12")
+        checkNotNull(model.resend()).join()
+
+        assertEquals(2, requests.size)
+        assertEquals("""{"email":"richie@cap.so"}""", requests.last().body)
+        assertEquals("", model.code.text.toString())
+        assertEquals(30, model.resendRemaining)
+        assertNull(model.activity)
+    }
+
+    @Test
+    fun resendDoesNothingBeforeACodeWasSent() {
+        val model = model(codeFlow(json(session)))
+
+        assertNull(model.resend())
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun aFailedResendKeepsTheCodeStepAndShowsTheError() = runBlocking {
+        var failing = false
+        val model = model {
+            if (failing) json("{}", status = 500) else json("""{"success":true}""")
+        }
+        model.reachTheCodeStep()
+        clock.advance(30.seconds)
+        failing = true
+
+        checkNotNull(model.resend()).join()
+
+        assertEquals(SignInModel.Step.Code("richie@cap.so"), model.step)
+        assertNotNull(model.errorMessage)
+        assertEquals(0, model.resendRemaining)
+    }
+
+    @Test
+    fun verifyNeedsAllSixDigits() = runBlocking {
+        val model = model(codeFlow(json(session)))
+        model.reachTheCodeStep()
+        model.code.setTextAndPlaceCursorAtEnd("12345")
+
+        assertFalse(model.canVerify)
+        assertNull(model.verify())
+
+        assertEquals(1, requests.size)
+        assertTrue(sessions.isEmpty())
+    }
+
+    @Test
+    fun aCorrectCodeHandsOverTheSession() = runBlocking {
+        val model = model(codeFlow(json(session)))
+        model.reachTheCodeStep()
+        model.code.setTextAndPlaceCursorAtEnd("123456")
+
+        assertTrue(model.canVerify)
+        checkNotNull(model.verify()).join()
+
+        val request = requests.last()
+        assertEquals("POST", request.method)
+        assertEquals("/api/mobile/session/email/verify", request.path)
+        assertEquals("""{"email":"richie@cap.so","code":"123456"}""", request.body)
+        assertEquals(
+            listOf(ApiKeySession("0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e", "user_richie")),
+            sessions,
+        )
+        assertNull(model.errorMessage)
+        assertNull(model.activity)
+    }
+
+    @Test
+    fun aWrongCodeClearsTheCodeAndAllowsAResendAtOnce() = runBlocking {
+        val model = model(codeFlow(json("{}", status = 403)))
+        model.reachTheCodeStep()
+        assertEquals(30, model.resendRemaining)
+        model.code.setTextAndPlaceCursorAtEnd("654321")
+
+        checkNotNull(model.verify()).join()
+
+        assertTrue(sessions.isEmpty())
+        assertEquals("", model.code.text.toString())
+        assertEquals(0, model.resendRemaining)
+        assertNotNull(model.errorMessage)
+        assertEquals(SignInModel.Step.Code("richie@cap.so"), model.step)
+
+        clock.advance(30.seconds)
+        assertEquals(0, model.resendRemaining)
+        checkNotNull(model.resend()).join()
+        assertEquals(30, model.resendRemaining)
+    }
+
+    @Test
+    fun aSessionThatCannotBeSavedShowsItsOwnMessage() = runBlocking {
+        saveFailure = IOException("disk full")
+        val model = model(codeFlow(json(session)))
+        model.reachTheCodeStep()
+        model.code.setTextAndPlaceCursorAtEnd("123456")
+
+        checkNotNull(model.verify()).join()
+
+        assertEquals("Cap couldn't save your session securely. Try again.", model.errorMessage)
+        assertEquals("123456", model.code.text.toString())
+        assertNull(model.activity)
     }
 }
