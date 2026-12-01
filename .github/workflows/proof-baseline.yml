@@ -1,0 +1,236 @@
+name: Proof baseline
+
+# Measures the standard proof rows (scripts/proof/rows.py) on main's prebuilt
+# binaries and stores the results, with each row's same-binary noise
+# envelope, as the artifact proof-baseline-<inputs key>-<machine>. A proof
+# then compares its head against the stored results for its merge base
+# (scripts/proof/proof.py compare) and measures main again only when a few
+# control reps say the machine drifted.
+#
+# Runs after each main build of the release binaries, nightly, and on
+# dispatch. A key that already has a baseline on a machine is skipped unless
+# the dispatch sets force. Notes rows come from the scripted-meeting runs
+# meetings-reliability.yml already makes on main (no meeting is run here).
+
+on:
+  workflow_run:
+    workflows: ["Prebuilt binaries"]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "20 2 * * *"
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "scripts/proof/**"
+      - ".github/workflows/proof-baseline.yml"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit, tag or branch to measure (default: main)"
+        default: ""
+      rows:
+        description: "Comma-separated rows (default: every row the machine can run)"
+        default: ""
+      reps:
+        description: "Reps per arm"
+        default: "5"
+      force:
+        description: "Measure even when a baseline for these inputs exists"
+        type: boolean
+        default: false
+
+concurrency:
+  group: proof-baseline-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || github.ref }}-${{ inputs.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  MACHINE_MACOS: blacksmith-macos-15
+
+jobs:
+  plan:
+    name: Plan
+    if: >-
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.key.outputs.sha }}
+      key: ${{ steps.key.outputs.key }}
+      macos: ${{ steps.need.outputs.macos }}
+      notes: ${{ steps.need.outputs.notes }}
+    steps:
+      - name: Checkout the commit to measure
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.event.workflow_run.head_sha || github.event.pull_request.head.sha || 'main' }}
+          persist-credentials: false
+          path: src
+
+      - name: Checkout the proof tools
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          path: tools
+          sparse-checkout: scripts/proof
+
+      - name: Test the proof tools
+        run: python3 -m unittest discover -s tools/scripts/proof -p 'test_*.py' -v
+
+      - name: Inputs key
+        id: key
+        run: |
+          set -euo pipefail
+          echo "key=$(python3 tools/scripts/proof/build_key.py key --repo src HEAD)" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git -C src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Baselines to measure
+        id: need
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.key.outputs.key }}
+          FORCE: ${{ inputs.force || github.event_name == 'pull_request' }}
+        run: |
+          set -euo pipefail
+          exists() {
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=proof-baseline-$KEY-$1&per_page=5" \
+              --jq '[.artifacts[] | select(.expired | not)] | length'
+          }
+          for machine in "$MACHINE_MACOS:macos" "meetings-reliability:notes"; do
+            name="${machine%%:*}"; out="${machine##*:}"
+            if [[ "$FORCE" == true || "$(exists "$name")" == 0 ]]; then
+              echo "$out=true" >> "$GITHUB_OUTPUT"
+              echo "- $name: measuring inputs key \`$KEY\`" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "$out=false" >> "$GITHUB_OUTPUT"
+              echo "- $name: baseline for \`$KEY\` already stored" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+  macos:
+    name: Rows (macOS)
+    needs: plan
+    if: needs.plan.outputs.macos == 'true'
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Checkout the commit to measure
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - name: Checkout the proof tools
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          path: .proof-tools
+          sparse-checkout: scripts/proof
+
+      - name: Checkout the fixtures
+        uses: actions/checkout@v4
+        with:
+          repository: CapSoftware/cap-performance-fixtures
+          path: .proof-fixtures
+          persist-credentials: false
+
+      - name: FFmpeg for frame checksums
+        run: command -v ffmpeg || brew install ffmpeg
+
+      - name: Fetch the release binaries
+        id: bins
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          dir="$(python3 .proof-tools/scripts/proof/fetch_binaries.py "$SHA" --target macos --repo . --dest "$RUNNER_TEMP/cap-bin" --wait --wait-min 75 | tail -1)"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - name: Screen capture and display
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof-work/bins-aa/bin"
+          bash .proof-tools/scripts/proof/grant-capture.sh \
+            "${{ steps.bins.outputs.dir }}/bin/cap" "${{ steps.bins.outputs.dir }}/bin/cap-gpui" \
+            "$RUNNER_TEMP/proof-work/bins-aa/bin/cap" "$RUNNER_TEMP/proof-work/bins-aa/bin/cap-gpui"
+
+      - name: Measure
+        env:
+          ROWS: ${{ inputs.rows }}
+          REPS: ${{ inputs.reps || (github.event_name == 'pull_request' && '2') || '5' }}
+          KEY: ${{ needs.plan.outputs.key }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/baseline"
+          python3 .proof-tools/scripts/proof/proof.py baseline \
+            --bins "${{ steps.bins.outputs.dir }}" --fixtures .proof-fixtures \
+            --machine "$MACHINE_MACOS" --have display,screen-capture \
+            --rows "$ROWS" --reps "$REPS" --key "$KEY" --sha "$SHA" \
+            --work "$RUNNER_TEMP/proof-work" --out "$RUNNER_TEMP/baseline/baseline.json" | tee "$RUNNER_TEMP/baseline/baseline.md"
+          { echo "### $MACHINE_MACOS, inputs key \`$KEY\`"; echo; cat "$RUNNER_TEMP/baseline/baseline.md"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: proof-baseline-${{ needs.plan.outputs.key }}-${{ env.MACHINE_MACOS }}${{ github.event_name == 'pull_request' && '-pr' || '' }}
+          path: ${{ runner.temp }}/baseline
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 90 }}
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: proof-baseline-logs-macos
+          path: ${{ runner.temp }}/proof-work/runs
+          retention-days: 7
+
+  notes:
+    name: Notes rows
+    needs: plan
+    if: needs.plan.outputs.notes == 'true'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+      - name: Checkout the proof tools
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/proof
+
+      - name: Recent main runs of the scripted meetings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          runs="$RUNNER_TEMP/meetings"
+          mkdir -p "$runs"
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/meetings-reliability.yml/runs?branch=main&status=completed&per_page=10" \
+            --jq '.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | .id' | head -7 > "$RUNNER_TEMP/run-ids"
+          while read -r id; do
+            for platform in linux windows; do
+              gh run download "$id" -R "$GITHUB_REPOSITORY" -n "meetings-reliability-$platform" -D "$runs/$id/$platform" 2> /dev/null || true
+            done
+          done < "$RUNNER_TEMP/run-ids"
+          find "$runs" -name check.txt | head -40
+
+      - name: Store
+        env:
+          KEY: ${{ needs.plan.outputs.key }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/baseline"
+          python3 scripts/proof/notes_rows.py baseline --runs "$RUNNER_TEMP/meetings" --key "$KEY" --sha "$SHA" --out "$RUNNER_TEMP/baseline/baseline.json"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: proof-baseline-${{ needs.plan.outputs.key }}-meetings-reliability${{ github.event_name == 'pull_request' && '-pr' || '' }}
+          path: ${{ runner.temp }}/baseline
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 90 }}
