@@ -107,6 +107,8 @@ def verify_tree(root, manifest):
         elif path.stat().st_size != info["size"] or sha256(path) != info["sha256"]:
             problems.append("hash mismatch " + rel)
     for rel, link in manifest.get("links", {}).items():
+        if os.path.isabs(link):
+            continue
         path = root / rel
         if not path.is_symlink() or os.readlink(path) != link:
             problems.append("link mismatch " + rel)
@@ -240,11 +242,21 @@ def main(argv=None):
             return 2
         tree = work / "tree"
         with tarfile.open(work / "zip" / "cap-bin.tar.gz") as tar:
+            members = []
             for member in tar.getmembers():
                 if member.name.startswith(("/", "..")) or "/../" in member.name:
                     log("refusing archive entry " + member.name)
                     return 2
-            tar.extractall(tree)
+                # Older builds kept the framework's links to absolute build
+                # paths (Headers): nothing loads them, and safe extraction
+                # refuses them.
+                if member.issym() and os.path.isabs(member.linkname):
+                    continue
+                members.append(member)
+            if sys.version_info >= (3, 12):
+                tar.extractall(tree, members=members, filter="data")
+            else:
+                tar.extractall(tree, members=members)
         problems = verify_tree(tree, manifest)
         if not args.no_smoke:
             problems += smoke(tree, target)
