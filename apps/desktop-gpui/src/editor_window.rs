@@ -13323,6 +13323,7 @@ impl EditorWindow {
         let skip = |id: &'static str, glyph: &'static str, handler: ui::ClickHandler| {
             div()
                 .id(id)
+                .debug_selector(move || id.to_string())
                 .tab_index(0)
                 .flex()
                 .items_center()
@@ -13352,12 +13353,17 @@ impl EditorWindow {
             .px(px(14.))
             .flex_none()
             .overflow_hidden()
+            // Wide, the clock and the right-hand buttons split the room either
+            // side of the transport evenly, which keeps it centred; when the
+            // buttons need more than their half, the transport moves over
+            // rather than drawing under them.
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .flex_none()
+                    .when(compact, |side| side.flex_none())
+                    .when(!compact, |side| side.flex_1())
                     .gap(px(10.))
                     .child(
                         div()
@@ -13389,8 +13395,7 @@ impl EditorWindow {
             )
             .child(
                 div()
-                    .when(!compact, |group| group.absolute().inset_0())
-                    .when(compact, |group| group.flex_shrink_0())
+                    .flex_shrink_0()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -13455,7 +13460,8 @@ impl EditorWindow {
                 div()
                     .flex()
                     .flex_row()
-                    .flex_none()
+                    .when(compact, |side| side.flex_none())
+                    .when(!compact, |side| side.flex_1())
                     .gap(px(2.))
                     .justify_end()
                     .items_center()
@@ -15694,6 +15700,56 @@ mod tests {
             crate::transcription::tied_caption_window(&untied, 0, &durations),
             None
         );
+    }
+
+    // gpui's test windows have no platform window handle on macOS or Windows.
+    #[cfg(target_os = "linux")]
+    mod transport_row {
+        use super::*;
+
+        struct RowView {
+            editor: Entity<EditorWindow>,
+            _project: tempfile::TempDir,
+        }
+
+        impl Render for RowView {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let viewport = f32::from(window.viewport_size().width);
+                self.editor.update(cx, |editor, cx| {
+                    let width = editor.player_width(viewport);
+                    div()
+                        .w(px(width))
+                        .h(px(44.))
+                        .flex()
+                        .child(editor.render_transport(window, cx))
+                })
+            }
+        }
+
+        /// However wide the window, the play controls never draw under the
+        /// Markers button beside them.
+        #[gpui::test]
+        fn the_transport_keeps_clear_of_the_markers_button(cx: &mut gpui::TestAppContext) {
+            let project = tempfile::tempdir().unwrap();
+            let path: PathBuf = project.path().into();
+            let (_view, cx) = cx.add_window_view(move |window, cx| RowView {
+                editor: cx.new(|cx| EditorWindow::new(path.clone(), window, cx)),
+                _project: project,
+            });
+            for width in (1000..=2000).step_by(20) {
+                cx.simulate_resize(gpui::size(px(width as f32), px(800.)));
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+                let next = cx.debug_bounds("transport-next").unwrap();
+                let markers = cx.debug_bounds("transport-markers").unwrap();
+                assert!(
+                    next.right() + px(4.) <= markers.left(),
+                    "window {width} px: the next button ends at {:?}, Markers starts at {:?}",
+                    next.right(),
+                    markers.left()
+                );
+            }
+        }
     }
 
     #[cfg(target_os = "linux")]
