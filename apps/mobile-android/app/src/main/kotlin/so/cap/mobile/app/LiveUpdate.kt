@@ -9,6 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import so.cap.kit.CapId
 
 enum class LiveKind {
     Video,
@@ -62,6 +63,8 @@ object LiveCopy {
             LivePhase.Failed -> state.message ?: "Upload failed"
         }
 }
+
+fun capLink(id: CapId): String = "cap://s/${id.rawValue}"
 
 object RecordingCopy {
     fun title(withCamera: Boolean, stopping: Boolean): String =

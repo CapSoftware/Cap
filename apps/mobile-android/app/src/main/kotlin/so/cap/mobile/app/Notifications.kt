@@ -6,9 +6,15 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
 import android.os.Build
+import androidx.core.net.toUri
 import kotlin.time.Duration.Companion.minutes
+import so.cap.kit.CapId
+import so.cap.kit.DeepLink
+import so.cap.mobile.MainActivity
 import so.cap.mobile.R
 
 class Notifications(private val context: Context) {
@@ -32,7 +38,11 @@ class Notifications(private val context: Context) {
     }
 
     fun recording(startedAtMillis: Long, withCamera: Boolean, stopping: Boolean): Notification =
-        builder(RECORDING, RecordingCopy.title(withCamera, stopping))
+        builder(
+                RECORDING,
+                RecordingCopy.title(withCamera, stopping),
+                DeepLink.STOP_SCREEN_RECORDING_URL,
+            )
             .setSmallIcon(
                 if (stopping) R.drawable.ic_hourglass else R.drawable.ic_radio_button_checked
             )
@@ -42,6 +52,19 @@ class Notifications(private val context: Context) {
             .setWhen(startedAtMillis)
             .setUsesChronometer(true)
             .also {
+                if (!stopping) {
+                    it.addAction(
+                        Notification.Action.Builder(
+                                Icon.createWithResource(
+                                    context,
+                                    R.drawable.ic_radio_button_checked,
+                                ),
+                                "Stop",
+                                open(DeepLink.STOP_SCREEN_RECORDING_URL),
+                            )
+                            .build()
+                    )
+                }
                 if (
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
                         Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1
@@ -53,7 +76,11 @@ class Notifications(private val context: Context) {
 
     fun upload(title: String, kind: LiveKind, state: LiveState, stale: Boolean): Notification {
         val builder =
-            builder(UPLOADS, title.ifEmpty { "Cap" })
+            builder(
+                    UPLOADS,
+                    title.ifEmpty { "Cap" },
+                    state.capId?.let(CapId::parse)?.let(::capLink),
+                )
                 .setSmallIcon(R.drawable.ic_upload_file)
                 .setContentText(LiveCopy.status(kind, state, stale))
         val determinate = state.phase == LivePhase.Uploading || state.phase == LivePhase.Importing
@@ -98,15 +125,27 @@ class Notifications(private val context: Context) {
 
     fun cancel(tag: String) = manager.cancel(tag, ID)
 
-    private fun builder(channel: String, title: String): Notification.Builder =
+    private fun builder(channel: String, title: String, link: String?): Notification.Builder =
         Notification.Builder(context, channel)
             .setContentTitle(title)
             .setOnlyAlertOnce(true)
             .setContentIntent(
-                context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
-                    PendingIntent.getActivity(context, 0, it, PendingIntent.FLAG_IMMUTABLE)
+                if (link != null) {
+                    open(link)
+                } else {
+                    context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+                        PendingIntent.getActivity(context, 0, it, PendingIntent.FLAG_IMMUTABLE)
+                    }
                 }
             )
+
+    private fun open(link: String): PendingIntent =
+        PendingIntent.getActivity(
+            context,
+            0,
+            Intent(Intent.ACTION_VIEW, link.toUri(), context, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
 
     private companion object {
         const val UPLOADS = "uploads"
