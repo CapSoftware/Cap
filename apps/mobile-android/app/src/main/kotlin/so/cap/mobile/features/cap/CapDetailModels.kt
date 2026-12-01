@@ -39,6 +39,11 @@ class CapDetailModels(
         if (session !== this.session) {
             keep(emptyList())
             this.session = session
+            session.onEnd {
+                if (this.session !== session) return@onEnd
+                keep(emptyList())
+                this.session = null
+            }
         }
         entries[route]?.let {
             return it.model

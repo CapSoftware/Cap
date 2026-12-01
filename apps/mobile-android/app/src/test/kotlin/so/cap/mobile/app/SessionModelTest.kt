@@ -204,6 +204,29 @@ class SessionModelTest {
     }
 
     @Test
+    fun endingTheSessionRunsWhatWaitsForTheEnd() {
+        val model = model(handler = answers(json(Samples.bootstrap())))
+        var ended = 0
+        model.onEnd { ended += 1 }
+        assertEquals(0, ended)
+
+        clock.scope.cancel()
+
+        assertEquals(1, ended)
+    }
+
+    @Test
+    fun whatWaitsForASessionThatHasEndedRunsAtOnce() {
+        val model = model(handler = answers(json(Samples.bootstrap())))
+        clock.scope.cancel()
+        var ended = 0
+
+        model.onEnd { ended += 1 }
+
+        assertEquals(1, ended)
+    }
+
+    @Test
     fun startRunsOnce() = runBlocking {
         val model = model(handler = answers(json(Samples.bootstrap())))
 
