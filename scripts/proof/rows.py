@@ -92,7 +92,7 @@ def export_row(fixture_name):
         # renderer's exact output, whatever the encoder then does with it.
         # Hashing slows the export, so only each arm's first rep hashes, and
         # that rep's timings are not used.
-        hashing = getattr(ctx, "current_rep", 0) == 0
+        hashing = getattr(ctx, "current_rep", 0) == 0 or os.environ.get("CAP_PROOF_HASH_EVERY_REP") == "1"
         env = ctx.env(rep_dir, {"CAP_EXPORT_FRAME_HASHES": str(hashes)} if hashing else {})
         with open(rep_dir / "export.log", "w") as log:
             code, wall, cpu = measure.run_with_usage(
