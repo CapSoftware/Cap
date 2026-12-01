@@ -904,13 +904,13 @@ fn auto_pick(current: Option<String>, heard: Vec<String>) -> AutoPick {
             ..AutoPick::default()
         };
     }
+    let (inputs, prefs) = lid_inputs(heard);
     let Some(current) = current
         .or_else(|| MicrophoneFeed::default_device().map(|(name, _, _)| name))
-        .map(kind_of)
+        .map(|name| kind_in(&inputs, name))
     else {
         return AutoPick::default();
     };
-    let (inputs, prefs) = lid_inputs(heard);
     let built_in = (current.1 == input_kind::InputKind::BuiltIn).then(|| current.0.clone());
     let (name, only_built_in) = input_kind::lid_closed_pick(current, &inputs, &prefs);
     tracing::info!(%name, only_built_in, "the lid is closed: Automatic picked during the note");
@@ -934,9 +934,7 @@ fn mic_opened(feeds: &crate::feeds::Feeds) -> bool {
 /// ones on the default output's device. Asks the audio system, so off the
 /// main thread.
 fn lid_inputs(heard: Vec<String>) -> (Vec<(String, input_kind::InputKind)>, input_kind::LidPrefs) {
-    let names = MicrophoneFeed::list_names();
-    let output_paired = input_kind::output_paired(&names);
-    let inputs = names.into_iter().map(kind_of).collect();
+    let (inputs, output_paired) = input_kind::survey(MicrophoneFeed::list_names());
     (
         inputs,
         input_kind::LidPrefs {
@@ -944,6 +942,17 @@ fn lid_inputs(heard: Vec<String>) -> (Vec<(String, input_kind::InputKind)>, inpu
             output_paired,
         },
     )
+}
+
+/// `name` and its kind, from `inputs` when it is listed there.
+fn kind_in(
+    inputs: &[(String, input_kind::InputKind)],
+    name: String,
+) -> (String, input_kind::InputKind) {
+    match inputs.iter().find(|(listed, _)| *listed == name) {
+        Some((_, kind)) => (name, *kind),
+        None => kind_of(name),
+    }
 }
 
 /// An input and its kind (`Other` when the audio system can't say). Asks
@@ -2391,16 +2400,16 @@ impl Meetings {
                                     MicrophoneFeed::default_device().map(|(name, _, _)| name);
                                 return (name, None);
                             }
+                            let (inputs, prefs) = lid_inputs(heard);
                             let current = current
                                 .or_else(|| {
                                     MicrophoneFeed::default_device().map(|(name, _, _)| name)
                                 })
-                                .map(kind_of);
+                                .map(|name| kind_in(&inputs, name));
                             let built_in = current
                                 .as_ref()
                                 .filter(|(_, kind)| *kind == input_kind::InputKind::BuiltIn)
                                 .map(|(name, _)| name.clone());
-                            let (inputs, prefs) = lid_inputs(heard);
                             let name = input_kind::choose_lid_closed(current, &inputs, &prefs);
                             tracing::info!(
                                 ?name,
@@ -2483,7 +2492,7 @@ impl Meetings {
                 .background_executor()
                 .spawn(async move {
                     let (inputs, prefs) = lid_inputs(heard);
-                    input_kind::lid_closed_move(kind_of(current), &inputs, &prefs)
+                    input_kind::lid_closed_move(kind_in(&inputs, current), &inputs, &prefs)
                 })
                 .await;
             tracing::info!(?step, "the lid is closed: the meeting's microphone");

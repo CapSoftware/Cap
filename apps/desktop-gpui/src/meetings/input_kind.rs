@@ -203,18 +203,25 @@ pub fn lid_closed_pick(
     }
 }
 
-/// The inputs in `names` on the same device as the default output (matched
-/// by the audio system's device, else by an identical name). Asks the audio
-/// system, so off the main thread. Empty off macOS.
-pub fn output_paired(names: &[String]) -> Vec<String> {
+/// Each of `names` with its kind, and the ones on the same device as the
+/// default output (matched by the audio system's device, else by an
+/// identical name), from one look at the audio system's devices. Asks the
+/// audio system, so off the main thread.
+pub fn survey(names: Vec<String>) -> (Vec<(String, InputKind)>, Vec<String>) {
     #[cfg(target_os = "macos")]
     {
-        macos::output_paired(names)
+        macos::survey(names)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = names;
-        Vec::new()
+        let inputs = names
+            .into_iter()
+            .map(|name| {
+                let kind = forced(&name).unwrap_or(InputKind::Other);
+                (name, kind)
+            })
+            .collect();
+        (inputs, Vec::new())
     }
 }
 
@@ -328,25 +335,40 @@ mod macos {
         })
     }
 
-    pub fn output_paired(names: &[String]) -> Vec<String> {
-        let Ok(output) = System::default_output_device() else {
-            return Vec::new();
-        };
-        let output_uid = output.uid().ok().map(|uid| uid.to_string());
-        let output_name = output.name().ok().map(|name| name.to_string());
+    pub fn survey(names: Vec<String>) -> (Vec<(String, InputKind)>, Vec<String>) {
         let devices = System::devices().unwrap_or_default();
-        names
-            .iter()
-            .filter(|name| match input_device(&devices, name) {
-                Some(input) => {
-                    input.0.0 == output.0.0
-                        || (output_uid.is_some()
-                            && input.uid().ok().map(|uid| uid.to_string()) == output_uid)
+        let output = System::default_output_device().ok();
+        let output_uid = output
+            .as_ref()
+            .and_then(|output| output.uid().ok())
+            .map(|uid| uid.to_string());
+        let output_name = output
+            .as_ref()
+            .and_then(|output| output.name().ok())
+            .map(|name| name.to_string());
+        let mut paired = Vec::new();
+        let inputs = names
+            .into_iter()
+            .map(|name| {
+                let device = input_device(&devices, &name);
+                let kind = super::forced(&name)
+                    .or_else(|| device.and_then(|d| d.transport_type().ok()).map(kind_for))
+                    .unwrap_or(InputKind::Other);
+                let on_output = match (device, output.as_ref()) {
+                    (Some(input), Some(output)) => {
+                        input.0.0 == output.0.0
+                            || (output_uid.is_some()
+                                && input.uid().ok().map(|uid| uid.to_string()) == output_uid)
+                    }
+                    _ => output_name.as_deref() == Some(name.as_str()),
+                };
+                if on_output {
+                    paired.push(name.clone());
                 }
-                None => output_name.as_deref() == Some(name.as_str()),
+                (name, kind)
             })
-            .cloned()
-            .collect()
+            .collect();
+        (inputs, paired)
     }
 
     pub fn kind_for(transport: DeviceTransportType) -> InputKind {
