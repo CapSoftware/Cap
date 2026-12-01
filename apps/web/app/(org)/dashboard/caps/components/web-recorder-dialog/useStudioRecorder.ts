@@ -1806,7 +1806,8 @@ export const useStudioRecorder = ({
 					"ended",
 					() => {
 						if (cameraMediaRecorderRef.current?.state === "inactive") return;
-						cameraRecorderFailedRef.current = true;
+						// The camera clip is still whole up to here, so the take ends
+						// and uploads like it does when screen sharing stops.
 						void stopRecordingRef.current?.();
 					},
 					{ once: true },

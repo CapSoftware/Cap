@@ -713,6 +713,45 @@ describe("web recording upload recovery", () => {
 		expect(cameraSpool.dispose).toHaveBeenCalledOnce();
 	});
 
+	it("finishes and uploads a paired take when the camera disconnects mid-take", async () => {
+		recordingMode = "tab";
+		micEnabled = true;
+		const mic = new Track();
+		mic.kind = "audio";
+		mocks.mic.mockResolvedValue(new Stream([mic]));
+		const camera = new Track();
+		mocks.acquire
+			.mockResolvedValueOnce(new Stream([track]))
+			.mockResolvedValueOnce(new Stream([camera]));
+		const cameraSpool = makeSpool();
+		mocks.spoolCreate
+			.mockResolvedValueOnce(spool)
+			.mockResolvedValueOnce(cameraSpool);
+		await rerender();
+		await act(async () => recorder.startRecording());
+		expect(recorder.phase).toBe("recording");
+		const [screenRecorder, cameraRecorder] = Recorder.instances;
+		screenRecorder?.chunk("first");
+		cameraRecorder?.chunk("face");
+
+		await act(async () => {
+			camera.readyState = "ended";
+			camera.dispatchEvent(new Event("ended"));
+		});
+		await act(async () => {
+			await vi.runOnlyPendingTimersAsync();
+		});
+
+		expect(recorder.phase).toBe("completed");
+		const uploaded = mocks.finalize.mock.calls.map(
+			([options]) => (options as { subpath: string }).subpath,
+		);
+		expect(uploaded).toEqual(
+			expect.arrayContaining(["camera-upload.webm", "raw-upload.webm"]),
+		);
+		expect(mocks.push).toHaveBeenCalledWith("/s/video?from=recording");
+	});
+
 	it("retries only the screen when the paired camera already uploaded", async () => {
 		recordingMode = "tab";
 		micEnabled = true;
