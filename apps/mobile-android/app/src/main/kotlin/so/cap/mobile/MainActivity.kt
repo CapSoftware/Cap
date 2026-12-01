@@ -4,23 +4,64 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.EaseInOut
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import so.cap.mobile.app.AppModel
+import so.cap.mobile.app.Phase
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
+import so.cap.mobile.features.auth.SignInScreen
 
 class MainActivity : ComponentActivity() {
+    private val services
+        get() = (application as CapApplication).services
+
+    private val model: AppModel by viewModels {
+        viewModelFactory { initializer { AppModel(services.vault) } }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val services = (application as CapApplication).services
         setContent {
             CompositionLocalProvider(
                 LocalImageLoader provides services.images,
                 LocalCapEnvironment provides services.environment,
             ) {
-                CapTheme { MainShell() }
+                CapTheme { Root(model) }
             }
+        }
+    }
+}
+
+private const val PHASE_FADE_MILLIS = 300
+
+@Composable
+private fun Root(model: AppModel) {
+    val phase by model.phase.collectAsState()
+    AnimatedContent(
+        targetState = phase,
+        transitionSpec = {
+            fadeIn(tween(PHASE_FADE_MILLIS, easing = EaseInOut)) togetherWith
+                fadeOut(tween(PHASE_FADE_MILLIS, easing = EaseInOut))
+        },
+        contentKey = { (it as? Phase.SignedIn)?.credentials?.apiKey },
+    ) { current ->
+        when (current) {
+            Phase.SignedOut -> SignInScreen()
+            is Phase.SignedIn -> MainShell()
         }
     }
 }
