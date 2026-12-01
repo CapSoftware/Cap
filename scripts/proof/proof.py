@@ -88,6 +88,7 @@ class Context:
         self.ffmpeg = shutil.which("ffmpeg")
         self.sequential = False
         self.max_reps = 8
+        self.keep_outputs = False
         self.gpu_counter = measure.gpu_busy_pct() is not None
 
     def env(self, rep_dir, extra=None):
@@ -132,7 +133,7 @@ def run_rep(ctx, row, bins, label, rep):
     except Exception as error:  # a crashed rep is a result, not a crash of the proof
         result = {"error": "{}: {}".format(type(error).__name__, error)}
     log("{} {} rep {}: {} ({:.0f} s)".format(row.id, label, rep, json.dumps(result, sort_keys=True), time.time() - started))
-    if not ctx.keep and not result.get("error"):
+    if not ctx.keep and not ctx.keep_outputs and not result.get("error"):
         shutil.rmtree(rep_dir, ignore_errors=True)
     return result
 
@@ -250,6 +251,10 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
     seed = "compare-" + row.id
     perf = [n for n, k in row.metrics.items() if k != "equal"]
     base_now = []
+    base_reps = []
+    # Export rows keep their files so the head's encoded export can be
+    # compared with main's (PSNR), the encoder-dependent secondary check.
+    ctx.keep_outputs = row.id.startswith("export.") and bool(ctx.ffmpeg)
     mode = "stored"
     if stored is None:
         mode = "no baseline"
@@ -344,6 +349,23 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
                 failed.append(name)
             lines.append((name, "{:.4g}".format(base["median"]), "{:.4g}".format(statistics.median(head_values)) if head_values else "-",
                           "{:+.1f}% (env {}%){}".format(change, base["envelope_pct"], note) if change is not None else "", verdict))
+    if ctx.keep_outputs:
+        head_out = next((r["_output"] for r in head_vals if r.get("_output")), None)
+        base_out = next((r["_output"] for r in (base_now or base_reps) if r.get("_output")), None)
+        if head_out and base_out:
+            value = rowlib.psnr_db(ctx.ffmpeg, head_out, base_out)
+            verdict = "SAME" if value is not None and value >= rowlib.PSNR_FLOOR_DB else "CHANGED"
+            if verdict == "CHANGED" and "{}.psnr_vs_main_db".format(row.id) in expect:
+                verdict = "CHANGED (expected)"
+            if verdict == "CHANGED":
+                failed.append("psnr_vs_main_db")
+            lines.append(("psnr_vs_main_db", ">= {:.0f}".format(rowlib.PSNR_FLOOR_DB),
+                          "{:.1f}".format(value) if value is not None else "-", "encoded file", verdict))
+        if not ctx.keep:
+            for r in head_vals + base_now + base_reps:
+                if r.get("_output"):
+                    shutil.rmtree(Path(r["_output"]).parent, ignore_errors=True)
+        ctx.keep_outputs = False
     errors = [r["error"] for r in head_vals if r.get("error")]
     if errors:
         failed.append("error")
