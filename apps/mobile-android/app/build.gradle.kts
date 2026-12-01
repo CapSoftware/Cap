@@ -57,6 +57,10 @@ dependencies {
     implementation(libs.coil.compose.core)
     implementation(libs.coil.network.okhttp)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.media3.datasource.okhttp)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.ui.compose)
     implementation(libs.okhttp)
 
     testImplementation(libs.junit)

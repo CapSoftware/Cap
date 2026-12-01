@@ -75,7 +75,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private val capModels: CapDetailModels by viewModels {
-        viewModelFactory { initializer { CapDetailModels(services.api) } }
+        viewModelFactory {
+            initializer { CapDetailModels(application, services.api, services.media) }
+        }
     }
 
     private var browserClosed = false

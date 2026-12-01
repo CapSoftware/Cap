@@ -1,18 +1,33 @@
 package so.cap.mobile.features.cap
 
+import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 import so.cap.kit.CapApi
 import so.cap.kit.CapId
 import so.cap.kit.ShareTarget
 import so.cap.mobile.Route
 import so.cap.mobile.app.SessionModel
 
-class CapDetailModels(private val api: CapApi) : ViewModel() {
-    private class Entry(val model: CapDetailModel, val scope: CoroutineScope)
+class CapDetailModels(
+    private val application: Application,
+    private val api: CapApi,
+    private val media: OkHttpClient,
+) : ViewModel() {
+    private class Entry(val model: CapDetailModel, val scope: CoroutineScope) {
+        var player: CapPlayer? by mutableStateOf(null)
+    }
 
     private var session: SessionModel? = null
     private val entries = mutableMapOf<Route.Cap, Entry>()
@@ -28,13 +43,33 @@ class CapDetailModels(private val api: CapApi) : ViewModel() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val target = ShareTarget(checkNotNull(CapId.parse(route.id)))
         val model = CapDetailModel(target, api, session, scope)
-        entries[route] = Entry(model, scope)
+        val entry = Entry(model, scope)
+        entries[route] = entry
+        scope.launch {
+            val url = snapshotFlow { model.mediaUrl }.filterNotNull().first()
+            entry.player =
+                CapPlayer(
+                    application,
+                    media,
+                    url,
+                    knownDuration = model.detail?.cap?.durationSeconds,
+                    pendingStart = target.startTime,
+                    onFailed = model::reportPlaybackFailure,
+                )
+        }
         return model
     }
 
+    fun player(route: Route.Cap): CapPlayer? = entries[route]?.player
+
     fun keep(routes: Collection<Route.Cap>) {
         val gone = entries.keys - routes.toSet()
-        gone.forEach { route -> entries.remove(route)?.scope?.cancel() }
+        gone.forEach { route ->
+            entries.remove(route)?.let { entry ->
+                entry.scope.cancel()
+                entry.player?.release()
+            }
+        }
     }
 
     override fun onCleared() {

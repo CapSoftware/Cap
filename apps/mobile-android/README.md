@@ -25,7 +25,7 @@ Run the checks from this directory. This is also what CI runs, apart from the de
 ./gradlew spotlessCheck :capkit:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
 ```
 
-- `:app:testDebugUnitTest` runs the app's JVM unit tests: the toast timing, the image request rules, the thumbnail, the credential vault, the app phases, the sign-in model, the session and library models, the backup rules and, for the debug build, the launch arguments.
+- `:app:testDebugUnitTest` runs the app's JVM unit tests: the toast timing, the image request rules, the thumbnail, the credential vault, the app phases, the sign-in model, the session and library models, the Cap detail model, the media request rules, the backup rules and, for the debug build, the launch arguments.
 - `spotlessCheck` checks Kotlin sources and Gradle scripts against ktfmt in the kotlinlang style. `./gradlew spotlessApply` rewrites them.
 - Kotlin warnings fail the build in both modules.
 - Android Lint treats warnings as errors. `app/lint-baseline.xml` is empty and should stay empty.
@@ -89,11 +89,11 @@ If the fixture listens somewhere else, say where:
 
 ## Dependencies and licences
 
-Read from each artefact's published POM on 30 November 2026, and AndroidX Browser's on 1 December 2026.
+Read from each artefact's published POM on 30 November 2026, and AndroidX Browser's and Media3's on 1 December 2026.
 
 | Scope | Dependency | Licence |
 |---|---|---|
-| Shipped in the app | Jetpack Compose (BOM 2026.11.01, Material 3 1.5.0), AndroidX Activity Compose 1.13.0, AndroidX Browser 1.10.0, Navigation 3 1.2.2, kotlinx.coroutines 1.11.0, Coil 3.6.3 (`coil-compose-core`, `coil-network-okhttp`), OkHttp 5.5.1, `capkit` and what they bring in: 153 artefacts on the release runtime classpath. They are AndroidX, Kotlin, kotlinx, Compose Multiplatform, Coil, OkHttp and Okio libraries, plus Accompanist Drawable Painter, JSpecify, JetBrains annotations and Guava's ListenableFuture | Apache 2.0 for all 153. 152 state it in their own POM; `com.google.guava:listenablefuture:1.0` states none and inherits it from `guava-parent` |
+| Shipped in the app | Jetpack Compose (BOM 2026.11.01, Material 3 1.5.0), AndroidX Activity Compose 1.13.0, AndroidX Browser 1.10.0, Navigation 3 1.2.2, kotlinx.coroutines 1.11.0, Coil 3.6.3 (`coil-compose-core`, `coil-network-okhttp`), OkHttp 5.5.1, Media3 1.11.1 (`media3-exoplayer`, `media3-exoplayer-hls`, `media3-datasource-okhttp`, `media3-ui-compose`), `capkit` and what they bring in: 166 artefacts on the release runtime classpath. They are AndroidX, Kotlin, kotlinx, Compose Multiplatform, Coil, OkHttp and Okio libraries, plus Accompanist Drawable Painter, JSpecify, JetBrains annotations and Guava | Apache 2.0 for all 166. 163 state it in their own POM; Guava 33.3.1-android, `failureaccess` 1.0.2 and the empty `listenablefuture` state none and inherit it from `guava-parent` |
 | Shipped in the app | The Cap logo and wordmark on the sign-in screen, converted without loss to WebP from the iOS app's `CapLogoLarge` and `CapWordmark` images | Cap's own artwork, from this repository |
 | Shipped in the app | The Google mark on "Continue with Google", the iOS app's `GoogleLogo` image as a vector drawable | From this repository; the mark is a trademark of Google |
 | Shipped in the app | The Apple mark on "Continue with Apple", the `apple` icon from [simple-icons](https://github.com/simple-icons/simple-icons) as a vector drawable | CC0 1.0 for the drawing, from that repository's LICENSE.md on 1 December 2026; the mark is a trademark of Apple |

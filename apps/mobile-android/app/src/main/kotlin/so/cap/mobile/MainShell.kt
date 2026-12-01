@@ -186,6 +186,7 @@ fun MainShell(
                         entry<Route.Cap> { route ->
                             CapDetailScreen(
                                 model = capModels.model(route, session),
+                                player = capModels.player(route),
                                 session = session,
                                 onBack = { capsStack.removeLastOrNull() },
                             )

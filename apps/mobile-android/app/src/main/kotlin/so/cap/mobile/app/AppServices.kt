@@ -9,6 +9,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import so.cap.kit.CapApi
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CredentialSnapshot
@@ -40,6 +41,10 @@ class AppServices(
             credentials = { vault.credentials },
             onUnauthorized = { rejectedSessions.trySend(it) },
         )
+
+    val media: OkHttpClient by lazy {
+        mediaHttpClient(MediaRequestInterceptor(environment) { vault.credentials?.apiKey })
+    }
 
     val cache = SnapshotCache(context.cacheDir.resolve("snapshots"))
 

@@ -1,0 +1,142 @@
+package so.cap.mobile.features.cap
+
+import android.content.Context
+import androidx.annotation.OptIn
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+
+@OptIn(UnstableApi::class)
+class CapPlayer(
+    context: Context,
+    client: OkHttpClient,
+    url: String,
+    knownDuration: Double?,
+    private var pendingStart: Double?,
+    private val onFailed: () -> Unit,
+) {
+    val player: ExoPlayer =
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(OkHttpDataSource.Factory(client)))
+            .setSeekBackIncrementMs(SKIP_MILLIS)
+            .setSeekForwardIncrementMs(SKIP_MILLIS)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var ticker: Job? = null
+
+    var presentations = 0
+
+    var currentTime by mutableDoubleStateOf(0.0)
+        private set
+
+    var duration: Double? by mutableStateOf(knownDuration?.takeIf { it > 0 })
+        private set
+
+    var isPlaying by mutableStateOf(false)
+        private set
+
+    var isBuffering by mutableStateOf(false)
+        private set
+
+    var hasEnded by mutableStateOf(false)
+        private set
+
+    var videoAspect by mutableFloatStateOf(16f / 9f)
+        private set
+
+    init {
+        player.addListener(
+            object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    isBuffering = playbackState == Player.STATE_BUFFERING && player.playWhenReady
+                    when (playbackState) {
+                        Player.STATE_READY -> ready()
+                        Player.STATE_ENDED -> hasEnded = true
+                        Player.STATE_IDLE,
+                        Player.STATE_BUFFERING -> {}
+                    }
+                }
+
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    isPlaying = playing
+                    updateTime()
+                    ticker?.cancel()
+                    if (!playing) return
+                    hasEnded = false
+                    ticker = scope.launch {
+                        while (isActive) {
+                            delay(TICK_MILLIS)
+                            updateTime()
+                        }
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    onFailed()
+                }
+
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (videoSize.width <= 0 || videoSize.height <= 0) return
+                    videoAspect =
+                        (videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height)
+                            .coerceIn(MIN_ASPECT, MAX_ASPECT)
+                }
+            }
+        )
+        player.setMediaItem(MediaItem.fromUri(url))
+        player.prepare()
+    }
+
+    private fun ready() {
+        player.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { duration = it / 1000.0 }
+        val start = pendingStart ?: return
+        pendingStart = null
+        seek(start, play = presentations > 0)
+    }
+
+    private fun updateTime() {
+        currentTime = player.currentPosition / 1000.0
+    }
+
+    fun seek(seconds: Double, play: Boolean = true) {
+        val target = seconds.coerceIn(0.0, duration ?: seconds.coerceAtLeast(0.0))
+        currentTime = target
+        hasEnded = false
+        player.seekTo((target * 1000).toLong())
+        if (play) player.play()
+    }
+
+    fun release() {
+        scope.cancel()
+        player.release()
+    }
+
+    private companion object {
+        const val SKIP_MILLIS = 10_000L
+        const val TICK_MILLIS = 250L
+        const val MIN_ASPECT = 0.3f
+        const val MAX_ASPECT = 3f
+    }
+}

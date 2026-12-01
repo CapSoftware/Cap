@@ -3,7 +3,10 @@ package so.cap.mobile.features.cap
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -177,6 +180,92 @@ class CapDetailModelTest {
 
         assertEquals("cap_a", model.detail?.cap?.id)
         assertEquals(CapApiError.Server(500).description, session.toasts.current.value?.message)
+    }
+
+    private fun serving(
+        cap: String = Samples.cap("cap_a"),
+        viewer: String = "{}",
+        playbackUrl: (String) -> String? = { "${it}/media/demo.mp4" },
+    ): (RecordedRequest) -> Reply = { request ->
+        when {
+            request.path.endsWith("/playback") ->
+                playbackUrl(checkNotNull(server).environment.baseUrl)?.let { url ->
+                    json("""{"kind":"mp4","url":"${url}","transcriptUrl":null}""")
+                } ?: json("{}", status = 403)
+            else -> json(detail(cap, viewer))
+        }
+    }
+
+    @Test
+    fun aLoadedCapAttachesItsVideoFromTheCapOrigin() = runBlocking {
+        val model = model(handler = serving())
+
+        model.load().join()
+
+        assertEquals("${checkNotNull(server).environment.baseUrl}/media/demo.mp4", model.mediaUrl)
+        assertFalse(model.playbackFailed)
+    }
+
+    @Test
+    fun aVideoOnAnHttpsStorageHostAttaches() = runBlocking {
+        val model = model(handler = serving(playbackUrl = { "https://storage.example/v.mp4" }))
+
+        model.load().join()
+
+        assertEquals("https://storage.example/v.mp4", model.mediaUrl)
+    }
+
+    @Test
+    fun aVideoOnAnInsecureForeignHostIsRefused() = runBlocking {
+        val model = model(handler = serving(playbackUrl = { "http://storage.example/v.mp4" }))
+
+        model.load().join()
+
+        assertNull(model.mediaUrl)
+        assertTrue(model.playbackFailed)
+    }
+
+    @Test
+    fun aScreenshotOrACapOverItsLimitAsksForNoVideo() = runBlocking {
+        for (viewer in listOf("""{"isScreenshot":true}""", """{"overShareLimit":true}""")) {
+            val model = model(handler = serving(viewer = viewer))
+
+            model.load().join()
+
+            assertNull(model.mediaUrl)
+            assertFalse(model.playbackFailed)
+            assertEquals(0, requests("GET", "/api/mobile/caps/cap_a/playback"))
+            server?.close()
+        }
+    }
+
+    @Test
+    fun aRefusedVideoFailsOnlyOnceTheCapHasFinishedProcessing() = runBlocking {
+        val processing =
+            model(
+                handler =
+                    serving(
+                        Samples.cap("cap_a", upload = Samples.processing(40)),
+                        playbackUrl = { null },
+                    )
+            )
+        processing.load().join()
+        assertFalse(processing.playbackFailed)
+        server?.close()
+
+        val ready = model(handler = serving(playbackUrl = { null }))
+        ready.load().join()
+        assertTrue(ready.playbackFailed)
+    }
+
+    @Test
+    fun refreshingAttachesTheVideoOnce() = runBlocking {
+        val model = model(handler = serving())
+        model.load().join()
+
+        model.refresh().join()
+
+        assertEquals(1, requests("GET", "/api/mobile/caps/cap_a/playback"))
     }
 
     companion object {

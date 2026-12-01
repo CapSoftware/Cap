@@ -12,6 +12,7 @@ import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.CapDetail
 import so.cap.kit.CapId
+import so.cap.kit.SafeUrl
 import so.cap.kit.ShareTarget
 import so.cap.mobile.app.SessionModel
 
@@ -37,6 +38,12 @@ class CapDetailModel(
         get() = target.id
 
     var content: Content by mutableStateOf(Content.Loading)
+        private set
+
+    var mediaUrl: String? by mutableStateOf(null)
+        private set
+
+    var playbackFailed by mutableStateOf(false)
         private set
 
     private var loading: Job? = null
@@ -69,6 +76,7 @@ class CapDetailModel(
                 return
             }
         apply(fresh)
+        attachPlaybackIfNeeded(fresh)
     }
 
     private suspend fun accessContent(): Content {
@@ -87,6 +95,23 @@ class CapDetailModel(
         if (fresh.cap.isOwned(session.credentials.userId)) session.capChanged(fresh.cap)
     }
 
+    private suspend fun attachPlaybackIfNeeded(detail: CapDetail) {
+        if (mediaUrl != null || detail.viewer.isScreenshot || detail.viewer.overShareLimit) return
+        val playback =
+            try {
+                api.playback(id)
+            } catch (_: CapApiException) {
+                playbackFailed = !detail.cap.isProcessing
+                return
+            }
+        val url = SafeUrl.media(playback.url, api.environment)
+        if (url == null) playbackFailed = true else mediaUrl = url
+    }
+
+    fun reportPlaybackFailure() {
+        playbackFailed = true
+    }
+
     fun retry(): Job {
         content = Content.Loading
         return load()
@@ -101,5 +126,6 @@ class CapDetailModel(
                 return@launch
             }
         apply(fresh)
+        attachPlaybackIfNeeded(fresh)
     }
 }

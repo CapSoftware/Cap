@@ -72,7 +72,12 @@ import so.cap.mobile.features.cap.CapDetailModel.Content
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CapDetailScreen(model: CapDetailModel, session: SessionModel, onBack: () -> Unit) {
+fun CapDetailScreen(
+    model: CapDetailModel,
+    player: CapPlayer?,
+    session: SessionModel,
+    onBack: () -> Unit,
+) {
     LaunchedEffect(model) { model.load() }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column {
@@ -89,7 +94,7 @@ fun CapDetailScreen(model: CapDetailModel, session: SessionModel, onBack: () -> 
             )
             when (val content = model.content) {
                 Content.Loading -> LoadingContent()
-                is Content.Loaded -> LoadedContent(model, content.detail, session)
+                is Content.Loaded -> LoadedContent(model, player, content.detail, session)
                 Content.Locked,
                 Content.Restricted ->
                     AccessContent(
@@ -174,12 +179,19 @@ internal fun openInBrowser(context: Context, url: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LoadedContent(model: CapDetailModel, detail: CapDetail, session: SessionModel) {
+private fun LoadedContent(
+    model: CapDetailModel,
+    player: CapPlayer?,
+    detail: CapDetail,
+    session: SessionModel,
+) {
     val owned = detail.cap.isOwned(session.credentials.userId)
     val scope = rememberCoroutineScope()
     var isRefreshing by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         PlayerStage(
+            model,
+            player,
             detail,
             Modifier.padding(horizontal = CapTheme.spacing).padding(top = 4.dp),
         )
@@ -212,7 +224,12 @@ private fun LoadedContent(model: CapDetailModel, detail: CapDetail, session: Ses
 }
 
 @Composable
-private fun PlayerStage(detail: CapDetail, modifier: Modifier = Modifier) {
+private fun PlayerStage(
+    model: CapDetailModel,
+    player: CapPlayer?,
+    detail: CapDetail,
+    modifier: Modifier = Modifier,
+) {
     Box(
         modifier =
             modifier
@@ -222,6 +239,11 @@ private fun PlayerStage(detail: CapDetail, modifier: Modifier = Modifier) {
                 .background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
+        val playing = !detail.viewer.isScreenshot && !detail.viewer.overShareLimit
+        if (playing && player != null && !model.playbackFailed) {
+            CapPlayerSurface(player)
+            return@Box
+        }
         CapThumbnail(
             cap = detail.cap,
             modifier = Modifier.fillMaxSize(),
@@ -241,7 +263,13 @@ private fun PlayerStage(detail: CapDetail, modifier: Modifier = Modifier) {
                         }
                     ),
                 )
-            detail.cap.upload == null -> CircularProgressIndicator(color = Color.White)
+            detail.cap.upload != null -> {}
+            model.playbackFailed ->
+                StageNotice(
+                    R.drawable.ic_play_disabled,
+                    stringResource(R.string.cap_playback_failed),
+                )
+            else -> CircularProgressIndicator(color = Color.White)
         }
     }
 }
