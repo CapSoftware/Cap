@@ -1,0 +1,50 @@
+2026-12-01T18:32:34.088754Z  INFO cap_gpui::hotkeys: global hotkeys registered count=0
+2026-12-01T18:32:34.089039Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=true show=true policy=-1
+2026-12-01T18:32:34.089428Z  INFO cap_gpui: main window opened number=262364
+2026-12-01T18:32:34.113645Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=2
+2026-12-01T18:32:34.131583Z  INFO cap_recording::feeds::microphone: 🎤 Building stream (id 0, label 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)') with config: rate=44100, channels=2, format=I32, buffer_size=1543 frames (~35.0ms)
+2026-12-01T18:32:34.137125Z  INFO cap_recording::feeds::microphone: 🎤 Compensating capture timestamps by 10.0ms input pipeline latency (transport: Wired)
+2026-12-01T18:32:34.180382Z  INFO cap_recording::feeds::microphone: 🎤 First audio callback - data size: 3528 bytes, frames: 441, format: I32, rate: 44100
+2026-12-01T18:32:34.389185Z  WARN cap_recording::screenshot: screenshot: no physical hardware adapter, fast path disabled error=No physical hardware DXGI adapter available (all enumerated adapters were virtual or software)
+2026-12-01T18:32:36.093944Z  INFO cap_gpui::main_window: auto-record microphone mic=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)
+2026-12-01T18:32:37.101410Z  INFO cap_gpui::app_windows: launch render warmup finished fonts_ms=13.0277 renderer_ms=None
+2026-12-01T18:32:37.594993Z  INFO cap_gpui::main_window: auto-record start requested
+2026-12-01T18:32:37.606554Z  INFO cap_gpui::app_windows: content protection kind=Main hidden=true sharing=17
+2026-12-01T18:32:37.606815Z  INFO cap_gpui::app_windows: content protection kind=Controls hidden=true sharing=17
+2026-12-01T18:32:37.606985Z  INFO cap_gpui::app_windows: main window hidden
+2026-12-01T18:32:37.615603Z  INFO cap_gpui::recording: starting recording dir=C:\Users\RUNNER~1\AppData\Local\Temp\rc064-m32hyfbj\dev-mic-instant-base-0\recordings\Generic PnP Monitor (Display) 2026-12-01 06.32 PM.cap
+2026-12-01T18:32:37.619336Z  INFO instant_recording: cap_recording::sources::screen_capture: Screen capture configured crop_bounds=None display_physical_size=Some(PhysicalSize { width: 1024.0, height: 768.0 }) native_output_width=1024.0 native_output_height=768.0 output_width=1024.0 output_height=768.0
+2026-12-01T18:32:37.638815Z  INFO instant_recording: cap_recording::output_pipeline::win_fragmented_m4s: Started Windows M4S fragmented video encoder path=C:\Users\RUNNER~1\AppData\Local\Temp\rc064-m32hyfbj\dev-mic-instant-base-0\recordings\Generic PnP Monitor (Display) 2026-12-01 06.32 PM.cap\content\display
+2026-12-01T18:32:37.639077Z  INFO instant_recording: cap_recording::output_pipeline::core: Built pipeline for output C:\Users\RUNNER~1\AppData\Local\Temp\rc064-m32hyfbj\dev-mic-instant-base-0\recordings\Generic PnP Monitor (Display) 2026-12-01 06.32 PM.cap\content\display
+2026-12-01T18:32:37.702141Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=Hi-Fi Cable Output (VB-Audio Hi-Fi Cable) source_rate=44100 source_channels=2 source_format=I32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)
+2026-12-01T18:32:37.707215Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=true dock_visible=false show=true policy=-1
+2026-12-01T18:32:37.714006Z  INFO instant_recording: cap_recording::output_pipeline::core: Built pipeline for output C:\Users\RUNNER~1\AppData\Local\Temp\rc064-m32hyfbj\dev-mic-instant-base-0\recordings\Generic PnP Monitor (Display) 2026-12-01 06.32 PM.cap\content\audio
+2026-12-01T18:32:37.721162Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source→target source_rate=44100 source_channels=2 source_format=I32 target_rate=48000 target_channels=1 target_format=F32(Packed)
+2026-12-01T18:32:37.734143Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue playing
+2026-12-01T18:32:38.351214Z  INFO cap_gpui::app_sounds::recording_start_sound::fallback: Recording start cue finished played_back_after_ms=617
+2026-12-01T18:32:38.351404Z  INFO cap_recording::output_pipeline::start_gate: Recording start gate armed primed_for_ms=745
+2026-12-01T18:32:38.351578Z  INFO cap_gpui::session: recording started dir=C:\Users\RUNNER~1\AppData\Local\Temp\rc064-m32hyfbj\dev-mic-instant-base-0\recordings\Generic PnP Monitor (Display) 2026-12-01 06.32 PM.cap
+2026-12-01T18:32:38.370532Z  INFO instant_recording:{task="mux-audio"}: cap_recording::output_pipeline::core: Start gate admitted first audio frame at the arm point held_frames=66 trimmed_samples=54
+2026-12-01T18:32:38.383471Z  INFO instant_recording:{task="mux-video"}: cap_recording::output_pipeline::core: Start gate admitted first video frame held_frames=21 admitted_after_arm_ms=29.038700000000002
+2026-12-01T18:33:37.596157Z  INFO cap_gpui::main_window: auto-record main window while recording visible=false minimized=false
+2026-12-01T18:33:37.596200Z  INFO cap_gpui::main_window: auto-record stop requested
+2026-12-01T18:33:37.596557Z  INFO instant_recording:{task="microphone-owned-producers"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-12-01T18:33:37.596623Z  INFO instant_recording:{task="mux-video"}: cap_recording::output_pipeline::core: mux-video cancelled, draining remaining frames from channel
+2026-12-01T18:33:37.596630Z  INFO instant_recording:{task="mux-audio"}: cap_recording::output_pipeline::core: Padded audio tail with silence padding_ms=16 samples=812 audio_end_ms=59228 track_target_ms=59245 target_ms=59980
+2026-12-01T18:33:37.596709Z  INFO instant_recording:{task="mux-audio"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-12-01T18:33:37.598489Z  INFO instant_recording:{task="d3d-capture-thread"}: cap_recording::output_pipeline::core: Task finished
+2026-12-01T18:33:37.598639Z  INFO instant_recording:{task="d3d-capture"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-12-01T18:33:37.598649Z  INFO instant_recording:{task="capture-video"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-12-01T18:33:37.598688Z  INFO instant_recording:{task="mux-video"}: cap_recording::output_pipeline::core: mux-video finished after cancellation, total 1776 frames
+2026-12-01T18:33:37.598700Z  INFO instant_recording:{task="mux-video"}: cap_recording::output_pipeline::core: Task finished successfully
+2026-12-01T18:33:37.953544Z  INFO cap_recording::recording_finalization: Concatenating 29 M4S display segments with init to "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-m32hyfbj\\dev-mic-instant-base-0\\recordings\\Generic PnP Monitor (Display) 2026-12-01 06.32 PM.cap\\.recovery-1f92bfe0-d094-4888-8ed3-b2cfdb817a10\\content\\output.video.mp4"
+2026-12-01T18:33:38.008130Z  INFO cap_recording::recording_finalization: Validating finalized display video: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-m32hyfbj\\dev-mic-instant-base-0\\recordings\\Generic PnP Monitor (Display) 2026-12-01 06.32 PM.cap\\.recovery-1f92bfe0-d094-4888-8ed3-b2cfdb817a10\\content\\output.video.mp4"
+2026-12-01T18:33:38.010997Z  INFO cap_recording::recording_finalization: Concatenating 20 M4S audio segments with init to "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-m32hyfbj\\dev-mic-instant-base-0\\recordings\\Generic PnP Monitor (Display) 2026-12-01 06.32 PM.cap\\.recovery-1f92bfe0-d094-4888-8ed3-b2cfdb817a10\\content\\output.audio.mp4"
+2026-12-01T18:33:38.154824Z  INFO cap_recording::recording_finalization: Validating finalized display video: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rc064-m32hyfbj\\dev-mic-instant-base-0\\recordings\\Generic PnP Monitor (Display) 2026-12-01 06.32 PM.cap\\.recovery-1f92bfe0-d094-4888-8ed3-b2cfdb817a10\\content\\output.merged.mp4"
+2026-12-01T18:33:38.441200Z  INFO cap_gpui::recording: wrote recording thumbnail path=C:\Users\RUNNER~1\AppData\Local\Temp\rc064-m32hyfbj\dev-mic-instant-base-0\recordings\Generic PnP Monitor (Display) 2026-12-01 06.32 PM.cap\screenshots\display.jpg
+2026-12-01T18:33:38.449324Z  INFO cap_gpui::session: recording finished dir=C:\Users\RUNNER~1\AppData\Local\Temp\rc064-m32hyfbj\dev-mic-instant-base-0\recordings\Generic PnP Monitor (Display) 2026-12-01 06.32 PM.cap
+2026-12-01T18:33:38.449921Z  INFO cap_gpui::app_windows: main window kept hidden after the Instant recording
+2026-12-01T18:33:38.449965Z  INFO cap_gpui::feeds: camera preview parked
+2026-12-01T18:33:38.458019Z  INFO cap_gpui::app_windows: content protection kind=Main hidden=false sharing=0
+2026-12-01T18:33:38.558411Z  INFO cap_gpui::menus: dock visibility synced hide_dock_icon=false panel_visible=false dock_visible=false show=true policy=-1
+2026-12-01T18:33:40.500777Z  INFO cap_gpui::main_window: auto-record main window after the recording visible=false minimized=false
