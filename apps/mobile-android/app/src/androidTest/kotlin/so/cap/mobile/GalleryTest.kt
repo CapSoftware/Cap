@@ -77,6 +77,9 @@ class GalleryTest {
         assertTrue("$name is clipped vertically", abs(visible.height - node.size.height) <= 1f)
         val layouts = mutableListOf<TextLayoutResult>()
         node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
+        // This layout is measured at the node's widest allowed width and always wraps, so its
+        // didOverflowWidth is true for any label narrower than its row. Text that runs past its
+        // box without wrapping shows up here as a layout taller than the node.
         for (layout in layouts) {
             assertFalse("$name loses lines", layout.didOverflowHeight)
             val truncated = (0 until layout.lineCount).any(layout::isLineEllipsized)

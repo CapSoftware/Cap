@@ -293,6 +293,12 @@ private fun EmptyStateSamples() {
         Button(onClick = {}) { Text("Try again") }
     }
     EmptyState(icon = R.drawable.ic_smart_display, title = "No Caps yet")
+    EmptyState(
+        icon = R.drawable.ic_warning,
+        title = "Couldn't open this link",
+        description =
+            "https://cap.so/s/0123456789abcdefghjkmnpqrstvwxyz0123456789abcdefghjkmnpqrstvwxyz",
+    )
 }
 
 @Composable
