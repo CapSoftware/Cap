@@ -9,7 +9,6 @@ import {
 } from "@cap/database/auth/domain-utils";
 import { revokeAllCredentials } from "@cap/database/auth/revoke-credentials";
 import {
-	decrypt,
 	encrypt,
 	hashPassword,
 	verifyPassword as verifyPlainPassword,
@@ -97,6 +96,11 @@ import {
 	resolveMobileRequestOrigin,
 	resolveMobileWebResourceUrl,
 } from "@/lib/mobile-request-origin";
+import {
+	MOBILE_VIDEO_ACCESS_HEADER,
+	type MobileVideoAccessToken,
+	readMobileVideoAccessHashes,
+} from "@/lib/mobile-video-access";
 import { createNotification, sendFirstViewEmail } from "@/lib/Notification";
 import { resolveDefaultPlaybackSpeed } from "@/lib/playback-speed";
 import { clientAddress, isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
@@ -2200,51 +2204,7 @@ const assertMobileVideoAccess = Effect.fn("Mobile.assertVideoAccess")(
 	},
 );
 
-const MOBILE_VIDEO_ACCESS_HEADER = "x-cap-video-access";
 const MOBILE_VIDEO_ACCESS_TTL_MS = 12 * 60 * 60 * 1000;
-const MOBILE_VIDEO_ACCESS_MAX_TOKEN_LENGTH = 4096;
-
-type MobileVideoAccessToken = {
-	videoId: string;
-	userId: string;
-	hashes: string[];
-	expiresAt: number;
-};
-
-const readMobileVideoAccessHashes = (
-	request: HttpServerRequest.HttpServerRequest,
-	videoId: Video.VideoId,
-	userId: User.UserId,
-) =>
-	Effect.promise(async (): Promise<string[]> => {
-		const token = request.headers[MOBILE_VIDEO_ACCESS_HEADER];
-		if (
-			typeof token !== "string" ||
-			token.length === 0 ||
-			token.length > MOBILE_VIDEO_ACCESS_MAX_TOKEN_LENGTH
-		) {
-			return [];
-		}
-		try {
-			const parsed = JSON.parse(
-				await decrypt(token),
-			) as Partial<MobileVideoAccessToken>;
-			if (
-				parsed.videoId !== videoId ||
-				parsed.userId !== userId ||
-				typeof parsed.expiresAt !== "number" ||
-				parsed.expiresAt < Date.now() ||
-				!Array.isArray(parsed.hashes)
-			) {
-				return [];
-			}
-			return parsed.hashes
-				.filter((hash): hash is string => typeof hash === "string")
-				.slice(0, 10);
-		} catch {
-			return [];
-		}
-	});
 
 /**
  * Mobile requests carry no cookies, so a password unlocked in the app travels
@@ -2256,10 +2216,12 @@ const withMobileVideoAccess =
 	<A, E, R>(effect: Effect.Effect<A, E, R>) =>
 		Effect.gen(function* () {
 			const user = yield* CurrentUser;
-			const passwords = yield* readMobileVideoAccessHashes(
-				request,
-				videoId,
-				user.id,
+			const passwords = yield* Effect.promise(() =>
+				readMobileVideoAccessHashes(
+					request.headers[MOBILE_VIDEO_ACCESS_HEADER],
+					videoId,
+					user.id,
+				),
 			);
 			if (passwords.length === 0) return yield* effect;
 			return yield* Effect.provideService(

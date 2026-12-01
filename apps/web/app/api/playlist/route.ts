@@ -34,6 +34,10 @@ import {
 	resolveMobileWebResourceUrl,
 } from "@/lib/mobile-request-origin";
 import {
+	MOBILE_VIDEO_ACCESS_HEADER,
+	readMobileVideoAccessHashes,
+} from "@/lib/mobile-video-access";
+import {
 	getEarlySegmentTracks,
 	getSegmentPlaybackState,
 	isAbandonedSegmentUpload,
@@ -110,16 +114,43 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 								requestUrl = request.originalUrl;
 							}
 						}
-						const [video] = yield* videos
-							.getByIdForViewing(urlParams.videoId)
-							.pipe(
-								Effect.flatten,
-								Effect.catchTag("NoSuchElementException", () =>
-									Effect.fail(new HttpApiError.NotFound()),
-								),
-							);
-
 						const viewer = yield* Effect.serviceOption(CurrentUser);
+						const accessHashes = Option.isSome(viewer)
+							? yield* Effect.promise(() =>
+									readMobileVideoAccessHashes(
+										request.headers[MOBILE_VIDEO_ACCESS_HEADER],
+										urlParams.videoId,
+										viewer.value.id,
+									),
+								)
+							: [];
+						const cookiePasswords = yield* Effect.serviceOption(
+							Video.VideoPasswordAttachment,
+						);
+						const viewable = videos.getByIdForViewing(urlParams.videoId);
+						const [video] = yield* (
+							accessHashes.length === 0
+								? viewable
+								: Effect.provideService(
+										viewable,
+										Video.VideoPasswordAttachment,
+										{
+											passwords: [
+												...Option.match(cookiePasswords, {
+													onNone: () => [],
+													onSome: (attachment) => attachment.passwords,
+												}),
+												...accessHashes,
+											],
+										},
+									)
+						).pipe(
+							Effect.flatten,
+							Effect.catchTag("NoSuchElementException", () =>
+								Effect.fail(new HttpApiError.NotFound()),
+							),
+						);
+
 						if (!Option.exists(viewer, (user) => user.id === video.ownerId)) {
 							const locked = yield* Effect.tryPromise(() =>
 								isVideoLockedByShareableLinkLimit(video.id),
