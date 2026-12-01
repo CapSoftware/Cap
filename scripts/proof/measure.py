@@ -63,7 +63,6 @@ def display_tag():
 
 
 def gpu_busy_pct():
-    """Device Utilization % of the busiest IOAccelerator, or None where there is none."""
     if sys.platform != "darwin":
         return None
     try:
@@ -78,7 +77,6 @@ def gpu_busy_pct():
 
 
 def parse_cputime(text):
-    """ps cputime ([[dd-]hh:]mm:ss[.ff]) in seconds."""
     days = 0
     if "-" in text:
         day_text, text = text.split("-", 1)
@@ -91,7 +89,6 @@ def parse_cputime(text):
 
 
 def process_tree(root):
-    """CPU seconds and resident MB of root and its descendants."""
     try:
         out = subprocess.run(
             ["ps", "-A", "-o", "pid=,ppid=,rss=,time="],
@@ -168,7 +165,6 @@ class Sampler:
 
 
 def run_with_usage(args, env=None, cwd=None, timeout=None, stdout=None):
-    """Run a command; return (exit code, wall s, CPU s of the process and its children)."""
     started = now()
     process = subprocess.Popen(args, env=env, cwd=cwd, stdout=stdout or subprocess.DEVNULL, stderr=subprocess.STDOUT,
                                stdin=subprocess.DEVNULL)

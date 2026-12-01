@@ -99,17 +99,13 @@ jobs:
           FORCE: ${{ inputs.force || github.event_name == 'pull_request' }}
         run: |
           set -euo pipefail
-          # Baseline names end with the machine's display mode, which only the
-          # measuring runner knows; match on the prefix among recent artifacts.
           exists() {
-            for page in 1 2 3; do
-              gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100&page=$page" \
-                --jq ".artifacts[] | select((.expired | not) and (.name | startswith(\"proof-baseline-$KEY-$1\"))) | .name"
-            done | grep -v -- '-pr$' | wc -l | tr -d ' '
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$1&per_page=5" \
+              --jq '[.artifacts[] | select(.expired | not)] | length'
           }
-          for machine in "$MACHINE_MACOS:macos" "meetings-reliability:notes"; do
+          for machine in "$MACHINE_MACOS-$CAP_PROOF_DISPLAY_TAG:macos" "meetings-reliability:notes"; do
             name="${machine%%:*}"; out="${machine##*:}"
-            if [[ "$FORCE" == true || "$(exists "$name")" == 0 ]]; then
+            if [[ "$FORCE" == true || "$(exists "proof-baseline-$KEY-$name")" == 0 ]]; then
               echo "$out=true" >> "$GITHUB_OUTPUT"
               echo "- $name: measuring inputs key \`$KEY\`" >> "$GITHUB_STEP_SUMMARY"
             else
@@ -128,7 +124,7 @@ jobs:
       - name: Checkout the commit to measure
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Checkout the proof tools
@@ -189,7 +185,8 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: proof-baseline-${{ needs.plan.outputs.key }}-${{ env.MACHINE_MACOS }}-${{ steps.display.outputs.tag }}${{ github.event_name == 'pull_request' && '-pr' || '' }}
+          # A run limited to some rows is not the baseline later runs look for.
+          name: proof-baseline-${{ needs.plan.outputs.key }}-${{ env.MACHINE_MACOS }}-${{ steps.display.outputs.tag }}${{ inputs.rows != '' && format('-rows-{0}', github.run_id) || '' }}${{ github.event_name == 'pull_request' && '-pr' || '' }}
           path: ${{ runner.temp }}/baseline
           retention-days: ${{ github.event_name == 'pull_request' && 7 || 90 }}
 
@@ -222,13 +219,13 @@ jobs:
           runs="$RUNNER_TEMP/meetings"
           mkdir -p "$runs"
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/meetings-reliability.yml/runs?branch=main&status=completed&per_page=10" \
-            --jq '.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | .id' | head -7 > "$RUNNER_TEMP/run-ids"
+            --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | .id][:7][]' > "$RUNNER_TEMP/run-ids"
           while read -r id; do
             for platform in linux windows; do
               gh run download "$id" -R "$GITHUB_REPOSITORY" -n "meetings-reliability-$platform" -D "$runs/$id/$platform" 2> /dev/null || true
             done
           done < "$RUNNER_TEMP/run-ids"
-          find "$runs" -name check.txt | head -40
+          find "$runs" -name check.txt
 
       - name: Store
         env:
