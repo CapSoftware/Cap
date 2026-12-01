@@ -92,6 +92,27 @@ class BackgroundUploadTest {
     }
 
     @Test
+    fun relaunchSweepsFilesLeftBehindButNotOnesBeingPrepared() {
+        val directory = makeDirectory()
+        PendingUploads(directory).add(record("cap_d", staged(directory, "kept clip.mov")))
+        val abandoned = staged(directory, "abandoned.mov")
+        val oldBody = staged(directory, "old body.multipart")
+        val preparing = staged(directory, "preparing.mov")
+        val elevenMinutesAgo = System.currentTimeMillis() - Duration.ofMinutes(11).toMillis()
+        abandoned.setLastModified(elevenMinutesAgo)
+        oldBody.setLastModified(elevenMinutesAgo)
+        File(directory, "kept clip.mov").setLastModified(elevenMinutesAgo)
+
+        val relaunched = PendingUploads(directory)
+
+        assertFalse(abandoned.exists())
+        assertFalse(oldBody.exists())
+        assertTrue(preparing.exists())
+        assertTrue(File(directory, "kept clip.mov").exists())
+        assertEquals(listOf("cap_d"), relaunched.records.map { it.capId })
+    }
+
+    @Test
     fun cancelAllForgetsEverything() {
         val directory = makeDirectory()
         val uploads = PendingUploads(directory)

@@ -43,6 +43,7 @@ class PendingUploads(val directory: File) {
     init {
         directory.mkdirs()
         saved += load()
+        removeOrphanedFiles()
     }
 
     val records: List<PendingUpload>
