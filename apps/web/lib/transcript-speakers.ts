@@ -89,6 +89,26 @@ export function parseSpeakerNames(value: unknown): Record<string, string> {
 	return names;
 }
 
+export type StoredSpeakerNames = {
+	transcript: string;
+	names: Record<string, string>;
+};
+
+/**
+ * Speaker IDs are only meaningful for the transcription pass that produced
+ * them; a retranscription can hand "A" to a different person. Names are
+ * therefore stored with the fingerprint of the transcript they were made for
+ * and ignored once a different transcript replaces it.
+ */
+export function getSpeakerNamesForTranscript(
+	stored: unknown,
+	transcriptFingerprint: string,
+): Record<string, string> {
+	if (typeof stored !== "object" || stored === null) return {};
+	const { transcript, names } = stored as Partial<StoredSpeakerNames>;
+	return transcript === transcriptFingerprint ? parseSpeakerNames(names) : {};
+}
+
 export function setSpeakerName(
 	names: Record<string, string>,
 	speaker: string,

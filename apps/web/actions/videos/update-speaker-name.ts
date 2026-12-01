@@ -8,13 +8,17 @@ import type { Video } from "@cap/web-domain";
 import { eq, sql } from "drizzle-orm";
 import { Option } from "effect";
 import { revalidatePath } from "next/cache";
-import { readOriginalEditTranscript } from "@/lib/edit-transcript-current";
+import {
+	getEditTranscriptFingerprint,
+	readOriginalEditTranscript,
+} from "@/lib/edit-transcript-current";
 import { runPromise } from "@/lib/server";
 import {
+	getSpeakerNamesForTranscript,
 	getSpeakerOrder,
 	isSpeakerId,
 	MAX_SPEAKER_NAME_LENGTH,
-	parseSpeakerNames,
+	type StoredSpeakerNames,
 	setSpeakerName,
 } from "@/lib/transcript-speakers";
 import { decodeStorageVideo } from "@/lib/video-storage";
@@ -69,16 +73,23 @@ export async function updateSpeakerName(
 				.from(videos)
 				.where(eq(videos.id, videoId))
 				.for("update");
-			const names = setSpeakerName(
-				parseSpeakerNames(current?.metadata?.speakerNames),
-				speaker,
-				name,
-			);
+			const fingerprint = getEditTranscriptFingerprint(transcript);
+			const stored: StoredSpeakerNames = {
+				transcript: fingerprint,
+				names: setSpeakerName(
+					getSpeakerNamesForTranscript(
+						current?.metadata?.speakerNames,
+						fingerprint,
+					),
+					speaker,
+					name,
+				),
+			};
 
 			await tx
 				.update(videos)
 				.set({
-					metadata: sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.speakerNames', CAST(${JSON.stringify(names)} AS JSON))`,
+					metadata: sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.speakerNames', CAST(${JSON.stringify(stored)} AS JSON))`,
 					updatedAt: sql`${videos.updatedAt}`,
 				})
 				.where(eq(videos.id, videoId));

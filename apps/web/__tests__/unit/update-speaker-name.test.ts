@@ -1,5 +1,10 @@
 import { Option } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { parseEditTranscript } from "@/lib/edit-transcript";
+import {
+	getEditTranscriptFingerprint,
+	readTranscriptSpeakers,
+} from "@/lib/edit-transcript-current";
 
 const mocks = vi.hoisted(() => ({
 	db: vi.fn(),
@@ -134,6 +139,23 @@ function storedNames(update: unknown) {
 	return encoded ? JSON.parse(encoded) : undefined;
 }
 
+function fingerprintOf(content: string) {
+	const parsed = parseEditTranscript(content);
+	if (!parsed) throw new Error("Invalid transcript fixture");
+	return getEditTranscriptFingerprint(parsed);
+}
+
+const currentFingerprint = () => fingerprintOf(transcript);
+const retranscribed = (() => {
+	const parsed = JSON.parse(transcript) as {
+		words: { speaker: string }[];
+	};
+	for (const word of parsed.words) {
+		word.speaker = word.speaker === "A" ? "B" : "A";
+	}
+	return JSON.stringify(parsed);
+})();
+
 describe("updateSpeakerName", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -141,7 +163,9 @@ describe("updateSpeakerName", () => {
 	});
 
 	it("stores the name in metadata, separate from the transcript", async () => {
-		const { updates } = setup({ speakerNames: { A: "Ada" } });
+		const { updates } = setup({
+			speakerNames: { transcript: currentFingerprint(), names: { A: "Ada" } },
+		});
 		const { updateSpeakerName } = await import(
 			"@/actions/videos/update-speaker-name"
 		);
@@ -154,19 +178,30 @@ describe("updateSpeakerName", () => {
 
 		expect(result.success).toBe(true);
 		expect(updates).toHaveLength(1);
-		expect(storedNames(updates[0])).toEqual({ A: "Ada", B: "Grace Hopper" });
+		expect(storedNames(updates[0])).toEqual({
+			transcript: currentFingerprint(),
+			names: { A: "Ada", B: "Grace Hopper" },
+		});
 		expect(mocks.revalidatePath).toHaveBeenCalledWith("/s/video-1");
 	});
 
 	it("clears a name when it is saved empty", async () => {
-		const { updates } = setup({ speakerNames: { A: "Ada", B: "Grace" } });
+		const { updates } = setup({
+			speakerNames: {
+				transcript: currentFingerprint(),
+				names: { A: "Ada", B: "Grace" },
+			},
+		});
 		const { updateSpeakerName } = await import(
 			"@/actions/videos/update-speaker-name"
 		);
 
 		await updateSpeakerName("video-1" as never, "A", "   ");
 
-		expect(storedNames(updates[0])).toEqual({ B: "Grace" });
+		expect(storedNames(updates[0])).toEqual({
+			transcript: currentFingerprint(),
+			names: { B: "Grace" },
+		});
 	});
 
 	it("rejects anyone but the owner", async () => {
@@ -204,5 +239,51 @@ describe("updateSpeakerName", () => {
 
 		expect(result.success).toBe(false);
 		expect(mocks.db).not.toHaveBeenCalled();
+	});
+
+	it("drops names made for a transcript that was replaced", async () => {
+		const { updates } = setup({
+			speakerNames: {
+				transcript: fingerprintOf(retranscribed),
+				names: { A: "Ada" },
+			},
+		});
+		const { updateSpeakerName } = await import(
+			"@/actions/videos/update-speaker-name"
+		);
+
+		await updateSpeakerName("video-1" as never, "B", "Grace");
+
+		expect(storedNames(updates[0])).toEqual({
+			transcript: currentFingerprint(),
+			names: { B: "Grace" },
+		});
+	});
+});
+
+describe("readTranscriptSpeakers after a retranscription", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it("keeps names only while the transcript they were made for is current", async () => {
+		setup();
+		const names = { transcript: currentFingerprint(), names: { A: "Ada" } };
+		const video = {
+			id: "video-1",
+			ownerId: "owner-1",
+			duration: 2,
+			metadata: { speakerNames: names },
+		} as unknown as Parameters<typeof readTranscriptSpeakers>[0];
+
+		const before = await readTranscriptSpeakers(video, async () => transcript);
+		expect(before?.names).toEqual({ A: "Ada" });
+
+		const after = await readTranscriptSpeakers(
+			video,
+			async () => retranscribed,
+		);
+		expect(after?.speakers).toEqual(["B", "A"]);
+		expect(after?.names).toEqual({});
 	});
 });

@@ -1,5 +1,6 @@
 import "server-only";
 
+import { createHash } from "node:crypto";
 import { db } from "@cap/database";
 import { videoEdits, type videos } from "@cap/database/schema";
 import { eq } from "drizzle-orm";
@@ -8,14 +9,22 @@ import {
 	getEditTranscriptObjectKey,
 	parseEditTranscript,
 	remapEditTranscriptThroughSpec,
+	serializeEditTranscript,
 } from "@/lib/edit-transcript";
 import { decryptEditTranscriptObject } from "@/lib/edit-transcript-storage";
 import {
+	getSpeakerNamesForTranscript,
 	getSpeakerOrder,
 	getSpeakerTurns,
-	parseSpeakerNames,
 	type TranscriptSpeakers,
 } from "@/lib/transcript-speakers";
+
+export function getEditTranscriptFingerprint(transcript: EditTranscript) {
+	return createHash("sha256")
+		.update(serializeEditTranscript(transcript))
+		.digest("hex")
+		.slice(0, 32);
+}
 
 function isDurationCurrent(durationMs: number, expectedSeconds: number) {
 	return Math.abs(durationMs - Math.round(expectedSeconds * 1000)) <= 250;
@@ -92,6 +101,9 @@ export async function readTranscriptSpeakers(
 	return {
 		speakers,
 		turns: getSpeakerTurns(current.words),
-		names: parseSpeakerNames(video.metadata?.speakerNames),
+		names: getSpeakerNamesForTranscript(
+			video.metadata?.speakerNames,
+			getEditTranscriptFingerprint(original),
+		),
 	};
 }
