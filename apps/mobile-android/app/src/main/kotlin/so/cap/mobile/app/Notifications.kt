@@ -41,6 +41,14 @@ class Notifications(private val context: Context) {
             .setShowWhen(true)
             .setWhen(startedAtMillis)
             .setUsesChronometer(true)
+            .also {
+                if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+                        Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1
+                ) {
+                    it.setRequestPromotedOngoing(true)
+                }
+            }
             .build()
 
     fun upload(title: String, kind: LiveKind, state: LiveState, stale: Boolean): Notification {
@@ -48,11 +56,27 @@ class Notifications(private val context: Context) {
             builder(UPLOADS, title.ifEmpty { "Cap" })
                 .setSmallIcon(R.drawable.ic_upload_file)
                 .setContentText(LiveCopy.status(kind, state, stale))
+        val determinate = state.phase == LivePhase.Uploading || state.phase == LivePhase.Importing
         when (state.phase) {
             LivePhase.Preparing,
-            LivePhase.Finishing -> builder.setOngoing(true).setProgress(100, 0, true)
+            LivePhase.Finishing,
             LivePhase.Uploading,
-            LivePhase.Importing -> builder.setOngoing(true).setProgress(100, state.percent, false)
+            LivePhase.Importing ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                    builder
+                        .setOngoing(true)
+                        .setStyle(
+                            Notification.ProgressStyle()
+                                .setProgressIndeterminate(!determinate)
+                                .setProgress(state.percent)
+                        )
+                    if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
+                        builder.setRequestPromotedOngoing(true)
+                    }
+                    if (determinate) builder.setShortCriticalText("${state.percent}%")
+                } else {
+                    builder.setOngoing(true).setProgress(100, state.percent, !determinate)
+                }
             LivePhase.Done ->
                 builder.setAutoCancel(true).setTimeoutAfter(15.minutes.inWholeMilliseconds)
             LivePhase.Failed ->
