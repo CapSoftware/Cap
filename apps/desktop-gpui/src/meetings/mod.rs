@@ -861,6 +861,36 @@ fn system_audio_grant() -> health::AudioGrant {
     health::AudioGrant::Granted
 }
 
+/// What Automatic picked while a note records moves it to: the system
+/// default, or with the lid closed what Start would choose from `current`
+/// (the feed's input), and whether that is only the cut-off built-in
+/// microphone. Asks the audio system, so off the main thread.
+fn auto_pick(current: Option<String>) -> (Option<String>, bool) {
+    if !input_kind::lid_closed() {
+        return (
+            MicrophoneFeed::default_device().map(|(name, _, _)| name),
+            false,
+        );
+    }
+    let kind_of = |name: String| {
+        let kind = input_kind::of(&name).unwrap_or(input_kind::InputKind::Other);
+        (name, kind)
+    };
+    let Some(current) = current
+        .or_else(|| MicrophoneFeed::default_device().map(|(name, _, _)| name))
+        .map(kind_of)
+    else {
+        return (None, false);
+    };
+    let inputs: Vec<_> = MicrophoneFeed::list_names()
+        .into_iter()
+        .map(kind_of)
+        .collect();
+    let (name, only_built_in) = input_kind::lid_closed_pick(current, &inputs);
+    tracing::info!(%name, only_built_in, "the lid is closed: Automatic picked during the note");
+    (Some(name), only_built_in)
+}
+
 /// Windows refuses to open a microphone with E_ACCESSDENIED while
 /// microphone access is off in Privacy settings (an open stream ends as if
 /// the device were unplugged).
@@ -1201,11 +1231,17 @@ impl Meetings {
                     }
                 }
             }
-            let name = match wanted.clone() {
-                Microphone::Named(name) => Some(name),
+            let (name, only_built_in) = match wanted.clone() {
+                Microphone::Named(name) => (Some(name), false),
                 Microphone::Auto => {
+                    let current = this
+                        .update(cx, |_, cx| {
+                            crate::feeds::Feeds::global(cx).read(cx).microphone.clone()
+                        })
+                        .ok()
+                        .flatten();
                     cx.background_executor()
-                        .spawn(async { MicrophoneFeed::default_device().map(|(name, _, _)| name) })
+                        .spawn(async move { auto_pick(current) })
                         .await
                 }
             };
@@ -1214,8 +1250,22 @@ impl Meetings {
             };
             this.update(cx, |this, cx| {
                 // A later change has its own move.
-                if this.settings.recording.microphone == wanted {
-                    this.switch_mic_to(&doc_id, name, cx);
+                if this.settings.recording.microphone != wanted {
+                    return;
+                }
+                this.switch_mic_to(&doc_id, name.clone(), cx);
+                let on_it = crate::feeds::Feeds::global(cx)
+                    .read(cx)
+                    .microphone
+                    .as_deref()
+                    == Some(name.as_str());
+                if only_built_in
+                    && on_it
+                    && this.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
+                    && let Some(active) = this.active.as_mut()
+                {
+                    active.lid_closed = true;
+                    this.mark_active(cx);
                 }
             })
             .ok();

@@ -87,6 +87,20 @@ pub fn lid_closed_move(
     }
 }
 
+/// Automatic picked while a note records with the lid closed: what Start
+/// would record from `current` (the feed's input, else the system default),
+/// and whether that is the built-in microphone with nothing else to hear.
+pub fn lid_closed_pick(
+    current: (String, InputKind),
+    inputs: &[(String, InputKind)],
+) -> (String, bool) {
+    match lid_closed_move(current.clone(), inputs) {
+        LidClosedMove::Stay => (current.0, false),
+        LidClosedMove::MoveTo(name) => (name, false),
+        LidClosedMove::OnlyBuiltIn => (current.0, true),
+    }
+}
+
 /// Whether the Mac's lid is closed (IOPMrootDomain's AppleClamshellState).
 /// False on a Mac without a lid, when it can't be read, and off macOS.
 /// Debug builds: `CAP_GPUI_MEETING_LID=closed|open` says so instead.
@@ -312,6 +326,47 @@ mod tests {
         assert_eq!(
             lid_closed_move(built_in.clone(), &[built_in.clone()]),
             LidClosedMove::OnlyBuiltIn
+        );
+    }
+
+    #[test]
+    fn automatic_picked_during_a_note_with_the_lid_closed_never_goes_to_the_cut_off_microphone() {
+        let built_in = input("MacBook Pro Microphone", InputKind::BuiltIn);
+        let usb = input("HD Pro Webcam C920", InputKind::Wired);
+        let airpods = input("AirPods", InputKind::Bluetooth);
+        let virtual_mic = input("BlackHole 2ch", InputKind::Other);
+        let iphone = input("iPhone Microphone", InputKind::Other);
+        let all = [
+            built_in.clone(),
+            virtual_mic.clone(),
+            airpods.clone(),
+            usb.clone(),
+        ];
+        assert_eq!(
+            lid_closed_pick(usb.clone(), &all),
+            (usb.0.clone(), false),
+            "the note on the wired microphone stays on it"
+        );
+        assert_eq!(
+            lid_closed_pick(built_in.clone(), &all),
+            (usb.0.clone(), false),
+            "off the built-in microphone, wired first"
+        );
+        assert_eq!(
+            lid_closed_pick(built_in.clone(), &[built_in.clone(), airpods.clone()]),
+            (airpods.0.clone(), false)
+        );
+        assert_eq!(
+            lid_closed_pick(
+                built_in.clone(),
+                &[built_in.clone(), virtual_mic.clone(), iphone.clone()]
+            ),
+            (built_in.0.clone(), true),
+            "only the built-in microphone: the lid line"
+        );
+        assert_eq!(
+            lid_closed_pick(virtual_mic.clone(), &all),
+            (virtual_mic.0.clone(), false)
         );
     }
 }
