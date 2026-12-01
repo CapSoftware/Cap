@@ -245,18 +245,22 @@ class CapDetailModelTest {
                             if (fetches.getAndIncrement() == 0) "PROCESSING" else "COMPLETE"
                         json(detail(Samples.cap("cap_a"), transcriptionStatus = status))
                     } else {
-                        serving(transcript = { vtt() })(request)
+                        val written = fetches.get() > 1
+                        serving(transcript = if (written) ({ vtt() }) else null)(request)
                     }
                 }
             )
         model.load().join()
         assertEquals(Transcript.Unavailable(R.string.transcript_processing), model.transcript)
+        val video = checkNotNull(model.mediaUrl)
 
         val poll = checkNotNull(model.poll)
         clock.advance(6.seconds)
         poll.join()
 
         assertEquals(listOf("Hello there"), model.captions?.map { it.text })
+        assertSame(video, model.mediaUrl)
+        assertEquals(2, requests("GET", "/api/mobile/caps/cap_a/playback"))
         assertNull(model.poll)
     }
 

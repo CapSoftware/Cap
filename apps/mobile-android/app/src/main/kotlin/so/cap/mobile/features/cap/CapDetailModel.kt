@@ -162,12 +162,21 @@ class CapDetailModel(
                         return@repeat
                     }
                 poll = null
+                val attached = mediaUrl != null
                 apply(fresh)
                 attachPlaybackIfNeeded(fresh)
                 if (
                     fresh.transcriptionStatus == TranscriptionStatus.COMPLETE &&
                         transcript is Transcript.Unavailable
                 ) {
+                    if (attached && transcriptUrl == null) {
+                        transcriptUrl =
+                            try {
+                                api.playback(id).transcriptUrl
+                            } catch (_: CapApiException) {
+                                null
+                            }
+                    }
                     transcript = Transcript.Idle
                     loadTranscriptIfNeeded()
                 }
