@@ -917,14 +917,7 @@ impl Transcript {
                 let judged = short_spans
                     .iter()
                     .any(|&(from, until)| (from..until).contains(&mic.start_ms));
-                // Heard on the backup microphone (a room microphone), the
-                // call's words land as late as a sentence's may.
-                let lag_ms = if mic.via.is_some() {
-                    config.slack_ms
-                } else {
-                    SHORT_ECHO_LAG_MS
-                };
-                if judged && short_echo(&words, &far, lag_ms) {
+                if judged && short_echo(&words, &far) {
                     echoes.push(mic.id.clone());
                 }
                 continue;
@@ -1149,13 +1142,13 @@ struct TimedWord {
 /// a word the call said at that same moment. Word times on both sides are
 /// required: spread over a line they are too rough to tell an echo from
 /// someone answering "Yes" while the other person talks.
-fn short_echo(mic: &[TimedWord], far: &[TimedWord], lag_ms: u64) -> bool {
+fn short_echo(mic: &[TimedWord], far: &[TimedWord]) -> bool {
     if mic.is_empty() || mic.iter().any(|w| !w.exact) {
         return false;
     }
     let mut next = 0;
     for word in mic {
-        let from = word.start_ms.saturating_sub(lag_ms);
+        let from = word.start_ms.saturating_sub(SHORT_ECHO_LAG_MS);
         let to = word.start_ms.saturating_add(ECHO_EARLY_SLACK_MS);
         let first = next.max(far.partition_point(|w| w.start_ms < from));
         let Some(found) = far[first..]
