@@ -1,0 +1,130 @@
+package so.cap.mobile.features.cap
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import so.cap.kit.CapDetail
+import so.cap.kit.CapFormat
+import so.cap.kit.SafeUrl
+import so.cap.mobile.R
+import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.ToastCenter
+import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.features.home.copyCapLink
+import so.cap.mobile.features.home.shareCap
+
+@Composable
+internal fun CapMoreActions(
+    model: CapDetailModel,
+    player: CapPlayer?,
+    detail: CapDetail,
+    session: SessionModel,
+) {
+    val context = LocalContext.current
+    val environment = LocalCapEnvironment.current
+    val cap = detail.cap
+    val webUrl = SafeUrl.web(cap.shareUrl)
+    var expanded by remember { mutableStateOf(false) }
+    if (webUrl != null) {
+        IconButton(onClick = { shareCap(context, cap) }) {
+            Icon(
+                painterResource(R.drawable.ic_share),
+                contentDescription = stringResource(R.string.cap_action_share),
+            )
+        }
+    }
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            Icon(
+                painterResource(R.drawable.ic_more_horiz),
+                contentDescription = stringResource(R.string.cap_more),
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            fun pick(action: () -> Unit): () -> Unit = {
+                expanded = false
+                action()
+            }
+            MoreItem(
+                stringResource(R.string.cap_action_copy_link),
+                R.drawable.ic_link,
+                onClick = pick { copyCapLink(context, cap, session.toasts) },
+            )
+            val time = player?.currentTime?.takeIf { it > 0.5 && !detail.viewer.isScreenshot }
+            if (time != null) {
+                MoreItem(
+                    stringResource(R.string.cap_action_copy_link_at, CapFormat.timestamp(time)),
+                    R.drawable.ic_schedule,
+                    onClick =
+                        pick {
+                            copyCapLinkAt(
+                                context,
+                                environment.shareUrl(model.id, time),
+                                time,
+                                session.toasts,
+                            )
+                        },
+                )
+            }
+            if (webUrl != null) {
+                HorizontalDivider()
+                MoreItem(
+                    stringResource(R.string.cap_open_in_browser),
+                    R.drawable.ic_open_in_new,
+                    onClick = pick { openInBrowser(context, webUrl) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoreItem(
+    text: String,
+    @DrawableRes icon: Int,
+    enabled: Boolean = true,
+    destructive: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val color =
+        if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    DropdownMenuItem(
+        text = { Text(text) },
+        onClick = onClick,
+        enabled = enabled,
+        leadingIcon = { Icon(painterResource(icon), contentDescription = null) },
+        colors = MenuDefaults.itemColors(textColor = color, leadingIconColor = color),
+    )
+}
+
+private fun copyCapLinkAt(context: Context, url: String, seconds: Double, toasts: ToastCenter) {
+    val label = context.getString(R.string.cap_link_clip_label)
+    context
+        .getSystemService(ClipboardManager::class.java)
+        .setPrimaryClip(ClipData.newPlainText(label, url))
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        toasts.show(
+            context.getString(R.string.cap_link_at_copied, CapFormat.timestamp(seconds)),
+            R.drawable.ic_link,
+        )
+    }
+}

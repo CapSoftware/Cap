@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cap_action_copy_link_at">Copy link at %1$s</string>
+    <string name="cap_link_at_copied">Link at %1$s copied</string>
+    <string name="cap_more">More</string>
+</resources>
