@@ -1,0 +1,503 @@
+{
+  "os": "Darwin",
+  "flows": {
+    "devices": {
+      "base": [
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-mic-studio-unplugged-base.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-mic-studio-replugged-base.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 0.31,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 104.143706958,
+          "input_watch": [
+            "2026-12-01T19:58:43.165218Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=0",
+            "2026-12-01T19:58:43.195904Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'Cap Test Mic B') with config: rate=48000, channels=2, format=F32, buffer_size=1680 frames (~35.0ms)",
+            "2026-12-01T19:58:43.252023Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 13440 bytes, frames: 1680, format: F32, rate: 48000",
+            "2026-12-01T19:58:45.265626Z  INFO cap_gpui::main_window: auto-record microphone mic=BlackHole 2ch",
+            "2026-12-01T19:58:45.291990Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 1, label 'BlackHole 2ch') with config: rate=48000, channels=2, format=F32, buffer_size=1680 frames (~35.0ms)",
+            "2026-12-01T19:58:45.344908Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 13440 bytes, frames: 1680, format: F32, rate: 48000",
+            "2026-12-01T19:58:46.912545Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=BlackHole 2ch source_rate=48000 source_channels=2 source_format=F32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-12-01T19:58:46.920086Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=48000 source_channels=2 source_format=F32 target_rate=48000 target_channels=1 target_format=F32(Packed)"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 59.733522,
+              "streams": [
+                [
+                  "video",
+                  "59.733522",
+                  "33"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.754667,
+              "streams": [
+                [
+                  "audio",
+                  "59.754667",
+                  "2801"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -24.3,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-mic-instant-unplugged-base.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-mic-instant-replugged-base.png",
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 234.232443541,
+          "input_watch": [
+            "2026-12-01T20:00:53.245584Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=0",
+            "2026-12-01T20:00:53.288859Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'Cap Test Mic B') with config: rate=48000, channels=2, format=F32, buffer_size=1680 frames (~35.0ms)",
+            "2026-12-01T20:00:53.357368Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 13440 bytes, frames: 1680, format: F32, rate: 48000",
+            "2026-12-01T20:00:55.305939Z  INFO cap_gpui::main_window: auto-record microphone mic=BlackHole 2ch",
+            "2026-12-01T20:00:55.330998Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 1, label 'BlackHole 2ch') with config: rate=48000, channels=2, format=F32, buffer_size=1680 frames (~35.0ms)",
+            "2026-12-01T20:00:55.384499Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 13440 bytes, frames: 1680, format: F32, rate: 48000",
+            "2026-12-01T20:00:56.939531Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=BlackHole 2ch source_rate=48000 source_channels=2 source_format=F32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-12-01T20:00:56.959599Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=48000 source_channels=2 source_format=F32 target_rate=48000 target_channels=1 target_format=F32(Packed)"
+          ],
+          "status": null,
+          "media": {
+            "content/output.mp4": {
+              "duration": 59.733,
+              "streams": [
+                [
+                  "video",
+                  "59.722233",
+                  "34"
+                ],
+                [
+                  "audio",
+                  "59.733000",
+                  "2801"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/audio/(joined)": {
+              "duration": 59.743375,
+              "streams": [
+                [
+                  "audio",
+                  "59.743375",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content/display/(joined)": {
+              "duration": 59.722233,
+              "streams": [
+                [
+                  "video",
+                  "59.722233",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/output.mp4": [
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1
+            ]
+          }
+        }
+      ],
+      "head": [
+        {
+          "kind": "mic",
+          "mode": "studio",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-mic-studio-unplugged-head.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-mic-studio-replugged-head.png",
+          "stop_seen": true,
+          "stop_to_complete_s": 0.21,
+          "device_log": [
+            "2026-12-01T20:00:52.450087Z  INFO cap_recording::output_pipeline::macos_fragmented_m4s: Screen frame accounting path=/var/folders/pm/cmklcsfj60nd7nfc79g8xmbc0000gn/T/rc064-pq15y3qx/dev-mic-studio-head-0/recordings/Apple Virtual (Display) 2026-12-01 07.59 PM.cap/content/segments/segment-0/display displayed=31 delivered=31 handed_to_encoder=31 written=31 lost=0 lost_pct=\"0.00%\" lost_in_capture=0 lost_before_encoder=0 lost_in_encoder=0"
+          ],
+          "log_errors": [],
+          "t_start_mono": 169.215870875,
+          "input_watch": [
+            "2026-12-01T19:59:48.273988Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=0",
+            "2026-12-01T19:59:48.324485Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'Cap Test Mic B') with config: rate=48000, channels=2, format=F32, buffer_size=1680 frames (~35.0ms)",
+            "2026-12-01T19:59:48.396574Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 13440 bytes, frames: 1680, format: F32, rate: 48000",
+            "2026-12-01T19:59:50.344339Z  INFO cap_gpui::main_window: auto-record microphone mic=BlackHole 2ch",
+            "2026-12-01T19:59:50.378617Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 1, label 'BlackHole 2ch') with config: rate=48000, channels=2, format=F32, buffer_size=1680 frames (~35.0ms)",
+            "2026-12-01T19:59:50.430239Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 13440 bytes, frames: 1680, format: F32, rate: 48000",
+            "2026-12-01T19:59:51.999336Z  INFO studio_recording:segment{index=0}:mic-out: cap_recording::sources::microphone: Microphone source configured device=BlackHole 2ch source_rate=48000 source_channels=2 source_format=F32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-12-01T19:59:52.005243Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=48000 source_channels=2 source_format=F32 target_rate=48000 target_channels=1 target_format=F32(Packed)"
+          ],
+          "status": {
+            "status": "Complete"
+          },
+          "media": {
+            "content/segments/segment-0/display.mp4": {
+              "duration": 60.652211,
+              "streams": [
+                [
+                  "video",
+                  "60.652211",
+                  "33"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/segments/segment-0/audio-input.m4a": {
+              "duration": 59.733333,
+              "streams": [
+                [
+                  "audio",
+                  "59.733333",
+                  "2800"
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/segments/segment-0/audio-input.m4a": [
+              -24.3,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1
+            ]
+          }
+        },
+        {
+          "kind": "mic",
+          "mode": "instant",
+          "round": 0,
+          "started": true,
+          "noop": true,
+          "unplug": null,
+          "shot_unplugged": "shots/dev-mic-instant-unplugged-head.png",
+          "replug": null,
+          "shot_replugged": "shots/dev-mic-instant-replugged-head.png",
+          "stop_seen": true,
+          "device_log": [],
+          "log_errors": [],
+          "t_start_mono": 319.318459291,
+          "input_watch": [
+            "2026-12-01T20:02:18.349808Z  INFO cap_gpui::main_window: enumerated capture devices cameras=0 microphones=2 displays=1 windows=1",
+            "2026-12-01T20:02:18.399294Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 0, label 'Cap Test Mic B') with config: rate=48000, channels=2, format=F32, buffer_size=1680 frames (~35.0ms)",
+            "2026-12-01T20:02:18.470278Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 13440 bytes, frames: 1680, format: F32, rate: 48000",
+            "2026-12-01T20:02:20.411014Z  INFO cap_gpui::main_window: auto-record microphone mic=BlackHole 2ch",
+            "2026-12-01T20:02:20.428974Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 Building stream (id 1, label 'BlackHole 2ch') with config: rate=48000, channels=2, format=F32, buffer_size=1680 frames (~35.0ms)",
+            "2026-12-01T20:02:20.477609Z  INFO cap_recording::feeds::microphone: \ud83c\udfa4 First audio callback - data size: 13440 bytes, frames: 1680, format: F32, rate: 48000",
+            "2026-12-01T20:02:22.060099Z  INFO instant_recording: cap_recording::sources::microphone: Microphone source configured device=BlackHole 2ch source_rate=48000 source_channels=2 source_format=F32(Packed) target_rate=48000 target_channels=1 target_format=F32(Packed)",
+            "2026-12-01T20:02:22.086912Z  INFO cap_recording::sources::microphone: Microphone: creating resampler for source\u2192target source_rate=48000 source_channels=2 source_format=F32 target_rate=48000 target_channels=1 target_format=F32(Packed)"
+          ],
+          "status": null,
+          "media": {
+            "content/output.mp4": {
+              "duration": 59.699633,
+              "streams": [
+                [
+                  "video",
+                  "59.699633",
+                  "33"
+                ],
+                [
+                  "audio",
+                  "59.669000",
+                  "2798"
+                ]
+              ],
+              "decodes": true
+            },
+            "content/audio/(joined)": {
+              "duration": 59.670417,
+              "streams": [
+                [
+                  "audio",
+                  "59.670417",
+                  null
+                ]
+              ],
+              "decodes": true
+            },
+            "content/display/(joined)": {
+              "duration": 59.649056,
+              "streams": [
+                [
+                  "video",
+                  "59.649056",
+                  null
+                ]
+              ],
+              "decodes": true
+            }
+          },
+          "rms_db": {
+            "content/output.mp4": [
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1,
+              -24.1
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
