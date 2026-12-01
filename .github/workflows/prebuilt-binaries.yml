@@ -218,7 +218,7 @@ jobs:
         if: steps.again.outputs.skip != 'true'
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Checkout the proof tools
@@ -317,7 +317,7 @@ jobs:
       - name: Checkout the commit
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           fetch-depth: 1
 
