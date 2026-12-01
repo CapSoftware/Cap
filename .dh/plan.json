@@ -1,0 +1,161 @@
+{
+ "build": [
+  {
+   "label": "head11",
+   "ref": "d87fd011f92dfe4a614ac5611b4e6c37af23ceab"
+  },
+  {
+   "label": "head11d",
+   "ref": "f6fd16dc931ea474ffd3c042705b62618edcc54c"
+  }
+ ],
+ "drive": [
+  {
+   "build": "head11d",
+   "rows": "rows-slow.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "s1"
+  },
+  {
+   "build": "head11d",
+   "rows": "rows-slow.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "s2"
+  },
+  {
+   "build": "head11",
+   "rows": "rows-desk.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "1"
+  },
+  {
+   "build": "head11",
+   "rows": "rows-hd.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "1"
+  },
+  {
+   "build": "head11",
+   "rows": "rows-dh.txt",
+   "run": "",
+   "devices": "",
+   "slot": "1"
+  },
+  {
+   "build": "head11",
+   "rows": "rows-pr2.txt",
+   "run": "",
+   "devices": "",
+   "slot": "r"
+  },
+  {
+   "build": "head11",
+   "rows": "rows-lb.txt",
+   "run": "",
+   "devices": "",
+   "slot": "b1"
+  },
+  {
+   "build": "head11d",
+   "rows": "rows-pick.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "p1"
+  },
+  {
+   "build": "base",
+   "rows": "rows-coldlid.txt",
+   "run": "46640471861",
+   "devices": "few",
+   "slot": "1"
+  },
+  {
+   "build": "head11",
+   "rows": "rows-coldlid.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "1"
+  },
+  {
+   "build": "head11",
+   "rows": "rows-coldlid.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "2"
+  },
+  {
+   "build": "base",
+   "rows": "rows-coldlid.txt",
+   "run": "46640471861",
+   "devices": "few",
+   "slot": "2"
+  },
+  {
+   "build": "base",
+   "rows": "rows-coldlid.txt",
+   "run": "46640471861",
+   "devices": "few",
+   "slot": "3"
+  },
+  {
+   "build": "head11",
+   "rows": "rows-coldlid.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "3"
+  },
+  {
+   "build": "head11",
+   "rows": "rows-coldlid.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "4"
+  },
+  {
+   "build": "base",
+   "rows": "rows-coldlid.txt",
+   "run": "46640471861",
+   "devices": "few",
+   "slot": "4"
+  },
+  {
+   "build": "base",
+   "rows": "rows-cold.txt",
+   "run": "46640471861",
+   "devices": "few",
+   "slot": "1"
+  },
+  {
+   "build": "head11",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "1"
+  },
+  {
+   "build": "head11",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "2"
+  },
+  {
+   "build": "base",
+   "rows": "rows-cold.txt",
+   "run": "46640471861",
+   "devices": "few",
+   "slot": "2"
+  },
+  {
+   "build": "head11",
+   "rows": "rows-lt.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "w"
+  }
+ ]
+}
