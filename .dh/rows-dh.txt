@@ -1,0 +1,9 @@
+TTF1a-named-wired-pick-auto|named:BlackHole 16ch|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|16|tonesbg:20,gap:5,pick:auto,gap:10
+TTF1b-auto-moved-pick-wired-then-auto|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|18|tonesbg:22,gap:5,pick:BlackHole 16ch,gap:4,pick:auto,gap:8
+TTF1c-named-builtin-bluetooth-there-pick-auto|named:BlackHole 2ch|BlackHole 2ch=builtin;BlackHole 16ch=bluetooth|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|16|tonesbg:20,gap:5,pick:auto,gap:10
+SF2a-richie-named-c920-pick-auto-words|named:BlackHole 16ch|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|24|say16:7,pick:auto,say16:15
+SF2b-richie-named-c920-pick-auto-words|named:BlackHole 16ch|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|24|say16:7,pick:auto,say16:15
+TTF3a-only-builtin-named-pick-auto|named:BlackHole 2ch|BlackHole 2ch=builtin;BlackHole 16ch=other|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|16|gap:5,pick:auto,gap:10
+TTF3b-virtual-named-pick-auto|named:BlackHole 16ch|BlackHole 2ch=builtin;BlackHole 16ch=other|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|16|tonesbg:20,gap:5,pick:auto,gap:10
+TTF4-lid-open-named-wired-pick-auto|named:BlackHole 16ch|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=open CAP_GPUI_MEETING_TAP_DEAD=0|16|tonesbg:20,gap:5,pick:auto,gap:10
+TTF6-auto-pick-builtin-then-auto|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|18|tonesbg:22,gap:5,pick:BlackHole 2ch,gap:4,pick:auto,gap:8
