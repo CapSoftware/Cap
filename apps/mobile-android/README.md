@@ -93,7 +93,7 @@ If the fixture listens somewhere else, say where:
 
 - Debug builds install as `so.cap.mobile.debug`, so a debug and a release build can sit on one device.
 - Only debug builds allow HTTP, and only to `localhost` and `127.0.0.1`, through `app/src/debug/res/xml/network_security_config.xml`. Release builds carry no network security config.
-- Release builds are unsigned and not shrunk yet.
+- Release builds are unsigned, and R8 shrinks and obfuscates them with Android's optimising defaults and the rules the libraries ship. No app rules are needed so far. `./gradlew :app:testReleaseShrunkUnitTest` runs R8 again over the release classes with the release configuration, writing class files instead of DEX, and runs `app/src/testRelease` against the result: a Caps back stack saved and restored through Navigation 3's serialiser, which finds each route's serialiser by reflection, the iOS fixtures decoded and passed through the snapshot cache, and pending uploads written and read back.
 - minSdk is 29 and targetSdk is 37. compileSdk is 37.2 because Compose 1.13.0 only compiles against API 37.1 or later.
 - Backup is switched off (`allowBackup="false"`) and both backup rule files exclude every domain, for cloud backup and for device transfer. The saved session is a file in the no-backup directory, sealed with a key that stays in the Android Keystore, so it is neither copied off the device nor readable on it.
 
