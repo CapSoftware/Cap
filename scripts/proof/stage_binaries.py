@@ -46,7 +46,6 @@ def binary_sources(repo, target):
 
 
 def runtime_libraries(repo, target):
-    """Libraries the binaries load from next to themselves."""
     deps = repo / "target/native-deps"
     if "apple-darwin" in target:
         patterns = [deps / "onnxruntime/lib/libonnxruntime.dylib"]
