@@ -13,6 +13,7 @@ import org.junit.rules.TemporaryFolder
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
 import so.cap.kit.CapId
+import so.cap.kit.ContentReportReason
 import so.cap.kit.LinkAccess
 import so.cap.kit.ShareTarget
 import so.cap.kit.SnapshotCache
@@ -287,5 +288,33 @@ class CapManagementTest {
         assertFalse(saved)
         assertFalse(model.cap.isProtected)
         assertEquals(CapApiError.BadRequest.description, toast)
+    }
+
+    @Test
+    fun reportingSendsTheReasonAndThanksTheViewer() = runBlocking {
+        val model =
+            loaded(Samples.cap("cap_a", owned = false)) {
+                if (it.path.endsWith("/report")) json("""{"success":true}""") else null
+            }
+
+        model.management.report(ContentReportReason.COPYRIGHT).join()
+
+        assertEquals(
+            """{"reason":"copyright"}""",
+            sent("POST", "/api/mobile/caps/cap_a/report").single().body,
+        )
+        assertEquals("Thanks. Cap Support will review this.", toast)
+    }
+
+    @Test
+    fun aRefusedReportSaysWhy() = runBlocking {
+        val model =
+            loaded(Samples.cap("cap_a", owned = false)) {
+                if (it.path.endsWith("/report")) json("{}", status = 429) else null
+            }
+
+        model.management.report(ContentReportReason.OTHER).join()
+
+        assertEquals(CapApiError.RateLimited.description, toast)
     }
 }

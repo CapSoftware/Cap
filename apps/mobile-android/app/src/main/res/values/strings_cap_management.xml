@@ -5,6 +5,7 @@
     <string name="cap_action_change_password">Change password</string>
     <string name="cap_action_copy_link_at">Copy link at %1$s</string>
     <string name="cap_action_limit_to_organization">Limit to your organization</string>
+    <string name="cap_action_report">Report Cap</string>
     <string name="cap_action_open_to_anyone">Open to anyone with the link</string>
     <string name="cap_action_rename">Rename</string>
     <string name="cap_link_at_copied">Link at %1$s copied</string>
@@ -13,6 +14,7 @@
     <string name="cap_password_new">New password</string>
     <string name="cap_password_remove">Remove password</string>
     <string name="cap_password_sheet_title">Password</string>
+    <string name="cap_report_title">Why are you reporting this Cap?</string>
     <string name="cap_rename_field">Title</string>
     <string name="cap_rename_title">Rename Cap</string>
 </resources>

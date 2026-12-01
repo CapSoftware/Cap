@@ -79,6 +79,14 @@ internal fun CapMoreActions(
                 },
                 onDismiss = { dialog = null },
             )
+        MoreDialog.Report ->
+            ReportDialog(
+                onReport = { reason ->
+                    dialog = null
+                    management.report(reason)
+                },
+                onDismiss = { dialog = null },
+            )
         null -> {}
     }
     if (webUrl != null) {
@@ -181,6 +189,13 @@ internal fun CapMoreActions(
                     destructive = true,
                     onClick = pick { dialog = MoreDialog.Delete },
                 )
+            } else {
+                HorizontalDivider()
+                MoreItem(
+                    stringResource(R.string.cap_action_report),
+                    R.drawable.ic_flag,
+                    onClick = pick { dialog = MoreDialog.Report },
+                )
             }
         }
     }
@@ -190,6 +205,7 @@ private enum class MoreDialog {
     Rename,
     Password,
     Delete,
+    Report,
 }
 
 @Composable

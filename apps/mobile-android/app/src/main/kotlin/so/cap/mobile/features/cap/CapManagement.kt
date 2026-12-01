@@ -10,6 +10,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiException
+import so.cap.kit.ContentReportReason
 import so.cap.kit.LinkAccess
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
@@ -76,6 +77,15 @@ class CapManagement(
                 session.toasts.show(failure.error)
                 false
             }
+        }
+    }
+
+    fun report(reason: ContentReportReason): Job = scope.launch {
+        try {
+            api.reportCap(model.id, reason)
+            session.toasts.show("Thanks. Cap Support will review this.", R.drawable.ic_flag)
+        } catch (failure: CapApiException) {
+            session.toasts.show(failure.error)
         }
     }
 
