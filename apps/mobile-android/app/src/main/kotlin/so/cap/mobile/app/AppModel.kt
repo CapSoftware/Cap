@@ -8,12 +8,14 @@ import androidx.lifecycle.ViewModel
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import so.cap.kit.ApiKeySession
 import so.cap.kit.CapApi
@@ -112,14 +114,14 @@ class AppModel(
         }
     }
 
-    fun open(url: String) {
-        if (DeepLink.parse(url) !is DeepLink.AuthCallback) return
-        (state.value as? Phase.SignedOut)?.signIn?.finishProvider(url)
+    fun open(url: String): Job? {
+        if (DeepLink.parse(url) !is DeepLink.AuthCallback) return null
+        return (state.value as? Phase.SignedOut)?.signIn?.finishProvider(url)
     }
 
-    fun completeSignIn(session: ApiKeySession) {
+    suspend fun completeSignIn(session: ApiKeySession) {
         val credentials = CredentialSnapshot(session.apiKey, session.userId)
-        vault.replace(credentials)
+        withContext(Dispatchers.IO) { vault.replace(credentials) }
         state.value = Phase.SignedIn(credentials)
     }
 

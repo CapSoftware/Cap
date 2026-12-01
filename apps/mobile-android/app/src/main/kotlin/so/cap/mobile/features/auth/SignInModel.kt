@@ -31,7 +31,7 @@ class SignInModel(
     private val timeSource: TimeSource = TimeSource.Monotonic,
     pendingProvider: String? = null,
     private val onProviderPending: (String?) -> Unit = {},
-    private val onSession: (ApiKeySession) -> Unit,
+    private val onSession: suspend (ApiKeySession) -> Unit,
 ) {
     sealed interface Step {
         data object Start : Step
@@ -142,16 +142,26 @@ class SignInModel(
         return api.sessionRequestUrl(provider)
     }
 
-    fun finishProvider(callbackUrl: String) {
-        if (activity !is Activity.Provider) return
-        activity = null
+    fun finishProvider(callbackUrl: String): Job? {
+        if (activity !is Activity.Provider) return null
         onProviderPending(null)
-        try {
-            onSession(AuthCallback.session(callbackUrl))
-        } catch (error: AuthCallbackError) {
-            errorMessage = error.message
-        } catch (_: IOException) {
-            errorMessage = SESSION_NOT_SAVED
+        val session =
+            try {
+                AuthCallback.session(callbackUrl)
+            } catch (error: AuthCallbackError) {
+                activity = null
+                errorMessage = error.message
+                return null
+            }
+        activity = Activity.Verifying
+        return scope.launch {
+            try {
+                onSession(session)
+            } catch (_: IOException) {
+                errorMessage = SESSION_NOT_SAVED
+            } finally {
+                activity = null
+            }
         }
     }
 

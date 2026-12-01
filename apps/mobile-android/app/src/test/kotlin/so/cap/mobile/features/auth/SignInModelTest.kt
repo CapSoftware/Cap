@@ -29,6 +29,7 @@ class SignInModelTest {
     private var saveFailure: IOException? = null
     private val pending = mutableListOf<String?>()
     private var restoredProvider: String? = null
+    private var saving: CompletableDeferred<Unit>? = null
     private val callback =
         "cap://auth?api_key=0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e&user_id=user_richie"
     private val session =
@@ -54,6 +55,7 @@ class SignInModelTest {
             pendingProvider = restoredProvider,
             onProviderPending = { pending += it },
             onSession = { session ->
+                saving?.await()
                 saveFailure?.let { throw it }
                 sessions += session
             },
@@ -430,6 +432,28 @@ class SignInModelTest {
         model.finishProvider(callback)
 
         assertEquals(1, sessions.size)
+    }
+
+    @Test
+    fun aProviderSignInStaysBusyWhileItsSessionIsSaved() = runBlocking {
+        val release = CompletableDeferred<Unit>()
+        saving = release
+        val model = model { json("{}") }
+        model.startProvider("google")
+
+        val finishing = checkNotNull(model.finishProvider(callback))
+        assertEquals(SignInModel.Activity.Verifying, model.activity)
+        assertNull(model.finishProvider(callback))
+        model.cancelProvider()
+        assertNull(model.startProvider("apple"))
+        assertEquals(SignInModel.Activity.Verifying, model.activity)
+
+        release.complete(Unit)
+        finishing.join()
+
+        assertEquals(1, sessions.size)
+        assertNull(model.activity)
+        assertNull(model.errorMessage)
     }
 
     @Test

@@ -4,6 +4,7 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.lifecycle.SavedStateHandle
 import java.io.File
 import java.io.IOException
+import javax.crypto.KeyGenerator
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CompletableDeferred
@@ -122,10 +123,29 @@ class AppModelTest {
         val files = SessionFiles(folder.root)
         val model = model(files.vault())
 
-        model.completeSignIn(session)
+        runBlocking { model.completeSignIn(session) }
 
         assertEquals(Phase.SignedIn(credentials), model.phase.value)
         assertEquals(Phase.SignedIn(credentials), model(files.vault()).phase.value)
+    }
+
+    @Test
+    fun theSessionIsSavedAwayFromTheCallingThread() {
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val keyThreads = mutableListOf<Thread>()
+        val store =
+            CredentialStore(File(folder.root, "session"), "https://cap.so") {
+                synchronized(keyThreads) { keyThreads += Thread.currentThread() }
+                key
+            }
+        val model = model(CredentialVault(store))
+
+        runBlocking { model.completeSignIn(session) }
+
+        val saver = synchronized(keyThreads) { keyThreads.last() }
+        assertTrue(saver != Thread.currentThread())
+        assertTrue(saver.name, saver.name.startsWith("DefaultDispatcher-worker"))
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
     }
 
     @Test
@@ -134,7 +154,7 @@ class AppModelTest {
         val vault = files.vault()
         val model = model(vault)
 
-        assertThrows(IOException::class.java) { model.completeSignIn(session) }
+        assertThrows(IOException::class.java) { runBlocking { model.completeSignIn(session) } }
 
         assertTrue(model.phase.value is Phase.SignedOut)
         assertNull(vault.credentials)
@@ -164,26 +184,26 @@ class AppModelTest {
     }
 
     @Test
-    fun anAuthCallbackSignsInWhileAProviderSignInIsPending() {
+    fun anAuthCallbackSignsInWhileAProviderSignInIsPending() = runBlocking {
         val files = SessionFiles(folder.root)
         val model = model(files.vault())
         (model.phase.value as Phase.SignedOut).signIn.startProvider("google")
 
-        model.open(callback)
+        checkNotNull(model.open(callback)).join()
 
         assertEquals(Phase.SignedIn(credentials), model.phase.value)
         assertEquals(credentials, files.store().load())
     }
 
     @Test
-    fun aProviderSignInSurvivesTheProcessBeingRecreated() {
+    fun aProviderSignInSurvivesTheProcessBeingRecreated() = runBlocking {
         val files = SessionFiles(folder.root)
         signIn(model(files.vault())).startProvider("google")
         wallClock += 9.minutes.inWholeMilliseconds
 
         val recreated = model(files.vault())
         assertEquals(SignInModel.Activity.Provider("google"), signIn(recreated).activity)
-        recreated.open(callback)
+        checkNotNull(recreated.open(callback)).join()
 
         assertEquals(Phase.SignedIn(credentials), recreated.phase.value)
         assertEquals(credentials, files.store().load())
@@ -319,7 +339,7 @@ class AppModelTest {
         rejectedSessions.trySend(credentials)
         assertTrue(model.phase.value is Phase.SignedOut)
 
-        model.completeSignIn(session)
+        runBlocking { model.completeSignIn(session) }
 
         assertEquals(Phase.SignedIn(credentials), model.phase.value)
         assertEquals(credentials, files.store().load())
