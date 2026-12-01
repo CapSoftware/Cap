@@ -1,9 +1,12 @@
 package so.cap.mobile.app
 
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -17,6 +20,7 @@ import so.cap.kit.CapApiError
 import so.cap.kit.CapJson
 import so.cap.kit.CapsPage
 import so.cap.kit.SnapshotCache
+import so.cap.kit.UploadPhase
 import so.cap.mobile.app.ApiServer.Companion.json
 import so.cap.mobile.app.LibraryModel.Status
 
@@ -604,6 +608,277 @@ class LibraryModelTest {
 
         assertNull(model.loadMoreError)
         assertEquals(false, model.isLoadingMore)
+    }
+
+    private fun isStatuses(request: RecordedRequest) =
+        request.method == "POST" && request.path == "/api/mobile/caps/statuses"
+
+    private fun statusRequests() = checkNotNull(server).count("POST", "/api/mobile/caps/statuses")
+
+    private fun processingPage(vararg ids: String) =
+        json(Samples.page(ids.map { Samples.cap(it, upload = Samples.processing(10)) }))
+
+    private val LibraryModel.progress
+        get() = caps.map { it.upload?.processingProgress }
+
+    @Test
+    fun theWaitBetweenPollsGrowsFromThreeSecondsToFifteen() {
+        val start = clock.scheduler.timeSource.markNow()
+        val polled = mutableListOf<Long>()
+        val job =
+            clock.scope.launch {
+                pollWithBackoff(LibraryModel.POLL_FIRST, LibraryModel.POLL_LONGEST) {
+                    polled += start.elapsedNow().inWholeMilliseconds
+                    polled.size == 7
+                }
+            }
+
+        clock.advance(2999.milliseconds)
+        assertTrue(polled.isEmpty())
+        clock.advance(1.milliseconds)
+        assertEquals(listOf(3000L), polled)
+        clock.advance(5.minutes)
+
+        assertEquals(listOf(3000L, 7500L, 14250L, 24375L, 39375L, 54375L, 69375L), polled)
+        assertTrue(job.isCompleted)
+    }
+
+    @Test
+    fun aListWithAnOwnProcessingCapIsPolledAfterThreeSeconds() = runBlocking {
+        val asked = CompletableDeferred<RecordedRequest>()
+        val model = model { request ->
+            if (isStatuses(request)) {
+                asked.complete(request)
+                json(Samples.statuses("a" to Samples.processing(40)))
+            } else {
+                json(
+                    Samples.page(
+                        listOf(
+                            Samples.cap("a", upload = Samples.processing(10)),
+                            Samples.cap("b", owned = false, upload = Samples.processing(10)),
+                            Samples.cap("c"),
+                            Samples.cap("d", upload = Samples.upload("error")),
+                            Samples.cap("e", upload = Samples.upload("complete")),
+                        )
+                    )
+                )
+            }
+        }
+        model.loadIfNeeded().join()
+        assertTrue(model.isPolling)
+
+        clock.advance(LibraryModel.POLL_FIRST)
+
+        assertEquals("""{"ids":["a"]}""", asked.await().body)
+    }
+
+    @Test
+    fun aListWithNothingOfTheUsersProcessingIsNotPolled() = runBlocking {
+        val model = model {
+            json(
+                Samples.page(
+                    listOf(
+                        Samples.cap("b", owned = false, upload = Samples.processing(10)),
+                        Samples.cap("c"),
+                        Samples.cap("d", upload = Samples.upload("error")),
+                        Samples.cap("e", upload = Samples.upload("complete")),
+                    )
+                )
+            )
+        }
+
+        model.loadIfNeeded().join()
+
+        assertEquals(false, model.isPolling)
+        assertTrue(model.pollOnce())
+        assertEquals(0, statusRequests())
+    }
+
+    @Test
+    fun aPollUpdatesTheProgressAndGoesOn() = runBlocking {
+        val model = model { request ->
+            if (isStatuses(request)) {
+                json(Samples.statuses("a" to Samples.processing(40)))
+            } else {
+                processingPage("a", "b")
+            }
+        }
+        model.loadIfNeeded().join()
+
+        assertEquals(false, model.pollOnce())
+
+        assertEquals(listOf(40.0, 10.0), model.progress)
+        assertEquals(1, listRequests())
+        assertTrue(model.isPolling)
+    }
+
+    @Test
+    fun aCapThatHasNoUploadLeftRefreshesTheListAndEndsThePolling() = runBlocking {
+        val model = model { request ->
+            when {
+                isStatuses(request) -> json(Samples.statuses("a" to null))
+                listRequests() == 1 -> processingPage("a")
+                else -> page("a", "new")
+            }
+        }
+        model.loadIfNeeded().join()
+
+        assertTrue(model.pollOnce())
+
+        assertEquals(listOf("a", "new"), model.ids)
+        assertEquals(listOf(null, null), model.progress)
+        assertEquals(false, model.isPolling)
+    }
+
+    @Test
+    fun aCapWhoseUploadIsCompleteRefreshesTheList() = runBlocking {
+        val model = model { request ->
+            when {
+                isStatuses(request) -> json(Samples.statuses("a" to Samples.upload("complete")))
+                else -> processingPage("a")
+            }
+        }
+        model.loadIfNeeded().join()
+
+        assertTrue(model.pollOnce())
+
+        assertEquals(2, listRequests())
+        assertTrue(model.isPolling)
+    }
+
+    @Test
+    fun aCapThatFailsToProcessIsNotAskedAboutAgain() = runBlocking {
+        val model = model { request ->
+            if (isStatuses(request)) {
+                json(Samples.statuses("a" to Samples.upload("error")))
+            } else {
+                processingPage("a")
+            }
+        }
+        model.loadIfNeeded().join()
+
+        assertEquals(false, model.pollOnce())
+        assertEquals(UploadPhase.ERROR, model.caps.single().upload?.phase)
+        assertTrue(model.pollOnce())
+
+        assertEquals(1, statusRequests())
+        assertEquals(1, listRequests())
+    }
+
+    @Test
+    fun aPollThatFailsIsTriedAgain() = runBlocking {
+        val model = model { request ->
+            if (isStatuses(request)) json("{}", status = 500) else processingPage("a")
+        }
+        model.loadIfNeeded().join()
+
+        assertEquals(false, model.pollOnce())
+
+        assertEquals(listOf(10.0), model.progress)
+        assertNull(toasts.current.value)
+        assertEquals(1, listRequests())
+    }
+
+    @Test
+    fun aPollThatIsRefusedEndsThePolling() = runBlocking {
+        val model = model { request ->
+            if (isStatuses(request)) json("{}", status = 401) else processingPage("a")
+        }
+        model.loadIfNeeded().join()
+
+        assertTrue(model.pollOnce())
+
+        assertEquals(1, listRequests())
+    }
+
+    @Test
+    fun aStatusForACapThatLeftTheListIsIgnored() = runBlocking {
+        val held = Held(json(Samples.statuses("a" to null)))
+        val model = model { request ->
+            when {
+                isStatuses(request) -> held.answer()
+                listRequests() == 1 -> processingPage("a")
+                else -> page("b")
+            }
+        }
+        model.loadIfNeeded().join()
+
+        val poll = async { model.pollOnce() }
+        held.arrived.await()
+        model.refresh().join()
+        held.release.complete(Unit)
+
+        assertEquals(false, poll.await())
+        assertEquals(listOf("b"), model.ids)
+        assertEquals(2, listRequests())
+    }
+
+    @Test
+    fun aRefreshWithNothingProcessingEndsThePolling() = runBlocking {
+        val model = model { if (listRequests() == 1) processingPage("a") else page("a") }
+        model.loadIfNeeded().join()
+        assertTrue(model.isPolling)
+
+        model.refresh().join()
+
+        assertEquals(false, model.isPolling)
+    }
+
+    @Test
+    fun aRefreshStartsTheWaitAgain() = runBlocking {
+        val asked = CompletableDeferred<Unit>()
+        val model = model { request ->
+            if (isStatuses(request)) {
+                asked.complete(Unit)
+                json(Samples.statuses("a" to Samples.processing(40)))
+            } else {
+                processingPage("a")
+            }
+        }
+        model.loadIfNeeded().join()
+        clock.advance(2.seconds)
+        model.refresh().join()
+        assertTrue(model.isPolling)
+
+        clock.advance(LibraryModel.POLL_FIRST - 100.milliseconds)
+        assertEquals(0, statusRequests())
+        clock.advance(100.milliseconds)
+        asked.await()
+
+        assertEquals(1, statusRequests())
+    }
+
+    @Test
+    fun aLaterPageWithAProcessingCapStartsThePolling() = runBlocking {
+        val model = model { request ->
+            if (pageNumber(request) == 1) {
+                pageOf(1..30, page = 1, total = 31, hasMore = true)
+            } else {
+                json(
+                    Samples.page(
+                        listOf(Samples.cap("late", upload = Samples.processing(10))),
+                        page = 2,
+                        total = 31,
+                    )
+                )
+            }
+        }
+        model.loadIfNeeded().join()
+        assertEquals(false, model.isPolling)
+
+        checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
+
+        assertTrue(model.isPolling)
+    }
+
+    @Test
+    fun aCancelledLibraryStopsPolling() = runBlocking {
+        val model = model { processingPage("a") }
+        model.loadIfNeeded().join()
+
+        model.cancel()
+
+        assertEquals(false, model.isPolling)
     }
 
     @Test

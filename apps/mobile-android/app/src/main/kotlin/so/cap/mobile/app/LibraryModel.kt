@@ -4,12 +4,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
@@ -18,6 +21,7 @@ import so.cap.kit.CapSummary
 import so.cap.kit.CapsPage
 import so.cap.kit.Folder
 import so.cap.kit.SnapshotCache
+import so.cap.kit.UploadPhase
 
 sealed interface LibraryScope {
     data object Personal : LibraryScope
@@ -83,6 +87,10 @@ class LibraryModel(
     private var generation = 0
     private var page = 1
     private var lastRefresh: TimeMark? = null
+    private var poll: Job? = null
+
+    internal val isPolling: Boolean
+        get() = poll?.isActive == true
 
     val isEmpty: Boolean
         get() = caps.isEmpty() && folders.isEmpty()
@@ -113,6 +121,7 @@ class LibraryModel(
             lastRefresh = timeSource.markNow()
             loadMoreError = null
             cache.write(CapsPage.serializer(), first, userId, key.cacheKey)
+            schedulePolling()
         } catch (failure: CapApiException) {
             if (current != generation) return
             if (isEmpty) status = Status.Failed(failure.error) else toasts.show(failure.error)
@@ -144,6 +153,7 @@ class LibraryModel(
                 page = next.page
                 hasMore = next.hasMore && next.caps.isNotEmpty()
                 total = next.total
+                schedulePolling()
             } catch (failure: CapApiException) {
                 if (current == generation) loadMoreError = failure.error
             } finally {
@@ -160,6 +170,39 @@ class LibraryModel(
         total = first.total
     }
 
+    private fun processingIds(): List<String> =
+        caps.filter { it.isProcessing && it.isOwned(userId) }.map { it.id }
+
+    private fun schedulePolling() {
+        poll?.cancel()
+        if (processingIds().isEmpty()) return
+        poll =
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                pollWithBackoff(POLL_FIRST, POLL_LONGEST, ::pollOnce)
+            }
+    }
+
+    internal suspend fun pollOnce(): Boolean {
+        val ids = processingIds()
+        if (ids.isEmpty()) return true
+        val statuses =
+            try {
+                api.capStatuses(ids).associateBy { it.id }
+            } catch (failure: CapApiException) {
+                return failure.error == CapApiError.Unauthorized
+            }
+        var finished = false
+        caps = caps.map { cap ->
+            val status = statuses[cap.id] ?: return@map cap
+            if (status.upload == null || status.upload?.phase == UploadPhase.COMPLETE) {
+                finished = true
+            }
+            cap.copy(upload = status.upload)
+        }
+        if (finished) load()
+        return finished
+    }
+
     fun cancel() {
         scope.cancel()
     }
@@ -168,5 +211,20 @@ class LibraryModel(
         const val PAGE_SIZE = 30
         const val LOAD_MORE_WITHIN = 6
         val REFRESH_AFTER = 20.seconds
+        val POLL_FIRST = 3.seconds
+        val POLL_LONGEST = 15.seconds
+    }
+}
+
+internal suspend fun pollWithBackoff(
+    first: Duration,
+    longest: Duration,
+    once: suspend () -> Boolean,
+) {
+    var wait = first
+    while (true) {
+        delay(wait)
+        if (once()) return
+        wait = (wait * 1.5).coerceAtMost(longest)
     }
 }

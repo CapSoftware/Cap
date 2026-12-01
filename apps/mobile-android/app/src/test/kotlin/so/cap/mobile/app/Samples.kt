@@ -42,9 +42,16 @@ object Samples {
             """"folderId":null,"public":$isPublic,"protected":false,"viewCount":3,""" +
             """"commentCount":1,"reactionCount":0,"upload":$upload,"ownedByCurrentUser":$owned}"""
 
-    fun processing(progress: Int): String =
-        """{"uploaded":0,"total":0,"phase":"processing","processingProgress":$progress,""" +
+    fun processing(progress: Int): String = upload("processing", progress)
+
+    fun upload(phase: String, progress: Int = 0): String =
+        """{"uploaded":0,"total":0,"phase":"$phase","processingProgress":$progress,""" +
             """"processingMessage":"Processing video","processingError":null}"""
+
+    fun statuses(vararg uploads: Pair<String, String?>): String =
+        uploads.joinToString(",", """{"caps":[""", "]}") { (id, upload) ->
+            """{"id":"$id","upload":$upload}"""
+        }
 
     fun folder(id: String, name: String = "Folder $id", videoCount: Int = 2): String =
         """{"id":"$id","name":"$name","color":"blue","parentId":null,"videoCount":$videoCount}"""
