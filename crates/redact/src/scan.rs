@@ -1645,9 +1645,6 @@ const STRICT_CATEGORIES: [RedactCategory; 1] = [RedactCategory::Email];
 const STRICT_HOLD_FRAMES: usize = 30;
 /// How close a read must be to the hit read for `strict` to hold the mask.
 const STRICT_SIMILAR: f32 = 0.6;
-/// Change of a held line's height, as a fraction, past which the held mask
-/// also covers its box scaled with the line (the page zoomed).
-const HOLD_ZOOM: f32 = 0.15;
 
 /// Whether two keys cover about the same spot: they share at least half of
 /// the smaller box.
@@ -1659,9 +1656,9 @@ fn same_spot(a: &RedactionKey, b: &RedactionKey) -> bool {
 }
 
 /// A held `mask` (read on `line`) moved onto the line's box `now`. A line
-/// drawn clearly larger or smaller than when the value was read (the page
-/// zoomed) carries the mask both moved and scaled with the line, so its text
-/// stays covered either way.
+/// drawn larger or smaller than when the value was read (the page zooms, even
+/// a step at a time) carries the mask both moved and scaled with the line, so
+/// its text stays covered either way.
 fn held_rect(mask: Rect, line: Rect, now: Rect) -> Rect {
     let held = Rect::new(
         mask.x + now.x - line.x,
@@ -1669,17 +1666,13 @@ fn held_rect(mask: Rect, line: Rect, now: Rect) -> Rect {
         mask.w,
         mask.h,
     );
-    let zoom = now.h / line.h.max(1.0);
-    if (zoom - 1.0).abs() > HOLD_ZOOM {
-        held.union(&Rect::new(
-            now.x + (mask.x - line.x) * zoom,
-            now.y + (mask.y - line.y) * zoom,
-            mask.w * zoom,
-            mask.h * zoom,
-        ))
-    } else {
-        held
-    }
+    let zoom = (now.h / line.h.max(1.0)).max(now.w / line.w.max(1.0));
+    held.union(&Rect::new(
+        now.x + (mask.x - line.x) * zoom,
+        now.y + (mask.y - line.y) * zoom,
+        mask.w * zoom,
+        mask.h * zoom,
+    ))
 }
 
 /// The characters of `text` (at most `len`) that are a piece of a value still
@@ -2583,6 +2576,24 @@ mod tests {
         let masked = |t| regions.iter().any(|region| region.rect_at(t).is_some());
         assert!(masked(0.15), "{regions:?}");
         assert!(masked(0.75), "{regions:?}");
+    }
+
+    #[test]
+    fn a_held_email_mask_follows_a_gradual_zoom() {
+        let mask = Rect::new(150.0, 97.0, 200.0, 26.0);
+        let line = Rect::new(100.0, 100.0, 300.0, 20.0);
+        // A tenth larger, as one step of a page zooming in.
+        let now = Rect::new(100.0, 100.0, 330.0, 22.0);
+        let held = held_rect(mask, line, now);
+        let text_end = now.x + (mask.right() - line.x) * 1.1;
+        assert!(held.right() >= text_end - 0.01, "{held:?}");
+        assert!(held.x <= mask.x && held.bottom() >= now.y + (mask.bottom() - line.y) * 1.1 - 0.01);
+        // Nothing changed: the mask only moves with the line.
+        let same = held_rect(mask, line, line);
+        assert_eq!(
+            (same.x, same.y, same.w, same.h),
+            (mask.x, mask.y, mask.w, mask.h)
+        );
     }
 
     #[test]
