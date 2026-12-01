@@ -1,0 +1,259 @@
+"""Standard proof rows.
+
+A row measures one behaviour of one build once. Each metric declares how it
+is compared:
+
+    lower / higher  a performance number, compared against the base with the
+                    row's noise envelope (the base measured against itself)
+    equal           an exact result (frame checksums, frame counts, exit
+                    codes): the head must match the base exactly
+
+`needs` says what the machine must have. A row whose needs a machine lacks
+is not run there: display (a logged-in GUI session), screen-capture (Screen
+Recording granted to the runner), gpu-counter (ioreg Device Utilization),
+audio-device (a real or loopback input), ffmpeg (for frame checksums).
+
+Rows run against a binaries folder from fetch_binaries.py (bin/cap,
+bin/cap-gpui) and the fixtures folder from fixtures.py.
+"""
+
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+import fixtures
+import measure
+
+EXPORT_ARGS = ["--format", "mp4", "--fps", "60", "--resolution", "1920x1080", "--quality", "social"]
+
+
+class Row:
+    def __init__(self, row_id, summary, needs, metrics, run, fixture=None, timeout=240):
+        self.id = row_id
+        self.summary = summary
+        self.needs = set(needs)
+        self.metrics = metrics
+        self.run = run
+        self.fixture = fixture
+        self.timeout = timeout
+
+
+def binary(bins, name):
+    path = Path(bins) / "bin" / (name + (".exe" if os.name == "nt" else ""))
+    if not path.exists():
+        raise RuntimeError("missing " + str(path))
+    return str(path)
+
+
+def frame_checksums(ffmpeg, media):
+    """(frame count, sha256 over every decoded video frame's md5)."""
+    out = subprocess.run(
+        [ffmpeg, "-v", "error", "-i", str(media), "-map", "0:v:0", "-f", "framemd5", "-"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True,
+    ).stdout
+    frames = [line.rsplit(",", 1)[-1].strip() for line in out.splitlines() if line and not line.startswith("#")]
+    return len(frames), hashlib.sha256("\n".join(frames).encode()).hexdigest()[:16]
+
+
+# ---------------------------------------------------------------- export
+
+def export_row(fixture_name):
+    def run(ctx, bins, rep_dir):
+        project = fixtures.fresh_copy(ctx.fixtures[fixture_name], rep_dir / "project.cap")
+        out = rep_dir / "out.mp4"
+        with open(rep_dir / "export.log", "w") as log:
+            code, wall, cpu = measure.run_with_usage(
+                [binary(bins, "cap"), "--log-level", "info", "export", str(project), "-o", str(out)] + EXPORT_ARGS,
+                env=ctx.env(rep_dir), timeout=600, stdout=log,
+            )
+        result = {"exit": code, "wall_s": round(wall, 3), "cpu_s": round(cpu, 3)}
+        if code == 0 and out.exists() and ctx.ffmpeg:
+            result["frames"], result["frames_sha"] = frame_checksums(ctx.ffmpeg, out)
+        if not ctx.keep:
+            shutil.rmtree(project, ignore_errors=True)
+            if out.exists():
+                out.unlink()
+        return result
+    return run
+
+
+EXPORT_METRICS = {
+    "exit": "equal",
+    "frames": "equal",
+    "frames_sha": "equal",
+    "wall_s": "lower",
+    "cpu_s": "lower",
+}
+
+# ---------------------------------------------------------------- playback
+
+PLAY_RE = re.compile(r"playback fps=([\d.]+) frames=(\d+) dropped=(\d+)")
+STATS_RE = re.compile(r"frame stats frames=(\d+) p50_ms=\"?([\d.]+)\"? p99_ms=\"?([\d.]+)\"?")
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def app_log(logs):
+    text = ""
+    for path in sorted(glob.glob(str(Path(logs) / "cap-gpui.log*"))):
+        if not path.endswith((".jsonl", ".session")):
+            text += Path(path).read_text(errors="replace")
+    return ANSI.sub("", text)
+
+
+def playback_row(fixture_name, seconds=12):
+    def run(ctx, bins, rep_dir):
+        project = fixtures.fresh_copy(ctx.fixtures[fixture_name], rep_dir / "project.cap")
+        data, logs = rep_dir / "appdata", rep_dir / "logs"
+        data.mkdir(parents=True, exist_ok=True)
+        logs.mkdir(parents=True, exist_ok=True)
+        env = ctx.env(rep_dir, {
+            "CAP_GPUI_APP_DATA_DIR": str(data), "CAP_GPUI_LOG_DIR": str(logs), "CAP_GPUI_NO_TRAY": "1",
+            "CAP_GPUI_MUTE_AUDIO": "1", "CAP_GPUI_AUTO_EDITOR": str(project), "RUST_LOG": "info",
+            "CAP_GPUI_AUTO_PLAYBACK": str(seconds), "CAP_GPUI_AUTO_FRAME_STATS": str(seconds),
+        })
+        result = {"finished": 0}
+        with open(rep_dir / "app.out", "w") as out:
+            app = subprocess.Popen([binary(bins, "cap-gpui")], stdout=out, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL, env=env)
+            play_start = play_end = None
+            with measure.Sampler(app.pid, gpu=ctx.gpu_counter) as sampler:
+                deadline = measure.now() + seconds + 60
+                while measure.now() < deadline and app.poll() is None:
+                    time.sleep(0.5)
+                    text = app_log(logs)
+                    if play_start is None and "auto playback: playing" in text:
+                        play_start = measure.now()
+                    if PLAY_RE.search(text):
+                        play_end = measure.now()
+                        result["finished"] = 1
+                        break
+            if app.poll() is None:
+                app.send_signal(signal.SIGTERM)
+                try:
+                    app.wait(15)
+                except subprocess.TimeoutExpired:
+                    app.kill()
+                    app.wait()
+        text = app_log(logs)
+        play = PLAY_RE.search(text)
+        if play:
+            result["fps"] = float(play.group(1))
+            result["dropped"] = int(play.group(3))
+        stats = STATS_RE.search(text)
+        if stats:
+            result["frame_p99_ms"] = float(stats.group(3))
+        result["errors"] = sum(1 for line in text.splitlines() if " ERROR " in line or "panicked" in line)
+        if play_start and play_end:
+            window = sampler.window(play_start, play_end)
+            for key in ("cpu_s_per_s", "rss_mb_median", "gpu_busy_pct"):
+                if window.get(key) is not None:
+                    result[key] = window[key]
+        if not ctx.keep:
+            shutil.rmtree(project, ignore_errors=True)
+            shutil.rmtree(data, ignore_errors=True)
+        return result
+    return run
+
+
+PLAYBACK_METRICS = {
+    "finished": "equal",
+    "errors": "equal",
+    "fps": "higher",
+    "dropped": "lower",
+    "frame_p99_ms": "lower",
+    "cpu_s_per_s": "lower",
+    "rss_mb_median": "lower",
+    "gpu_busy_pct": "lower",
+}
+
+# ---------------------------------------------------------------- recording
+
+
+def primary_screen(cap):
+    """`cap record start` needs --screen; the id comes from `cap targets screens`."""
+    out = subprocess.run([cap, "targets", "screens", "--format", "json"], stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, text=True, timeout=60).stdout
+    screens = json.loads(out or "[]")
+    if isinstance(screens, dict):
+        screens = screens.get("screens") or []
+    if not screens:
+        raise RuntimeError("cap targets screens listed no screen")
+    chosen = next((s for s in screens if s.get("primary")), screens[0])
+    return str(chosen["id"])
+
+
+def recording_row(mode, seconds=10, fps=60):
+    def run(ctx, bins, rep_dir):
+        path = rep_dir / "rec.cap"
+        cap = binary(bins, "cap")
+        args = [cap, "record", "start", "--mode", mode, "--duration", str(seconds), "--screen", primary_screen(cap),
+                "--fps", str(fps), "--path", str(path), "--format", "json"]
+        launched = measure.now()
+        started = stopped = None
+        events = []
+        with open(rep_dir / "record.stderr", "w") as err:
+            process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=err, stdin=subprocess.DEVNULL,
+                                       env=ctx.env(rep_dir), text=True)
+            for line in process.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                events.append(event)
+                if event.get("type") == "started" and started is None:
+                    started = measure.now()
+                if event.get("type") == "stopped":
+                    stopped = event
+            try:
+                code = process.wait(timeout=seconds + 90)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                code = process.wait()
+        ended = measure.now()
+        result = {"exit": code}
+        if started is not None:
+            result["start_ms"] = round((started - launched) * 1000, 1)
+            result["stop_ms"] = round((ended - started - seconds) * 1000, 1)
+        if stopped is not None and stopped.get("screenFrames") is not None:
+            result["frames"] = stopped["screenFrames"]
+        if not ctx.keep:
+            shutil.rmtree(path, ignore_errors=True)
+        return result
+    return run
+
+
+RECORDING_METRICS = {
+    "exit": "equal",
+    "frames": "higher",
+    "start_ms": "lower",
+    "stop_ms": "lower",
+}
+
+ROWS = {}
+
+
+def register(row):
+    ROWS[row.id] = row
+
+
+register(Row("export.reference", "cap export of the reference (old) project, 1080p60 mp4: time, CPU, frame checksums",
+             ["ffmpeg"], EXPORT_METRICS, export_row("reference"), fixture="reference"))
+register(Row("export.zoom", "cap export of the reference project with zoom segments every ~3 s",
+             ["ffmpeg"], EXPORT_METRICS, export_row("zoom"), fixture="zoom"))
+register(Row("export.edited", "cap export with cuts, speed changes, zooms and captions together",
+             ["ffmpeg"], EXPORT_METRICS, export_row("edited"), fixture="edited"))
+register(Row("playback.reference", "12 s editor playback of the reference project: fps, drops, p99, CPU, memory, GPU busy",
+             ["display"], PLAYBACK_METRICS, playback_row("reference"), fixture="reference"))
+register(Row("playback.zoom", "12 s editor playback inside zoom segments",
+             ["display"], PLAYBACK_METRICS, playback_row("zoom"), fixture="zoom"))
+register(Row("recording.studio", "10 s Studio recording of the main display through the CLI: start, stop, frames",
+             ["display", "screen-capture"], RECORDING_METRICS, recording_row("studio")))
+register(Row("recording.instant", "10 s Instant recording through the CLI: start, stop, frames",
+             ["display", "screen-capture"], RECORDING_METRICS, recording_row("instant")))
