@@ -73,13 +73,21 @@ def encoder_input(path):
     return len(lines), hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
 
 
-def stream_sha(ffmpeg, media):
-    """sha256 over every encoded packet of every stream, without the container:
-    two files with the same encoded video and audio bytes match even when the
-    MP4 metadata (creation time and the like) differs."""
-    out = subprocess.run([ffmpeg, "-v", "error", "-i", str(media), "-map", "0", "-c", "copy", "-f", "streamhash",
+def stream_sha(ffmpeg, media, streams="0"):
+    """sha256 over every encoded packet of the chosen streams, without the
+    container: two files with the same encoded bytes match even when the MP4
+    metadata (creation time and the like) differs."""
+    out = subprocess.run([ffmpeg, "-v", "error", "-i", str(media), "-map", streams, "-c", "copy", "-f", "streamhash",
                           "-hash", "sha256", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
     return hashlib.sha256(out.encode()).hexdigest()[:16] if out.strip() else None
+
+
+def decoded_audio_sha(ffmpeg, media):
+    """sha256 of the decoded audio samples (none when the file has no audio)."""
+    out = subprocess.run([ffmpeg, "-v", "error", "-i", str(media), "-map", "0:a", "-f", "framemd5", "-"],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+    lines = [l.rsplit(",", 1)[-1].strip() for l in out.splitlines() if l and not l.startswith("#")]
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16] if lines else None
 
 
 def psnr_db(ffmpeg, a, b):
@@ -123,6 +131,9 @@ def export_row(fixture_name):
             result["frames"], result["encoded_sha"] = frame_checksums(ctx.ffmpeg, out)
             result["file_sha"] = hashlib.sha256(out.read_bytes()).hexdigest()[:16]
             result["stream_sha"] = stream_sha(ctx.ffmpeg, out)
+            result["video_stream_sha"] = stream_sha(ctx.ffmpeg, out, "0:v")
+            result["audio_stream_sha"] = stream_sha(ctx.ffmpeg, out, "0:a")
+            result["audio_decoded_sha"] = decoded_audio_sha(ctx.ffmpeg, out)
         if ctx.keep_outputs and out.exists():
             result["_output"] = str(out)
         elif not ctx.keep and out.exists():
@@ -146,7 +157,8 @@ EXPORT_METRICS = {
 if os.environ.get("CAP_PROOF_ENCODED_EXACT") == "1":
     # For A/B proofs of the encode path itself: the encoded file's bytes and
     # its decoded frames must match too.
-    EXPORT_METRICS = dict(EXPORT_METRICS, encoded_sha="equal", stream_sha="equal", file_sha="equal")
+    EXPORT_METRICS = dict(EXPORT_METRICS, encoded_sha="equal", audio_decoded_sha="equal", video_stream_sha="equal",
+                          audio_stream_sha="equal", stream_sha="equal", file_sha="equal")
 PSNR_FLOOR_DB = 40.0
 
 # ---------------------------------------------------------------- playback
@@ -246,12 +258,29 @@ def primary_screen(cap):
     return str(chosen["id"])
 
 
+def screen_frames(event):
+    """(written, lost in capture) from a `stopped` event. The CLI reports
+    screenFrames as a breakdown; older builds gave a single count."""
+    frames = (event or {}).get("screenFrames")
+    if isinstance(frames, dict):
+        return frames.get("written"), frames.get("lostInCapture")
+    return frames, None
+
+
 def recording_row(mode, seconds=10, fps=60):
     def run(ctx, bins, rep_dir):
         path = rep_dir / "rec.cap"
         cap = binary(bins, "cap")
         args = [cap, "record", "start", "--mode", mode, "--duration", str(seconds), "--screen", primary_screen(cap),
                 "--fps", str(fps), "--path", str(path), "--format", "json"]
+        # A still screen delivers only the frames that change; animate it so
+        # the recording has a frame to capture at every tick.
+        flicker = None
+        if shutil.which("swiftc"):
+            flicker = subprocess.Popen([vdisplay_tool(ctx), "main", str(seconds + 30)], stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, text=True)
+            flicker.stdout.readline()
+            time.sleep(1.0)
         launched = measure.now()
         started = stopped = None
         events = []
@@ -274,12 +303,17 @@ def recording_row(mode, seconds=10, fps=60):
                 process.kill()
                 code = process.wait()
         ended = measure.now()
+        if flicker is not None:
+            flicker.terminate()
         result = {"exit": code}
         if started is not None:
             result["start_ms"] = round((started - launched) * 1000, 1)
             result["stop_ms"] = round((ended - started - seconds) * 1000, 1)
-        if stopped is not None and stopped.get("screenFrames") is not None:
-            result["frames"] = stopped["screenFrames"]
+        written, lost = screen_frames(stopped)
+        if written is not None:
+            result["frames"] = written
+        if lost is not None:
+            result["lost_in_capture"] = lost
         if not ctx.keep:
             shutil.rmtree(path, ignore_errors=True)
         return result
@@ -289,6 +323,7 @@ def recording_row(mode, seconds=10, fps=60):
 RECORDING_METRICS = {
     "exit": "equal",
     "frames": "higher",
+    "lost_in_capture": "lower",
     "start_ms": "lower",
     "stop_ms": "lower",
 }
@@ -413,14 +448,12 @@ def high_fps_row(fps=120, seconds=8):
         finally:
             screen.terminate()
         stopped = [json.loads(l) for l in out.stdout.splitlines() if '"stopped"' in l]
-        frames = (stopped[-1].get("screenFrames") if stopped else None) or {}
-        if not isinstance(frames, dict):
-            frames = {"written": frames}
+        written, lost = screen_frames(stopped[-1] if stopped else None)
         result = {"exit": out.returncode, "source": 1 if real else 0}
-        if frames.get("written") is not None:
-            result["fps_written"] = round(frames["written"] / seconds, 1)
-        if frames.get("lostInCapture") is not None:
-            result["lost_in_capture"] = frames["lostInCapture"]
+        if written is not None:
+            result["fps_written"] = round(written / seconds, 1)
+        if lost is not None:
+            result["lost_in_capture"] = lost
         if not ctx.keep:
             shutil.rmtree(path, ignore_errors=True)
         return result
