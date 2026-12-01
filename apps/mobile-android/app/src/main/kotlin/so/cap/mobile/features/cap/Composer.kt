@@ -1,5 +1,6 @@
 package so.cap.mobile.features.cap
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,11 +18,13 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +32,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
@@ -39,6 +44,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
@@ -54,22 +60,59 @@ internal fun CommentComposer(
     modifier: Modifier = Modifier,
 ) {
     val focusManager = LocalFocusManager.current
+    val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     val canSend = model.draft.isNotBlank() && !model.isSendingComment
+    val reply = model.replyingTo
+    val fallback = stringResource(R.string.composer_reply_fallback)
     val placeholder =
-        ownerName
-            ?.split(' ')
-            ?.firstOrNull { it.isNotEmpty() }
-            ?.let {
-                stringResource(R.string.composer_respond, it)
-            } ?: stringResource(R.string.composer_add)
-    val pins = !model.isScreenshot
+        when {
+            reply != null ->
+                stringResource(R.string.composer_reply, reply.author.name.firstWord() ?: fallback)
+            else ->
+                ownerName.firstWord()?.let { stringResource(R.string.composer_respond, it) }
+                    ?: stringResource(R.string.composer_add)
+        }
+    val pins = reply == null && !model.isScreenshot
+    LaunchedEffect(reply?.id) { if (reply != null) focus.requestFocus() }
     Column(
         modifier
             .fillMaxWidth()
             .padding(horizontal = CapTheme.spacing)
-            .padding(top = 6.dp, bottom = 8.dp)
+            .padding(top = 6.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        AnimatedVisibility(reply != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+                Icon(
+                    painterResource(R.drawable.ic_reply),
+                    contentDescription = null,
+                    tint = secondary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    stringResource(R.string.composer_replying_to, reply?.author?.name ?: fallback),
+                    modifier = Modifier.weight(1f),
+                    color = secondary,
+                    style = CapType.footnote.copy(fontWeight = FontWeight.Medium),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconButton(onClick = model::cancelReply, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        painterResource(R.drawable.ic_cancel),
+                        contentDescription = stringResource(R.string.composer_cancel_reply),
+                        tint = secondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
         Row(
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -78,7 +121,7 @@ internal fun CommentComposer(
                 value = model.draft,
                 onValueChange = { model.draft = it.take(MAX_COMMENT) },
                 modifier =
-                    Modifier.weight(1f).onFocusChanged { state ->
+                    Modifier.weight(1f).focusRequester(focus).onFocusChanged { state ->
                         if (state.isFocused && !focused) {
                             model.beginComposing(player?.currentTime ?: 0.0)
                             player?.player?.pause()
@@ -120,13 +163,19 @@ internal fun CommentComposer(
                 } else {
                     Icon(
                         painterResource(R.drawable.ic_arrow_upward),
-                        contentDescription = stringResource(R.string.composer_send),
+                        contentDescription =
+                            stringResource(
+                                if (reply == null) R.string.composer_send
+                                else R.string.composer_send_reply
+                            ),
                     )
                 }
             }
         }
     }
 }
+
+private fun String?.firstWord(): String? = this?.split(' ')?.firstOrNull { it.isNotEmpty() }
 
 @Composable
 private fun TimestampToggle(model: CapDetailModel, player: CapPlayer?, focused: Boolean) {

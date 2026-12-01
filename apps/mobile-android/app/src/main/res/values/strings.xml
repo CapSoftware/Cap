@@ -53,7 +53,13 @@
     <string name="comment_clip_label">Comment</string>
     <string name="comment_copy">Copy text</string>
     <string name="comment_play_from">Play from %1$s</string>
+    <string name="comment_reply">Reply</string>
+    <string name="comment_reply_to">Reply to %1$s</string>
     <string name="comment_sending">Sending…</string>
+    <plurals name="comment_show_more">
+        <item quantity="one">Show %1$d more reply</item>
+        <item quantity="other">Show %1$d more replies</item>
+    </plurals>
     <plurals name="comments_count">
         <item quantity="one">%1$s comment</item>
         <item quantity="other">%1$s comments</item>
@@ -65,11 +71,16 @@
     <string name="comments_order_video">Video order</string>
     <string name="comments_sort_label">Sort comments, %1$s</string>
     <string name="composer_add">Add a comment…</string>
+    <string name="composer_cancel_reply">Cancel reply</string>
     <string name="composer_not_pinned">Not pinned to a time</string>
     <string name="composer_pin_to">Pin to %1$s</string>
     <string name="composer_pinned_to">Pinned to %1$s</string>
+    <string name="composer_reply">Reply to %1$s…</string>
+    <string name="composer_reply_fallback">comment</string>
+    <string name="composer_replying_to">Replying to %1$s</string>
     <string name="composer_respond">Respond to %1$s…</string>
     <string name="composer_send">Send comment</string>
+    <string name="composer_send_reply">Send reply</string>
     <string name="composer_unpin">Don\'t pin to a time</string>
     <string name="error_text_label">Error: %1$s</string>
     <plurals name="folder_cap_count">

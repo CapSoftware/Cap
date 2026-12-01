@@ -195,6 +195,69 @@ class CommentsModelTest {
         assertNull(model.composerTimestamp)
     }
 
+    @Test
+    fun aReplyNamesItsParentHasNoMomentAndHighlightsWhatItAnswers() = runBlocking {
+        val model =
+            model(
+                handler =
+                    serving(
+                        listOf(comment("c1", at = 30.0)),
+                        post = { json(comment("c_new", content = "Thanks", parent = "c1")) },
+                    )
+            )
+        model.load().join()
+        model.startReply(model.threads.single().root)
+        model.composerTimestamp = 12.5
+        model.draft = "Thanks"
+
+        checkNotNull(model.sendComment()).join()
+
+        assertEquals(
+            """{"content":"Thanks","timestamp":null,"parentCommentId":"c1"}""",
+            posts().single().body,
+        )
+        assertEquals(listOf("c_new"), model.threads.single().replies.map { it.id })
+        assertEquals("c1", model.highlightedCommentId)
+        assertNull(model.replyingTo)
+        assertNull(model.composerTimestamp)
+    }
+
+    @Test
+    fun aFailedReplyStillAnswersTheSameComment() = runBlocking {
+        val model = model(handler = serving(listOf(comment("c1"))))
+        model.load().join()
+        val parent = model.threads.single().root
+        model.startReply(parent)
+        model.draft = "Thanks"
+
+        checkNotNull(model.sendComment()).join()
+
+        assertEquals(parent, model.replyingTo)
+        assertEquals("Thanks", model.draft)
+        assertTrue(model.threads.single().replies.isEmpty())
+    }
+
+    @Test
+    fun cancellingAReplyMakesTheNextCommentTopLevel() = runBlocking {
+        val model = model(handler = serving(listOf(comment("c1"))))
+        model.load().join()
+        model.startReply(model.threads.single().root)
+
+        model.cancelReply()
+
+        assertNull(model.replyingTo)
+    }
+
+    @Test
+    fun aLinkToACommentHighlightsIt() = runBlocking {
+        val model =
+            model(target = ShareTarget(checkNotNull(CapId.parse("cap_a")), commentId = "c1")) {
+                json("{}", status = 404)
+            }
+
+        assertEquals("c1", model.highlightedCommentId)
+    }
+
     companion object {
         fun comment(
             id: String,

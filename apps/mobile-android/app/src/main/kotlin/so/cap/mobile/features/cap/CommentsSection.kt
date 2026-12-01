@@ -34,6 +34,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -156,6 +157,12 @@ private fun ThreadView(
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         CommentRow(thread.root, model, player, isReply = false)
         if (thread.replies.isEmpty()) return@Column
+        var expanded by rememberSaveable { mutableStateOf(false) }
+        val showAll =
+            expanded ||
+                thread.replies.size <= COLLAPSED_REPLIES + 1 ||
+                thread.replies.any { it.id == model.highlightedCommentId }
+        val visible = if (showAll) thread.replies else thread.replies.take(COLLAPSED_REPLIES)
         val line = MaterialTheme.colorScheme.outlineVariant
         Column(
             Modifier.padding(start = 12.dp).drawBehind {
@@ -170,7 +177,25 @@ private fun ThreadView(
             },
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            for (reply in thread.replies) CommentRow(reply, model, player, isReply = true)
+            for (reply in visible) CommentRow(reply, model, player, isReply = true)
+            if (!showAll) {
+                val hidden = thread.replies.size - visible.size
+                TextButton(
+                    onClick = { expanded = true },
+                    modifier = Modifier.padding(start = 10.dp),
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_expand_more),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        pluralStringResource(R.plurals.comment_show_more, hidden, hidden),
+                        style = CapType.footnote.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                }
+            }
         }
     }
 }
@@ -198,12 +223,20 @@ private fun CommentRow(
                     player.currentTime < timestamp + NOW_PLAYING_SECONDS
             }
         }
+    val isPending = comment.id in model.pendingCommentIds
+    val isHighlighted = model.highlightedCommentId == comment.id
     val tint by
         animateColorAsState(
-            if (nowPlaying) accent.copy(alpha = 0.07f) else Color.Transparent,
-            tween(250),
+            when {
+                isHighlighted -> accent.copy(alpha = 0.14f)
+                nowPlaying -> accent.copy(alpha = 0.07f)
+                else -> Color.Transparent
+            },
+            tween(if (isHighlighted || nowPlaying) 250 else 400),
         )
-    val isPending = comment.id in model.pendingCommentIds
+    val canReply = model.commentsEnabled && !isPending
+    val replyLabel = stringResource(R.string.comment_reply)
+    val replyToLabel = stringResource(R.string.comment_reply_to, authorName)
     var menu by remember { mutableStateOf(false) }
     val copyLabel = stringResource(R.string.comment_copy)
     val playLabel = timestamp?.let {
@@ -228,6 +261,14 @@ private fun CommentRow(
                 .semantics(mergeDescendants = true) {
                     if (isPending) return@semantics
                     customActions = buildList {
+                        if (canReply) {
+                            add(
+                                CustomAccessibilityAction(replyLabel) {
+                                    model.startReply(comment)
+                                    true
+                                }
+                            )
+                        }
                         add(CustomAccessibilityAction(copyLabel) { copy().let { true } })
                         if (playLabel != null) {
                             add(CustomAccessibilityAction(playLabel) { play().let { true } })
@@ -269,6 +310,19 @@ private fun CommentRow(
                     }
                 }
                 LinkifiedText(comment.content, style = CapType.body)
+                if (canReply) {
+                    Text(
+                        replyLabel,
+                        modifier =
+                            Modifier.clickable(role = Role.Button) { model.startReply(comment) }
+                                .clearAndSetSemantics {
+                                    contentDescription = replyToLabel
+                                    role = Role.Button
+                                },
+                        color = secondary,
+                        style = CapType.footnote.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                }
             }
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -280,6 +334,16 @@ private fun CommentRow(
                     copy()
                 },
             )
+            if (model.commentsEnabled) {
+                DropdownMenuItem(
+                    text = { Text(replyLabel) },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_reply), null) },
+                    onClick = {
+                        menu = false
+                        model.startReply(comment)
+                    },
+                )
+            }
             if (playLabel != null) {
                 DropdownMenuItem(
                     text = { Text(playLabel) },
@@ -371,5 +435,15 @@ private const val COMMENTS_EMPTY_KEY = "comments-empty"
 private const val COMMENTS_HEADER_KEY = "comments-header"
 private const val NOW_PLAYING_SECONDS = 4.0
 private const val PENDING_ALPHA = 0.55f
+private const val COLLAPSED_REPLIES = 2
+
+internal fun commentItemOffset(model: CapDetailModel, commentId: String): Int? {
+    val index =
+        model.orderedThreads.indexOfFirst { thread ->
+            thread.id == commentId || thread.replies.any { it.id == commentId }
+        }
+    return if (index < 0) null else index + 1
+}
+
 private const val MAX_LINKS = 50
 private const val MAX_LINKIFIED_LENGTH = 20_000

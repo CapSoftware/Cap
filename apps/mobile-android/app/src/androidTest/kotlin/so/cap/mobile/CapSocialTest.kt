@@ -5,10 +5,12 @@ import android.net.Uri
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
@@ -119,6 +121,28 @@ class CapSocialTest {
         await { model.pendingCommentIds.isEmpty() && !model.isSendingComment }
         compose.onNode(hasText(text) and hasText("Just now")).assertIsDisplayed()
         assertTrue(relay.bodies.values.any { text in it })
+    }
+
+    @Test
+    fun aReplyJoinsTheThreadItAnswers() {
+        val model = open("cap_london")
+        val text = "Reply from the device test ${UUID.randomUUID()}"
+
+        compose
+            .onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasContentDescription("Reply to Ana Ortiz"))
+        compose.onNode(hasContentDescription("Reply to Ana Ortiz")).performClick()
+        compose.onNode(hasText("Replying to Ana Ortiz")).assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextInput(text)
+        compose.onNode(hasContentDescription("Send reply")).performClick()
+        await { model.pendingCommentIds.isEmpty() && !model.isSendingComment }
+
+        val thread = model.threads.single { it.id == "c3" }
+        assertTrue(thread.replies.any { it.content == text })
+        assertTrue(relay.bodies.values.any { text in it && "\"parentCommentId\":\"c3\"" in it })
+        val more = compose.onAllNodes(hasText("more repl", substring = true)).fetchSemanticsNodes()
+        if (more.isNotEmpty()) compose.onNode(hasText("more repl", substring = true)).performClick()
+        compose.onNode(hasText(text)).assertExists()
     }
 
     @Test

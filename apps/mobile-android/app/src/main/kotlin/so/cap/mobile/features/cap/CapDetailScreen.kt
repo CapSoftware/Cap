@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
@@ -59,6 +60,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApiError
 import so.cap.kit.CapDetail
@@ -197,10 +200,32 @@ private fun LoadedContent(
     val scope = rememberCoroutineScope()
     var isRefreshing by remember { mutableStateOf(false) }
     val current = model.currentSection
+    val list = rememberLazyListState()
+    val sectionStart = if (model.sections.size > 1) 2 else 1
+    val highlighted = model.highlightedCommentId
+    LaunchedEffect(highlighted) {
+        val id = highlighted ?: return@LaunchedEffect
+        if (model.commentsEnabled) model.section = Section.Comments
+        commentItemOffset(model, id)?.let { offset ->
+            list.animateScrollToItem(
+                sectionStart + offset,
+                -list.layoutInfo.viewportSize.height / 3,
+            )
+        }
+        delay(HIGHLIGHT_DURATION)
+        model.highlightedCommentId = null
+    }
     BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
         val video = (maxWidth - CapTheme.spacing * 2) * VIDEO_HEIGHT_RATIO
         val room = if (maxWidth < SMALL_PHONE_WIDTH) 200.dp else 150.dp
         val showsVideo = player?.isPictureInPicture == true || maxHeight >= video + room
+        LaunchedEffect(showsVideo) {
+            if (showsVideo) return@LaunchedEffect
+            val reply = model.replyingTo?.id
+            if (reply == null && list.firstVisibleItemIndex > 0) return@LaunchedEffect
+            val target = reply?.let { commentItemOffset(model, it) }?.plus(sectionStart) ?: 1
+            list.animateScrollToItem(target)
+        }
         Column(Modifier.fillMaxSize()) {
             AnimatedVisibility(showsVideo) {
                 PlayerStage(
@@ -250,6 +275,7 @@ private fun LoadedContent(
             ) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
+                    state = list,
                     contentPadding = PaddingValues(top = 14.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
@@ -280,6 +306,7 @@ private fun LoadedContent(
 }
 
 private const val VIDEO_HEIGHT_RATIO = 9f / 16f
+private val HIGHLIGHT_DURATION = 3.seconds
 private val SMALL_PHONE_WIDTH = 390.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
