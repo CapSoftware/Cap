@@ -282,17 +282,19 @@ class SessionModel(
         libraries.values.forEach { library -> library.update(cap.id) { cap } }
     }
 
-    fun delete(cap: CapSummary): Job? {
+    fun delete(cap: CapSummary): Deferred<Boolean>? {
         val id = CapId.parse(cap.id) ?: return null
         if (!deleting.add(cap.id)) return null
-        return scope.launch {
+        return scope.async {
             try {
                 api.deleteCap(id)
                 edits.deleted(cap.id)
                 libraries.values.forEach { it.remove(cap.id) }
                 toasts.show("Cap deleted", R.drawable.ic_delete)
+                true
             } catch (failure: CapApiException) {
                 toasts.show(failure.error)
+                false
             } finally {
                 deleting.remove(cap.id)
             }

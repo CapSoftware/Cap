@@ -18,11 +18,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import kotlinx.coroutines.launch
 import so.cap.kit.CapDetail
 import so.cap.kit.CapFormat
 import so.cap.kit.LinkAccess
@@ -31,6 +33,7 @@ import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.features.home.DeleteCapDialog
 import so.cap.mobile.features.home.copyCapLink
 import so.cap.mobile.features.home.shareCap
 
@@ -40,6 +43,7 @@ internal fun CapMoreActions(
     player: CapPlayer?,
     detail: CapDetail,
     session: SessionModel,
+    onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     val environment = LocalCapEnvironment.current
@@ -47,6 +51,7 @@ internal fun CapMoreActions(
     val webUrl = SafeUrl.web(cap.shareUrl)
     val owned = cap.isOwned(session.credentials.userId)
     val management = model.management
+    val scope = rememberCoroutineScope()
     var expanded by remember { mutableStateOf(false) }
     var dialog by rememberSaveable { mutableStateOf<MoreDialog?>(null) }
     when (dialog) {
@@ -63,6 +68,15 @@ internal fun CapMoreActions(
             PasswordSheet(
                 isProtected = cap.isProtected,
                 onSave = { management.setPassword(it)?.await() == true },
+                onDismiss = { dialog = null },
+            )
+        MoreDialog.Delete ->
+            DeleteCapDialog(
+                cap = cap,
+                onConfirm = {
+                    dialog = null
+                    scope.launch { if (session.delete(cap)?.await() == true) onClose() }
+                },
                 onDismiss = { dialog = null },
             )
         null -> {}
@@ -159,6 +173,15 @@ internal fun CapMoreActions(
                     onClick = pick { openInBrowser(context, webUrl) },
                 )
             }
+            if (owned) {
+                HorizontalDivider()
+                MoreItem(
+                    stringResource(R.string.cap_action_delete),
+                    R.drawable.ic_delete,
+                    destructive = true,
+                    onClick = pick { dialog = MoreDialog.Delete },
+                )
+            }
         }
     }
 }
@@ -166,6 +189,7 @@ internal fun CapMoreActions(
 private enum class MoreDialog {
     Rename,
     Password,
+    Delete,
 }
 
 @Composable

@@ -432,6 +432,17 @@ class CapActionsTest {
     }
 
     @Test
+    fun aDeleteAnswersWhetherTheServerDeletedTheCap() = runBlocking {
+        var reply = json("{}", status = 500)
+        val session = session { if (isDelete(it)) reply else null }
+        val library = session.loaded()
+
+        assertEquals(false, checkNotNull(session.delete(library.cap("b"))).await())
+        reply = json("""{"success":true}""")
+        assertEquals(true, checkNotNull(session.delete(library.cap("b"))).await())
+    }
+
+    @Test
     fun aLaterPageRequestedBeforeAChangeDoesNotUndoIt() = runBlocking {
         val held = HeldReply(json(Samples.page(listOf(Samples.cap("b")), page = 2, total = 2)))
         val session = session { request ->

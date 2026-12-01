@@ -115,7 +115,7 @@ fun CapDetailScreen(
                 },
                 actions = {
                     (model.content as? Content.Loaded)?.let {
-                        CapMoreActions(model, player, it.detail, session)
+                        CapMoreActions(model, player, it.detail, session, onClose = onBack)
                     }
                 },
             )
