@@ -183,6 +183,13 @@
     <string name="player_replay">Replay</string>
     <string name="player_show_captions">Show captions</string>
     <string name="player_speed_label">Playback speed %1$s</string>
+    <string name="profile_email">Email</string>
+    <string name="profile_first_name">First name</string>
+    <string name="profile_last_name">Last name (optional)</string>
+    <string name="profile_name">Name</string>
+    <string name="profile_name_error">Enter a first name up to 255 characters.</string>
+    <string name="profile_title">Profile</string>
+    <string name="profile_updated">Profile updated</string>
     <plurals name="reaction_count">
         <item quantity="one">%1$d %2$s reaction</item>
         <item quantity="other">%1$d %2$s reactions</item>
@@ -199,6 +206,7 @@
     <string name="settings_plan_free_detail">Recordings up to 5 minutes</string>
     <string name="settings_plan_pro">Cap Pro</string>
     <string name="settings_retry">Retry</string>
+    <string name="settings_save">Save</string>
     <string name="settings_sign_out">Sign out</string>
     <string name="settings_sign_out_title">Sign out of Cap on this device?</string>
     <string name="settings_upgrade">Upgrade to Cap Pro</string>

@@ -65,6 +65,8 @@ import so.cap.mobile.features.home.FolderScreen
 import so.cap.mobile.features.home.HomeScreen
 import so.cap.mobile.features.home.LoomImportSheet
 import so.cap.mobile.features.home.OpenLinkSheet
+import so.cap.mobile.features.settings.ProfileScreen
+import so.cap.mobile.features.settings.SettingsDestination
 import so.cap.mobile.features.settings.SettingsScreen
 
 enum class AppTab(@StringRes val title: Int, @DrawableRes val icon: Int) {
@@ -96,6 +98,8 @@ sealed interface Route : NavKey {
     @Serializable data object Analytics : Route
 
     @Serializable data object Settings : Route
+
+    @Serializable data class SettingsPage(val destination: SettingsDestination) : Route
 }
 
 @Composable
@@ -352,7 +356,23 @@ fun MainShell(
                         }
                         entry<Route.Analytics> { PlaceholderPage(R.string.tab_analytics) }
                         entry<Route.Settings> {
-                            SettingsScreen(session, version, signingOut, onSignOut)
+                            SettingsScreen(
+                                session = session,
+                                version = version,
+                                signingOut = signingOut,
+                                onSignOut = onSignOut,
+                                onOpen = { destination ->
+                                    if (settingsStack.lastOrNull() == Route.Settings) {
+                                        settingsStack.add(Route.SettingsPage(destination))
+                                    }
+                                },
+                            )
+                        }
+                        entry<Route.SettingsPage> { route ->
+                            val back = { settingsStack.removeLastOrNull() }
+                            when (route.destination) {
+                                SettingsDestination.Profile -> ProfileScreen(session) { back() }
+                            }
                         }
                     },
             )

@@ -15,6 +15,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,11 +44,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
 import so.cap.kit.CapUser
 import so.cap.kit.Organization
 import so.cap.mobile.BuildConfig
@@ -67,12 +74,18 @@ import so.cap.mobile.designsystem.capCardBackground
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.openInBrowser
 
+@Serializable
+enum class SettingsDestination {
+    Profile
+}
+
 @Composable
 fun SettingsScreen(
     session: SessionModel,
     version: AppVersion,
     signingOut: Boolean,
     onSignOut: () -> Unit,
+    onOpen: (SettingsDestination) -> Unit,
 ) {
     var confirming by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
@@ -86,7 +99,7 @@ fun SettingsScreen(
         onRefresh = { joinAll(session.refreshBootstrap(), session.refreshPlan()) },
     ) {
         SettingsSection {
-            ProfileRow(session.bootstrap?.user)
+            ProfileRow(session.bootstrap?.user) { onOpen(SettingsDestination.Profile) }
             PlanRow(session)
             if (BuildConfig.WEB_UPGRADE && session.plan?.upgraded == false) {
                 SettingsRow(
@@ -156,11 +169,11 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun ProfileRow(user: CapUser?) {
+private fun ProfileRow(user: CapUser?, onClick: () -> Unit) {
     Row(
         modifier =
             Modifier.fillMaxWidth()
-                .semantics(mergeDescendants = true) {}
+                .clickable(role = Role.Button, onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 18.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -181,6 +194,7 @@ private fun ProfileRow(user: CapUser?) {
                 style = CapType.subheadline,
             )
         }
+        SettingsChevron()
     }
 }
 
@@ -439,6 +453,65 @@ internal fun SettingsValue(text: String) {
         overflow = TextOverflow.Ellipsis,
         style = CapType.body,
     )
+}
+
+@Composable
+internal fun SettingsChevron() {
+    Icon(
+        painter = painterResource(R.drawable.ic_chevron_right),
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+internal fun SettingsField(
+    state: TextFieldState,
+    label: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+) {
+    val color =
+        if (enabled) MaterialTheme.colorScheme.onSurface
+        else MaterialTheme.colorScheme.onSurfaceVariant
+    BasicTextField(
+        state = state,
+        modifier = modifier.fillMaxWidth().semantics { contentDescription = label },
+        enabled = enabled,
+        textStyle = CapType.body.copy(color = color),
+        keyboardOptions = keyboardOptions,
+        lineLimits = TextFieldLineLimits.SingleLine,
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        decorator = { field ->
+            Box(
+                modifier =
+                    Modifier.defaultMinSize(minHeight = 52.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (state.text.isEmpty()) {
+                    Text(
+                        text = label,
+                        color = MaterialTheme.colorScheme.outline,
+                        style = CapType.body,
+                    )
+                }
+                field()
+            }
+        },
+    )
+}
+
+@Composable
+internal fun SettingsSaveAction(saving: Boolean, enabled: Boolean, onSave: () -> Unit) {
+    if (saving) {
+        Box(modifier = Modifier.padding(horizontal = 16.dp)) { SettingsSpinner() }
+    } else {
+        TextButton(onClick = onSave, enabled = enabled) {
+            Text(stringResource(R.string.settings_save))
+        }
+    }
 }
 
 @Composable
