@@ -146,6 +146,10 @@ jobs:
             wanted="macos"
           fi
           build="[]"
+          for status in in_progress queued pending waiting requested; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/prebuilt-binaries.yml/runs?status=$status&per_page=50" \
+              --jq ".workflow_runs[] | select(.id < $GITHUB_RUN_ID) | \"\\(.id):\\(.head_sha)\"" || true
+          done | sort -u > "$RUNNER_TEMP/earlier-runs"
           IFS=',' read -ra names <<< "$wanted"
           for name in "${names[@]}"; do
             name="$(echo "$name" | tr -d ' ')"
@@ -158,13 +162,14 @@ jobs:
             artifact="cap-bin-$KEY-$target"
             existing="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$artifact&per_page=20" \
               --jq '[.artifacts[] | select(.expired | not)] | sort_by(.created_at) | last | .workflow_run.id // empty')"
-            # Stacked pull requests share build inputs: when another run is
-            # already building this key, wait for its artifact instead.
+            # Stacked pull requests share build inputs. An earlier run (lower
+            # id) still going whose commit has the same key builds it; this
+            # run waits for that artifact instead.
             running=""
-            for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/prebuilt-binaries.yml/runs?status=in_progress&per_page=30" --jq '.workflow_runs[].id'); do
-              [[ "$id" == "$GITHUB_RUN_ID" ]] && continue
-              if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" --jq '.jobs[] | select(.status != "completed") | .name' \
-                  | grep -qF "($name, $KEY)"; then running="$id"; break; fi
+            for line in $(cat "$RUNNER_TEMP/earlier-runs"); do
+              id="${line%%:*}"; sha="${line#*:}"
+              git -C src fetch --quiet --depth=1 --filter=blob:none origin "$sha" 2> /dev/null || continue
+              if [[ "$(python3 tools/scripts/proof/build_key.py key --repo src "$sha")" == "$KEY" ]]; then running="$id"; break; fi
             done
             if [[ -n "$existing" ]]; then
               echo "- $name: reusing \`$artifact\` from run $existing" >> "$GITHUB_STEP_SUMMARY"
