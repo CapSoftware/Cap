@@ -3,6 +3,8 @@ package so.cap.mobile.app
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -14,6 +16,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import so.cap.kit.ApiKeySession
 import so.cap.kit.CapApi
+import so.cap.kit.CapApiError
+import so.cap.kit.CapApiException
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CredentialSnapshot
 import so.cap.mobile.features.auth.SignInModel
@@ -42,15 +46,31 @@ class AppModelTest {
     private fun json(body: String, status: Int = 200) =
         Reply(status, mapOf("Content-Type" to "application/json"), body.toByteArray())
 
+    private val rejectedSessions = Channel<CredentialSnapshot>(capacity = 4)
+    private var removals = 0
+
+    private fun api(vault: CredentialVault, environment: CapEnvironment) =
+        CapApi(
+            environment,
+            "Cap-Android/test",
+            credentials = { vault.credentials },
+            onUnauthorized = { rejectedSessions.trySend(it) },
+        )
+
     private fun model(
         vault: CredentialVault,
-        environment: CapEnvironment = CapEnvironment.PRODUCTION,
+        api: CapApi = api(vault, CapEnvironment.PRODUCTION),
     ) =
         AppModel(
             vault,
-            CapApi(environment, "Cap-Android/test", credentials = { vault.credentials }),
+            api,
             clock.scope,
+            rejectedSessions.receiveAsFlow(),
+            removeLocalData = { removals += 1 },
         )
+
+    private fun model(vault: CredentialVault, environment: CapEnvironment) =
+        model(vault, api(vault, environment))
 
     private fun emailSignIn(request: RecordedRequest): Reply =
         if (request.path.endsWith("/verify")) {
@@ -72,7 +92,7 @@ class AppModelTest {
     fun startsSignedOutWithNoSavedSession() {
         val model = model(SessionFiles(folder.root).vault())
 
-        assertTrue(model.phase.value is Phase.SignedOut)
+        assertNull((model.phase.value as Phase.SignedOut).notice)
     }
 
     @Test
@@ -177,5 +197,56 @@ class AppModelTest {
 
         assertEquals(SignInModel.Activity.Provider("google"), signIn.activity)
         assertTrue(model.phase.value is Phase.SignedOut)
+    }
+
+    @Test
+    fun aSessionTheServerRejectsSignsOutWithTheNotice() = runBlocking {
+        val files = SessionFiles(folder.root)
+        files.store().save(credentials)
+        val vault = files.vault()
+        val api = api(vault, serve { json("{}", status = 401) })
+        val model = model(vault, api)
+
+        val failure = runCatching { api.bootstrap() }.exceptionOrNull()
+
+        assertEquals(CapApiError.Unauthorized, (failure as CapApiException).error)
+        val phase = model.phase.value as Phase.SignedOut
+        assertEquals("Your session expired. Sign in again.", phase.notice)
+        assertEquals(
+            "Bearer ${session.apiKey}",
+            checkNotNull(server).requests.single().headers["authorization"],
+        )
+        assertNull(vault.credentials)
+        assertNull(files.store().load())
+        assertEquals(1, removals)
+    }
+
+    @Test
+    fun aRejectionOfAnEarlierSessionLeavesTheCurrentOneAlone() {
+        val files = SessionFiles(folder.root)
+        files.store().save(credentials)
+        val model = model(files.vault())
+
+        rejectedSessions.trySend(
+            CredentialSnapshot("1f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e", "user_empty")
+        )
+
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
+        assertEquals(credentials, files.store().load())
+        assertEquals(0, removals)
+    }
+
+    @Test
+    fun signingInAgainAfterARejectedSessionWorks() {
+        val files = SessionFiles(folder.root)
+        files.store().save(credentials)
+        val model = model(files.vault())
+        rejectedSessions.trySend(credentials)
+        assertTrue(model.phase.value is Phase.SignedOut)
+
+        model.completeSignIn(session)
+
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
+        assertEquals(credentials, files.store().load())
     }
 }

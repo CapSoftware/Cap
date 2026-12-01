@@ -40,7 +40,13 @@ class MainActivity : ComponentActivity() {
         viewModelFactory {
             initializer {
                 val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-                AppModel(services.vault, services.api, scope)
+                AppModel(
+                    services.vault,
+                    services.api,
+                    scope,
+                    services.unauthorized,
+                    services::removeLocalData,
+                )
             }
         }
     }
@@ -117,7 +123,7 @@ private fun Root(model: AppModel, onProvider: (String) -> Unit) {
         contentKey = { (it as? Phase.SignedIn)?.credentials?.apiKey },
     ) { current ->
         when (current) {
-            is Phase.SignedOut -> SignInScreen(current.signIn, onProvider)
+            is Phase.SignedOut -> SignInScreen(current.signIn, current.notice, onProvider)
             is Phase.SignedIn -> MainShell()
         }
     }

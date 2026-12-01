@@ -102,7 +102,7 @@ private const val GOOGLE = "google"
 private val linkLabel = CapType.subheadline.copy(fontWeight = FontWeight.SemiBold)
 
 @Composable
-fun SignInScreen(model: SignInModel, onProvider: (String) -> Unit) {
+fun SignInScreen(model: SignInModel, notice: String?, onProvider: (String) -> Unit) {
     LaunchedEffect(model) { model.loadConfig() }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -130,7 +130,7 @@ fun SignInScreen(model: SignInModel, onProvider: (String) -> Unit) {
                         contentKey = { it is SignInModel.Step.Code },
                     ) { step ->
                         when (step) {
-                            SignInModel.Step.Start -> StartPanel(model, onProvider)
+                            SignInModel.Step.Start -> StartPanel(model, notice, onProvider)
                             is SignInModel.Step.Code -> CodePanel(model, step.email)
                         }
                     }
@@ -188,8 +188,9 @@ private fun Header(step: SignInModel.Step) {
 }
 
 @Composable
-private fun StartPanel(model: SignInModel, onProvider: (String) -> Unit) {
+private fun StartPanel(model: SignInModel, notice: String?, onProvider: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (notice != null && model.errorMessage == null) ErrorText(notice)
         EmailForm(model)
         model.errorMessage?.let { RevealedError(it) }
         if (model.config.appleAuthAvailable || model.config.googleAuthAvailable) {

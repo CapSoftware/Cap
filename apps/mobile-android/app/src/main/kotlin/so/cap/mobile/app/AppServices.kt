@@ -3,8 +3,15 @@ package so.cap.mobile.app
 import android.content.Context
 import coil3.ImageLoader
 import coil3.disk.DiskCache
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.withContext
 import so.cap.kit.CapApi
 import so.cap.kit.CapEnvironment
+import so.cap.kit.CredentialSnapshot
 
 class AppVersion(val name: String, val build: Long)
 
@@ -16,11 +23,17 @@ class AppServices(context: Context, val environment: CapEnvironment) {
 
     val vault = CredentialVault(credentialStore(context, environment))
 
+    private val rejectedSessions =
+        Channel<CredentialSnapshot>(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    val unauthorized: Flow<CredentialSnapshot> = rejectedSessions.receiveAsFlow()
+
     val api =
         CapApi(
             environment = environment,
             userAgent = "Cap-Android/${version.name} (${version.build})",
             credentials = { vault.credentials },
+            onUnauthorized = { rejectedSessions.trySend(it) },
         )
 
     val imageCache: DiskCache = imageDiskCache(context)
@@ -31,4 +44,10 @@ class AppServices(context: Context, val environment: CapEnvironment) {
             imageHttpClient(ImageRequestInterceptor(environment) { vault.credentials?.apiKey }),
             imageCache,
         )
+
+    suspend fun removeLocalData() =
+        withContext(Dispatchers.IO) {
+            images.memoryCache?.clear()
+            imageCache.clear()
+        }
 }
