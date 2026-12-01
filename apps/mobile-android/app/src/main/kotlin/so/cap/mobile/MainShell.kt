@@ -24,10 +24,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -42,6 +44,8 @@ import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.ToastHost
+import so.cap.mobile.features.cap.CapDetailModels
+import so.cap.mobile.features.cap.CapDetailScreen
 import so.cap.mobile.features.home.AddAction
 import so.cap.mobile.features.home.FolderScreen
 import so.cap.mobile.features.home.HomeScreen
@@ -69,7 +73,11 @@ sealed interface Route : NavKey {
 }
 
 @Composable
-fun MainShell(session: SessionModel, settings: @Composable () -> Unit) {
+fun MainShell(
+    session: SessionModel,
+    capModels: CapDetailModels,
+    settings: @Composable () -> Unit,
+) {
     var tab by rememberSaveable { mutableStateOf(AppTab.Caps) }
     var recorderOpen by rememberSaveable { mutableStateOf(false) }
     val capsStack = rememberNavBackStack(Route.Caps)
@@ -81,6 +89,10 @@ fun MainShell(session: SessionModel, settings: @Composable () -> Unit) {
             AppTab.Analytics -> analyticsStack
             AppTab.Settings -> settingsStack
         }
+
+    LaunchedEffect(capModels, capsStack) {
+        snapshotFlow { capsStack.filterIsInstance<Route.Cap>() }.collect(capModels::keep)
+    }
 
     var linkSheetOpen by rememberSaveable { mutableStateOf(false) }
     val add: (AddAction) -> Unit = { action ->
@@ -172,9 +184,9 @@ fun MainShell(session: SessionModel, settings: @Composable () -> Unit) {
                             )
                         }
                         entry<Route.Cap> { route ->
-                            BackPlaceholder(
-                                title = stringResource(R.string.cap_placeholder_title),
-                                body = route.id,
+                            CapDetailScreen(
+                                model = capModels.model(route, session),
+                                session = session,
                                 onBack = { capsStack.removeLastOrNull() },
                             )
                         }

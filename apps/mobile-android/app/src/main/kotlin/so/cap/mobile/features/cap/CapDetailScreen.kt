@@ -1,0 +1,346 @@
+package so.cap.mobile.features.cap
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import kotlinx.coroutines.launch
+import so.cap.kit.CapApiError
+import so.cap.kit.CapDetail
+import so.cap.kit.CapFormat
+import so.cap.mobile.R
+import so.cap.mobile.app.SessionModel
+import so.cap.mobile.designsystem.Avatar
+import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapThumbnail
+import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.EmptyState
+import so.cap.mobile.designsystem.InkButton
+import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.designsystem.SkeletonBlock
+import so.cap.mobile.designsystem.SkeletonText
+import so.cap.mobile.designsystem.shimmering
+import so.cap.mobile.features.cap.CapDetailModel.Content
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CapDetailScreen(model: CapDetailModel, session: SessionModel, onBack: () -> Unit) {
+    LaunchedEffect(model) { model.load() }
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column {
+            TopAppBar(
+                title = {},
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            painterResource(R.drawable.ic_arrow_back),
+                            contentDescription = stringResource(R.string.navigate_back),
+                        )
+                    }
+                },
+            )
+            when (val content = model.content) {
+                Content.Loading -> LoadingContent()
+                is Content.Loaded -> LoadedContent(model, content.detail, session)
+                Content.Locked,
+                Content.Restricted ->
+                    AccessContent(
+                        model,
+                        R.drawable.ic_lock,
+                        R.string.cap_restricted_title,
+                        R.string.cap_restricted_message,
+                    )
+                is Content.Unavailable ->
+                    if (content.error == CapApiError.NotFound) {
+                        AccessContent(
+                            model,
+                            R.drawable.ic_videocam_off,
+                            R.string.cap_not_found_title,
+                            R.string.cap_not_found_message,
+                        )
+                    } else {
+                        EmptyState(
+                            icon = R.drawable.ic_wifi_off,
+                            title = stringResource(R.string.cap_load_failed),
+                            modifier = Modifier.padding(top = 40.dp),
+                            description = content.error.description,
+                            actions = {
+                                InkButton(onClick = { model.retry() }) {
+                                    Text(stringResource(R.string.home_try_again))
+                                }
+                            },
+                        )
+                    }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoadingContent() {
+    val label = stringResource(R.string.cap_loading)
+    Column(
+        modifier =
+            Modifier.fillMaxWidth()
+                .padding(CapTheme.spacing)
+                .clearAndSetSemantics { contentDescription = label }
+                .shimmering(),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        SkeletonBlock(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+        SkeletonText(
+            "Loading this Cap title",
+            CapType.title2.copy(fontWeight = FontWeight.Bold),
+        )
+        SkeletonText("Owner name · 2 days ago", CapType.body)
+    }
+}
+
+@Composable
+private fun AccessContent(
+    model: CapDetailModel,
+    @DrawableRes icon: Int,
+    title: Int,
+    message: Int,
+) {
+    val context = LocalContext.current
+    val url = LocalCapEnvironment.current.shareUrl(model.id)
+    EmptyState(
+        icon = icon,
+        title = stringResource(title),
+        modifier = Modifier.padding(top = 40.dp),
+        description = stringResource(message),
+        actions = {
+            InkButton(onClick = { openInBrowser(context, url) }) {
+                Text(stringResource(R.string.cap_open_in_browser))
+            }
+        },
+    )
+}
+
+internal fun openInBrowser(context: Context, url: String) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+    } catch (_: ActivityNotFoundException) {}
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LoadedContent(model: CapDetailModel, detail: CapDetail, session: SessionModel) {
+    val owned = detail.cap.isOwned(session.credentials.userId)
+    val scope = rememberCoroutineScope()
+    var isRefreshing by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        PlayerStage(
+            detail,
+            Modifier.padding(horizontal = CapTheme.spacing).padding(top = 4.dp),
+        )
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = {
+                scope.launch {
+                    isRefreshing = true
+                    try {
+                        model.refresh().join()
+                    } finally {
+                        isRefreshing = false
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Column(
+                modifier =
+                    Modifier.fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 14.dp, bottom = 24.dp)
+                        .padding(horizontal = CapTheme.spacing),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                CapHeader(detail, owned)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerStage(detail: CapDetail, modifier: Modifier = Modifier) {
+    Box(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(CapTheme.thumbnailRadius))
+                .background(Color.Black),
+        contentAlignment = Alignment.Center,
+    ) {
+        CapThumbnail(
+            cap = detail.cap,
+            modifier = Modifier.fillMaxSize(),
+            cornerRadius = 0.dp,
+            showsBadges = false,
+        )
+        when {
+            detail.viewer.isScreenshot -> {}
+            detail.viewer.overShareLimit ->
+                StageNotice(
+                    R.drawable.ic_link,
+                    stringResource(
+                        if (detail.cap.isOwned(detail.cap.ownerId ?: "")) {
+                            R.string.cap_over_share_limit_owner
+                        } else {
+                            R.string.cap_over_share_limit
+                        }
+                    ),
+                )
+            detail.cap.upload == null -> CircularProgressIndicator(color = Color.White)
+        }
+    }
+}
+
+@Composable
+internal fun StageNotice(@DrawableRes icon: Int, text: String) {
+    Column(
+        modifier =
+            Modifier.padding(16.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color.Black.copy(alpha = 0.55f))
+                .padding(16.dp)
+                .semantics(mergeDescendants = true) {},
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            painterResource(icon),
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(28.dp),
+        )
+        Text(
+            text = text,
+            color = Color.White,
+            textAlign = TextAlign.Center,
+            style = CapType.footnote.copy(fontWeight = FontWeight.SemiBold),
+        )
+    }
+}
+
+@Composable
+private fun CapHeader(detail: CapDetail, owned: Boolean) {
+    val cap = detail.cap
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SelectionContainer {
+            Text(
+                text = cap.title.ifEmpty { stringResource(R.string.cap_untitled) },
+                style = CapType.title2.copy(fontWeight = FontWeight.Bold),
+            )
+        }
+        Row(
+            modifier = Modifier.semantics(mergeDescendants = true) {},
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Avatar(name = cap.ownerName, imageUrl = detail.viewer.ownerImageUrl, size = 32.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = cap.ownerName.ifEmpty { stringResource(R.string.cap_owner_fallback) },
+                    style = CapType.subheadline.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text =
+                        "${CapFormat.relative(cap.createdAt)} · " +
+                            pluralStringResource(
+                                R.plurals.cap_view_count,
+                                cap.viewCount,
+                                CapFormat.count(cap.viewCount),
+                            ),
+                    color = secondary,
+                    style = CapType.caption,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (owned) {
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    painter =
+                        painterResource(
+                            if (cap.isPublic) R.drawable.ic_public else R.drawable.ic_lock
+                        ),
+                    contentDescription =
+                        stringResource(
+                            if (cap.isPublic) R.string.cap_public else R.string.cap_private
+                        ),
+                    tint = secondary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        val upload = cap.upload
+        if (upload != null && cap.isProcessing) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_settings),
+                    contentDescription = null,
+                    tint = secondary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(text = upload.statusText, color = secondary, style = CapType.footnote)
+            }
+        }
+    }
+}

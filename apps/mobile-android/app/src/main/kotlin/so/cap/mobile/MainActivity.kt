@@ -37,6 +37,7 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
 import so.cap.mobile.features.auth.SignInScreen
+import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.settings.SettingsScreen
 
 class MainActivity : ComponentActivity() {
@@ -73,6 +74,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val capModels: CapDetailModels by viewModels {
+        viewModelFactory { initializer { CapDetailModels(services.api) } }
+    }
+
     private var browserClosed = false
 
     private val authTab =
@@ -97,7 +102,7 @@ class MainActivity : ComponentActivity() {
                 LocalImageLoader provides services.images,
                 LocalCapEnvironment provides services.environment,
             ) {
-                CapTheme { Root(model, sessions, services.version, ::signInWith) }
+                CapTheme { Root(model, sessions, capModels, services.version, ::signInWith) }
             }
         }
     }
@@ -138,6 +143,7 @@ private const val PHASE_FADE_MILLIS = 300
 private fun Root(
     model: AppModel,
     sessions: SessionHolder,
+    capModels: CapDetailModels,
     version: AppVersion,
     onProvider: (String) -> Unit,
 ) {
@@ -158,6 +164,7 @@ private fun Root(
                     ?.let { session ->
                         MainShell(
                             session = session,
+                            capModels = capModels,
                             settings = {
                                 SettingsScreen(
                                     version,

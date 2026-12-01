@@ -22,11 +22,24 @@
     <string name="cap_delete_title">Delete this Cap?</string>
     <string name="cap_link_clip_label">Cap link</string>
     <string name="cap_link_copied">Link copied</string>
+    <string name="cap_load_failed">Couldn\'t load this Cap</string>
+    <string name="cap_loading">Loading Cap</string>
+    <string name="cap_not_found_message">It may have been deleted, or the link may be wrong.</string>
+    <string name="cap_not_found_title">Cap not found</string>
     <string name="cap_open_action">open this Cap</string>
-    <string name="cap_placeholder_title">Cap</string>
+    <string name="cap_open_in_browser">Open in browser</string>
+    <string name="cap_over_share_limit">This Cap is over its free plan limit.</string>
+    <string name="cap_over_share_limit_owner">This Cap is over your plan\'s monthly share limit.</string>
+    <string name="cap_owner_fallback">Cap user</string>
     <string name="cap_private">Private</string>
     <string name="cap_public">Public</string>
+    <string name="cap_restricted_message">This Cap is private, limited to certain email addresses, or shared with an organization you\'re not in.</string>
+    <string name="cap_restricted_title">You don\'t have access</string>
     <string name="cap_untitled">Untitled</string>
+    <plurals name="cap_view_count">
+        <item quantity="one">%s view</item>
+        <item quantity="other">%s views</item>
+    </plurals>
     <string name="error_text_label">Error: %1$s</string>
     <plurals name="folder_cap_count">
         <item quantity="one">%d Cap</item>

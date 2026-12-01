@@ -49,6 +49,8 @@ import so.cap.mobile.app.LibraryKey
 import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionHolder
+import so.cap.mobile.features.cap.CapDetailModel
+import so.cap.mobile.features.cap.CapDetailModels
 
 @RunWith(AndroidJUnit4::class)
 class LibraryTest {
@@ -411,7 +413,16 @@ class LibraryTest {
 
         field().performTextReplacement("https://cap.so/s/cap_london")
         button("Open").assertIsDisplayed().performClick()
-        compose.onNode(hasText("cap_london")).assertIsDisplayed()
+        lateinit var cap: CapDetailModel
+        scenario.onActivity {
+            cap =
+                ViewModelProvider(it)[CapDetailModels::class.java].model(
+                    Route.Cap("cap_london"),
+                    checkNotNull(sessions.session),
+                )
+        }
+        await { cap.content is CapDetailModel.Content.Loaded }
+        compose.onNode(hasText("Walkthrough: the new Cap 0.6.2 editor")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Back")).performClick()
         heading("My Caps").assertIsDisplayed()
     }
