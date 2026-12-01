@@ -783,9 +783,32 @@ class LibraryModelTest {
         assertEquals(listOf(null, 40.0), model.progress)
         assertEquals(false, model.pollOnce())
 
-        assertEquals("""{"ids":["b"]}""", checkNotNull(server).requests.last().body)
         assertEquals(listOf(null, 70.0), model.progress)
-        assertEquals(2, listRequests())
+        assertEquals(1, checkNotNull(server).requests.count { it.body == """{"ids":["b"]}""" })
+        assertEquals(3, listRequests())
+    }
+
+    @Test
+    fun theRefreshAfterTheLastFinishedCapIsTriedAgainUntilItArrives() = runBlocking {
+        val model = model { request ->
+            when {
+                isStatuses(request) -> json(Samples.statuses("a" to null))
+                listRequests() == 1 -> processingPage("a")
+                listRequests() == 2 -> json("{}", status = 500)
+                else -> json(Samples.page(listOf(Samples.cap("a", title = "Ready"))))
+            }
+        }
+        model.loadIfNeeded().join()
+
+        assertEquals(false, model.pollOnce())
+        assertEquals("Cap a", model.caps.single().title)
+        assertTrue(model.pollOnce())
+
+        assertEquals(3, listRequests())
+        assertEquals(1, statusRequests())
+        assertEquals("Ready", model.caps.single().title)
+        assertTrue(model.pollOnce())
+        assertEquals(3, listRequests())
     }
 
     @Test

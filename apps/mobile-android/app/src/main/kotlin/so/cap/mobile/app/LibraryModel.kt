@@ -91,6 +91,7 @@ class LibraryModel(
     private var poll: Job? = null
     private var paused = false
     private var snapshot: Pair<CapsPage, Int>? = null
+    private var refreshOwed = false
     private var added = emptyList<Pair<Int, Folder>>()
 
     internal val isPolling: Boolean
@@ -130,6 +131,7 @@ class LibraryModel(
         try {
             val first = api.listCaps(key.folderId, key.scope.spaceId, page = 1, limit = PAGE_SIZE)
             if (current != generation) return true
+            refreshOwed = false
             apply(first, asked)
             status = Status.Loaded
             lastRefresh = timeSource.markNow()
@@ -237,7 +239,7 @@ class LibraryModel(
 
     internal suspend fun pollOnce(): Boolean {
         val ids = processingIds()
-        if (ids.isEmpty()) return true
+        if (ids.isEmpty()) return !refreshOwed || load()
         val statuses =
             try {
                 api.capStatuses(ids).associateBy { it.id }
@@ -252,7 +254,8 @@ class LibraryModel(
             }
             cap.copy(upload = status.upload)
         }
-        return finished && load()
+        if (finished) refreshOwed = true
+        return refreshOwed && load()
     }
 
     fun cancel() {
