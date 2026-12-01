@@ -561,7 +561,7 @@ impl FrameFetch {
         self,
         decoder: &AsyncVideoDecoderHandle,
         time: f32,
-    ) -> Result<Option<DecodedFrame>, decoder::DecodeStalled> {
+    ) -> Result<Option<DecodedFrame>, decoder::ExportDecodeError> {
         match self {
             Self::Playback => Ok(decoder.get_frame(time).await),
             Self::PlaybackInitial | Self::Still => Ok(decoder.get_frame_initial(time).await),
@@ -895,7 +895,7 @@ impl RecordingSegmentDecoders {
         needs_display: bool,
         offsets: ClipOffsets,
         initial: bool,
-    ) -> Result<Option<DecodedSegmentFrames>, decoder::DecodeStalled> {
+    ) -> Result<Option<DecodedSegmentFrames>, decoder::ExportDecodeError> {
         self.fetch_frames(
             segment_time,
             needs_camera,
@@ -939,7 +939,7 @@ impl RecordingSegmentDecoders {
         needs_display: bool,
         offsets: ClipOffsets,
         fetch: FrameFetch,
-    ) -> Result<Option<DecodedSegmentFrames>, decoder::DecodeStalled> {
+    ) -> Result<Option<DecodedSegmentFrames>, decoder::ExportDecodeError> {
         let (camera_request_time, recording_time) =
             segment_timing::segment_frame_times(segment_time, self.segment_offset, offsets);
         let (screen_width, screen_height) = self.screen_video_dimensions();
@@ -1084,9 +1084,25 @@ pub enum RenderingError {
     )]
     FrameDecodeStalled { frame_number: u32, waited_secs: u64 },
     #[error(
+        "Export stopped because frame {frame_number} of the recording could not be decoded. The recording may be damaged."
+    )]
+    FrameUndecodable { frame_number: u32 },
+    #[error(
         "Export stopped because frame {frame_number} was lost while rendering. Try exporting again."
     )]
     ExportFrameLost { frame_number: u32 },
+}
+
+impl RenderingError {
+    fn export_decode(frame_number: u32, error: decoder::ExportDecodeError) -> Self {
+        match error {
+            decoder::ExportDecodeError::Stalled { waited } => Self::FrameDecodeStalled {
+                frame_number,
+                waited_secs: waited.as_secs(),
+            },
+            decoder::ExportDecodeError::Failed => Self::FrameUndecodable { frame_number },
+        }
+    }
 }
 
 pub struct RenderSegment {
@@ -2773,9 +2789,8 @@ async fn recover_initial_frames_with_backtrack(
     current_frame_number: u32,
     fps: u32,
 ) -> Result<Option<DecodedSegmentFrames>, RenderingError> {
-    let stalled = |stall: decoder::DecodeStalled| RenderingError::FrameDecodeStalled {
-        frame_number: current_frame_number,
-        waited_secs: stall.waited.as_secs(),
+    let stalled = |error: decoder::ExportDecodeError| {
+        RenderingError::export_decode(current_frame_number, error)
     };
     for recovery_time in initial_decode_recovery_times(segment_time as f32, fps) {
         let Some(_) = decoders
@@ -2853,10 +2868,7 @@ async fn decode_segment_frames_with_retry(
                 is_initial_frame,
             )
             .await
-            .map_err(|stall| RenderingError::FrameDecodeStalled {
-                frame_number: current_frame_number,
-                waited_secs: stall.waited.as_secs(),
-            })?;
+            .map_err(|error| RenderingError::export_decode(current_frame_number, error))?;
 
         if result.is_none() {
             retry_count += 1;
@@ -7644,6 +7656,53 @@ mod next_index_tests {
             segment_offset: 0.0,
             transition_readers: None,
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_undecodable_frame_fails_the_export() {
+        let (sender, receiver) = std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
+        tokio::spawn(async move {
+            loop {
+                match receiver.try_recv() {
+                    Ok(decoder::VideoDecoderMessage::GetFrame(_, request, reply)) => {
+                        if let Some(exact) = request.exact {
+                            exact.fail();
+                        }
+                        drop(reply);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+                }
+            }
+        });
+        let decoders = RecordingSegmentDecoders {
+            screen: AsyncVideoDecoderHandle::for_test(sender, 16, 16).with_test_fps(FPS),
+            camera: None,
+            source_video: None,
+            segment_offset: 0.0,
+            transition_readers: None,
+        };
+        let result = decode_segment_frames_with_retry(
+            &decoders,
+            10.0 / f64::from(FPS),
+            false,
+            true,
+            Default::default(),
+            10,
+            false,
+            FPS,
+        )
+        .await;
+        assert!(
+            matches!(
+                result,
+                Err(RenderingError::FrameUndecodable { frame_number: 10 })
+            ),
+            "{:?}",
+            result.map(|frames| frames.map(|frames| shown(&frames)))
+        );
     }
 
     fn shown(frames: &DecodedSegmentFrames) -> u8 {
