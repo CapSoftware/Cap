@@ -646,6 +646,7 @@ impl Mp4ExportSettings {
             let mut converted_frame: Option<ffmpeg::frame::Video> = None;
             let mut encoded_frames = 0u32;
             let encode_start = std::time::Instant::now();
+            let mut input_hashes = EncoderInputHashes::from_env();
 
             let frames = first_frame
                 .into_iter()
@@ -653,6 +654,9 @@ impl Mp4ExportSettings {
             for input in frames {
                 if sample_timing.as_ref().is_some_and(|timing| timing.is_cancelled()) {
                     return Err(Mp4PipelineError::Interrupted);
+                }
+                if let Some(hashes) = &mut input_hashes {
+                    hashes.record(&input);
                 }
                 if encoder_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) || encoder_user_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
                     return Err(Mp4PipelineError::Interrupted);
@@ -921,6 +925,64 @@ struct ExportFrame {
     y_stride: u32,
     frame_number: u32,
     timeline_frame: u32,
+}
+
+/// With `CAP_EXPORT_FRAME_HASHES` set to a file path, every frame handed to
+/// the video encoder is hashed and written as `<frame number> <hash>`, one line
+/// per frame. Two exports can then be compared frame for frame independently
+/// of the encoder, whose output can differ from run to run.
+struct EncoderInputHashes {
+    out: std::io::BufWriter<std::fs::File>,
+}
+
+impl EncoderInputHashes {
+    fn from_env() -> Option<Self> {
+        let path = std::env::var_os("CAP_EXPORT_FRAME_HASHES")?;
+        match std::fs::File::create(&path) {
+            Ok(file) => Some(Self {
+                out: std::io::BufWriter::new(file),
+            }),
+            Err(error) => {
+                warn!(?path, %error, "could not create the frame hash file");
+                None
+            }
+        }
+    }
+
+    fn record(&mut self, frame: &ExportFrame) {
+        use std::io::Write;
+        let hash = frame.materialize_nv12().map(|(data, stride)| {
+            nv12_visible_hash(
+                &data,
+                stride as usize,
+                frame.width as usize,
+                frame.height as usize,
+            )
+        });
+        let _ = match hash {
+            Some(hash) => writeln!(self.out, "{} {hash:016x}", frame.frame_number),
+            None => writeln!(self.out, "{} unreadable", frame.frame_number),
+        };
+    }
+}
+
+/// FNV-1a over the visible bytes of an NV12 frame (row padding excluded), so
+/// the same picture hashes the same whatever the buffer's stride.
+fn nv12_visible_hash(data: &[u8], stride: usize, width: usize, height: usize) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET;
+    for row in 0..height + height / 2 {
+        let start = row * stride;
+        let Some(line) = data.get(start..start + width) else {
+            break;
+        };
+        for &byte in line {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+    }
+    hash
 }
 
 impl ExportFrame {
@@ -1854,6 +1916,23 @@ async fn export_render_to_channel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_hash_ignores_row_padding() {
+        // 4x2 NV12: two Y rows and one UV row of 4 bytes each.
+        let packed = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        let padded = [1u8, 2, 3, 4, 0, 0, 5, 6, 7, 8, 0, 0, 9, 10, 11, 12, 0, 0];
+        assert_eq!(
+            nv12_visible_hash(&packed, 4, 4, 2),
+            nv12_visible_hash(&padded, 6, 4, 2)
+        );
+        let mut changed = packed;
+        changed[11] = 13;
+        assert_ne!(
+            nv12_visible_hash(&packed, 4, 4, 2),
+            nv12_visible_hash(&changed, 4, 4, 2)
+        );
+    }
 
     #[test]
     fn hardware_encoder_errors_restart_on_software() {
