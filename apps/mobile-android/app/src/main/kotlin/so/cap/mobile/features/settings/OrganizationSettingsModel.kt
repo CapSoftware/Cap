@@ -10,7 +10,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
-import so.cap.kit.EmailValidator
 import so.cap.kit.OrganizationSettings
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
@@ -46,12 +45,13 @@ class OrganizationSettingsModel(
         get() = name.text.trim().toString()
 
     val normalizedDomain: String?
-        get() = domain.text.trim().toString().lowercase().ifEmpty { null }
+        get() = normalizeRestriction(domain.text.toString())
 
     val domainIsValid: Boolean
         get() {
             val value = normalizedDomain ?: return true
-            return value.length <= 255 && EmailValidator.isValid("user@$value")
+            return value.length <= 255 &&
+                value.split(", ").all { isEmailShape(it) || domainPattern.matches(it) }
         }
 
     val canSave: Boolean
@@ -59,7 +59,8 @@ class OrganizationSettingsModel(
             val current = settings ?: return false
             if (!isCurrent) return false
             val changed =
-                trimmedName != current.name || normalizedDomain != current.allowedEmailDomain
+                trimmedName != current.name ||
+                    normalizedDomain != normalizeRestriction(current.allowedEmailDomain)
             return changed && domainIsValid && trimmedName.isNotEmpty()
         }
 
@@ -116,4 +117,19 @@ class OrganizationSettingsModel(
             }
         }
     }
+}
+
+private val domainPattern = Regex("^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$")
+
+private fun normalizeRestriction(value: String?): String? {
+    if (value.isNullOrBlank()) return null
+    return value.split(',').joinToString(", ") { it.trim().lowercase() }
+}
+
+private fun isEmailShape(value: String): Boolean {
+    if (value.any { it.isWhitespace() }) return false
+    val at = value.indexOf('@')
+    if (at < 1 || at != value.lastIndexOf('@')) return false
+    val dot = value.indexOf('.', at + 2)
+    return dot != -1 && dot < value.length - 1
 }

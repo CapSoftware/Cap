@@ -79,6 +79,39 @@ class OrganizationSettingsModelTest {
         }
 
     @Test
+    fun theEmailRestrictionTakesTheEntriesTheServerAccepts() = runBlocking {
+        stored =
+            mapOf("org_cap" to organization("org_cap", "Cap", domain = "richie@cap.so, cap.so"))
+        val session = session { request ->
+            if (request.method == "PATCH" && request.path == "/api/mobile/organization/settings") {
+                json(organization("org_cap", "Renamed", domain = "richie@cap.so, cap.so"))
+            } else {
+                null
+            }
+        }
+        val model = session.organizationModel()
+        assertTrue(model.domainIsValid)
+        assertFalse(model.canSave)
+
+        model.name.setTextAndPlaceCursorAtEnd("Renamed")
+        assertTrue(model.canSave)
+        checkNotNull(model.save("Saved")).join()
+        assertEquals(
+            """{"name":"Renamed","allowedEmailDomain":"richie@cap.so, cap.so"}""",
+            saves().single().body,
+        )
+
+        model.domain.setTextAndPlaceCursorAtEnd(" Cap.so,Example.COM ")
+        assertTrue(model.domainIsValid)
+        assertEquals("cap.so, example.com", model.normalizedDomain)
+        model.domain.setTextAndPlaceCursorAtEnd("cap.so, not a domain")
+        assertFalse(model.domainIsValid)
+        model.domain.setTextAndPlaceCursorAtEnd("cap.so,")
+        assertFalse(model.domainIsValid)
+        assertFalse(model.canSave)
+    }
+
+    @Test
     fun nothingIsSavedWhileTheOrganizationIsChangingAndTheFormFollowsTheNewOne() = runBlocking {
         stored = stored + ("org_acme" to organization("org_acme", "Acme Studio"))
         val held = HeldReply(json(Samples.bootstrap(activeOrganizationId = "org_acme")))
