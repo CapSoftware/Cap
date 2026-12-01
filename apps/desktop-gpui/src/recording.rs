@@ -40,6 +40,11 @@ pub struct StartConfig {
     /// Microphone by name -- the identity `MicrophoneFeed` keys on.
     pub microphone: Option<String>,
     pub camera: Option<DeviceOrModelID>,
+    /// A still picture standing in for the camera (never set with `camera`).
+    /// Studio copies it into the project for the editor to draw; Instant
+    /// records the bubble showing it, as it does a camera, and on Linux draws
+    /// it where the bubble was.
+    pub camera_picture: Option<PathBuf>,
     pub device_settings: crate::store::RecordingDeviceSettings,
     pub input_readiness: crate::feeds::InputReadiness,
     pub system_audio: bool,
@@ -56,6 +61,8 @@ pub struct StartConfig {
     pub mic_meter: Option<flume::Sender<microphone::MicrophoneSamples>>,
     #[cfg(target_os = "linux")]
     pub linux_instant_camera: Option<LinuxInstantCameraRequest>,
+    #[cfg(target_os = "linux")]
+    pub linux_instant_picture: Option<LinuxInstantPictureRequest>,
     /// When set, the pipeline is primed behind this gate and records nothing
     /// until the session arms it at the end of the start cue.
     pub start_gate: Option<cap_recording::RecordingStartGate>,
@@ -68,6 +75,14 @@ pub struct LinuxInstantCameraRequest {
     pub reference_size: (u32, u32),
     pub effects: instant_recording::LinuxCameraProcessing,
     pub processing: crate::feeds::CameraProcessingFactory,
+}
+
+/// Where Linux Instant draws the picture: the bubble's place in the capture.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+pub struct LinuxInstantPictureRequest {
+    pub presentation: instant_recording::LinuxCameraPresentation,
+    pub reference_size: (u32, u32),
 }
 
 #[cfg_attr(target_os = "linux", derive(Clone))]
@@ -118,6 +133,7 @@ pub struct ActiveRecording {
     /// The feed a mid-recording microphone switch opened. Replacing it drops
     /// (and stops) the one before.
     switched_microphone: Arc<Mutex<Option<SwitchedMicrophone>>>,
+    recording_limit: Option<std::time::Duration>,
 }
 
 pub(crate) struct SwitchedMicrophone {
@@ -471,7 +487,10 @@ async fn finalize_studio(
     let claim_progress = progress.clone();
     let completed = tokio::task::spawn_blocking(move || {
         if needs_remux {
-            ensure_finalization_storage(&project_path)?;
+            ensure_finalization_storage(
+                &project_path,
+                cap_utils::disk_space::FinalizationKind::Studio,
+            )?;
         }
         let preparing = claim_progress
             .as_ref()
@@ -481,7 +500,14 @@ async fn finalize_studio(
             None => RecoveryManager::remux_if_needed(&project_path),
         };
         result.map_err(anyhow::Error::from)?;
-        let camera_recorded = completed.meta.camera_path().is_some();
+        let camera_picture =
+            studio_camera_picture(&project_path, completed.meta.camera_path().is_some());
+        if let Some(picture) = &camera_picture
+            && !set_project_camera_picture(&project_path, picture)
+        {
+            tracing::warn!("Could not record the camera picture in the project");
+        }
+        let camera_recorded = completed.meta.camera_path().is_some() || camera_picture.is_some();
         let placement = camera_snapshot
             .and_then(|snapshot| snapshot.placement)
             .filter(|_| camera_recorded);
@@ -492,7 +518,11 @@ async fn finalize_studio(
         );
         apply_camera_preview_to_project_config(
             &project_path,
-            camera_snapshot.map_or_else(current_camera_blur, |snapshot| snapshot.blur),
+            if camera_picture.is_some() {
+                crate::store::BlurMode::Off
+            } else {
+                camera_snapshot.map_or_else(current_camera_blur, |snapshot| snapshot.blur)
+            },
             placement,
             shape,
         );
@@ -614,6 +644,156 @@ where
             (true, result)
         }
         Err(error) => (true, Err(error)),
+    }
+}
+
+/// How long Stop stays in its stopping state once a Studio stop went past the
+/// stop limit, for the tracks to finish and the recording to be finalized.
+/// Late finishes measured 12 to 47 s past the limit; after this the app is
+/// handed back and the recording keeps saving.
+#[cfg(windows)]
+const STUDIO_FINISH_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Stop handed the app back while the recording was still saving.
+#[cfg(windows)]
+#[derive(Debug)]
+pub(crate) struct StudioStillSaving;
+
+#[cfg(windows)]
+impl std::fmt::Display for StudioStillSaving {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The recording is still saving")
+    }
+}
+
+#[cfg(windows)]
+impl std::error::Error for StudioStillSaving {}
+
+/// Stop handed the app back because the recording stopped making progress
+/// while saving, so it is not expected to finish.
+#[cfg(windows)]
+#[derive(Debug)]
+pub(crate) struct StudioSaveStalled;
+
+#[cfg(windows)]
+impl std::fmt::Display for StudioSaveStalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The recording stopped making progress while saving")
+    }
+}
+
+#[cfg(windows)]
+impl std::error::Error for StudioSaveStalled {}
+
+#[cfg(windows)]
+async fn wait_for_studio_finish(
+    outcome: studio_recording::StudioStopOutcome,
+) -> Result<studio_recording::StudioStopOutcome, studio_recording::StudioFinishing> {
+    let Some(finishing) = outcome.finishing.clone() else {
+        return Ok(outcome);
+    };
+    let finished = tokio::select! {
+        biased;
+        finished = tokio::time::timeout(STUDIO_FINISH_WAIT, finishing.wait()) => finished.ok(),
+        () = finishing.stalled() => None,
+    };
+    finished.ok_or(finishing)
+}
+
+/// Keeps waiting for a failed Studio stop the app stopped waiting for and
+/// refreshes the library. `in_progress` keeps the library from deleting the
+/// folder until then.
+#[cfg(windows)]
+fn finish_studio_in_background(
+    finishing: studio_recording::StudioFinishing,
+    in_progress: Arc<crate::library::RecordingInProgress>,
+) {
+    let path = finishing.project_path().to_path_buf();
+    tracing::warn!(path = %path.display(), "Studio recording is still saving; finishing it in the background");
+    drop(tokio::spawn(async move {
+        let _in_progress = in_progress;
+        match finishing.wait().await.result {
+            Ok(_) => {
+                tracing::info!(path = %path.display(), "Studio recording finished saving in the background");
+            }
+            Err(error) => {
+                tracing::error!(path = %path.display(), "Studio recording failed after saving in the background: {error}");
+            }
+        }
+        refresh_library_after_background_save().await;
+    }));
+}
+
+/// A clean Studio stop that went past the stop limit: the tracks finishing and
+/// the same finalize as an on-time stop run as one task. Stop waits for it up to
+/// `STUDIO_FINISH_WAIT`; past that the app is handed back and the task keeps
+/// saving in the background, holding `in_progress` until it ends.
+#[cfg(windows)]
+async fn finish_late_studio_stop(
+    finishing: studio_recording::StudioFinishing,
+    capture_target: ScreenCaptureTarget,
+    camera_snapshot: Option<StudioCameraSnapshot>,
+    in_progress: Arc<crate::library::RecordingInProgress>,
+) -> (bool, anyhow::Result<PathBuf>) {
+    let path = finishing.project_path().to_path_buf();
+    let tracks = finishing.clone();
+    let mut save = tokio::spawn(async move {
+        let _in_progress = in_progress;
+        let _finishing = finishing.clone();
+        finish_after_capture_stop(
+            async move {
+                let outcome = finishing.wait().await;
+                (
+                    outcome.capture_stopped,
+                    outcome.result.map_err(anyhow::Error::msg),
+                )
+            },
+            |completed| finalize_studio(completed, capture_target, None, camera_snapshot),
+        )
+        .await
+    });
+    let saved = tokio::select! {
+        biased;
+        saved = tokio::time::timeout(STUDIO_FINISH_WAIT, &mut save) => {
+            saved.map_err(|_| anyhow::Error::new(StudioStillSaving))
+        }
+        () = tracks.stalled() => Err(anyhow::Error::new(StudioSaveStalled)),
+    };
+    match saved {
+        Ok(joined) => joined.unwrap_or_else(|error| {
+            (
+                true,
+                Err(anyhow!(
+                    "Studio finalization task failed after capture stopped: {error}"
+                )),
+            )
+        }),
+        Err(handed_back) => {
+            tracing::warn!(path = %path.display(), "Studio recording is still saving; finishing it in the background");
+            drop(tokio::spawn(async move {
+                match save.await {
+                    Ok((_, Ok(project_dir))) => {
+                        tracing::info!(path = %project_dir.display(), "Studio recording finished saving in the background");
+                        crate::automation::studio_recording_finished(project_dir);
+                    }
+                    Ok((_, Err(error))) => {
+                        tracing::error!(path = %path.display(), "Studio recording could not be saved in the background: {error:#}");
+                    }
+                    Err(error) => {
+                        tracing::error!(path = %path.display(), "Studio background save task failed: {error}");
+                    }
+                }
+                refresh_library_after_background_save().await;
+            }));
+            (true, Err(handed_back))
+        }
+    }
+}
+
+#[cfg(windows)]
+async fn refresh_library_after_background_save() {
+    if let Err(error) = crate::automation::refresh_library().await {
+        tracing::warn!("Could not refresh the library after a background save: {error}");
     }
 }
 
@@ -955,6 +1135,10 @@ impl ActiveRecording {
         self.instant_video_id.as_deref()
     }
 
+    pub(crate) fn recording_limit(&self) -> Option<std::time::Duration> {
+        self.recording_limit
+    }
+
     /// Stop and finalize. Returns the project directory.
     ///
     /// Finalization mirrors the CLI's `finalize_completed`: studio projects get
@@ -1036,6 +1220,15 @@ impl ActiveRecording {
         }))
     }
 
+    /// Marks a Windows Studio stop request at the moment it is made, so nothing
+    /// captured after it is saved however late the stop reaches the capture.
+    #[cfg(windows)]
+    pub(crate) fn mark_stop_requested(&self) {
+        if let Handle::Studio(handle) = &self.handle {
+            handle.mark_stop_requested();
+        }
+    }
+
     #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn clean_studio_stop_handle(
         &self,
@@ -1046,11 +1239,27 @@ impl ActiveRecording {
             return None;
         };
         let handle = handle.clone();
+        #[cfg(windows)]
+        let in_progress = self._in_progress.clone();
         Some(Box::pin(async move {
             let capture_target = handle.capture_target.clone();
+            let outcome = handle.stop_with_outcome().await;
+            #[cfg(windows)]
+            if let Some(finishing) = outcome.finishing.clone() {
+                let result = finish_late_studio_stop(
+                    finishing,
+                    capture_target,
+                    camera_snapshot,
+                    in_progress,
+                )
+                .await;
+                if let Some(progress) = progress {
+                    progress.complete(&result.1);
+                }
+                return result;
+            }
             let result = finish_after_capture_stop(
                 async move {
-                    let outcome = handle.stop_with_outcome().await;
                     (
                         outcome.capture_stopped,
                         outcome.result.map_err(anyhow::Error::msg),
@@ -1173,8 +1382,21 @@ impl ActiveRecording {
         {
             Handle::Studio(handle) => {
                 let handle = handle.clone();
+                #[cfg(windows)]
+                let in_progress = self._in_progress.clone();
                 return Box::pin(async move {
                     let outcome = handle.stop_with_outcome().await;
+                    #[cfg(windows)]
+                    let outcome = match wait_for_studio_finish(outcome).await {
+                        Ok(outcome) => outcome,
+                        Err(finishing) => {
+                            finish_studio_in_background(finishing, in_progress);
+                            return (
+                                true,
+                                Err(anyhow!("Recording pipeline failed; local files preserved")),
+                            );
+                        }
+                    };
                     (
                         outcome.capture_stopped,
                         outcome.result.map_err(anyhow::Error::msg).and_then(|_| {
@@ -1424,7 +1646,10 @@ impl ActiveRecording {
                         let muxed = output_path.clone();
                         let project_path = project_path.clone();
                         tokio::task::spawn_blocking(move || {
-                            ensure_finalization_storage(&project_path)?;
+                            ensure_finalization_storage(
+                                &project_path,
+                                cap_utils::disk_space::FinalizationKind::Instant,
+                            )?;
                             match completion {
                                 Some(completion) => cap_recording::recovery::RecoveryManager::finalize_completed_instant_output(
                                     &display_dir,
@@ -1562,13 +1787,17 @@ pub fn available_recording_storage() -> std::io::Result<cap_utils::disk_space::R
     Ok(cap_utils::disk_space::RecordingStorage {
         available_bytes: cap_utils::disk_space::free_bytes_for_path(&recordings_dir())?,
         recording_bytes: 0,
+        finalization_copies: 3,
     })
 }
 
-pub(crate) fn ensure_finalization_storage(project_path: &std::path::Path) -> anyhow::Result<()> {
+pub(crate) fn ensure_finalization_storage(
+    project_path: &std::path::Path,
+    kind: cap_utils::disk_space::FinalizationKind,
+) -> anyhow::Result<()> {
     finalization_storage_verdict(
         project_path,
-        cap_utils::disk_space::recording_storage(project_path),
+        cap_utils::disk_space::recording_storage(project_path, kind),
     )
 }
 
@@ -1592,6 +1821,12 @@ fn finalization_storage_verdict(
         }
     };
     if !storage.can_finalize() {
+        tracing::warn!(
+            available_bytes = storage.available_bytes,
+            recording_bytes = storage.recording_bytes,
+            finalization_bytes = storage.finalization_bytes(),
+            "Not enough storage to save the recording; keeping its files"
+        );
         return Err(anyhow!(
             "Low storage. Your recording files are preserved at {}. Free up space, then recover the recording in Cap.",
             project_path.display()
@@ -1613,7 +1848,10 @@ pub fn recover_instant_recording(project_path: &std::path::Path) -> anyhow::Resu
             "This instant recording is not waiting to be saved."
         ));
     }
-    ensure_finalization_storage(project_path)?;
+    ensure_finalization_storage(
+        project_path,
+        cap_utils::disk_space::FinalizationKind::Instant,
+    )?;
     let output = project_path.join("content/output.mp4");
     cap_recording::recovery::RecoveryManager::finalize_instant_output(
         &project_path.join("content/display"),
@@ -1803,14 +2041,20 @@ pub(crate) fn preparing_presentation(
     project: &cap_project::ProjectConfiguration,
     camera_snapshot: Option<StudioCameraSnapshot>,
     camera_recorded: bool,
+    camera_picture: Option<String>,
 ) -> Result<cap_project::ProjectConfiguration, String> {
+    let camera_recorded = camera_recorded || camera_picture.is_some();
     let library = serde_json::from_value(serde_json::Value::Object(crate::store::store_section(
         "animated_gradients",
     )))
     .map_err(|error| format!("Preparing appearance preferences did not parse: {error}"))?;
     let mut config = preparing_presentation_for(
         project,
-        camera_snapshot.map_or_else(current_camera_blur, |snapshot| snapshot.blur),
+        if camera_picture.is_some() {
+            crate::store::BlurMode::Off
+        } else {
+            camera_snapshot.map_or_else(current_camera_blur, |snapshot| snapshot.blur)
+        },
         &library,
         &crate::presets::PresetsStore::load(),
     )?;
@@ -1824,7 +2068,64 @@ pub(crate) fn preparing_presentation(
     if let Some(placement) = camera_snapshot.and_then(|snapshot| snapshot.placement) {
         placement.apply(&mut config.camera);
     }
+    if camera_picture.is_some() {
+        config.camera_picture = camera_picture;
+    }
     Ok(config)
+}
+
+/// Where a Studio recording keeps the picture it was made with, relative to
+/// the project. Copied in as the recording starts, so the preparing editor
+/// and finalize both find it.
+pub(crate) const STUDIO_CAMERA_PICTURE: &str = "content/images/camera-picture.jpg";
+
+#[cfg(target_os = "linux")]
+fn linux_camera_picture(
+    path: &std::path::Path,
+) -> anyhow::Result<instant_recording::LinuxCameraPicture> {
+    let image = image::open(path)
+        .with_context(|| format!("Could not open the camera picture {}", path.display()))?
+        .into_rgba8();
+    let (width, height) = image.dimensions();
+    Ok(instant_recording::LinuxCameraPicture {
+        width,
+        height,
+        rgba: image.into_raw().into(),
+    })
+}
+
+pub(crate) fn studio_camera_picture(
+    project: &std::path::Path,
+    camera_recorded: bool,
+) -> Option<String> {
+    (!camera_recorded && project.join(STUDIO_CAMERA_PICTURE).is_file())
+        .then(|| STUDIO_CAMERA_PICTURE.to_string())
+}
+
+fn set_project_camera_picture(project_dir: &std::path::Path, picture: &str) -> bool {
+    let path = project_dir.join("project-config.json");
+    let Ok(bytes) = std::fs::read(&path) else {
+        return false;
+    };
+    let Ok(serde_json::Value::Object(mut config)) = serde_json::from_slice(&bytes) else {
+        return false;
+    };
+    config.insert(
+        "cameraPicture".into(),
+        serde_json::Value::String(picture.to_string()),
+    );
+    let Ok(serialized) = serde_json::to_vec_pretty(&serde_json::Value::Object(config)) else {
+        return false;
+    };
+    let temp = path.with_extension("gpui-tmp");
+    if std::fs::write(&temp, serialized).is_err() {
+        return false;
+    }
+    if std::fs::rename(&temp, &path).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return false;
+    }
+    true
 }
 
 fn preparing_presentation_for(
@@ -2506,6 +2807,17 @@ async fn start_internal(
     if matches!(config.target, ScreenCaptureTarget::CameraOnly) && config.camera.is_none() {
         return Err(anyhow!("Camera-only recording requires a selected camera."));
     }
+    #[cfg(target_os = "linux")]
+    if config.mode == RecordingMode::Instant
+        && config.camera.is_none()
+        && config.camera_picture.is_some()
+        && !config.target.is_audio_only()
+        && config.linux_instant_picture.is_none()
+    {
+        return Err(anyhow!(
+            "Requested Instant picture has not been prepared. Please choose the picture again."
+        ));
+    }
     if config.target.is_audio_only() && config.microphone.is_none() && !config.system_audio {
         return Err(anyhow!(
             cap_recording::studio_recording::AUDIO_ONLY_NEEDS_A_SOURCE
@@ -2527,14 +2839,17 @@ async fn start_internal(
         .filter(|organization| !organization.is_empty())
         .map(str::to_string);
 
+    let mut recording_limit = None;
     let pre_created_video = if config.mode == RecordingMode::Instant {
-        let video = crate::upload::prepare_instant_upload(
+        let prepared = crate::upload::prepare_instant_upload(
             matches!(config.target, ScreenCaptureTarget::CameraOnly),
             project_name,
             organization_id,
         )
         .await
         .map_err(anyhow::Error::msg)?;
+        recording_limit = prepared.recording_limit;
+        let video = prepared.video;
         crate::upload::instant_cleanup::begin(&video.id, &project_dir);
         #[cfg(target_os = "linux")]
         if let Some(attempt) = &attempt {
@@ -2552,7 +2867,11 @@ async fn start_internal(
         #[cfg(target_os = "linux")]
         attempt.clone(),
     )
-    .await;
+    .await
+    .map(|mut active| {
+        active.recording_limit = recording_limit;
+        active
+    });
     #[cfg(target_os = "linux")]
     if result.is_err()
         && let Some(attempt) = &attempt
@@ -2603,6 +2922,10 @@ async fn start_attempt_with_upload(
     // audio-only start never waits on it, locks it or fails because of it.
     if config.target.is_audio_only() {
         config.camera = None;
+        config.camera_picture = None;
+    }
+    if config.camera.is_some() {
+        config.camera_picture = None;
     }
     #[cfg(target_os = "linux")]
     validate_linux_camera_request(
@@ -2748,6 +3071,7 @@ async fn start_attempt_with_upload(
         crash_recovery_recording: settings.crash_recovery_recording,
         max_fps: settings.max_fps,
         studio_recording_quality: settings.studio_recording_quality.into(),
+        studio_video_bitrate: settings.studio_video_bitrate(),
         out_of_process_muxer: settings.out_of_process_muxer,
         instant_mode_max_resolution: cap_recording::DEFAULT_INSTANT_MODE_MAX_RESOLUTION,
     };
@@ -2779,7 +3103,10 @@ async fn start_attempt_with_upload(
     let mut instant_upload = None;
     // Focus in the picker and the window capture style setting are the same
     // stored choice; recording reads it here, as it starts.
+    // Instant draws a picture the way it draws a camera, by recording the
+    // bubble on screen, so like a camera it keeps the screen region.
     let window_only = matches!(config.target, ScreenCaptureTarget::Window { .. })
+        && !(config.mode == RecordingMode::Instant && config.camera_picture.is_some())
         && crate::store::GeneralSettings::load().window_capture_style
             == crate::store::WindowCaptureStyle::FocusedWindow;
     let handle = match config.mode {
@@ -2844,6 +3171,20 @@ async fn start_attempt_with_upload(
                 );
             }
             #[cfg(target_os = "linux")]
+            if config.camera.is_none()
+                && let (Some(request), Some(path)) =
+                    (config.linux_instant_picture, config.camera_picture.clone())
+            {
+                let picture = tokio::task::spawn_blocking(move || linux_camera_picture(&path))
+                    .await
+                    .context("camera picture decode")??;
+                builder = builder.with_linux_camera_picture(
+                    picture,
+                    request.presentation,
+                    request.reference_size,
+                );
+            }
+            #[cfg(target_os = "linux")]
             if let Some(attempt) = &attempt {
                 attempt.attach(builder.lifecycle())?;
             }
@@ -2890,6 +3231,21 @@ async fn start_attempt_with_upload(
         }
     };
 
+    // Only once the recording is running, so a start that fails never leaves
+    // a folder behind holding just the picture.
+    if config.mode == RecordingMode::Studio
+        && let Some(picture) = &config.camera_picture
+    {
+        let destination = project_dir.join(STUDIO_CAMERA_PICTURE);
+        if let Err(error) = destination
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::copy(picture, &destination).map(|_| ()))
+        {
+            tracing::warn!(%error, "Could not keep the camera picture with the recording");
+        }
+    }
+
     let microphone_switch = match &handle {
         Handle::Instant(handle) => handle.microphone_switch(),
         Handle::Studio(_) => None,
@@ -2926,6 +3282,7 @@ async fn start_attempt_with_upload(
         camera_only: matches!(config.target, ScreenCaptureTarget::CameraOnly),
         microphone_switch,
         switched_microphone: Arc::new(Mutex::new(None)),
+        recording_limit: None,
     })
 }
 
@@ -4450,6 +4807,44 @@ mod tests {
     }
 
     #[test]
+    fn a_studio_picture_counts_only_without_a_recorded_camera() {
+        let dir = temp_project("camera-picture");
+        assert_eq!(studio_camera_picture(&dir, false), None);
+        std::fs::create_dir_all(dir.join("content/images")).unwrap();
+        std::fs::write(dir.join(STUDIO_CAMERA_PICTURE), b"jpeg").unwrap();
+        assert_eq!(
+            studio_camera_picture(&dir, false).as_deref(),
+            Some(STUDIO_CAMERA_PICTURE)
+        );
+        assert_eq!(studio_camera_picture(&dir, true), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_studio_picture_is_written_without_touching_other_keys() {
+        let dir = temp_project("camera-picture-config");
+        let path = dir.join("project-config.json");
+        let original = serde_json::json!({
+            "camera": { "hide": false, "futureCameraSetting": "retained" },
+            "futureProjectSetting": [1, 2, 3]
+        });
+        std::fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+        assert!(set_project_camera_picture(&dir, STUDIO_CAMERA_PICTURE));
+        let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut expected = original.clone();
+        expected["cameraPicture"] = STUDIO_CAMERA_PICTURE.into();
+        assert_eq!(written, expected);
+        assert_eq!(
+            cap_project::ProjectConfiguration::load(&dir)
+                .unwrap()
+                .camera_picture
+                .as_deref(),
+            Some(STUDIO_CAMERA_PICTURE)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn preparing_and_final_shape_use_the_saved_shape_without_a_snapshot() {
         use crate::store::CameraShape;
         let snapshot = StudioCameraSnapshot {
@@ -4688,6 +5083,7 @@ mod studio_finalization_tests {
             .unwrap(),
             cursor_data: Default::default(),
             clean_stopped: None,
+            screen_frames: None,
         }
     }
 
@@ -4970,6 +5366,7 @@ mod studio_finalization_tests {
             meta,
             cursor_data: Default::default(),
             clean_stopped: None,
+            screen_frames: None,
         }
     }
 
@@ -5072,7 +5469,12 @@ mod finalization_storage_tests {
     #[test]
     fn finalization_storage_check_that_cannot_run_does_not_block_the_save() {
         let directory = tempfile::tempdir().unwrap();
-        ensure_finalization_storage(&directory.path().join("missing.cap")).unwrap();
+        for kind in [
+            cap_utils::disk_space::FinalizationKind::Studio,
+            cap_utils::disk_space::FinalizationKind::Instant,
+        ] {
+            ensure_finalization_storage(&directory.path().join("missing.cap"), kind).unwrap();
+        }
         finalization_storage_verdict(
             directory.path(),
             Err(std::io::Error::other(
@@ -5087,24 +5489,28 @@ mod finalization_storage_tests {
         use cap_utils::disk_space::{RECORDING_DISK_RESERVE_BYTES, RecordingStorage};
         let directory = tempfile::tempdir().unwrap();
         let recording_bytes = 1024 * 1024 * 1024;
-        let needed = recording_bytes * 3 + RECORDING_DISK_RESERVE_BYTES / 2;
-        let error = finalization_storage_verdict(
-            directory.path(),
-            Ok(RecordingStorage {
-                available_bytes: needed,
-                recording_bytes,
-            }),
-        )
-        .unwrap_err();
-        assert!(error.to_string().starts_with("Low storage."), "{error}");
-        finalization_storage_verdict(
-            directory.path(),
-            Ok(RecordingStorage {
-                available_bytes: needed + 1,
-                recording_bytes,
-            }),
-        )
-        .unwrap();
+        for finalization_copies in [2, 3] {
+            let needed = recording_bytes * finalization_copies + RECORDING_DISK_RESERVE_BYTES / 2;
+            let error = finalization_storage_verdict(
+                directory.path(),
+                Ok(RecordingStorage {
+                    available_bytes: needed,
+                    recording_bytes,
+                    finalization_copies,
+                }),
+            )
+            .unwrap_err();
+            assert!(error.to_string().starts_with("Low storage."), "{error}");
+            finalization_storage_verdict(
+                directory.path(),
+                Ok(RecordingStorage {
+                    available_bytes: needed + 1,
+                    recording_bytes,
+                    finalization_copies,
+                }),
+            )
+            .unwrap();
+        }
     }
 
     #[cfg(windows)]
@@ -5118,7 +5524,11 @@ mod finalization_storage_tests {
         project.push("content");
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join("segment_000.m4s"), [0; 128]).unwrap();
-        ensure_finalization_storage(project.parent().unwrap()).unwrap();
+        ensure_finalization_storage(
+            project.parent().unwrap(),
+            cap_utils::disk_space::FinalizationKind::Studio,
+        )
+        .unwrap();
     }
 }
 

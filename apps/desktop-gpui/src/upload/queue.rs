@@ -21,6 +21,8 @@ const MAX_PENDING_RECHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const MAX_AUTOMATIC_ATTEMPTS: u32 = 5;
 pub(crate) const RECORDING_DELETED_ON_WEB: &str =
     "This recording was deleted on the web; the local recording is preserved";
+pub(crate) const RECORDING_REPLACED_ON_WEB: &str =
+    "Replaced on the web. Your recording is still on this computer.";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) enum UploadKind {
@@ -99,14 +101,21 @@ impl UploadState {
             UploadPhase::Processing => tr::upload::status::processing(),
             UploadPhase::Retrying => tr::upload::status::retrying(),
             UploadPhase::NeedsAuthentication => tr::upload::status::sign_in(),
+            UploadPhase::Failed if self.replaced_on_web() => tr::upload::status::replaced(),
             UploadPhase::Failed => tr::upload::status::failed(),
             UploadPhase::Cancelled => tr::upload::status::paused(),
             UploadPhase::Verified => tr::upload::status::uploaded(),
         }
     }
 
+    fn replaced_on_web(&self) -> bool {
+        self.phase == UploadPhase::Failed
+            && self.last_error.as_deref() == Some(RECORDING_REPLACED_ON_WEB)
+    }
+
     pub(crate) fn can_retry(&self) -> bool {
         self.requested_audio.is_some()
+            && !self.replaced_on_web()
             && matches!(
                 self.phase,
                 UploadPhase::Retrying
@@ -127,14 +136,19 @@ impl UploadState {
     }
 
     fn fail(&mut self, error: String, now: i64) {
-        self.attempt_count = self.attempt_count.saturating_add(1);
         let auth = error.to_ascii_lowercase();
-        self.phase = if auth.contains("authenticat")
+        let needs_authentication = auth.contains("authenticat")
             || auth.contains("sign in")
-            || auth.contains("session has expired")
-        {
+            || auth.contains("session has expired");
+        if !needs_authentication {
+            self.attempt_count = self.attempt_count.saturating_add(1);
+        }
+        self.phase = if needs_authentication {
             UploadPhase::NeedsAuthentication
-        } else if self.attempt_count < MAX_AUTOMATIC_ATTEMPTS && error != RECORDING_DELETED_ON_WEB {
+        } else if self.attempt_count < MAX_AUTOMATIC_ATTEMPTS
+            && error != RECORDING_DELETED_ON_WEB
+            && error != RECORDING_REPLACED_ON_WEB
+        {
             UploadPhase::Retrying
         } else {
             UploadPhase::Failed
@@ -397,6 +411,7 @@ enum Confirmation {
     Verified(VerifiedUploadReceipt),
     ReuploadRequired,
     DeletedOnWeb,
+    ReplacedOnWeb,
 }
 
 trait UploadBackend: Send + Sync + 'static {
@@ -477,6 +492,11 @@ impl UploadBackend for LiveBackend {
                     |_| {},
                     upload.cancel.clone(),
                     true,
+                    // Instant recordings save their share link up front, but this upload is the
+                    // recording itself. Sent as a replacement, the server retires the recording's
+                    // processing job and every confirmation asks for another upload.
+                    false,
+                    Some(upload.video.id.clone()),
                 )
                 .await?;
                 match result {
@@ -513,6 +533,11 @@ impl UploadBackend for LiveBackend {
         if status == StatusCode::CONFLICT
             && response.get("status").and_then(Value::as_str) == Some("reupload-required")
         {
+            match response.get("code").and_then(Value::as_str) {
+                Some("video-deleting") => return Ok(Confirmation::DeletedOnWeb),
+                Some("output-replaced") => return Ok(Confirmation::ReplacedOnWeb),
+                _ => {}
+            }
             return Ok(Confirmation::ReuploadRequired);
         }
         if status == StatusCode::NOT_FOUND
@@ -775,7 +800,9 @@ impl<B: UploadBackend> Manager<B> {
                 tracing::info!(path = %project.display(), %error, "Instant upload paused");
             }
             Err(error) => {
-                self.backend.notify_failure();
+                if error != RECORDING_REPLACED_ON_WEB {
+                    self.backend.notify_failure();
+                }
                 state.fail(error.clone(), now());
                 if let Err(save_error) = write_state(&project, &state) {
                     tracing::error!(%save_error, "Failed to persist upload retry state");
@@ -845,6 +872,7 @@ impl<B: UploadBackend> Manager<B> {
                 );
             }
             Confirmation::DeletedOnWeb => return Err(RECORDING_DELETED_ON_WEB.into()),
+            Confirmation::ReplacedOnWeb => return Err(RECORDING_REPLACED_ON_WEB.into()),
             Confirmation::Verified(receipt) => state.receipt = Some(receipt),
         }
         let receipt = state.receipt.as_ref().ok_or("Upload receipt is missing")?;
@@ -1480,6 +1508,7 @@ mod tests {
         fail_confirmation: AtomicBool,
         stall_confirmation: AtomicBool,
         reupload_required: AtomicBool,
+        replaced_on_web: AtomicBool,
         delete: AtomicBool,
         keep_cleanup_entry: AtomicBool,
         transfers: AtomicUsize,
@@ -1536,6 +1565,9 @@ mod tests {
             }
             if self.reupload_required.swap(false, Ordering::AcqRel) {
                 return Ok(Confirmation::ReuploadRequired);
+            }
+            if self.replaced_on_web.load(Ordering::Acquire) {
+                return Ok(Confirmation::ReplacedOnWeb);
             }
             if self.verified.load(Ordering::Acquire) {
                 Ok(Confirmation::Verified(VerifiedUploadReceipt {
@@ -1631,6 +1663,34 @@ mod tests {
             0
         );
         drop(UploadLock::acquire(&fixture.project()).unwrap());
+    }
+
+    #[tokio::test]
+    async fn replaced_on_the_web_stops_quietly_without_a_retry() {
+        let fixture = Fixture::new();
+        let backend = FakeBackend::default();
+        backend.replaced_on_web.store(true, Ordering::Release);
+        let manager = Arc::new(Manager::new(backend, Duration::from_millis(20)));
+        manager
+            .admit(fixture.project(), fixture.upload(), false)
+            .await
+            .unwrap();
+        joined(&manager).await;
+        fixture.assert_retained();
+        assert_eq!(
+            manager
+                .backend
+                .failure_notifications
+                .load(Ordering::Acquire),
+            0
+        );
+        let state = fixture.state();
+        assert_eq!(state.phase, UploadPhase::Failed);
+        assert_eq!(state.last_error.as_deref(), Some(RECORDING_REPLACED_ON_WEB));
+        assert_eq!(state.label(), tr::upload::status::replaced());
+        assert!(!state.can_retry());
+        assert!(!state.is_pending());
+        assert_eq!(manager.backend.transfers.load(Ordering::Acquire), 1);
     }
 
     #[tokio::test]
@@ -2518,6 +2578,42 @@ mod tests {
             manager.backend.transfers.load(Ordering::Acquire),
             MAX_AUTOMATIC_ATTEMPTS as usize
         );
+        fixture.assert_retained();
+    }
+
+    #[tokio::test]
+    async fn sign_in_failures_leave_the_retry_budget_for_after_sign_in() {
+        let fixture = Fixture::new();
+        let manager = Arc::new(Manager::new(FakeBackend::default(), Duration::from_secs(1)));
+        manager
+            .backend
+            .unauthenticated
+            .store(true, Ordering::Release);
+        for _ in 0..=MAX_AUTOMATIC_ATTEMPTS {
+            manager
+                .admit(fixture.project(), fixture.upload(), false)
+                .await
+                .unwrap();
+            joined(&manager).await;
+            let state = fixture.state();
+            assert_eq!(state.phase, UploadPhase::NeedsAuthentication);
+            assert_eq!(state.attempt_count, 0);
+        }
+
+        manager
+            .backend
+            .unauthenticated
+            .store(false, Ordering::Release);
+        manager.backend.fail_transfer.store(true, Ordering::Release);
+        manager
+            .admit(fixture.project(), fixture.upload(), false)
+            .await
+            .unwrap();
+        joined(&manager).await;
+        let state = fixture.state();
+        assert_eq!(state.phase, UploadPhase::Retrying);
+        assert_eq!(state.attempt_count, 1);
+        assert!(state.next_retry_at.is_some());
         fixture.assert_retained();
     }
 
