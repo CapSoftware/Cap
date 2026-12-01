@@ -2,11 +2,16 @@ package so.cap.mobile.features.record
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.animation.core.animateFloatAsState
@@ -30,6 +35,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,10 +106,26 @@ fun RecordScreen(
         CameraRecorder(context.applicationContext, model, coordinator.recordings)
     }
     LaunchedEffect(model) { model.commands.collect(recorder::execute) }
+    var asked by rememberSaveable { mutableStateOf(false) }
+    val permissions =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            granted ->
+            model.prepare(
+                granted[Manifest.permission.CAMERA] == true,
+                granted[Manifest.permission.RECORD_AUDIO] == true,
+            )
+        }
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         val camera = isGranted(context, Manifest.permission.CAMERA)
         val microphone = isGranted(context, Manifest.permission.RECORD_AUDIO)
-        model.prepare(camera, microphone)
+        if ((camera && microphone) || asked) {
+            model.prepare(camera, microphone)
+        } else {
+            asked = true
+            permissions.launch(
+                arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+            )
+        }
     }
     DisposableEffect(model) {
         onDispose {
@@ -144,11 +168,19 @@ fun RecordScreen(
             val viewfinderAlpha by animateFloatAsState(if (live) 1f else 0f, tween(250))
             Viewfinder(recorder, Modifier.fillMaxSize().alpha(viewfinderAlpha))
             when (phase) {
+                RecordPhase.CameraDenied ->
+                    Blocked(
+                        icon = R.drawable.ic_videocam,
+                        title = stringResource(R.string.recorder_camera_denied_title),
+                        message = stringResource(R.string.recorder_camera_denied_message),
+                        action = R.string.recorder_open_settings to { openSettings(context) },
+                    )
                 is RecordPhase.Unavailable ->
                     Blocked(
                         icon = R.drawable.ic_videocam_off,
                         title = stringResource(R.string.recorder_camera_unavailable),
                         message = phase.message,
+                        action = null,
                     )
                 RecordPhase.Preparing -> CircularProgressIndicator(color = Color.White)
                 else -> Unit
@@ -167,6 +199,7 @@ private fun Controls(
     onClose: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     val phase = model.phase
     val finishing = phase == RecordPhase.Finishing
     Column(
@@ -198,6 +231,35 @@ private fun Controls(
         Spacer(Modifier.weight(1f))
         if (!model.isRecording && !finishing) {
             ModePicker(Modifier.padding(bottom = 20.dp))
+        }
+        if (!model.hasMicrophone && phase == RecordPhase.Ready) {
+            Row(
+                Modifier.padding(bottom = 18.dp)
+                    .clip(CircleShape)
+                    .background(Glass)
+                    .clickable(
+                        onClickLabel = stringResource(R.string.recorder_open_settings),
+                        role = Role.Button,
+                    ) {
+                        openSettings(context)
+                    }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_mic_off),
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = Color.White,
+                )
+                Text(
+                    stringResource(R.string.recorder_microphone_off),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                )
+            }
         }
         Row(
             Modifier.widthIn(max = 440.dp)
@@ -452,6 +514,7 @@ private fun Blocked(
     @DrawableRes icon: Int,
     title: String,
     message: String,
+    action: Pair<Int, () -> Unit>?,
 ) {
     Column(
         Modifier.padding(horizontal = 40.dp),
@@ -477,10 +540,30 @@ private fun Blocked(
             color = Color.White.copy(alpha = 0.7f),
             textAlign = TextAlign.Center,
         )
+        if (action != null) {
+            Button(
+                onClick = action.second,
+                modifier = Modifier.padding(top = 8.dp),
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor = Color.White,
+                        contentColor = Color.Black,
+                    ),
+            ) {
+                Text(stringResource(action.first), fontWeight = FontWeight.SemiBold)
+            }
+        }
     }
 }
 
 private fun isGranted(context: Context, permission: String): Boolean =
     ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+private fun openSettings(context: Context) {
+    context.startActivity(
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+            .setData(Uri.fromParts("package", context.packageName, null))
+    )
+}
 
 private const val COMING_SOON_MILLIS = 2400L

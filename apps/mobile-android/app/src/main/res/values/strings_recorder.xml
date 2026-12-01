@@ -14,4 +14,8 @@
     <string name="recorder_flip_to_front">Switch to front camera</string>
     <string name="recorder_recording">Recording</string>
     <string name="recorder_camera_unavailable">Camera unavailable</string>
+    <string name="recorder_camera_denied_title">Cap needs your camera</string>
+    <string name="recorder_camera_denied_message">Allow camera access in Settings to record. Microphone access adds your voice.</string>
+    <string name="recorder_open_settings">Open Settings</string>
+    <string name="recorder_microphone_off">Microphone off</string>
 </resources>
