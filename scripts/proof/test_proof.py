@@ -35,6 +35,11 @@ class StatsTest(unittest.TestCase):
         self.assertFalse(noisy["deterministic"])
         self.assertEqual(stats.verdict_exact(noisy, ["c"]), "SAME (nondeterministic here)")
 
+    def test_noisy_metrics_do_not_gate(self):
+        self.assertTrue(stats.precise({"kind": "lower", "envelope_pct": 2.0}))
+        self.assertFalse(stats.precise({"kind": "lower", "envelope_pct": 30.0}))
+        self.assertFalse(stats.precise({"kind": "equal"}))
+
     def test_drift(self):
         base = stats.summarize_perf([10.0, 10.1], [10.0, 9.9])
         self.assertFalse(stats.drifted([10.05], base))

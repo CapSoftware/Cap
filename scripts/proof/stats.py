@@ -20,6 +20,15 @@ IMPROVED is the same in the other direction; anything else is SAME.
 import statistics
 
 FLOOR_PCT = 1.0
+# A timing metric whose same-binary envelope on a machine is wider than this
+# cannot gate there: it is reported (WATCH when it moves), never triggers a
+# re-measure and never fails a proof on its own. On hosted VMs that is CPU
+# and memory; the minis measure them.
+NOISY_PCT = 10.0
+
+
+def precise(summary):
+    return summary.get("kind") != "equal" and summary.get("envelope_pct", 0) <= NOISY_PCT
 
 
 def quantile(values, q):

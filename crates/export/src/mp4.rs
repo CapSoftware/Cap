@@ -967,7 +967,8 @@ impl EncoderInputHashes {
 }
 
 /// FNV-1a over the visible bytes of an NV12 frame (row padding excluded), so
-/// the same picture hashes the same whatever the buffer's stride.
+/// the same picture hashes the same whatever the buffer's stride. It mixes
+/// eight bytes at a time (little-endian words), then the row's remainder.
 fn nv12_visible_hash(data: &[u8], stride: usize, width: usize, height: usize) -> u64 {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -977,7 +978,15 @@ fn nv12_visible_hash(data: &[u8], stride: usize, width: usize, height: usize) ->
         let Some(line) = data.get(start..start + width) else {
             break;
         };
-        for &byte in line {
+        let mut words = line.chunks_exact(8);
+        for word in &mut words {
+            let value = u64::from_le_bytes([
+                word[0], word[1], word[2], word[3], word[4], word[5], word[6], word[7],
+            ]);
+            hash ^= value;
+            hash = hash.wrapping_mul(PRIME);
+        }
+        for &byte in words.remainder() {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(PRIME);
         }
