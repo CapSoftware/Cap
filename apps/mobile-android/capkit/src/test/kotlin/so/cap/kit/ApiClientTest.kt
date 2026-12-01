@@ -292,6 +292,31 @@ class ApiClientTest {
     }
 
     @Test
+    fun sendsARequestOnceWhenTheServerAsksForAnImmediateRetry() = runTest {
+        LoopbackServer { Reply(503, headers = mapOf("Retry-After" to "0")) }
+            .use { server ->
+                val api = server.api()
+                val body = buildJsonObject { put("content", "hello") }
+                val requests =
+                    listOf(
+                        ApiRequest(HttpMethod.POST, path = listOf("x"), body = body),
+                        ApiRequest(HttpMethod.POST, path = listOf("x")),
+                        ApiRequest(HttpMethod.PUT, path = listOf("x"), body = body),
+                        ApiRequest(HttpMethod.PATCH, path = listOf("x"), body = body),
+                        ApiRequest(HttpMethod.DELETE, path = listOf("x")),
+                        ApiRequest(path = listOf("x")),
+                    )
+                for (request in requests) {
+                    assertEquals(CapApiError.Server(503), failure { api.send(request) })
+                }
+                assertEquals(
+                    listOf("POST", "POST", "PUT", "PATCH", "DELETE", "GET"),
+                    server.requests.map { it.method },
+                )
+            }
+    }
+
+    @Test
     fun refusesRedirects() = runTest {
         LoopbackServer { Reply(302, headers = mapOf("Location" to "/elsewhere")) }
             .use { server ->

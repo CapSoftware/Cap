@@ -58,6 +58,16 @@ class CapApi(
             .writeTimeout(Duration.ofSeconds(30))
             .callTimeout(Duration.ofSeconds(120))
             .dispatcher(Dispatcher().apply { maxRequestsPerHost = 6 })
+            // OkHttp resends any request, a POST included, when the reply is 503 with
+            // Retry-After: 0, and retryOnConnectionFailure(false) does not switch that off.
+            .addNetworkInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                if (response.code == 503) {
+                    response.newBuilder().removeHeader("Retry-After").build()
+                } else {
+                    response
+                }
+            }
             .build()
 
     private val videoAccessTokens = mutableMapOf<CapId, CapUnlock>()
