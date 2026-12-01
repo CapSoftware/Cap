@@ -63,6 +63,10 @@ class ScreenRecordingService : Service() {
         get() = (application as CapApplication).services
 
     private val main = Handler(Looper.getMainLooper())
+    private val notifications
+        get() = services.notifications
+
+    private var startedAt = 0L
     private var projection: MediaProjection? = null
     private var recording: Recording? = null
 
@@ -88,10 +92,10 @@ class ScreenRecordingService : Service() {
             intent.getBooleanExtra(EXTRA_MICROPHONE, false) &&
                 checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED
-        val startedAt = System.currentTimeMillis()
+        startedAt = System.currentTimeMillis()
         startForeground(
             NOTIFICATION_ID,
-            services.notifications.recording(startedAt, withCamera = false, stopping = false),
+            notifications.recording(startedAt, withCamera = false, stopping = false),
             if (microphone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -166,6 +170,10 @@ class ScreenRecordingService : Service() {
     private fun finish() {
         val current = recording ?: return end()
         recording = null
+        notifications.post(
+            NOTIFICATION_ID,
+            notifications.recording(startedAt, withCamera = false, stopping = true),
+        )
         current.audio?.stop()
         val stopUs = CaptureClock.nowUs()
         current.capture.stop {
@@ -220,10 +228,11 @@ class ScreenRecordingService : Service() {
 
         fun stop(context: Context) {
             if (state.value == ScreenRecordingState.Idle) return
-            context.startService(
-                Intent(context, ScreenRecordingService::class.java).setAction(ACTION_STOP)
-            )
+            context.startService(stopIntent(context))
         }
+
+        internal fun stopIntent(context: Context): Intent =
+            Intent(context, ScreenRecordingService::class.java).setAction(ACTION_STOP)
     }
 }
 

@@ -113,17 +113,20 @@ class Notifications(private val context: Context) {
     }
 
     fun post(tag: String, notification: Notification) {
-        if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                    PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
-        manager.notify(tag, ID, notification)
+        if (canPost) manager.notify(tag, ID, notification)
+    }
+
+    fun post(id: Int, notification: Notification) {
+        if (canPost) manager.notify(id, notification)
     }
 
     fun cancel(tag: String) = manager.cancel(tag, ID)
+
+    private val canPost: Boolean
+        get() =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
 
     private fun builder(channel: String, title: String, link: String?): Notification.Builder =
         Notification.Builder(context, channel)
