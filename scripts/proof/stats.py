@@ -73,6 +73,11 @@ def summarize_row(metrics, reps_a, reps_b):
     for name, kind in metrics.items():
         a = [r[name] for r in reps_a if r.get(name) is not None]
         b = [r[name] for r in reps_b if r.get(name) is not None]
+        if kind != "equal":
+            # A timing metric must be a number; anything else is a row bug,
+            # dropped here rather than crashing the whole baseline.
+            a = [v for v in a if isinstance(v, (int, float)) and not isinstance(v, bool)]
+            b = [v for v in b if isinstance(v, (int, float)) and not isinstance(v, bool)]
         if not a and not b:
             continue
         if kind == "equal":
