@@ -189,7 +189,7 @@ class DeepLinkTest {
                 .target
         assertEquals(1.5, encoded.startTime)
         assertNull(encoded.commentId)
-        for (time in listOf("12f", "0x10", "nan", "inf", "604801", "0")) {
+        for (time in listOf("12f", "0x10", "nan", "inf", "604801", "0", "\u0663", "\uFF11\uFF12")) {
             val target = (DeepLink.parse("cap://s/abc?t=$time") as DeepLink.Share).target
             assertNull(time, target.startTime)
         }

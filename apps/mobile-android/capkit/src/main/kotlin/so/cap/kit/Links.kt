@@ -28,7 +28,7 @@ data class ShareTarget(
     internal companion object {
         const val MAX_START_TIME = 7.0 * 24 * 60 * 60
 
-        private val decimal = Regex("""[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?""")
+        private val decimal = Regex("""[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?""")
 
         fun from(id: CapId, query: List<Pair<String, String?>>): ShareTarget {
             fun value(name: String) = query.firstOrNull { it.first == name }?.second
