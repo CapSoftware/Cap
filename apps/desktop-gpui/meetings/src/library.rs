@@ -23,6 +23,8 @@ pub const NOTES_FILE: &str = "notes.json";
 pub const ENHANCED_FILE: &str = "enhanced.json";
 pub const TRANSCRIPT_FILE: &str = "transcript.jsonl";
 pub const AUDIO_DIR: &str = "audio";
+/// The backup microphone's files beside a note's tracks: never one of them.
+pub const BACKUP_AUDIO_STEM: &str = "backup";
 pub const ATTACHMENTS_DIR: &str = "attachments";
 pub const FOLDERS_FILE: &str = "folders.json";
 /// A doc.json that could not be read, kept when the doc is saved again.
@@ -1112,7 +1114,7 @@ fn recovered_audio(dir: &Path) -> Vec<AudioTrack> {
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".ogg") && !n.starts_with('.'))
+        .filter(|n| n.ends_with(".ogg") && !n.starts_with('.') && !n.starts_with(BACKUP_AUDIO_STEM))
         .collect();
     names.sort();
     names

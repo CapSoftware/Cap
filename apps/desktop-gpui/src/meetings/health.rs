@@ -172,7 +172,7 @@ pub fn concerns_with(active: &ActiveMeeting, audio_missed: bool) -> Vec<Concern>
     let mut out = Vec::new();
     // While the backup microphone stands in, its line says so in place of
     // the microphone's own.
-    let covered = active.backup.in_use;
+    let covered = active.backup.set && active.backup.in_use;
     match &active.mic.health {
         _ if covered => out.push(Concern::OnBackup),
         SourceHealth::Error(HealthIssue::MissingPermission) => out.push(Concern::MicPermission),

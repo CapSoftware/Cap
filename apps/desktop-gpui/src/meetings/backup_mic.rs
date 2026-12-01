@@ -35,7 +35,10 @@ pub struct BackupStatus {
 /// (the input the note's own microphone is on, when known): none when the
 /// setting is off or names that same input.
 pub fn wanted(settings: &RecordingSettings, primary: Option<&str>) -> Option<String> {
-    let name = settings.backup_microphone.clone()?;
+    let name = settings
+        .backup_microphone
+        .clone()
+        .filter(|name| !name.trim().is_empty())?;
     let same = match &settings.microphone {
         Microphone::Named(own) => *own == name,
         Microphone::Auto => primary == Some(name.as_str()),
@@ -49,6 +52,7 @@ pub fn wanted(settings: &RecordingSettings, primary: Option<&str>) -> Option<Str
 
 pub struct Planned {
     pub name: String,
+    spans: capture::BackupSpans,
     pub sender: flume::Sender<MicrophoneSamples>,
     pub zeros: Arc<MicZeros>,
 }
@@ -59,6 +63,7 @@ pub fn plan(name: String, spans: capture::BackupSpans) -> (Planned, BackupInput)
     (
         Planned {
             name,
+            spans: spans.clone(),
             sender,
             zeros: zeros.clone(),
         },
@@ -160,7 +165,11 @@ impl Meetings {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                let Some(recording) = this.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
+                // Its own recording, not a later one of the same note.
+                let Some(recording) = this.recording.as_mut().filter(|r| {
+                    r.doc_id == doc_id
+                        && std::sync::Arc::ptr_eq(&r.engine.backup_spans, &planned.spans)
+                }) else {
                     return;
                 };
                 // Automatic may only now have landed on its input.
