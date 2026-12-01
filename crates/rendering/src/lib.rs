@@ -76,6 +76,8 @@ mod transition;
 mod transition_render_tests;
 pub mod yuv_converter;
 mod zoom;
+#[cfg(test)]
+mod zoom_speed_render_tests;
 mod zoom_spring;
 
 pub use coord::*;
@@ -11346,6 +11348,7 @@ mod project_uniforms_tests {
             glide_direction: Default::default(),
             glide_speed: 0.5,
             instant_animation: false,
+            transition_speed: 1.0,
             edge_snap_ratio: 0.25,
         };
         let full = XY::new(936, 702);
