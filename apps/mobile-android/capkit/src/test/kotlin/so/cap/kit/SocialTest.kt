@@ -2,6 +2,7 @@ package so.cap.kit
 
 import java.time.Instant
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -111,5 +112,21 @@ class SocialTest {
             )
         assertEquals(listOf("t" to emptyList<String>()), shape(CommentThreads.build(notThreads)))
         assertEquals(emptyList<CommentThread>(), CommentThreads.build(emptyList()))
+    }
+
+    @Test
+    fun viewerDecodesDefensively() {
+        val viewer =
+            CapJson.json.decodeFromString(
+                CapViewer.serializer(),
+                """{"settings":{"disableComments":true,"disableCaptions":"yes"},"defaultPlaybackSpeed":99,"canDownload":true}""",
+            )
+        assertTrue(viewer.settings.disableComments)
+        assertFalse(viewer.settings.disableCaptions)
+        assertEquals(2f, viewer.defaultPlaybackSpeed)
+        assertTrue(viewer.canDownload)
+        assertFalse(viewer.overShareLimit)
+        assertEquals(1.2f, CapViewer.nearestSpeed(Double.NaN))
+        assertEquals(1.2f, CapViewer.nearestSpeed(1.16))
     }
 }

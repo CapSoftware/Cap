@@ -4,10 +4,12 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -16,15 +18,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -69,6 +73,7 @@ import so.cap.mobile.designsystem.SkeletonBlock
 import so.cap.mobile.designsystem.SkeletonText
 import so.cap.mobile.designsystem.shimmering
 import so.cap.mobile.features.cap.CapDetailModel.Content
+import so.cap.mobile.features.cap.CapDetailModel.Section
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -177,7 +182,7 @@ internal fun openInBrowser(context: Context, url: String) {
     } catch (_: ActivityNotFoundException) {}
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun LoadedContent(
     model: CapDetailModel,
@@ -231,19 +236,62 @@ private fun LoadedContent(
             },
             modifier = Modifier.fillMaxSize(),
         ) {
-            Column(
-                modifier =
-                    Modifier.fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(top = 14.dp, bottom = 24.dp)
-                        .padding(horizontal = CapTheme.spacing),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 14.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                CapHeader(detail, owned)
+                item(key = HEADER_KEY) {
+                    Box(Modifier.padding(horizontal = CapTheme.spacing)) {
+                        CapHeader(detail, owned)
+                    }
+                }
+                val sections = model.sections
+                val current = model.currentSection
+                if (sections.size > 1 && current != null) {
+                    stickyHeader(key = SECTIONS_KEY) { SectionPicker(model, sections, current) }
+                }
+                when (current) {
+                    Section.Comments -> commentsSection(model, player)
+                    null -> {}
+                }
             }
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SectionPicker(model: CapDetailModel, sections: List<Section>, current: Section) {
+    val count = model.threadedCommentCount
+    SingleChoiceSegmentedButtonRow(
+        Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.94f))
+            .padding(horizontal = CapTheme.spacing, vertical = 8.dp)
+    ) {
+        sections.forEachIndexed { index, item ->
+            SegmentedButton(
+                selected = item == current,
+                onClick = { model.section = item },
+                shape = SegmentedButtonDefaults.itemShape(index, sections.size),
+                icon = {},
+            ) {
+                Text(
+                    if (item == Section.Comments && count > 0) {
+                        stringResource(R.string.cap_section_comments_count, CapFormat.count(count))
+                    } else {
+                        stringResource(item.title)
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+private const val HEADER_KEY = "header"
+private const val SECTIONS_KEY = "sections"
 
 @Composable
 private fun PlayerStage(

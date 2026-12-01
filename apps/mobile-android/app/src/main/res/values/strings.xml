@@ -42,11 +42,27 @@
     <string name="cap_public">Public</string>
     <string name="cap_restricted_message">This Cap is private, limited to certain email addresses, or shared with an organization you\'re not in.</string>
     <string name="cap_restricted_title">You don\'t have access</string>
+    <string name="cap_section_comments">Comments</string>
+    <string name="cap_section_comments_count">Comments %1$s</string>
     <string name="cap_untitled">Untitled</string>
     <plurals name="cap_view_count">
         <item quantity="one">%s view</item>
         <item quantity="other">%s views</item>
     </plurals>
+    <string name="comment_anonymous">Anonymous</string>
+    <string name="comment_clip_label">Comment</string>
+    <string name="comment_copy">Copy text</string>
+    <string name="comment_play_from">Play from %1$s</string>
+    <plurals name="comments_count">
+        <item quantity="one">%1$s comment</item>
+        <item quantity="other">%1$s comments</item>
+    </plurals>
+    <string name="comments_empty_message">Comments are pinned to the moment you\'re watching, so everyone can jump straight to it.</string>
+    <string name="comments_empty_title">Be the first to comment</string>
+    <string name="comments_order_newest">Newest first</string>
+    <string name="comments_order_oldest">Oldest first</string>
+    <string name="comments_order_video">Video order</string>
+    <string name="comments_sort_label">Sort comments, %1$s</string>
     <string name="error_text_label">Error: %1$s</string>
     <plurals name="folder_cap_count">
         <item quantity="one">%d Cap</item>

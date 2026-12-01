@@ -591,9 +591,10 @@ class CapDetailModelTest {
             viewer: String = "{}",
             transcriptionStatus: String? = null,
             chapters: String = "[]",
+            comments: String = "[]",
         ): String =
             """{"cap":$cap,"summary":null,"chapters":$chapters,""" +
                 """"transcriptionStatus":${transcriptionStatus?.let { "\"$it\"" }},""" +
-                """"comments":[],"shareUrl":"https://cap.so/s/cap_a","viewer":$viewer}"""
+                """"comments":$comments,"shareUrl":"https://cap.so/s/cap_a","viewer":$viewer}"""
     }
 }

@@ -1,0 +1,369 @@
+package so.cap.mobile.features.cap
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.util.Patterns
+import androidx.annotation.StringRes
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import so.cap.kit.CapComment
+import so.cap.kit.CapFormat
+import so.cap.kit.CommentThread
+import so.cap.mobile.R
+import so.cap.mobile.designsystem.Avatar
+import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.EmptyState
+import so.cap.mobile.designsystem.monospacedDigit
+
+internal fun LazyListScope.commentsSection(model: CapDetailModel, player: CapPlayer?) {
+    val threads = model.orderedThreads
+    if (threads.isEmpty()) {
+        item(key = COMMENTS_EMPTY_KEY) {
+            EmptyState(
+                icon = R.drawable.ic_forum,
+                title = stringResource(R.string.comments_empty_title),
+                modifier = Modifier.padding(vertical = 12.dp),
+                description = stringResource(R.string.comments_empty_message),
+            )
+        }
+        return
+    }
+    item(key = COMMENTS_HEADER_KEY) {
+        CommentsHeader(model, Modifier.padding(horizontal = CapTheme.spacing))
+    }
+    items(threads, key = { it.id }) { thread ->
+        ThreadView(thread, model, player, Modifier.padding(horizontal = CapTheme.spacing))
+    }
+}
+
+@Composable
+private fun CommentsHeader(model: CapDetailModel, modifier: Modifier) {
+    val total = model.threadedCommentCount
+    var sorting by remember { mutableStateOf(false) }
+    val order = stringResource(model.commentOrder.title)
+    val sortLabel = stringResource(R.string.comments_sort_label, order)
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            pluralStringResource(R.plurals.comments_count, total, CapFormat.count(total)),
+            modifier = Modifier.weight(1f).semantics { heading() },
+            style = CapType.headline,
+        )
+        Box {
+            TextButton(
+                onClick = { sorting = true },
+                modifier = Modifier.semantics { contentDescription = sortLabel },
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_swap_vert),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(order, style = CapType.subheadline.copy(fontWeight = FontWeight.Medium))
+            }
+            DropdownMenu(expanded = sorting, onDismissRequest = { sorting = false }) {
+                for (option in CapDetailModel.CommentOrder.entries) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(option.title)) },
+                        onClick = {
+                            model.commentOrder = option
+                            sorting = false
+                        },
+                        trailingIcon =
+                            if (option == model.commentOrder) {
+                                { Icon(painterResource(R.drawable.ic_check), null) }
+                            } else {
+                                null
+                            },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThreadView(
+    thread: CommentThread,
+    model: CapDetailModel,
+    player: CapPlayer?,
+    modifier: Modifier,
+) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        CommentRow(thread.root, model, player, isReply = false)
+        if (thread.replies.isEmpty()) return@Column
+        val line = MaterialTheme.colorScheme.outlineVariant
+        Column(
+            Modifier.padding(start = 12.dp).drawBehind {
+                val inset = 6.dp.toPx()
+                if (size.height <= inset * 2) return@drawBehind
+                drawRoundRect(
+                    color = line,
+                    topLeft = Offset(4.dp.toPx(), inset),
+                    size = Size(2.dp.toPx(), size.height - inset * 2),
+                    cornerRadius = CornerRadius(1.dp.toPx()),
+                )
+            },
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            for (reply in thread.replies) CommentRow(reply, model, player, isReply = true)
+        }
+    }
+}
+
+@Composable
+private fun CommentRow(
+    comment: CapComment,
+    model: CapDetailModel,
+    player: CapPlayer?,
+    isReply: Boolean,
+) {
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val accent = MaterialTheme.colorScheme.primary
+    val authorName =
+        comment.author.name?.trim()?.ifEmpty { null } ?: stringResource(R.string.comment_anonymous)
+    val timestamp = comment.timestamp
+    val nowPlaying by
+        remember(comment.id, timestamp, player) {
+            derivedStateOf {
+                player != null &&
+                    timestamp != null &&
+                    player.currentTime >= timestamp &&
+                    player.currentTime < timestamp + NOW_PLAYING_SECONDS
+            }
+        }
+    val tint by
+        animateColorAsState(
+            if (nowPlaying) accent.copy(alpha = 0.07f) else Color.Transparent,
+            tween(250),
+        )
+    var menu by remember { mutableStateOf(false) }
+    val copyLabel = stringResource(R.string.comment_copy)
+    val playLabel = timestamp?.let {
+        stringResource(R.string.comment_play_from, CapFormat.timestamp(it))
+    }
+    val copy = { copyPlainText(context, R.string.comment_clip_label, comment.content) }
+    val play = { if (timestamp != null) player?.seek(timestamp) }
+    Box {
+        Row(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(tint)
+                .pointerInput(comment.id) {
+                    detectTapGestures(
+                        onLongPress = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            menu = true
+                        }
+                    )
+                }
+                .semantics(mergeDescendants = true) {
+                    customActions = buildList {
+                        add(CustomAccessibilityAction(copyLabel) { copy().let { true } })
+                        if (playLabel != null) {
+                            add(CustomAccessibilityAction(playLabel) { play().let { true } })
+                        }
+                    }
+                }
+                .padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Avatar(
+                name = authorName,
+                imageUrl = comment.author.imageUrl,
+                size = if (isReply) 26.dp else 34.dp,
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            authorName,
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = CapType.subheadline.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            CapFormat.relative(comment.createdAt),
+                            color = secondary,
+                            style = CapType.caption,
+                            maxLines = 1,
+                        )
+                    }
+                    if (timestamp != null && !isReply) {
+                        TimestampChip(timestamp, nowPlaying, onClick = play)
+                    }
+                }
+                LinkifiedText(comment.content, style = CapType.body)
+            }
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(
+                text = { Text(copyLabel) },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_content_copy), null) },
+                onClick = {
+                    menu = false
+                    copy()
+                },
+            )
+            if (playLabel != null) {
+                DropdownMenuItem(
+                    text = { Text(playLabel) },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_play_arrow), null) },
+                    onClick = {
+                        menu = false
+                        play()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimestampChip(time: Double, isActive: Boolean, onClick: () -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    val label = stringResource(R.string.comment_play_from, CapFormat.timestamp(time))
+    val content = if (isActive) Color.White else accent
+    Row(
+        Modifier.clip(CircleShape)
+            .background(if (isActive) accent else accent.copy(alpha = 0.12f))
+            .clickable(role = Role.Button, onClick = onClick)
+            .clearAndSetSemantics {
+                contentDescription = label
+                role = Role.Button
+            }
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            painterResource(if (isActive) R.drawable.ic_volume_up else R.drawable.ic_play_arrow),
+            contentDescription = null,
+            tint = content,
+            modifier = Modifier.size(12.dp),
+        )
+        Text(
+            CapFormat.timestamp(time),
+            color = content,
+            style = CapType.caption.copy(fontWeight = FontWeight.SemiBold).monospacedDigit(),
+        )
+    }
+}
+
+@Composable
+internal fun LinkifiedText(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val accent = MaterialTheme.colorScheme.primary
+    val linked =
+        remember(text, accent) {
+            linkified(
+                text,
+                TextLinkStyles(
+                    SpanStyle(color = accent, textDecoration = TextDecoration.Underline)
+                ),
+            )
+        }
+    Text(linked, modifier = modifier, style = style)
+}
+
+private fun linkified(text: String, styles: TextLinkStyles): AnnotatedString =
+    buildAnnotatedString {
+        append(text)
+        if (text.length >= MAX_LINKIFIED_LENGTH) return@buildAnnotatedString
+        val matcher = Patterns.WEB_URL.matcher(text)
+        var found = 0
+        while (found < MAX_LINKS && matcher.find()) {
+            found += 1
+            val match = matcher.group()
+            val scheme = match.substringBefore("://", "").lowercase()
+            val url =
+                when (scheme) {
+                    "http",
+                    "https" -> match
+                    "" -> "http://$match"
+                    else -> continue
+                }
+            addLink(LinkAnnotation.Url(url, styles), matcher.start(), matcher.end())
+        }
+    }
+
+internal fun copyPlainText(context: Context, @StringRes label: Int, text: String) {
+    context
+        .getSystemService(ClipboardManager::class.java)
+        .setPrimaryClip(ClipData.newPlainText(context.getString(label), text))
+}
+
+private const val COMMENTS_EMPTY_KEY = "comments-empty"
+private const val COMMENTS_HEADER_KEY = "comments-header"
+private const val NOW_PLAYING_SECONDS = 4.0
+private const val MAX_LINKS = 50
+private const val MAX_LINKIFIED_LENGTH = 20_000

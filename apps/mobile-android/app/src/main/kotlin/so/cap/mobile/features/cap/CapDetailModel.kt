@@ -1,6 +1,7 @@
 package so.cap.mobile.features.cap
 
 import androidx.annotation.StringRes
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -19,6 +20,9 @@ import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.CapDetail
 import so.cap.kit.CapId
+import so.cap.kit.CapViewer
+import so.cap.kit.CommentThread
+import so.cap.kit.CommentThreads
 import so.cap.kit.PlaybackKind
 import so.cap.kit.SafeUrl
 import so.cap.kit.ShareTarget
@@ -58,6 +62,16 @@ class CapDetailModel(
         data class Unavailable(@StringRes val message: Int) : Transcript
     }
 
+    enum class Section(@StringRes val title: Int) {
+        Comments(R.string.cap_section_comments)
+    }
+
+    enum class CommentOrder(@StringRes val title: Int) {
+        Oldest(R.string.comments_order_oldest),
+        Newest(R.string.comments_order_newest),
+        Video(R.string.comments_order_video),
+    }
+
     val id: CapId
         get() = target.id
 
@@ -82,6 +96,16 @@ class CapDetailModel(
     var unlockError: CapApiError? by mutableStateOf(null)
         private set
 
+    var section by mutableStateOf(Section.Comments)
+
+    var commentOrder by mutableStateOf(CommentOrder.Oldest)
+
+    val threads: List<CommentThread> by derivedStateOf {
+        CommentThreads.build(detail?.comments.orEmpty())
+    }
+
+    val threadedCommentCount: Int by derivedStateOf { threads.sumOf { 1 + it.replies.size } }
+
     internal var poll: Job? = null
         private set
 
@@ -95,6 +119,34 @@ class CapDetailModel(
 
     val isOwner: Boolean
         get() = detail?.cap?.isOwned(session.credentials.userId) == true
+
+    private val viewer: CapViewer
+        get() = detail?.viewer ?: CapViewer()
+
+    val commentsEnabled: Boolean
+        get() = !viewer.settings.disableComments
+
+    val sections: List<Section>
+        get() = buildList { if (commentsEnabled) add(Section.Comments) }
+
+    val currentSection: Section?
+        get() = sections.let { available ->
+            section.takeIf { it in available } ?: available.firstOrNull()
+        }
+
+    val orderedThreads: List<CommentThread>
+        get() =
+            when (commentOrder) {
+                CommentOrder.Oldest -> threads
+                CommentOrder.Newest -> threads.asReversed()
+                CommentOrder.Video ->
+                    threads.sortedWith(
+                        compareBy(
+                            { it.root.timestamp ?: Double.POSITIVE_INFINITY },
+                            { it.root.createdAt },
+                        )
+                    )
+            }
 
     val captions: List<TranscriptCue>?
         get() {
