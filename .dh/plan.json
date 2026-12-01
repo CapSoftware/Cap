@@ -1,0 +1,9 @@
+{
+ "build": [
+  {"label": "comb", "ref": "9c5373f03e70fbbea7fa326783d7fa967b9a2625"}
+ ],
+ "drive": [
+  {"build": "comb", "rows": "rows-bm.txt", "run": "", "devices": "bm", "slot": "1"},
+  {"build": "comb", "rows": "rows-bm.txt", "run": "", "devices": "bm", "slot": "2"}
+ ]
+}
