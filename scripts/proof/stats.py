@@ -105,6 +105,36 @@ def verdict_exact(base_summary, head_values):
     return "CHANGED"
 
 
+def sequential_decision(kind, base, head_values, envelope_pct, min_reps=3, max_reps=8, z=2.0):
+    """Stop early once the head's evidence is clear.
+
+    After each head rep (from min_reps on), take the median change from the
+    base and its standard error (from the median absolute deviation). Stop
+    with SAME when the whole band (change +- z SE) sits inside the envelope,
+    and with REGRESSION or IMPROVED when it sits wholly beyond it. Otherwise
+    take another rep, up to max_reps, then decide as verdict_perf does.
+    Returns (verdict or None to continue, change %)."""
+    n = len(head_values)
+    if n < min_reps:
+        return None, None
+    scale = abs(base) if base else 1.0
+    changes = [(v - base) / scale * 100 for v in head_values]
+    change = statistics.median(changes)
+    mad = statistics.median(abs(c - change) for c in changes) * 1.4826
+    se = max(mad, 0.25) / (n ** 0.5) * 1.2533  # SE of a median under normal noise
+    lo, hi = change - z * se, change + z * se
+    worse_sign = 1 if kind == "lower" else -1
+    if -envelope_pct <= lo and hi <= envelope_pct:
+        return "SAME", change
+    if worse_sign * lo > envelope_pct and worse_sign * hi > envelope_pct:
+        return "REGRESSION", change
+    if -worse_sign * lo > envelope_pct and -worse_sign * hi > envelope_pct:
+        return "IMPROVED", change
+    if n >= max_reps:
+        return verdict_perf(kind, base, head_values, envelope_pct)
+    return None, change
+
+
 def drifted(control_values, base_summary):
     """True when the base re-measured now sits outside its stored envelope."""
     if not control_values:
