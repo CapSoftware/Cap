@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -93,6 +94,9 @@ import so.cap.mobile.R
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.services.ScreenCaptureConsent
+import so.cap.mobile.services.ScreenRecordingService
+import so.cap.mobile.services.ScreenRecordingState
 
 private val Glass = Color.White.copy(alpha = 0.16f)
 private val Selected = Color.White.copy(alpha = 0.22f)
@@ -114,6 +118,32 @@ fun RecordScreen(
         CameraRecorder(context.applicationContext, model, coordinator.recordings)
     }
     LaunchedEffect(model) { model.commands.collect(recorder::execute) }
+    val consent =
+        rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
+            if (granted != null) {
+                ScreenRecordingService.start(context, granted, model.screenMicrophone)
+            }
+        }
+    LaunchedEffect(model) {
+        model.screenCommands.collect { command ->
+            when (command) {
+                ScreenCommand.AskConsent -> consent.launch(Unit)
+                ScreenCommand.Stop -> ScreenRecordingService.stop(context)
+            }
+        }
+    }
+    LaunchedEffect(model) { ScreenRecordingService.current.collect(model::screenChanged) }
+    val notifications =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(model.mode) {
+        if (
+            model.mode == RecordMode.SCREEN &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !isGranted(context, Manifest.permission.POST_NOTIFICATIONS)
+        ) {
+            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     var asked by rememberSaveable { mutableStateOf(false) }
     val permissions =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -203,30 +233,35 @@ fun RecordScreen(
         }
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
             val phase = model.phase
+            val camera = model.mode == RecordMode.CAMERA
             val live =
-                phase == RecordPhase.Ready ||
-                    phase is RecordPhase.Recording ||
-                    phase == RecordPhase.Finishing
+                camera &&
+                    (phase == RecordPhase.Ready ||
+                        phase is RecordPhase.Recording ||
+                        phase == RecordPhase.Finishing)
             val viewfinderAlpha by animateFloatAsState(if (live) 1f else 0f, tween(250))
             Viewfinder(recorder, Modifier.fillMaxSize().alpha(viewfinderAlpha))
-            when (phase) {
-                RecordPhase.CameraDenied ->
-                    Blocked(
-                        icon = R.drawable.ic_videocam,
-                        title = stringResource(R.string.recorder_camera_denied_title),
-                        message = stringResource(R.string.recorder_camera_denied_message),
-                        action = R.string.recorder_open_settings to { openSettings(context) },
-                    )
-                is RecordPhase.Unavailable ->
-                    Blocked(
-                        icon = R.drawable.ic_videocam_off,
-                        title = stringResource(R.string.recorder_camera_unavailable),
-                        message = phase.message,
-                        action = null,
-                    )
-                RecordPhase.Preparing -> CircularProgressIndicator(color = Color.White)
-                else -> Unit
-            }
+            if (!camera) {
+                ScreenModePanel(capturing = model.screen is ScreenRecordingState.Recording)
+            } else
+                when (phase) {
+                    RecordPhase.CameraDenied ->
+                        Blocked(
+                            icon = R.drawable.ic_videocam,
+                            title = stringResource(R.string.recorder_camera_denied_title),
+                            message = stringResource(R.string.recorder_camera_denied_message),
+                            action = R.string.recorder_open_settings to { openSettings(context) },
+                        )
+                    is RecordPhase.Unavailable ->
+                        Blocked(
+                            icon = R.drawable.ic_videocam_off,
+                            title = stringResource(R.string.recorder_camera_unavailable),
+                            message = phase.message,
+                            action = null,
+                        )
+                    RecordPhase.Preparing -> CircularProgressIndicator(color = Color.White)
+                    else -> Unit
+                }
             Controls(
                 model,
                 coordinator,
@@ -296,10 +331,20 @@ private fun Controls(
                 textAlign = TextAlign.Center,
             )
         }
-        if (!model.isRecording && !finishing) {
-            ModePicker(Modifier.padding(bottom = 20.dp))
+        val screenIdle = model.screen == ScreenRecordingState.Idle
+        if (!model.isRecording && !finishing && screenIdle) {
+            ModePicker(model.mode, model::choose, Modifier.padding(bottom = 20.dp))
         }
-        if (!model.hasMicrophone && phase == RecordPhase.Ready) {
+        if (model.mode == RecordMode.SCREEN && screenIdle) {
+            MicrophoneChip(
+                on = model.screenMicrophone,
+                onClick = {
+                    if (model.hasMicrophone) model.toggleScreenMicrophone()
+                    else openSettings(context)
+                },
+            )
+        }
+        if (model.mode == RecordMode.CAMERA && !model.hasMicrophone && phase == RecordPhase.Ready) {
             Row(
                 Modifier.padding(bottom = 18.dp)
                     .clip(CircleShape)
@@ -336,6 +381,24 @@ private fun Controls(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Spacer(Modifier.size(52.dp))
+            if (model.mode == RecordMode.SCREEN) {
+                val capturing = model.screen is ScreenRecordingState.Recording
+                RecordButton(
+                    isRecording = capturing,
+                    isBusy = model.screen == ScreenRecordingState.Saving,
+                    enabled = model.screen != ScreenRecordingState.Saving,
+                ) {
+                    if (capturing) {
+                        haptics.performHapticFeedback(HapticFeedbackType.ToggleOff)
+                        model.stopScreen()
+                    } else {
+                        haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
+                        model.recordScreen()
+                    }
+                }
+                Spacer(Modifier.size(52.dp))
+                return@Row
+            }
             RecordButton(
                 isRecording = model.isRecording,
                 isBusy = finishing,
@@ -539,30 +602,57 @@ private fun CaptureModeSwitch(compact: Boolean) {
 }
 
 @Composable
-private fun ModePicker(modifier: Modifier) {
-    val soon = stringResource(R.string.recorder_coming_soon)
+private fun ModePicker(mode: RecordMode, onChoose: (RecordMode) -> Unit, modifier: Modifier) {
     Row(
         modifier.clip(CircleShape).background(Glass).padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Box(
-            Modifier.height(34.dp)
-                .clip(CircleShape)
-                .background(Selected)
-                .padding(horizontal = 16.dp)
-                .semantics(mergeDescendants = true) { selected = true },
-            contentAlignment = Alignment.Center,
-        ) {
-            ModeTitle(R.string.recorder_mode_camera, Color.White)
+        for ((option, title) in
+            listOf(
+                RecordMode.CAMERA to R.string.recorder_mode_camera,
+                RecordMode.SCREEN to R.string.recorder_mode_screen,
+            )) {
+            val chosen = option == mode
+            Box(
+                Modifier.height(34.dp)
+                    .clip(CircleShape)
+                    .background(if (chosen) Selected else Color.Transparent)
+                    .clickable(role = Role.Tab) { onChoose(option) }
+                    .padding(horizontal = 16.dp)
+                    .semantics(mergeDescendants = true) { selected = chosen },
+                contentAlignment = Alignment.Center,
+            ) {
+                ModeTitle(title, if (chosen) Color.White else Color.White.copy(alpha = 0.7f))
+            }
         }
-        Box(
-            Modifier.height(34.dp).padding(horizontal = 16.dp).semantics(mergeDescendants = true) {
-                stateDescription = soon
-            },
-            contentAlignment = Alignment.Center,
-        ) {
-            ModeTitle(R.string.recorder_mode_screen, Color.White.copy(alpha = 0.45f))
-        }
+    }
+}
+
+@Composable
+private fun MicrophoneChip(on: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.padding(bottom = 18.dp)
+            .clip(CircleShape)
+            .background(Glass)
+            .clickable(role = Role.Switch, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            painterResource(if (on) R.drawable.ic_graphic_eq else R.drawable.ic_mic_off),
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = Color.White,
+        )
+        Text(
+            stringResource(
+                if (on) R.string.recorder_microphone_on else R.string.recorder_microphone_off
+            ),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White,
+        )
     }
 }
 

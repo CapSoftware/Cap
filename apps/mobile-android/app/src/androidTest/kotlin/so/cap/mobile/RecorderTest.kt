@@ -2,10 +2,12 @@ package so.cap.mobile
 
 import android.Manifest
 import android.content.Intent
+import android.os.Build
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -36,6 +38,12 @@ class RecorderTest {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
         automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            automation.grantRuntimePermission(
+                app.packageName,
+                Manifest.permission.POST_NOTIFICATIONS,
+            )
+        }
         scenario =
             ActivityScenario.launch(
                 Intent(app, MainActivity::class.java)
@@ -58,13 +66,24 @@ class RecorderTest {
     fun theRecorderOffersInstantModeAndTheCamera() {
         compose.onNode(hasContentDescription("Instant Mode")).assertIsSelected()
         compose.onNode(hasText("Camera")).assertIsDisplayed()
-        compose
-            .onNode(hasText("Screen"))
-            .assert(
-                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Coming soon")
-            )
+        compose.onNode(hasText("Screen")).assertIsNotSelected()
         compose.onNode(hasContentDescription("Switch to back camera")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
+    }
+
+    @Test
+    fun screenModeExplainsHowToRecordTheScreen() {
+        compose.onNode(hasText("Screen")).performClick()
+
+        compose.onNode(hasText("Screen")).assertIsSelected()
+        compose.onNode(hasText("Record your screen")).assertIsDisplayed()
+        compose
+            .onNode(hasText("Tap record, then allow Cap to record your screen."))
+            .assertIsDisplayed()
+        compose.onNode(hasText("Microphone on")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Switch to back camera")).assertDoesNotExist()
+        compose.onNode(hasText("Camera")).performClick()
+        compose.onNode(hasContentDescription("Switch to back camera")).assertIsDisplayed()
     }
 
     @Test

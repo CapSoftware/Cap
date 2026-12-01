@@ -19,6 +19,13 @@
     <string name="recorder_camera_denied_message">Allow camera access in Settings to record. Microphone access adds your voice.</string>
     <string name="recorder_open_settings">Open Settings</string>
     <string name="recorder_microphone_off">Microphone off</string>
+    <string name="recorder_microphone_on">Microphone on</string>
+    <string name="screen_panel_title">Record your screen</string>
+    <string name="screen_panel_recording">Recording your screen</string>
+    <string name="screen_panel_recording_hint">Use any app. To stop, tap Stop in the notification or come back here.</string>
+    <string name="screen_panel_step_1">Tap record, then allow Cap to record your screen.</string>
+    <string name="screen_panel_step_2">Use any app. Cap keeps recording.</string>
+    <string name="screen_panel_step_3">Stop from the notification. Your link is ready straight away.</string>
     <string name="recorder_free_limit">Free plan recordings stop at 5 minutes.\nCap Pro has no limit.</string>
     <string name="recorder_discard_title">Discard this recording?</string>
     <string name="recorder_discard_message">It will be deleted and its link will stop working.</string>
