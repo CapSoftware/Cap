@@ -93,6 +93,28 @@ def tool_version(*command):
         return None
 
 
+def relink_absolute(dest, source):
+    """Links to absolute paths would point at the build machine: make the
+    ones inside the copied folder relative and drop the rest."""
+    source = Path(source).resolve()
+    for dirpath, dirnames, filenames in os.walk(dest):
+        for name in dirnames + filenames:
+            path = Path(dirpath) / name
+            if not path.is_symlink():
+                continue
+            target = os.readlink(path)
+            if not os.path.isabs(target):
+                continue
+            resolved = Path(target).resolve()
+            path.unlink()
+            try:
+                inside = dest / resolved.relative_to(source)
+            except ValueError:
+                print("dropped link {} -> {}".format(path.relative_to(dest), target))
+                continue
+            os.symlink(os.path.relpath(inside, path.parent), path)
+
+
 def stage(repo, target, out):
     repo = Path(repo).resolve()
     stage_dir = out / "stage"
@@ -117,7 +139,9 @@ def stage(repo, target, out):
         framework = repo / "target/Frameworks/Spacedrive.framework"
         if not framework.is_dir():
             raise SystemExit("missing " + str(framework) + "; run node scripts/setup.js first")
-        shutil.copytree(framework, stage_dir / "Frameworks/Spacedrive.framework", symlinks=True)
+        dest = stage_dir / "Frameworks/Spacedrive.framework"
+        shutil.copytree(framework, dest, symlinks=True)
+        relink_absolute(dest, framework)
         os.symlink("../Frameworks", bin_dir / "Frameworks")
     return stage_dir
 
