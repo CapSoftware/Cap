@@ -1167,19 +1167,32 @@ fn a_wallpaper_used_twice_counts_once() {
 }
 
 /// The preview stood a thumbnail in for a wallpaper the catalogue did not
-/// list yet, so no download began. When a refresh lists it, the count of
-/// missing wallpapers stays the same but the preview must go out again, so
-/// the download starts.
+/// list yet, so no download began. When a refresh lists it, or its thumbnail
+/// lands while the full picture is still on the way, the count of missing
+/// wallpapers stays the same but the preview must go out again.
 #[test]
-fn a_newly_listed_wallpaper_sends_the_preview_again() {
+fn a_newly_listed_wallpaper_or_its_thumbnail_sends_the_preview_again() {
     let stood_in = PreviewPlaceholder {
         missing: 1,
         unlisted: 1,
+        unthumbed: 0,
     };
     assert!(!stood_in.should_republish(stood_in));
     assert!(stood_in.should_republish(PreviewPlaceholder {
         missing: 1,
         unlisted: 0,
+        unthumbed: 1,
+    }));
+    let listed = PreviewPlaceholder {
+        missing: 1,
+        unlisted: 0,
+        unthumbed: 1,
+    };
+    assert!(!listed.should_republish(listed));
+    assert!(listed.should_republish(PreviewPlaceholder {
+        missing: 1,
+        unlisted: 0,
+        unthumbed: 0,
     }));
     assert!(stood_in.should_republish(PreviewPlaceholder::default()));
     assert!(!PreviewPlaceholder::default().should_republish(PreviewPlaceholder::default()));
@@ -1188,6 +1201,7 @@ fn a_newly_listed_wallpaper_sends_the_preview_again() {
         PreviewPlaceholder {
             missing: 2,
             unlisted: 1,
+            unthumbed: 0,
         }
     );
 }

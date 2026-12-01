@@ -944,12 +944,13 @@ fn background_sources_mut(
 }
 
 /// The wallpapers a preview stood a thumbnail in for: how many were
-/// missing, and how many of those the catalogue did not list yet, so had no
-/// download to start.
+/// missing, how many of those the catalogue did not list yet, so had no
+/// download to start, and how many had no thumbnail on disk to stand in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PreviewPlaceholder {
     pub missing: usize,
     pub unlisted: usize,
+    pub unthumbed: usize,
 }
 
 impl PreviewPlaceholder {
@@ -960,19 +961,46 @@ impl PreviewPlaceholder {
                 .iter()
                 .filter(|wallpaper| wallpaper.is_err())
                 .count(),
+            unthumbed: 0,
         }
     }
 
-    /// The preview is worth sending again: a wallpaper landed, or the
-    /// catalogue now lists one it did not, whose download can start.
-    pub fn should_republish(self, now: Self) -> bool {
-        self.missing > 0 && (now.missing < self.missing || now.unlisted < self.unlisted)
+    fn in_library(library: &Library, missing: &[Result<&'static str, String>]) -> Self {
+        Self {
+            unthumbed: missing
+                .iter()
+                .filter(|wallpaper| {
+                    wallpaper
+                        .as_ref()
+                        .is_ok_and(|id| preview_thumbnail(library, id).is_none())
+                })
+                .count(),
+            ..Self::of(missing)
+        }
     }
+
+    /// The preview is worth sending again: a wallpaper landed, the
+    /// catalogue now lists one it did not, whose download can start, or a
+    /// thumbnail arrived that can stand in while the full picture loads.
+    pub fn should_republish(self, now: Self) -> bool {
+        self.missing > 0
+            && (now.missing < self.missing
+                || now.unlisted < self.unlisted
+                || now.unthumbed < self.unthumbed)
+    }
+}
+
+/// The bundled or downloaded thumbnail a preview can show for wallpaper `id`.
+fn preview_thumbnail(library: &Library, id: &str) -> Option<PathBuf> {
+    library
+        .thumbnail_path(id)
+        .filter(|thumbnail| thumbnail.to_string_lossy().ends_with("-thumbnail.jpg"))
 }
 
 /// The wallpapers a render of `project` would miss right now.
 pub fn preview_placeholder_now(project: &ProjectConfiguration) -> PreviewPlaceholder {
-    PreviewPlaceholder::of(&library().missing_project_wallpapers(project))
+    let library = library();
+    PreviewPlaceholder::in_library(library, &library.missing_project_wallpapers(project))
 }
 
 /// What the editor preview renders instead of `config` while its wallpaper
@@ -984,7 +1012,8 @@ pub fn preview_placeholder_now(project: &ProjectConfiguration) -> PreviewPlaceho
 pub fn apply_preview_placeholder(config: &mut ProjectConfiguration) -> PreviewPlaceholder {
     let library = library();
     // Counted once per wallpaper however many sections use it.
-    let missing = PreviewPlaceholder::of(&library.missing_project_wallpapers(config));
+    let missing =
+        PreviewPlaceholder::in_library(library, &library.missing_project_wallpapers(config));
     for source in background_sources_mut(config) {
         let Some(Ok(id)) = library.missing_wallpaper(source) else {
             continue;
@@ -992,9 +1021,7 @@ pub fn apply_preview_placeholder(config: &mut ProjectConfiguration) -> PreviewPl
         if library.status(Kind::Wallpaper, id) == ItemStatus::Missing {
             let _ = library.begin(Kind::Wallpaper, id);
         }
-        if let Some(thumbnail) = library.thumbnail_path(id)
-            && thumbnail.to_string_lossy().ends_with("-thumbnail.jpg")
-        {
+        if let Some(thumbnail) = preview_thumbnail(library, id) {
             *source = BackgroundSource::Wallpaper {
                 path: Some(thumbnail.to_string_lossy().into_owned()),
             };
