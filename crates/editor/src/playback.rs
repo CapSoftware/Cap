@@ -225,7 +225,6 @@ fn playback_cursor_timeline(
     memo.get(cursor, hover_changes, &project.cursor)
 }
 
-/// What a segment's cursor timeline is built from.
 type CursorTimelineSources = Vec<(
     Arc<CursorTimelineMemo>,
     Arc<cap_project::CursorEvents>,
