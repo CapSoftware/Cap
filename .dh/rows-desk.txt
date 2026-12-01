@@ -1,0 +1,11 @@
+TTD1-desk-dead16-out16-live64|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired;BlackHole 64ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|16|bgf:floor80/16/30,toneA64:30,gap:16
+TTD2-desk-dead64-out64-live16|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired;BlackHole 64ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|16|bgf:floor80/64/30,toneB:30,gap:16
+TTD3-dead16-floor80-alone|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|14|bgf:floor80/16/30,gap:14
+TTD4-dead16-zeros-alone|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|14|gap:14
+TTD5-dead16-floor70-alone|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|14|bgf:floor70/16/30,gap:14
+TTD6-dead16-dead78hum-alone|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|14|bgf:dead78hum/16/30,gap:14
+TTD7-live16-room76-alone|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|14|bgf:room76/16/30,gap:14
+D8a-quiet16-room76-5s-then-speech|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|20|bgf:room76/16/30,gap:5,say16:14
+D8b-quiet16-floor80-5s-then-speech|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|20|bgf:floor80/16/5,gap:5,say16:14
+TTDN1-named-dead16-floor80-start|named:BlackHole 16ch|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|14|bgf:floor80/16/30,gap:14
+TTDN2-named-live64-pick-dead16|named:BlackHole 64ch|BlackHole 2ch=builtin;BlackHole 16ch=wired;BlackHole 64ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|16|bgf:floor80/16/30,toneA64:30,gap:4,pick:BlackHole 16ch,gap:12
