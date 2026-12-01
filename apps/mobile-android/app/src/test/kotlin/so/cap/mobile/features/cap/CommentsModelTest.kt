@@ -1,6 +1,7 @@
 package so.cap.mobile.features.cap
 
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -328,6 +329,33 @@ class CommentsModelTest {
         assertEquals(listOf("c2"), model.detail?.comments?.map { it.id })
         assertEquals(1, checkNotNull(server).count("DELETE", "/api/mobile/comments/c1"))
         assertEquals("Comment deleted", session.toasts.current.value?.message)
+    }
+
+    @Test
+    fun aRefreshFromBeforeADeleteDoesNotBringTheCommentBack() = runBlocking {
+        val comments = listOf(comment("c1", author = "user_richie"), comment("c2", minute = 2))
+        val stale =
+            HeldReply(
+                json(detail(Samples.cap("cap_a"), comments = comments.joinToString(",", "[", "]")))
+            )
+        val holding = AtomicBoolean(false)
+        val model = model { request ->
+            when {
+                request.method == "DELETE" -> json("""{"success":true}""")
+                holding.get() && request.path == "/api/mobile/caps/cap_a" -> stale.answer()
+                else -> serving(comments)(request)
+            }
+        }
+        model.load().join()
+        holding.set(true)
+
+        val refresh = model.refresh()
+        stale.arrived.await()
+        checkNotNull(model.deleteComment(model.threads.first().root)).join()
+        stale.release.complete(Unit)
+        refresh.join()
+
+        assertEquals(listOf("c2"), model.detail?.comments?.map { it.id })
     }
 
     @Test
