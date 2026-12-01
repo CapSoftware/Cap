@@ -141,6 +141,9 @@ impl Drop for BackupMic {
 /// before it opens, so it never holds that open up.
 const OWN_FIRST: Duration = Duration::from_millis(50);
 const OWN_FIRST_CHECKS: u32 = 40;
+/// How long a step-aside waits for the microphone's move onto the backup's
+/// input to open.
+const ASIDE_WAIT: Duration = Duration::from_secs(10);
 
 impl Meetings {
     /// Opens the backup once the note's own microphone has delivered (or
@@ -239,8 +242,17 @@ impl Meetings {
         backup.aside_pending = true;
         let spans = recording.engine.backup_spans.clone();
         cx.spawn(async move |this, cx| {
+            // A move that never finishes opening keeps the backup (the safe
+            // side); the next tick asks again.
             let opened = match ready {
-                Some(ready) => ready.await.is_ok(),
+                Some(ready) => {
+                    let timer = cx.background_executor().timer(ASIDE_WAIT);
+                    futures_util::pin_mut!(ready, timer);
+                    match futures_util::future::select(ready, timer).await {
+                        futures_util::future::Either::Left((result, _)) => result.is_ok(),
+                        futures_util::future::Either::Right(_) => false,
+                    }
+                }
                 None => true,
             };
             this.update(cx, |this, cx| this.step_aside(&spans, opened, cx))

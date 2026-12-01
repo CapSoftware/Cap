@@ -181,6 +181,8 @@ struct Opts {
     /// A segment found again in the backup, handed over this long after
     /// Stop (counted as on its way until then).
     late_fill: Option<(SegmentJob, Duration)>,
+    /// One word from the backup is counted as on its way and never comes.
+    stuck_fill: bool,
 }
 
 impl Default for Opts {
@@ -205,6 +207,7 @@ impl Default for Opts {
             backup_spans: Vec::new(),
             backup_file: false,
             late_fill: None,
+            stuck_fill: false,
         }
     }
 }
@@ -230,6 +233,7 @@ fn run_opts(opts: Opts) -> Ran {
         backup_spans,
         backup_file,
         late_fill,
+        stuck_fill,
     } = opts;
     let dictionary = dictionary.as_slice();
     let dir = tempfile::tempdir().unwrap();
@@ -267,6 +271,9 @@ fn run_opts(opts: Opts) -> Ran {
             let _ = tx.send(job);
             pending.fetch_sub(1, Ordering::SeqCst);
         });
+    }
+    if stuck_fill {
+        fill_pending.store(1, Ordering::SeqCst);
     }
     drop((segments_tx, partials_tx, commands_tx, missed_tx));
     let config = EngineConfig {
@@ -1817,4 +1824,18 @@ fn backup_words_still_on_their_way_at_stop_are_waited_for() {
     });
     assert_eq!(ran.saved().len(), 1, "the late segment made the transcript");
     assert!(ran.drained());
+}
+
+#[test]
+fn the_final_pass_never_waits_forever_for_backup_words() {
+    let started = Instant::now();
+    let ran = run_opts(Opts {
+        mode: EngineMode::Local(local_model()),
+        segments: vec![job()],
+        stuck_fill: true,
+        ..Opts::default()
+    });
+    assert!(ran.drained(), "it finished without them");
+    assert_eq!(ran.saved().len(), 1, "what did come is kept");
+    assert!(started.elapsed() < FILL_STALL * 10);
 }

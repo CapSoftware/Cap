@@ -23,6 +23,13 @@ use super::{
 };
 
 const SEGMENT_QUEUE: usize = 128;
+/// The final pass stops waiting for words from the backup after this long
+/// with none handed over.
+const FILL_STALL: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(10)
+};
 /// An utterance's `via` when its words came from the backup microphone.
 pub const BACKUP_VIA: &str = "backup";
 /// Transcript lines held while the file can't be written (a full disk), so
@@ -483,6 +490,10 @@ struct Worker {
     backup_spans: super::capture::BackupSpans,
     backup_audio: Vec<AudioPart>,
     fill_pending: Arc<std::sync::atomic::AtomicUsize>,
+    /// The pending count last seen and since when, and whether the final
+    /// pass stopped waiting for it.
+    fill_seen: Option<(usize, Instant)>,
+    fill_gave_up: bool,
     /// A gap being read is one of [`reason::BACKUP`]'s.
     reading_backup: bool,
 }
@@ -801,6 +812,8 @@ impl Worker {
             backup_spans: Default::default(),
             backup_audio,
             fill_pending: Default::default(),
+            fill_seen: None,
+            fill_gave_up: false,
             reading_backup: false,
         };
         worker.status.gaps = worker.gaps.len() as u32;
@@ -926,7 +939,7 @@ impl Worker {
             (!self.unwritten.is_empty()).then(|| Instant::now() + Duration::from_secs(10)),
             self.repair_at.filter(|_| !self.finishing),
             // Checked again soon while words found in the backup are on their way.
-            (self.finishing && self.fill_on_its_way())
+            (self.finishing && !self.fill_gave_up && self.fill_pending.load(Ordering::Acquire) > 0)
                 .then(|| Instant::now() + Duration::from_millis(100)),
         ]
         .into_iter()
@@ -958,8 +971,29 @@ impl Worker {
         }
     }
 
-    fn fill_on_its_way(&self) -> bool {
-        self.fill_pending.load(Ordering::Acquire) > 0
+    /// Words found again in the backup still being handed over at Stop:
+    /// waited for while they keep coming, never longer than [`FILL_STALL`]
+    /// with none arriving.
+    fn fill_on_its_way(&mut self) -> bool {
+        let pending = self.fill_pending.load(Ordering::Acquire);
+        if pending == 0 || self.fill_gave_up {
+            return false;
+        }
+        let now = Instant::now();
+        match self.fill_seen {
+            Some((seen, since)) if seen == pending => {
+                if now.duration_since(since) >= FILL_STALL {
+                    tracing::warn!(
+                        pending,
+                        "words from the backup stopped arriving at Stop: finishing without them"
+                    );
+                    self.fill_gave_up = true;
+                    return false;
+                }
+            }
+            _ => self.fill_seen = Some((pending, now)),
+        }
+        true
     }
 
     fn flush_deadline(&self) -> Option<Instant> {
