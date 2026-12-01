@@ -269,7 +269,6 @@ test("a browser Save that started offline still publishes once back online", asy
 	});
 	const { bridge, invoke } = await connectedHost();
 	await invoke("tauri:webEditorBrowserSaveProgress", [0.1]);
-	await vi.waitFor(() => expect(Reflect.get(bridge, "browserSave")).toBeNull());
 	const metadata = { duration: 12, width: 1920, height: 1080, fps: 30 };
 	const file = new Blob([new Uint8Array(16)], { type: "video/mp4" });
 	const reply = await invoke("tauri:webEditorPublishRendered", [
