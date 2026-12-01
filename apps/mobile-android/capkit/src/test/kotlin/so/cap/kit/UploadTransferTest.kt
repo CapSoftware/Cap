@@ -197,6 +197,35 @@ class UploadTransferTest {
     }
 
     @Test
+    fun reportsProgressUpToTheWholeBodyForEachTargetKind() = runTest {
+        StorageServer { Reply(200) }
+            .use { storage ->
+                val engine = storage.engine()
+                val file = folder.newFile("long clip.mp4").apply { writeBytes(ByteArray(300_000)) }
+                val targets =
+                    listOf(
+                        UploadTarget.Put("${storage.origin}/put", emptyMap()),
+                        UploadTarget.DriveResumable("${storage.origin}/drive", emptyMap()),
+                        UploadTarget.S3Post("${storage.origin}/post", mapOf("key" to "k")),
+                    )
+                for (target in targets) {
+                    val prepared = engine.prepare(file, target)
+                    val reports = mutableListOf<Pair<Long, Long>>()
+                    engine.send(prepared) { sent, total -> reports += sent to total }
+                    val total = prepared.bodyFile.length()
+                    assertTrue(target.url, reports.size > 1)
+                    assertEquals(target.url, total to total, reports.last())
+                    assertTrue(target.url, reports.all { it.second == total })
+                    assertEquals(
+                        target.url,
+                        reports.map { it.first }.sorted(),
+                        reports.map { it.first },
+                    )
+                }
+            }
+    }
+
+    @Test
     fun cancellingTheCallerCancelsTheTransfer() = runTest {
         val arrived = CompletableDeferred<Unit>()
         val release = CountDownLatch(1)
