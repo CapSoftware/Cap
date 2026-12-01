@@ -80,6 +80,7 @@
     <string name="player_fullscreen">Full screen</string>
     <string name="player_label">Video</string>
     <string name="player_pause">Pause</string>
+    <string name="player_picture_in_picture">Picture in Picture</string>
     <string name="player_play">Play</string>
     <string name="player_position">Playback position</string>
     <string name="player_position_value">%1$s of %2$s</string>

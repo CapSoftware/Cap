@@ -53,6 +53,8 @@ class CapPlayer(
 
     var isFullscreen by mutableStateOf(false)
 
+    var isPictureInPicture by mutableStateOf(false)
+
     val controls = ControlsState(scope)
 
     var currentTime by mutableDoubleStateOf(0.0)
@@ -159,7 +161,7 @@ class CapPlayer(
     fun dismissed() {
         presentations -= 1
         scope.launch(Dispatchers.Main) {
-            if (presentations == 0 && !isFullscreen) player.pause()
+            if (presentations == 0 && !isFullscreen && !isPictureInPicture) player.pause()
         }
     }
 

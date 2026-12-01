@@ -258,7 +258,7 @@ private fun PlayerStage(
     ) {
         val playing = !detail.viewer.isScreenshot && !detail.viewer.overShareLimit
         if (playing && player != null && !model.playbackFailed) {
-            if (!player.isFullscreen) CapPlayerSurface(player)
+            if (!player.isFullscreen && !player.isPictureInPicture) CapPlayerSurface(player)
             return@Box
         }
         CapThumbnail(

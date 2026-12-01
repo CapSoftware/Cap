@@ -2,6 +2,7 @@ package so.cap.mobile.features.cap
 
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.graphics.Rect
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.DrawableRes
@@ -52,6 +53,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -77,6 +80,7 @@ import androidx.media3.ui.compose.PlayerSurface
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
@@ -142,13 +146,34 @@ fun CapPlayerSurface(
     title: String? = null,
     chapters: List<Chapter> = emptyList(),
 ) {
-    DisposableEffect(player) {
+    val pictureInPicture = LocalPictureInPicture.current
+    DisposableEffect(player, isFullscreen, pictureInPicture) {
         player.presented()
-        onDispose { player.dismissed() }
+        if (!isFullscreen) pictureInPicture?.shown(player)
+        onDispose {
+            pictureInPicture?.hidden(player)
+            player.dismissed()
+        }
     }
     val label = stringResource(R.string.player_label)
     Box(
-        modifier.fillMaxSize().background(Color.Black).semantics { contentDescription = label },
+        modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .semantics { contentDescription = label }
+            .onGloballyPositioned { coordinates ->
+                if (isFullscreen) return@onGloballyPositioned
+                val bounds = coordinates.boundsInWindow()
+                pictureInPicture?.placed(
+                    player,
+                    Rect(
+                        bounds.left.roundToInt(),
+                        bounds.top.roundToInt(),
+                        bounds.right.roundToInt(),
+                        bounds.bottom.roundToInt(),
+                    ),
+                )
+            },
         contentAlignment = Alignment.Center,
     ) {
         PlayerSurface(
@@ -357,6 +382,16 @@ private fun PlayerControls(
             }
             Spacer(Modifier.weight(1f))
             SpeedMenu(player, enabled = visible)
+            val pictureInPicture = LocalPictureInPicture.current
+            if (!isFullscreen && pictureInPicture?.isSupported == true) {
+                TopBarButton(
+                    R.drawable.ic_picture_in_picture_alt,
+                    stringResource(R.string.player_picture_in_picture),
+                    enabled = visible,
+                ) {
+                    pictureInPicture.enter()
+                }
+            }
             if (!isFullscreen) {
                 TopBarButton(
                     R.drawable.ic_fullscreen,

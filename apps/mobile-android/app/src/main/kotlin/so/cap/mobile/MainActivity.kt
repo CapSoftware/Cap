@@ -2,6 +2,7 @@ package so.cap.mobile
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -14,12 +15,16 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
 import androidx.core.net.toUri
 import androidx.lifecycle.DEFAULT_ARGS_KEY
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.MutableCreationExtras
 import androidx.lifecycle.viewmodel.initializer
@@ -38,6 +43,10 @@ import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
 import so.cap.mobile.features.auth.SignInScreen
 import so.cap.mobile.features.cap.CapDetailModels
+import so.cap.mobile.features.cap.LocalPictureInPicture
+import so.cap.mobile.features.cap.PictureInPicture
+import so.cap.mobile.features.cap.PictureInPictureContent
+import so.cap.mobile.features.cap.PictureInPictureParamsEffect
 import so.cap.mobile.features.settings.SettingsScreen
 
 class MainActivity : ComponentActivity() {
@@ -82,6 +91,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private lateinit var pictureInPicture: PictureInPicture
+
     private var browserClosed = false
 
     private val authTab =
@@ -100,15 +111,35 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val pictureInPicture = PictureInPicture(this)
+        this.pictureInPicture = pictureInPicture
+        addOnPictureInPictureModeChangedListener { mode ->
+            pictureInPicture.modeChanged(
+                active = mode.isInPictureInPictureMode,
+                closed = lifecycle.currentState == Lifecycle.State.CREATED,
+            )
+        }
         if (savedInstanceState == null) intent?.dataString?.let(model::open)
         setContent {
             CompositionLocalProvider(
                 LocalImageLoader provides services.images,
                 LocalCapEnvironment provides services.environment,
+                LocalPictureInPicture provides pictureInPicture,
             ) {
-                CapTheme { Root(model, sessions, capModels, services.version, ::signInWith) }
+                CapTheme {
+                    PictureInPictureParamsEffect(pictureInPicture)
+                    Box(Modifier.fillMaxSize()) {
+                        Root(model, sessions, capModels, services.version, ::signInWith)
+                        pictureInPicture.player?.let { PictureInPictureContent(it) }
+                    }
+                }
             }
         }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) pictureInPicture.enterIfPlaying()
     }
 
     override fun onNewIntent(intent: Intent) {
