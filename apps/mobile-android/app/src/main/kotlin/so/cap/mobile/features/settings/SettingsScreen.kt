@@ -76,7 +76,8 @@ import so.cap.mobile.designsystem.openInBrowser
 
 @Serializable
 enum class SettingsDestination {
-    Profile
+    Profile,
+    Organization,
 }
 
 @Composable
@@ -111,7 +112,7 @@ fun SettingsScreen(
                 )
             }
         }
-        OrganizationSection(session)
+        OrganizationSection(session) { onOpen(SettingsDestination.Organization) }
         SettingsSection(title = stringResource(R.string.settings_app)) {
             SettingsRow(
                 icon = R.drawable.ic_info,
@@ -232,13 +233,12 @@ private fun PlanRow(session: SessionModel) {
 }
 
 @Composable
-private fun OrganizationSection(session: SessionModel) {
-    val bootstrap = session.bootstrap ?: return
-    val active = bootstrap.activeOrganization
-    if (bootstrap.organizations.size <= 1 && active == null) return
+private fun OrganizationSection(session: SessionModel, onOpenSettings: () -> Unit) {
+    val organizations = session.bootstrap?.organizations.orEmpty()
+    val active = session.bootstrap?.activeOrganization
     SettingsSection(title = stringResource(R.string.settings_organization)) {
-        if (bootstrap.organizations.size > 1) {
-            OrganizationPicker(session, bootstrap.organizations, active)
+        if (organizations.size > 1) {
+            OrganizationPicker(session, organizations, active)
         } else if (active != null) {
             SettingsRow(
                 icon = R.drawable.ic_domain,
@@ -247,6 +247,13 @@ private fun OrganizationSection(session: SessionModel) {
             ) {
                 SettingsValue(active.name)
             }
+        }
+        SettingsRow(
+            icon = R.drawable.ic_tune,
+            label = stringResource(R.string.settings_organization_settings),
+            onClick = onOpenSettings,
+        ) {
+            SettingsChevron()
         }
     }
 }

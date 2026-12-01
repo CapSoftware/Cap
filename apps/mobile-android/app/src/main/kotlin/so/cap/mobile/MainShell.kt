@@ -65,6 +65,7 @@ import so.cap.mobile.features.home.FolderScreen
 import so.cap.mobile.features.home.HomeScreen
 import so.cap.mobile.features.home.LoomImportSheet
 import so.cap.mobile.features.home.OpenLinkSheet
+import so.cap.mobile.features.settings.OrganizationScreen
 import so.cap.mobile.features.settings.ProfileScreen
 import so.cap.mobile.features.settings.SettingsDestination
 import so.cap.mobile.features.settings.SettingsScreen
@@ -372,6 +373,8 @@ fun MainShell(
                             val back = { settingsStack.removeLastOrNull() }
                             when (route.destination) {
                                 SettingsDestination.Profile -> ProfileScreen(session) { back() }
+                                SettingsDestination.Organization ->
+                                    OrganizationScreen(session) { back() }
                             }
                         }
                     },
