@@ -74,6 +74,24 @@ class Notifications(private val context: Context) {
             }
             .build()
 
+    fun recordingSaved(capId: String?, text: String): Notification =
+        builder(
+                RECORDING,
+                context.getString(R.string.screen_recording_saved),
+                capId?.let(CapId::parse)?.let(::capLink),
+            )
+            .setSmallIcon(R.drawable.ic_check_circle)
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .build()
+
+    fun recordingFailed(message: String): Notification =
+        builder(RECORDING, message, null)
+            .setSmallIcon(R.drawable.ic_error)
+            .setAutoCancel(true)
+            .build()
+
     fun upload(title: String, kind: LiveKind, state: LiveState, stale: Boolean): Notification {
         val builder =
             builder(
