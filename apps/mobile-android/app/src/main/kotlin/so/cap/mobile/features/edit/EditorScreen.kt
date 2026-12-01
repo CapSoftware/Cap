@@ -1,16 +1,26 @@
 package so.cap.mobile.features.edit
 
+import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -19,11 +29,19 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -89,41 +107,110 @@ fun EditorScreen(
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun EditorContent(model: EditorModel, preview: EditorPreview?) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        Box(
-            Modifier.weight(1f).fillMaxWidth().clearAndSetSemantics {},
-            contentAlignment = Alignment.Center,
+    val view = LocalView.current
+    val clips = model.timeline.clips.size
+    var shownClips by remember { mutableIntStateOf(clips) }
+    LaunchedEffect(clips) {
+        if (clips != shownClips) view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        shownClips = clips
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 600.dp && maxHeight >= 600.dp
+        Column(
+            modifier = Modifier.fillMaxSize().padding(bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            if (preview != null) {
-                PlayerSurface(
-                    player = preview.player,
-                    modifier = Modifier.aspectRatio(preview.videoAspect),
-                )
-                if (model.showsSource) {
+            Box(
+                Modifier.weight(1f).fillMaxWidth().clearAndSetSemantics {},
+                contentAlignment = Alignment.Center,
+            ) {
+                if (preview != null) {
                     PlayerSurface(
-                        player = preview.sourcePlayer,
+                        player = preview.player,
                         modifier = Modifier.aspectRatio(preview.videoAspect),
-                        surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
                     )
+                    if (model.showsSource) {
+                        PlayerSurface(
+                            player = preview.sourcePlayer,
+                            modifier = Modifier.aspectRatio(preview.videoAspect),
+                            surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+                        )
+                    }
+                }
+            }
+            val length = CapFormat.timestamp(model.displayedTimeline.outputDuration)
+            val label = stringResource(R.string.editor_length_label, length)
+            Text(
+                text = "${CapFormat.timestamp(model.outputTime)} / $length",
+                style = CapType.subheadline.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.End,
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .padding(horizontal = CapTheme.spacing)
+                        .alpha(if (model.isTrimming) 0f else 1f)
+                        .semantics { contentDescription = label },
+            )
+            if (wide) {
+                Row(
+                    Modifier.padding(horizontal = CapTheme.spacing),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HistoryTools(model)
+                    EditorTimeline(model, preview, Modifier.weight(1f).padding(horizontal = 6.dp))
+                    ClipTools(model)
+                }
+            } else {
+                EditorTimeline(model, preview, Modifier.padding(horizontal = 15.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = CapTheme.spacing),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    HistoryTools(model)
+                    Spacer(Modifier.weight(1f))
+                    ClipTools(model)
                 }
             }
         }
-        val length = CapFormat.timestamp(model.timeline.outputDuration)
-        val label = stringResource(R.string.editor_length_label, length)
-        Text(
-            text = "${CapFormat.timestamp(model.outputTime)} / $length",
-            style = CapType.subheadline.copy(fontFeatureSettings = "tnum"),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.End,
-            modifier =
-                Modifier.fillMaxWidth()
-                    .padding(horizontal = CapTheme.spacing)
-                    .alpha(if (model.isTrimming) 0f else 1f)
-                    .semantics { contentDescription = label },
+    }
+}
+
+@Composable
+private fun HistoryTools(model: EditorModel) {
+    ToolButton(R.string.editor_undo, R.drawable.ic_undo, model.canUndo, model::undo)
+    ToolButton(R.string.editor_redo, R.drawable.ic_redo, model.canRedo, model::redo)
+}
+
+@Composable
+private fun ClipTools(model: EditorModel) {
+    ToolButton(R.string.editor_split, R.drawable.ic_content_cut, model.canSplit, model::split)
+    ToolButton(R.string.editor_delete, R.drawable.ic_delete, model.canDelete, model::deleteSelected)
+}
+
+@Composable
+private fun ToolButton(
+    @StringRes label: Int,
+    @DrawableRes icon: Int,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val description = stringResource(label)
+    Box(
+        modifier =
+            Modifier.size(48.dp)
+                .alpha(if (enabled) 1f else 0.35f)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.14f))
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(icon),
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(22.dp),
         )
-        EditorTimeline(model, preview, Modifier.padding(horizontal = 15.dp))
     }
 }

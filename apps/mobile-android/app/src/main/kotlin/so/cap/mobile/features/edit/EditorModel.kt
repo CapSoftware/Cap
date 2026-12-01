@@ -13,6 +13,7 @@ import so.cap.kit.CapApi
 import so.cap.kit.CapApiException
 import so.cap.kit.CapEditState
 import so.cap.kit.CapId
+import so.cap.kit.EditHistory
 import so.cap.kit.EditTimeline
 import so.cap.kit.PlaybackKind
 import so.cap.kit.SafeUrl
@@ -39,8 +40,11 @@ class EditorModel(
     var source: String? by mutableStateOf(null)
         private set
 
-    var timeline by mutableStateOf(EditTimeline(state.duration))
+    var history by mutableStateOf(EditHistory(EditTimeline(state.duration)))
         private set
+
+    val timeline: EditTimeline
+        get() = history.timeline
 
     var outputTime by mutableDoubleStateOf(0.0)
         private set
@@ -79,6 +83,21 @@ class EditorModel(
 
     val playheadSource: Double
         get() = displayedTimeline.sourceTime(outputTime)
+
+    val canUndo: Boolean
+        get() = history.canUndo
+
+    val canRedo: Boolean
+        get() = history.canRedo
+
+    val hasChanges: Boolean
+        get() = !timeline.isUnchanged
+
+    val canSplit: Boolean
+        get() = timeline.splitting(outputTime) != null
+
+    val canDelete: Boolean
+        get() = selectedClip?.let { timeline.deleting(it) } != null
 
     var preview: EditorPreview? = null
         set(value) {
@@ -227,8 +246,38 @@ class EditorModel(
 
     private fun apply(next: EditTimeline, seekTo: Double) {
         val previous = timeline
-        timeline = next
+        history = history.applying(next)
         show(next, previous, seekTo)
+    }
+
+    fun split() {
+        val next = timeline.splitting(outputTime) ?: return
+        selectedClip = null
+        apply(next, outputTime)
+    }
+
+    fun deleteSelected() {
+        val index = selectedClip ?: return
+        val next = timeline.deleting(index) ?: return
+        val resumeAt = timeline.outputStarts[index]
+        selectedClip = null
+        apply(next, resumeAt)
+    }
+
+    fun undo() {
+        restore(history.undone() ?: return)
+    }
+
+    fun redo() {
+        restore(history.redone() ?: return)
+    }
+
+    private fun restore(next: EditHistory) {
+        val current = timeline
+        val source = current.sourceTime(outputTime)
+        history = next
+        selectedClip = null
+        show(next.timeline, current, next.timeline.outputTime(source))
     }
 
     private fun show(next: EditTimeline, previous: EditTimeline, seekTo: Double) {
