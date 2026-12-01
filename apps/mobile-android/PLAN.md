@@ -803,7 +803,7 @@ Scope: pipeline A end to end: pick from the Photo Picker or Files, stage and pro
 
 Files: capkit {UploadEngine.kt, PendingUploads.kt}; app/.../app/{UploadCenter.kt, MediaProbe.kt}; app/.../services/UploadWorker.kt; app/.../features/home/{UploadBanner.kt, LoomImportSheet.kt}; manifest: POST_NOTIFICATIONS, foreground service type dataSync.
 
-Commits: (1) request builder for the three target kinds with tests; (2) pending-upload store; (3) staging, probing and image re-encode; (4) upload worker; (5) progress reporting; (6) completion and retry; (7) upload centre and banner; (8) Photos and Files entries; (9) Loom import; (10) progress notification; (11) tests.
+Commits: (1) request builder for the three target kinds with tests; (2) sending a request to storage, once, with a loopback test per target kind; (3) pending-upload store; (4) staging, probing and image re-encode; (5) upload worker; (6) progress reporting; (7) completion and retry; (8) upload centre and banner; (9) Photos and Files entries; (10) Loom import; (11) progress notification; (12) tests.
 
 Acceptance: standing checks; BackgroundUploadTests (5) and the upload parts of UtilityTests ported; a JVM test uploads to a loopback server for each target kind and asserts headers (no Authorization, no reserved headers, correct Content-Range); UI test with the fixture: pick a file pushed with `adb push`, see "Uploading", then "Uploaded"; kill the backgrounded app's process mid-transfer with `adb shell am kill` (not `force-stop`, which also cancels scheduled work) and confirm the worker finishes the transfer and the completion call.
 
