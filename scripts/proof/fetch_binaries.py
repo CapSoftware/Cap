@@ -107,6 +107,8 @@ def verify_tree(root, manifest):
         elif path.stat().st_size != info["size"] or sha256(path) != info["sha256"]:
             problems.append("hash mismatch " + rel)
     for rel, link in manifest.get("links", {}).items():
+        if os.path.isabs(link):
+            continue
         path = root / rel
         if not path.is_symlink() or os.readlink(path) != link:
             problems.append("link mismatch " + rel)
@@ -169,11 +171,14 @@ def download(artifact, dest_dir):
 
 def dispatch(sha, target):
     log("no build for these inputs yet; dispatching {} for {} ({})".format(WORKFLOW, sha[:10], short_target(target)))
-    subprocess.run(
+    result = subprocess.run(
         ["gh", "workflow", "run", WORKFLOW, "-R", GH_REPO, "--ref", "main",
          "-f", "ref=" + sha, "-f", "targets=" + short_target(target)],
-        check=True,
     )
+    if result.returncode != 0:
+        # No dispatch rights here, or the workflow is not on main yet: a build
+        # may still be running for this commit (a push), so wait for it.
+        log("could not dispatch {}; waiting for a build already running".format(WORKFLOW))
 
 
 def wait_for(name, wait_min):
@@ -237,11 +242,21 @@ def main(argv=None):
             return 2
         tree = work / "tree"
         with tarfile.open(work / "zip" / "cap-bin.tar.gz") as tar:
+            members = []
             for member in tar.getmembers():
                 if member.name.startswith(("/", "..")) or "/../" in member.name:
                     log("refusing archive entry " + member.name)
                     return 2
-            tar.extractall(tree)
+                # Older builds kept the framework's links to absolute build
+                # paths (Headers): nothing loads them, and safe extraction
+                # refuses them.
+                if member.issym() and os.path.isabs(member.linkname):
+                    continue
+                members.append(member)
+            if sys.version_info >= (3, 12):
+                tar.extractall(tree, members=members, filter="data")
+            else:
+                tar.extractall(tree, members=members)
         problems = verify_tree(tree, manifest)
         if not args.no_smoke:
             problems += smoke(tree, target)
