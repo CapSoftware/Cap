@@ -1,4 +1,4 @@
-package so.cap.mobile.services
+package so.cap.mobile.app
 
 import android.Manifest
 import android.app.Notification
@@ -11,7 +11,7 @@ import android.os.Build
 import kotlin.math.roundToInt
 import so.cap.mobile.R
 
-class UploadNotifications(private val context: Context) {
+class Notifications(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
 
     init {

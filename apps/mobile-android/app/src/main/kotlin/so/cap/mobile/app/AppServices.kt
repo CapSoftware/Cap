@@ -60,6 +60,8 @@ class AppServices(
 
     val workManager = WorkManager.getInstance(context)
 
+    val notifications = Notifications(context)
+
     val uploadCenter = UploadCenter(this, context)
 
     val images: ImageLoader =

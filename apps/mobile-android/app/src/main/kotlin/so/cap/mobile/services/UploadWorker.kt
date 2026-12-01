@@ -40,7 +40,9 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
     private val services
         get() = (applicationContext as CapApplication).services
 
-    private val notifications by lazy { UploadNotifications(applicationContext) }
+    private val notifications
+        get() = services.notifications
+
     private var lastFraction = -1.0
     private var lastNotified = -1.0
     private val serverReports = ProgressThrottle(5.seconds)
