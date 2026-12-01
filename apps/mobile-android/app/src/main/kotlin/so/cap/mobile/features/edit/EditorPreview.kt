@@ -15,6 +15,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +44,15 @@ class EditorPreview(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var ticker: Job? = null
+
+    val filmstrip =
+        Filmstrip(
+            client,
+            url,
+            model.state.duration,
+            (THUMBNAIL_DP * context.resources.displayMetrics.density).roundToInt(),
+            scope,
+        )
     private var shown = EditTimeline(0.0)
 
     init {
@@ -128,6 +138,7 @@ class EditorPreview(
 
     private companion object {
         const val TICK_MILLIS = 33L
+        const val THUMBNAIL_DP = 96
         const val MIN_ASPECT = 0.4f
         const val MAX_ASPECT = 2.4f
     }
