@@ -26,6 +26,7 @@ class CapDetailModels(
     private val api: CapApi,
     private val media: OkHttpClient,
     private val preferences: PlaybackPreferences,
+    private val nowPlaying: NowPlaying,
 ) : ViewModel() {
     private class Entry(val model: CapDetailModel, val scope: CoroutineScope) {
         var player: CapPlayer? by mutableStateOf(null)
@@ -50,17 +51,22 @@ class CapDetailModels(
         scope.launch {
             val url = snapshotFlow { model.mediaUrl }.filterNotNull().first()
             val speed = preferences.speed()
-            entry.player =
+            val cap = model.detail?.cap
+            val player =
                 CapPlayer(
                     application,
                     media,
                     url,
                     speed,
                     preferences,
-                    knownDuration = model.detail?.cap?.durationSeconds,
+                    title = cap?.title ?: "Cap",
+                    artist = cap?.ownerName?.ifEmpty { null },
+                    knownDuration = cap?.durationSeconds,
                     pendingStart = target.startTime,
                     onFailed = model::reportPlaybackFailure,
                 )
+            entry.player = player
+            nowPlaying.attach(application, player)
         }
         return model
     }
@@ -72,7 +78,10 @@ class CapDetailModels(
         gone.forEach { route ->
             entries.remove(route)?.let { entry ->
                 entry.scope.cancel()
-                entry.player?.release()
+                entry.player?.let { player ->
+                    nowPlaying.detach(player)
+                    player.release()
+                }
             }
         }
     }

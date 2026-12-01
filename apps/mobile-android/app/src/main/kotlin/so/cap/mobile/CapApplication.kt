@@ -5,12 +5,14 @@ import so.cap.kit.CapEnvironment
 import so.cap.mobile.app.AppServices
 import so.cap.mobile.app.PlaybackPreferences
 import so.cap.mobile.app.imageDiskCache
+import so.cap.mobile.features.cap.NowPlaying
 
 open class CapApplication : Application() {
     private val imageCache by lazy { imageDiskCache(this) }
     private val playback by lazy {
         PlaybackPreferences(filesDir.resolve("datastore/playback.preferences_pb"))
     }
+    val nowPlaying = NowPlaying()
     private var provider = lazy {
         AppServices(this, CapEnvironment.PRODUCTION, imageCache, playback)
     }

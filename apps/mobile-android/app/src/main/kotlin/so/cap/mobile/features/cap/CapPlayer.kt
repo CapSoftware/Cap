@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -34,6 +35,8 @@ class CapPlayer(
     url: String,
     speed: Float,
     private val preferences: PlaybackPreferences,
+    title: String,
+    artist: String?,
     knownDuration: Double?,
     private var pendingStart: Double?,
     private val onFailed: () -> Unit,
@@ -130,7 +133,12 @@ class CapPlayer(
             }
         )
         player.setPlaybackSpeed(speed)
-        player.setMediaItem(MediaItem.fromUri(url))
+        player.setMediaItem(
+            MediaItem.Builder()
+                .setUri(url)
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).build())
+                .build()
+        )
         player.prepare()
     }
 
