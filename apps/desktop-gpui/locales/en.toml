@@ -3748,7 +3748,7 @@ microphone = "Microphone"
 microphone_description = "The microphone that hears you."
 mic_auto = { text = "Automatic", context = "Use the current or default microphone." }
 backup_microphone = "Backup microphone"
-backup_microphone_description = "Records at the same time. If your microphone stops or goes silent, the note uses this one until it's back."
+backup_microphone_description = "Stands in if your microphone stops or goes silent."
 backup_off = "Off"
 backup_bluetooth = "Bluetooth headsets switch to call quality while their microphone is on."
 indicator = "Show the recording indicator"
