@@ -83,6 +83,20 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(result["mode"], "stored")
         self.assertEqual(result["failed"], ["wall_s"])
 
+    def test_a_busier_machine_within_the_envelope_is_not_a_regression(self):
+        # Stored main at 10.0; today main and head both run about 9% slower:
+        # inside the envelope for main (no drift), outside it for the head
+        # against the stored value. The control reps say it is the machine.
+        speed = {"base": 10.0, "base-aa": 10.0, "head": 10.0}
+        row = fake_row(speed)
+        stored = self.stored(row)
+        stored["metrics"]["wall_s"]["envelope_pct"] = 9.5
+        speed["base"] = 10.85
+        speed["head"] = 11.0
+        result = proof.compare_row(self.ctx, row, self.base, str(Path(self.tmp.name) / "head"), stored, 4, 2, {"fake.row.sha"})
+        self.assertEqual(result["mode"], "stored")
+        self.assertNotIn("wall_s", result["failed"])
+
     def test_drifted_machine_remeasures_the_base(self):
         speed = {"base": 10.0, "base-aa": 10.0, "head": 10.0}
         row = fake_row(speed)
