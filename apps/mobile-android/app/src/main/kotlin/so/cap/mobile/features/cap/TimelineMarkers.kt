@@ -132,7 +132,11 @@ private fun MarkerBadge(
         modifier
             .size(BADGE_SIZE.dp)
             .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(
+                onClickLabel = stringResource(R.string.marker_hint),
+                role = Role.Button,
+                onClick = onClick,
+            )
             .clearAndSetSemantics {
                 contentDescription = label
                 role = Role.Button

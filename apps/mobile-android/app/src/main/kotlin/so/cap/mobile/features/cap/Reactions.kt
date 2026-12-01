@@ -55,12 +55,13 @@ internal fun ReactionBar(model: CapDetailModel, player: CapPlayer?, modifier: Mo
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for (emoji in Reactions.emojis) {
             val label = stringResource(R.string.reaction_label, emoji)
+            val reactHint = stringResource(R.string.reaction_hint)
             Box(
                 Modifier.weight(1f)
                     .heightIn(min = 44.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .clickable(role = Role.Button) {
+                    .clickable(onClickLabel = reactHint, role = Role.Button) {
                         haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
                         model.react(emoji, player?.currentTime ?: 0.0)
                     }
@@ -87,6 +88,7 @@ internal fun ReactionCounts(
         modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        val firstHint = stringResource(R.string.reaction_count_hint)
         for (item in model.reactionCounts) {
             val label =
                 pluralStringResource(R.plurals.reaction_count, item.count, item.count, item.emoji)
@@ -95,7 +97,12 @@ internal fun ReactionCounts(
                 modifier =
                     Modifier.clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                        .clickable(role = Role.Button) { item.firstTime?.let { player?.seek(it) } }
+                        .clickable(
+                            onClickLabel = firstHint.takeIf { item.firstTime != null },
+                            role = Role.Button,
+                        ) {
+                            item.firstTime?.let { player?.seek(it) }
+                        }
                         .clearAndSetSemantics {
                             contentDescription = label
                             role = Role.Button

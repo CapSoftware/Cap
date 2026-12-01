@@ -79,6 +79,7 @@
     <string name="composer_add">Add a comment…</string>
     <string name="composer_cancel_reply">Cancel reply</string>
     <string name="composer_not_pinned">Not pinned to a time</string>
+    <string name="composer_pin_hint">change the moment this comment is attached to</string>
     <string name="composer_pin_to">Pin to %1$s</string>
     <string name="composer_pinned_to">Pinned to %1$s</string>
     <string name="composer_reply">Reply to %1$s…</string>
@@ -163,6 +164,7 @@
         <item quantity="one">%1$d comment</item>
         <item quantity="other">%1$d comments</item>
     </plurals>
+    <string name="marker_hint">play from this moment</string>
     <string name="marker_label">%1$s at %2$s</string>
     <plurals name="marker_reactions">
         <item quantity="one">%1$d reaction</item>
@@ -239,6 +241,8 @@
         <item quantity="one">%1$d %2$s reaction</item>
         <item quantity="other">%1$d %2$s reactions</item>
     </plurals>
+    <string name="reaction_count_hint">play from the first one</string>
+    <string name="reaction_hint">add your reaction at the current moment</string>
     <string name="reaction_label">React with %1$s</string>
     <string name="recorder_close">Close</string>
     <string name="settings_account_fallback">Your account</string>

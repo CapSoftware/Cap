@@ -194,7 +194,12 @@ private fun TimestampToggle(model: CapDetailModel, player: CapPlayer?, focused: 
                 .then(
                     if (shown != null) Modifier.background(accent.copy(alpha = 0.14f)) else Modifier
                 )
-                .clickable(role = Role.Button) { open = true }
+                .clickable(
+                    onClickLabel = stringResource(R.string.composer_pin_hint),
+                    role = Role.Button,
+                ) {
+                    open = true
+                }
                 .clearAndSetSemantics {
                     contentDescription = label
                     role = Role.Button
