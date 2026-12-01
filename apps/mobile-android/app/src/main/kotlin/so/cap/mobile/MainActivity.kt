@@ -35,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import so.cap.kit.AuthCallback
+import so.cap.kit.DeepLink
 import so.cap.mobile.app.AppModel
 import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.Phase
@@ -52,6 +53,7 @@ import so.cap.mobile.features.cap.PictureInPicture
 import so.cap.mobile.features.cap.PictureInPictureContent
 import so.cap.mobile.features.cap.PictureInPictureParamsEffect
 import so.cap.mobile.services.RecordingUploadWorker
+import so.cap.mobile.services.ScreenRecordingService
 
 class MainActivity : ComponentActivity() {
     private val services
@@ -129,7 +131,7 @@ class MainActivity : ComponentActivity() {
                 closed = lifecycle.currentState == Lifecycle.State.CREATED,
             )
         }
-        if (savedInstanceState == null) intent?.dataString?.let(model::open)
+        if (savedInstanceState == null) intent?.dataString?.let(::open)
         lifecycleScope.launch(Dispatchers.IO) {
             RecordingUploadWorker.enqueueIfUnfinished(applicationContext, services.recordingUploads)
         }
@@ -166,7 +168,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.dataString?.let(model::open)
+        intent.dataString?.let(::open)
+    }
+
+    private fun open(url: String) {
+        if (DeepLink.parse(url) == DeepLink.StopScreenRecording) ScreenRecordingService.stop(this)
+        model.open(url)
     }
 
     // A browser without Auth Tab returns through the cap://auth intent filter, and the platform
