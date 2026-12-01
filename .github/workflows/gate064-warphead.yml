@@ -1,0 +1,97 @@
+name: gate064 #4387 head row on windows-2022 (new-recording config arm)
+
+on:
+  push:
+    branches: ["ci/gate064-warphead"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    name: head CLI + new-recording config (windows)
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 150
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: gate, persist-credentials: false }
+      - name: Head sha
+        id: h
+        shell: bash
+        run: echo "sha=$(tr -d '\r\n ' < gate/gate064/head.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with: { ref: "${{ steps.h.outputs.sha }}", path: src, persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with: { targets: x86_64-pc-windows-msvc }
+      - name: Native deps
+        shell: bash
+        working-directory: src
+        env: { RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc }
+        run: env -u PSModulePath node scripts/setup.js
+      - name: Build release CLI (as desktop-release.yml) and the config helper
+        shell: bash
+        working-directory: src
+        run: |
+          set -euo pipefail
+          cargo build --release -p cap-muxer --target "$TARGET"
+          cargo build --release -p cap --target "$TARGET"
+          mkdir -p crates/project/examples
+          cp ../gate/gate064/gate064_newcfg_new.rs crates/project/examples/gate064_newcfg.rs
+          cargo run -q -p cap-project --example gate064_newcfg > ../newcfg-head.json
+          pkg="$RUNNER_TEMP/pkg"; mkdir -p "$pkg/bin"; rel="target/$TARGET/release"
+          git rev-parse HEAD > "$pkg/commit.txt"
+          cp "$rel/cap.exe" "$rel/cap-muxer.exe" "$pkg/bin/"
+          for d in target/ffmpeg/bin target/native-deps/dxc target/native-deps/onnxruntime/lib target/native-deps/vcruntime "$rel"; do
+            if [ -d "$d" ]; then find "$d" -maxdepth 1 -iname '*.dll' -exec cp {} "$pkg/bin/" \; ; fi
+          done
+          cp ../newcfg-head.json "$pkg/"
+          (cd "$pkg" && tar -czf "../cli-head.tgz" .)
+      - uses: actions/upload-artifact@v4
+        with: { name: cli-head, path: "${{ runner.temp }}/cli-head.tgz", retention-days: 5 }
+
+  warp:
+    name: windows-2022 WARP export, main vs head (old-style and new-recording config)
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: gate, persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: cli-windows, run-id: 46656871372, github-token: "${{ github.token }}", path: dl/main }
+      - uses: actions/download-artifact@v4
+        with: { name: cli-head, path: dl/head }
+      - name: Unpack (head2 = byte copy of head)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for s in main head; do mkdir -p bins/$s && tar -xzf dl/$s/*.tgz -C bins/$s && cat bins/$s/commit.txt; done
+          cp -r bins/head bins/head2
+          mkdir -p cfg && cp gate/gate064/newcfg-main.json cfg/ && cp bins/head/newcfg-head.json cfg/newcfg-head.json && cp cfg/newcfg-head.json cfg/newcfg-head2.json
+          choco install ffmpeg -y --no-progress >/dev/null
+      - name: Record the fixture with main's CLI (cursor sweep + clicks) and build projects
+        shell: bash
+        run: |
+          set -euo pipefail
+          python gate/gate064/mkmotion.py proj/motion.cap bins/main/bin/cap.exe cfg proj main head head2
+          ls proj
+      - name: Export rows
+        shell: bash
+        run: |
+          set -euo pipefail
+          FF=$(dirname "$(command -v ffmpeg)")
+          A="--arm main=bins/main/bin/cap.exe --arm head=bins/head/bin/cap.exe --arm head2=bins/head2/bin/cap.exe"
+          python gate/gate064/exptime7.py out/new $A --proj new=proj/new-{side}.cap --kinds p1080 --reps 4 --ff "$FF"
+          python gate/gate064/exptime7.py out/old $A --proj old=proj/old.cap --kinds p1080 --reps 4 --ff "$FF"
+      - name: Pack text results
+        if: always()
+        shell: bash
+        run: mkdir -p res && find out -name '*.json' -exec sh -c 'mkdir -p res/$(dirname "$1") && cp "$1" res/"$1"' _ {} \;
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: warphead-results, path: res, retention-days: 5 }
