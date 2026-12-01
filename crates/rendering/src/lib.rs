@@ -37,6 +37,7 @@ use tokio::sync::mpsc;
 
 pub mod audio_visualizer;
 pub mod camera3d;
+pub mod camera_picture;
 pub mod composite_frame;
 mod coord;
 pub mod cpu_yuv;
@@ -1130,6 +1131,99 @@ fn validate_timeline(
     Ok(())
 }
 
+/// Whether an export of `project` can draw a composite layer that needs the
+/// full pipeline ([`CompositeVideoFrameUniforms::uses_layer_filters`]). False
+/// only for a project with none of what can: Enhance, a visible camera, a
+/// decorative frame, zooms, scenes, clip transitions, titles, style or 3D
+/// camera segments, or a screen drawn more than 2x smaller than its source.
+/// A project this gets wrong still renders the same pixels: its first draw
+/// that needs the full pipeline compiles it.
+pub(crate) fn export_may_need_layer_filters(
+    options: &RenderOptions,
+    project: &ProjectConfiguration,
+    resolution_base: XY<u32>,
+    screen_sizes: &[XY<u32>],
+    has_camera: bool,
+    software_adapter: bool,
+) -> bool {
+    let enhances = !software_adapter
+        && !options.preserve_screen_alpha
+        && project.screen_enhancement.effective_strength() > 0.0;
+    let framed = project
+        .background
+        .frame
+        .as_ref()
+        .is_some_and(FrameConfiguration::is_active);
+    let camera_shown = has_camera && !project.camera.hide;
+    let animated = project.timeline.as_ref().is_some_and(|timeline| {
+        // Every track, so a new one doesn't compile until it has a decision.
+        let cap_project::TimelineConfiguration {
+            // Zoom blur, or they move or resize the screen and camera
+            // (titles through their takeover layouts).
+            zoom_segments,
+            scene_segments,
+            transitions,
+            text_segments,
+            style_segments,
+            camera3d_segments,
+            // Drawn by their own layers, or not drawn.
+            segments: _,
+            mask_segments: _,
+            caption_segments: _,
+            keyboard_segments: _,
+            audio_segments: _,
+            image_segments: _,
+            shape_segments: _,
+        } = timeline;
+        !zoom_segments.is_empty()
+            || !scene_segments.is_empty()
+            || !transitions.is_empty()
+            || !text_segments.is_empty()
+            || !style_segments.is_empty()
+            || !camera3d_segments.is_empty()
+    });
+    if enhances || framed || camera_shown || animated {
+        return true;
+    }
+    let crop = ProjectUniforms::get_crop(options, project)
+        .size
+        .map(f64::from);
+    let screen_size = options.screen_size.map(f64::from);
+    screen_sizes.iter().any(|&source_size| {
+        let layout =
+            ProjectUniforms::display_layout(options, project, resolution_base, source_size);
+        let shrink = crop * source_size.map(f64::from) / screen_size / layout.content_size;
+        // Written so NaN counts as shrunk.
+        !(shrink.x <= 2.0 && shrink.y <= 2.0)
+    })
+}
+
+fn export_segments_may_need_layer_filters(
+    constants: &RenderVideoConstants,
+    project: &ProjectConfiguration,
+    resolution_base: XY<u32>,
+    render_segments: &[RenderSegment],
+) -> bool {
+    let screen_sizes: Vec<XY<u32>> = render_segments
+        .iter()
+        .map(|segment| {
+            let (width, height) = segment.decoders.screen_video_dimensions();
+            XY::new(width, height)
+        })
+        .collect();
+    let has_camera = render_segments
+        .iter()
+        .any(|segment| segment.decoders.camera_video_dimensions().is_some());
+    export_may_need_layer_filters(
+        &constants.options,
+        project,
+        resolution_base,
+        &screen_sizes,
+        has_camera,
+        constants.is_software_adapter,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn render_video_to_channel(
     constants: &RenderVideoConstants,
@@ -1222,10 +1316,17 @@ pub async fn render_video_to_channel(
         frame_renderer.deliver_owned_frames();
     }
 
-    let mut layers = RendererLayers::new_with_options(
+    let mut layers = RendererLayers::new_for_export(
         &constants.device,
         &constants.queue,
         constants.is_software_adapter,
+        &constants._adapter.get_info(),
+        export_segments_may_need_layer_filters(
+            constants,
+            project,
+            resolution_base,
+            &render_segments,
+        ),
     );
 
     if let Some(first_segment) = render_segments.first() {
@@ -1684,6 +1785,7 @@ fn take_pooled_layers(device: &wgpu::Device, key: &str) -> Option<RendererLayers
 pub fn prebuild_spare_layers(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
+    adapter: &wgpu::AdapterInfo,
     is_software_adapter: bool,
 ) {
     let has_spare = LAYERS_POOL.lock().is_ok_and(|pool| {
@@ -1693,7 +1795,8 @@ pub fn prebuild_spare_layers(
     if has_spare {
         return;
     }
-    let layers = RendererLayers::new_with_options(device, queue, is_software_adapter);
+    // No project yet, so the full pipeline compiles in the background.
+    let layers = RendererLayers::new_for_export(device, queue, is_software_adapter, adapter, true);
     return_pooled_layers(device.clone(), SPARE_LAYERS.to_string(), layers);
 }
 
@@ -1811,10 +1914,17 @@ pub async fn render_video_to_channel_nv12(
             layers
         })
         .unwrap_or_else(|| {
-            RendererLayers::new_with_options(
+            RendererLayers::new_for_export(
                 &constants.device,
                 &constants.queue,
                 constants.is_software_adapter,
+                &constants._adapter.get_info(),
+                export_segments_may_need_layer_filters(
+                    constants,
+                    project,
+                    resolution_base,
+                    &render_segments,
+                ),
             )
         });
 
@@ -2816,6 +2926,7 @@ pub struct RenderVideoConstants {
     pub recording_meta: RecordingMeta,
     pub background_textures: std::sync::Arc<BackgroundTextureCache>,
     pub is_software_adapter: bool,
+    camera_picture: camera_picture::CameraPictureCache,
     adapter_name: String,
     frozen_recorded_cursors: Option<FrozenRecordedCursorAssets>,
     project_styles: ProjectStyleCache,
@@ -3030,6 +3141,17 @@ impl RenderVideoConstants {
         self.meta.is_audio_only()
     }
 
+    /// The project's camera picture, for a recording with no camera track.
+    /// A recorded camera always wins over a picture.
+    pub fn camera_picture(&self, project: &ProjectConfiguration) -> Option<DecodedFrame> {
+        if self.options.camera_size.is_some() {
+            return None;
+        }
+        let picture = project.camera_picture.as_deref()?;
+        self.camera_picture
+            .frame(&self.recording_meta.project_path, picture)
+    }
+
     pub fn set_audio_levels(&self, levels: Option<Arc<AudioLevels>>) {
         if let Ok(mut current) = self.audio_levels.write() {
             *current = levels;
@@ -3090,6 +3212,7 @@ impl RenderVideoConstants {
             recording_meta,
             frozen_recorded_cursors: None,
             project_styles: ProjectStyleCache::default(),
+            camera_picture: Default::default(),
             audio_levels: Default::default(),
             is_software_adapter: shared.is_software_adapter,
             adapter_name,
@@ -3122,6 +3245,7 @@ impl RenderVideoConstants {
             recording_meta,
             frozen_recorded_cursors: None,
             project_styles: ProjectStyleCache::default(),
+            camera_picture: Default::default(),
             audio_levels: Default::default(),
             is_software_adapter: shared.is_software_adapter,
             adapter_name,
@@ -3185,6 +3309,7 @@ impl RenderVideoConstants {
             recording_meta,
             frozen_recorded_cursors: None,
             project_styles: ProjectStyleCache::default(),
+            camera_picture: Default::default(),
             audio_levels: Default::default(),
             is_software_adapter,
             adapter_name,
@@ -3375,6 +3500,9 @@ pub struct ProjectUniforms {
     display: CompositeVideoFrameUniforms,
     camera: Option<CompositeVideoFrameUniforms>,
     camera_only: Option<CompositeVideoFrameUniforms>,
+    /// The camera slot shows the project's still picture: there is nothing
+    /// for the per-frame background blur to do.
+    camera_is_picture: bool,
     /// Decorative frame chrome around the display; `None` when no frame style
     /// is active.
     pub frame_chrome: Option<frame_chrome::FrameChromeUniforms>,
@@ -4423,6 +4551,9 @@ impl ProjectUniforms {
     }
 
     fn camera_background_effect_mode(&self) -> Option<cap_camera_effects::BlurMode> {
+        if self.camera_is_picture {
+            return None;
+        }
         blur_mode_from_config(&self.project.camera.background_blur).filter(|mode| {
             *mode != cap_camera_effects::BlurMode::Remove
                 || (self.camera.is_some() && self.scene.regular_camera_transition_opacity() > 0.01)
@@ -4756,12 +4887,16 @@ impl ProjectUniforms {
     ) -> Self {
         let project = shared_project.as_ref();
         let options = &constants.options;
-        let camera_size = options.camera_size.map(|size| {
-            segment_frames
-                .camera_frame
-                .as_ref()
-                .map_or(size, |frame| XY::new(frame.width(), frame.height()))
-        });
+        let camera_picture = constants.camera_picture(project);
+        let camera_size = match &camera_picture {
+            Some(picture) => Some(XY::new(picture.width(), picture.height())),
+            None => options.camera_size.map(|size| {
+                segment_frames
+                    .camera_frame
+                    .as_ref()
+                    .map_or(size, |frame| XY::new(frame.width(), frame.height()))
+            }),
+        };
         let output_size = Self::get_output_size(options, project, resolution_base);
         let source_size = segment_frames
             .screen_frame
@@ -5093,7 +5228,7 @@ impl ProjectUniforms {
             let (prev_start, prev_end) =
                 Self::display_bounds(&motion_prev_zoom, display_offset, display_size);
 
-            let scene_blur_strength = if options.camera_size.is_some() && !project.camera.hide {
+            let scene_blur_strength = if camera_size.is_some() && !project.camera.hide {
                 scene.camera_only_motion(&prev_scene)
             } else {
                 0.0
@@ -5904,6 +6039,7 @@ impl ProjectUniforms {
             display,
             camera,
             camera_only,
+            camera_is_picture: camera_picture.is_some(),
             frame_chrome,
             notch,
             display_outer_bounds,
@@ -7262,6 +7398,7 @@ mod style_image_tests {
             recording_meta,
             frozen_recorded_cursors: None,
             project_styles: ProjectStyleCache::default(),
+            camera_picture: Default::default(),
             audio_levels: Default::default(),
             background_textures: Arc::new(BackgroundTextureCache::default()),
             is_software_adapter: false,
@@ -7660,6 +7797,7 @@ mod export_order_tests {
             recording_meta,
             frozen_recorded_cursors: None,
             project_styles: ProjectStyleCache::default(),
+            camera_picture: Default::default(),
             audio_levels: Default::default(),
             background_textures: Arc::new(BackgroundTextureCache::default()),
             is_software_adapter: is_software_adapter || software_path,
@@ -8000,6 +8138,7 @@ mod nv12_flush_tests {
             recording_meta,
             frozen_recorded_cursors: None,
             project_styles: ProjectStyleCache::default(),
+            camera_picture: Default::default(),
             audio_levels: Default::default(),
             background_textures: Arc::new(BackgroundTextureCache::default()),
             is_software_adapter,
@@ -9082,6 +9221,10 @@ pub struct RendererLayers {
     camera_blur_init_failed: bool,
     camera_blur_unavailable: bool,
     realtime_camera_effects: bool,
+    /// The camera picture the camera layers last showed. A replaced picture
+    /// arrives at the same recording time as the old one, which the layers
+    /// would otherwise take for the frame they already have.
+    camera_picture_shown: Option<decoder::DecodedFrameStorageIdentity>,
     #[cfg(test)]
     split_layer_passes: bool,
 }
@@ -9090,6 +9233,17 @@ fn join_layer<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
     handle
         .join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// Which composite pipelines a set of layers compiles.
+#[derive(Clone, Copy)]
+enum CompositePipelines<'a> {
+    /// Main's single full pipeline: previews, thumbnails and tests.
+    Full,
+    /// [`composite_frame::CompositeVideoFramePipeline::new_for_editor`].
+    Editor(&'a wgpu::AdapterInfo),
+    /// [`composite_frame::CompositeVideoFramePipeline::new_for_export`].
+    Export(&'a wgpu::AdapterInfo, bool),
 }
 
 impl RendererLayers {
@@ -9101,6 +9255,25 @@ impl RendererLayers {
         self.display.reset_frame_state();
         self.camera.reset_frame_state();
         self.camera_only.reset_frame_state();
+        self.camera_picture_shown = None;
+    }
+
+    fn follow_camera_picture(&mut self, picture: Option<&DecodedFrame>) {
+        let Some(picture) = picture else {
+            self.camera_picture_shown = None;
+            return;
+        };
+        let identity = picture.storage_identity();
+        if self
+            .camera_picture_shown
+            .as_ref()
+            .is_some_and(|shown| shown.matches(&identity))
+        {
+            return;
+        }
+        self.camera.reset_frame_state();
+        self.camera_only.reset_frame_state();
+        self.camera_picture_shown = Some(identity);
     }
 
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
@@ -9112,7 +9285,48 @@ impl RendererLayers {
         queue: &wgpu::Queue,
         prefer_cpu_conversion: bool,
     ) -> Self {
-        Self::new_with_overlay_layers(device, queue, prefer_cpu_conversion, true)
+        Self::new_with_overlay_layers(
+            device,
+            queue,
+            prefer_cpu_conversion,
+            true,
+            CompositePipelines::Full,
+        )
+    }
+
+    /// Layers for the editor's preview, with
+    /// [`composite_frame::CompositeVideoFramePipeline::new_for_editor`].
+    pub fn new_for_editor(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        prefer_cpu_conversion: bool,
+        adapter: &wgpu::AdapterInfo,
+    ) -> Self {
+        Self::new_with_overlay_layers(
+            device,
+            queue,
+            prefer_cpu_conversion,
+            true,
+            CompositePipelines::Editor(adapter),
+        )
+    }
+
+    /// Layers for an export, with
+    /// [`composite_frame::CompositeVideoFramePipeline::new_for_export`].
+    pub fn new_for_export(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        prefer_cpu_conversion: bool,
+        adapter: &wgpu::AdapterInfo,
+        may_need_layer_filters: bool,
+    ) -> Self {
+        Self::new_with_overlay_layers(
+            device,
+            queue,
+            prefer_cpu_conversion,
+            true,
+            CompositePipelines::Export(adapter, may_need_layer_filters),
+        )
     }
 
     pub fn new_for_preparing_preview(
@@ -9127,6 +9341,7 @@ impl RendererLayers {
             queue,
             prefer_cpu_conversion,
             false,
+            CompositePipelines::Full,
         ))
     }
 
@@ -9135,6 +9350,7 @@ impl RendererLayers {
         queue: &wgpu::Queue,
         prefer_cpu_conversion: bool,
         include_overlays: bool,
+        composite_pipelines: CompositePipelines,
     ) -> Self {
         let layers_phase = readiness::Phase::start("layers.new");
         // Each layer compiles its own shaders and pipelines, and none reads
@@ -9166,7 +9382,23 @@ impl RendererLayers {
                 })
             });
             let shared_composite_pipeline = readiness::measure("layers.shared_composite", || {
-                Arc::new(composite_frame::CompositeVideoFramePipeline::new(device))
+                Arc::new(match composite_pipelines {
+                    CompositePipelines::Export(adapter, may_need_layer_filters) => {
+                        composite_frame::CompositeVideoFramePipeline::new_for_export(
+                            device,
+                            adapter,
+                            may_need_layer_filters,
+                        )
+                    }
+                    CompositePipelines::Editor(adapter) => {
+                        composite_frame::CompositeVideoFramePipeline::new_for_editor(
+                            device, adapter,
+                        )
+                    }
+                    CompositePipelines::Full => {
+                        composite_frame::CompositeVideoFramePipeline::new(device)
+                    }
+                })
             });
             let shared_yuv_pipelines = join_layer(shared_yuv_pipelines);
 
@@ -9212,6 +9444,7 @@ impl RendererLayers {
                 camera_blur_init_failed: false,
                 camera_blur_unavailable: false,
                 realtime_camera_effects: false,
+                camera_picture_shown: None,
                 #[cfg(test)]
                 split_layer_passes: false,
             }
@@ -9457,7 +9690,16 @@ impl RendererLayers {
         self.cursor
             .prepare(segment_frames, cursor, uniforms, constants);
 
-        let camera_frame_data = if segment_frames.segment_has_camera {
+        let camera_picture = constants.camera_picture(&uniforms.project);
+        self.follow_camera_picture(camera_picture.as_ref());
+        let has_camera = segment_frames.segment_has_camera || camera_picture.is_some();
+        let camera_frame_data = if let Some(picture) = &camera_picture {
+            Some((
+                XY::new(picture.width(), picture.height()),
+                picture,
+                segment_frames.recording_time,
+            ))
+        } else if segment_frames.segment_has_camera {
             constants.options.camera_size.and_then(|_| {
                 segment_frames.camera_frame.as_ref().map(|frame| {
                     // Use the decoded frame's own dimensions rather than the project's
@@ -9479,7 +9721,7 @@ impl RendererLayers {
         self.camera.prepare(
             &constants.device,
             &constants.queue,
-            if render_display && segment_frames.segment_has_camera {
+            if render_display && has_camera {
                 uniforms.camera
             } else {
                 None
@@ -9490,7 +9732,7 @@ impl RendererLayers {
         self.camera_only.prepare(
             &constants.device,
             &constants.queue,
-            if render_display && segment_frames.segment_has_camera {
+            if render_display && has_camera {
                 uniforms.camera_only
             } else {
                 None
@@ -9627,7 +9869,16 @@ impl RendererLayers {
             .prepare(segment_frames, cursor, uniforms, constants);
         timings.cursor_prepare_duration = start.elapsed();
 
-        let camera_frame_data = if segment_frames.segment_has_camera {
+        let camera_picture = constants.camera_picture(&uniforms.project);
+        self.follow_camera_picture(camera_picture.as_ref());
+        let has_camera = segment_frames.segment_has_camera || camera_picture.is_some();
+        let camera_frame_data = if let Some(picture) = &camera_picture {
+            Some((
+                XY::new(picture.width(), picture.height()),
+                picture,
+                segment_frames.recording_time,
+            ))
+        } else if segment_frames.segment_has_camera {
             constants.options.camera_size.and_then(|_| {
                 segment_frames.camera_frame.as_ref().map(|frame| {
                     // Use the decoded frame's own dimensions rather than the project's
@@ -9650,7 +9901,7 @@ impl RendererLayers {
         self.camera.prepare_with_encoder(
             &constants.device,
             &constants.queue,
-            if render_display && segment_frames.segment_has_camera {
+            if render_display && has_camera {
                 uniforms.camera
             } else {
                 None
@@ -9664,7 +9915,7 @@ impl RendererLayers {
         self.camera_only.prepare_with_encoder(
             &constants.device,
             &constants.queue,
-            if render_display && segment_frames.segment_has_camera {
+            if render_display && has_camera {
                 uniforms.camera_only
             } else {
                 None
@@ -10774,6 +11025,332 @@ mod notch_bounds_tests {
 mod project_uniforms_tests {
     use super::*;
     use cap_project::{BackgroundSource, CursorMoveEvent};
+
+    #[test]
+    fn export_layer_filter_check_counts_every_feature_that_can_need_one() {
+        let options = RenderOptions {
+            camera_size: None,
+            screen_size: XY::new(1920, 1080),
+            preserve_screen_alpha: false,
+        };
+        let screens = [options.screen_size];
+        let check = |project: &ProjectConfiguration, has_camera: bool, software_adapter: bool| {
+            export_may_need_layer_filters(
+                &options,
+                project,
+                XY::new(1920, 1080),
+                &screens,
+                has_camera,
+                software_adapter,
+            )
+        };
+        let plain = ProjectConfiguration::default();
+        assert!(!check(&plain, false, false));
+
+        let mut enhanced = plain.clone();
+        enhanced.screen_enhancement = cap_project::ScreenEnhancement::on();
+        assert!(check(&enhanced, false, false));
+        // Software adapters never enhance.
+        assert!(!check(&enhanced, false, true));
+
+        assert!(check(&plain, true, false));
+        let mut hidden_camera = plain.clone();
+        hidden_camera.camera.hide = true;
+        assert!(!check(&hidden_camera, true, false));
+
+        let mut framed = plain.clone();
+        framed.background.frame = Some(FrameConfiguration {
+            style: FrameStyle::Browser,
+            ..Default::default()
+        });
+        assert!(check(&framed, false, false));
+
+        let with_timeline = |timeline: serde_json::Value| {
+            let mut project = plain.clone();
+            project.timeline = Some(serde_json::from_value(timeline).expect("timeline"));
+            project
+        };
+        let empty = with_timeline(serde_json::json!({ "segments": [], "zoomSegments": [] }));
+        assert!(!check(&empty, false, false));
+        assert!(check(
+            &with_timeline(serde_json::json!({
+                "segments": [], "zoomSegments": [],
+                "sceneSegments": [{
+                    "start": 2.0, "end": 5.0, "mode": "cameraOnly",
+                    "transitionIn": 0.3, "transitionOut": 0.3
+                }]
+            })),
+            false,
+            false
+        ));
+        let mut styled = empty.clone();
+        let timeline = styled.timeline.as_mut().expect("timeline");
+        timeline.style_segments.push(Default::default());
+        assert!(check(&styled, false, false));
+        // Images and shapes draw with their own layers.
+        let mut overlaid = empty.clone();
+        let timeline = overlaid.timeline.as_mut().expect("timeline");
+        timeline.image_segments.push(Default::default());
+        timeline.shape_segments.push(Default::default());
+        assert!(!check(&overlaid, false, false));
+    }
+
+    /// The editor's layers draw the same frames as main's while the project
+    /// changes under one session: a crop, a zoom with zoom blur, padding, the
+    /// preview quality, and Enhance in the paused preview.
+    #[tokio::test]
+    async fn editor_layers_draw_the_same_frames_through_live_changes() {
+        let mut constants = cursor_test_constants().await;
+        let size = XY::new(800, 600);
+        constants.options.screen_size = size;
+        let mut rgba = Vec::with_capacity((size.x * size.y * 4) as usize);
+        for y in 0..size.y {
+            for x in 0..size.x {
+                let ink = (x / 3 + y / 5) % 4 == 0 || (x % 41 < 2 && y % 7 < 5);
+                let v = if ink { 30 } else { 225 };
+                rgba.extend_from_slice(&[v, (x % 256) as u8, (y % 256) as u8, 255]);
+            }
+        }
+        let source = DecodedFrame::new(rgba, size.x, size.y);
+        let events = CursorEvents::default();
+        let adapter = constants._adapter.get_info();
+        let mut editor_renderer = FrameRenderer::new(&constants);
+        let mut main_renderer = FrameRenderer::new(&constants);
+        let mut editor_layers = RendererLayers::new_for_editor(
+            &constants.device,
+            &constants.queue,
+            constants.is_software_adapter,
+            &adapter,
+        );
+        let mut main_layers = RendererLayers::new_with_options(
+            &constants.device,
+            &constants.queue,
+            constants.is_software_adapter,
+        );
+        let zoom_segment = cap_project::ZoomSegment {
+            start: 0.5,
+            end: 1.5,
+            amount: 2.0,
+            mode: cap_project::ZoomMode::Manual { x: 0.3, y: 0.4 },
+            glide_direction: Default::default(),
+            glide_speed: 0.5,
+            instant_animation: false,
+            edge_snap_ratio: 0.25,
+        };
+        let full = XY::new(936, 702);
+        let half = XY::new(468, 351);
+        let steps: [(&str, XY<u32>, u32, fn(&mut ProjectConfiguration), bool); 8] = [
+            ("full quality", full, 6, |_| {}, false),
+            (
+                "crop",
+                full,
+                12,
+                |project| {
+                    project.background.crop = Some(Crop {
+                        position: XY::new(100, 80),
+                        size: XY::new(500, 400),
+                    });
+                },
+                false,
+            ),
+            ("half quality", half, 18, |_| {}, false),
+            (
+                "padding",
+                full,
+                24,
+                |project| project.background.padding = 20.0,
+                false,
+            ),
+            (
+                "zooming in, with zoom blur",
+                full,
+                18,
+                |project| project.screen_motion_blur = 1.0,
+                true,
+            ),
+            ("zoomed in", half, 36, |_| {}, true),
+            (
+                "Enhance in the paused preview",
+                full,
+                36,
+                |project| project.screen_enhancement = cap_project::ScreenEnhancement::on(),
+                true,
+            ),
+            (
+                "Enhance off again",
+                full,
+                6,
+                |project| project.screen_enhancement = Default::default(),
+                false,
+            ),
+        ];
+        let mut project = ProjectConfiguration::default();
+        for (step, resolution_base, frame_number, change, zoomed) in steps {
+            change(&mut project);
+            let mut timeline: cap_project::TimelineConfiguration =
+                serde_json::from_value(serde_json::json!({
+                    "segments": [{ "start": 0.0, "end": 2.0, "timescale": 1.0 }],
+                    "zoomSegments": []
+                }))
+                .expect("timeline");
+            if zoomed {
+                timeline.zoom_segments.push(zoom_segment.clone());
+            }
+            project.timeline = Some(timeline);
+            let zoom = ZoomTransformTimeline::from_project(&project, &events, 2.0, size);
+            let project_arc = Arc::new(project.clone());
+            let time = frame_number as f32 / 30.0;
+            let frames = DecodedSegmentFrames {
+                screen_size: size,
+                screen_frame: Some(source.clone()),
+                camera_frame: None,
+                segment_time: time,
+                recording_time: time,
+                segment_has_camera: false,
+            };
+            let uniforms = |constants: &RenderVideoConstants| {
+                let uniforms = ProjectUniforms::new(
+                    constants,
+                    &project_arc,
+                    frame_number,
+                    30,
+                    resolution_base,
+                    &events,
+                    &frames,
+                    2.0,
+                    &zoom,
+                );
+                if step.starts_with("Enhance in") {
+                    uniforms.with_quality(RenderQuality::PausedPreview)
+                } else {
+                    uniforms
+                }
+            };
+            let edited = editor_renderer
+                .render_immediate(
+                    frames.clone(),
+                    uniforms(&constants),
+                    &events,
+                    true,
+                    &mut editor_layers,
+                )
+                .await
+                .expect("editor frame");
+            let main = main_renderer
+                .render_immediate(
+                    frames.clone(),
+                    uniforms(&constants),
+                    &events,
+                    true,
+                    &mut main_layers,
+                )
+                .await
+                .expect("main frame");
+            assert!(edited.data == main.data, "{step}: preview pixels changed");
+        }
+    }
+
+    /// The export check against the uniforms the screen really gets: a
+    /// project it clears draws no frame with a layer filter, and it counts a
+    /// screen drawn more than 2x smaller than its source as needing one.
+    #[tokio::test]
+    async fn export_layer_filter_check_matches_the_screen_uniforms() {
+        let mut constants = cursor_test_constants().await;
+        let cursor = CursorEvents::default();
+        let (mut cleared, mut flagged) = (0, 0);
+        for (screen, base) in [
+            ((1280, 720), (1920, 1080)),
+            ((1920, 1080), (1920, 1080)),
+            ((2880, 1800), (1920, 1080)),
+            ((3024, 1964), (1920, 1080)),
+            ((3840, 2160), (1920, 1080)),
+            ((3840, 2160), (1280, 720)),
+            ((1920, 1080), (640, 360)),
+            ((2560, 1600), (854, 480)),
+            ((1920, 1080), (3840, 2160)),
+        ] {
+            let screen_size = XY::new(screen.0, screen.1);
+            let resolution_base = XY::new(base.0, base.1);
+            constants.options.screen_size = screen_size;
+            for padding in [0.0, 10.0, 40.0] {
+                for aspect in [
+                    None,
+                    Some(AspectRatio::Wide),
+                    Some(AspectRatio::Vertical),
+                    Some(AspectRatio::Square),
+                ] {
+                    for half_crop in [false, true] {
+                        for position in [None, Some(XY::new(0.3, 0.6))] {
+                            let mut project = ProjectConfiguration::default();
+                            project.background.padding = padding;
+                            project.aspect_ratio = aspect.clone();
+                            project.background.display_position = position;
+                            project.background.crop = half_crop.then(|| Crop {
+                                position: XY::new(screen.0 / 4, screen.1 / 4),
+                                size: XY::new(screen.0 / 2, screen.1 / 2),
+                            });
+                            let may_need = export_may_need_layer_filters(
+                                &constants.options,
+                                &project,
+                                resolution_base,
+                                &[screen_size],
+                                false,
+                                true,
+                            );
+                            let frames = DecodedSegmentFrames {
+                                screen_size,
+                                screen_frame: None,
+                                camera_frame: None,
+                                segment_time: 1.0,
+                                recording_time: 1.0,
+                                segment_has_camera: false,
+                            };
+                            let zoom = ZoomTransformTimeline::from_project(
+                                &project,
+                                &cursor,
+                                2.0,
+                                screen_size,
+                            );
+                            let display = ProjectUniforms::new(
+                                &constants,
+                                &Arc::new(project),
+                                30,
+                                30,
+                                resolution_base,
+                                &cursor,
+                                &frames,
+                                2.0,
+                                &zoom,
+                            )
+                            .display;
+                            let shrink = (0..2)
+                                .map(|axis| {
+                                    (display.crop_bounds[axis + 2] - display.crop_bounds[axis])
+                                        / display.target_size[axis]
+                                })
+                                .fold(0.0f32, f32::max);
+                            let case = format!(
+                                "{screen:?} into {base:?}, padding {padding}, {aspect:?}, half crop {half_crop}, position {position:?}: shrink {shrink}"
+                            );
+                            assert!(may_need || !display.uses_layer_filters(), "{case}");
+                            if (shrink - 2.0).abs() > 0.02 {
+                                assert_eq!(may_need, shrink > 2.0, "{case}");
+                            }
+                            if may_need {
+                                flagged += 1;
+                            } else {
+                                cleared += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            cleared > 50 && flagged > 50,
+            "cleared {cleared}, flagged {flagged}"
+        );
+    }
 
     async fn cursor_test_constants() -> RenderVideoConstants {
         let recording_meta: RecordingMeta = serde_json::from_value(serde_json::json!({

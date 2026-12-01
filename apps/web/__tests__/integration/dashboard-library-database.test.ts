@@ -29,6 +29,10 @@ vi.mock("@cap/database/auth/session", () => ({
 	},
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("next/headers", () => ({
+	cookies: async () => ({ get: () => undefined }),
+}));
+vi.mock("@/app/(org)/dashboard/caps/Caps", () => ({ Caps: () => null }));
 
 const databaseUrl = process.env.CAP_INFRA_TEST_DATABASE_URL;
 const id = () => randomUUID().replaceAll("-", "").slice(0, 15);
@@ -196,6 +200,89 @@ describe.runIf(Boolean(databaseUrl))(
 			expect((await listCapIdsInView({ type: "personal" })).ids.sort()).toEqual(
 				[mine, kept].sort(),
 			);
+		});
+
+		it("shows a Cap as shared on My Caps only when it was shared with the organization", async () => {
+			const { CapsPageView } = await import(
+				"@/app/(org)/dashboard/caps/caps-page-data"
+			);
+			const { orgId, ownerId } = await createOrg();
+			const unshared = await createVideo(ownerId, orgId, { public: false });
+			const shared = await createVideo(ownerId, orgId, { public: false });
+			await database()
+				.insert(Db.sharedVideos)
+				.values({
+					id: id(),
+					videoId: shared,
+					organizationId: orgId as never,
+					sharedByUserId: ownerId as never,
+				});
+			fixture.sessionUserId = ownerId;
+
+			const page = await CapsPageView({ searchParams: {}, view: "library" });
+			const caps: { id: string; sharedOrganizations: { id: string }[] }[] =
+				page.props.data;
+
+			expect(
+				Object.fromEntries(
+					caps.map((cap) => [
+						cap.id,
+						cap.sharedOrganizations.map((org) => org.id),
+					]),
+				),
+			).toEqual({ [unshared]: [], [shared]: [orgId] });
+		});
+
+		it("counts comments and lists each shared organization once on My Caps", async () => {
+			const { CapsPageView } = await import(
+				"@/app/(org)/dashboard/caps/caps-page-data"
+			);
+			const { orgId, ownerId } = await createOrg();
+			const videoId = await createVideo(ownerId, orgId);
+			await database()
+				.insert(Db.sharedVideos)
+				.values({
+					id: id(),
+					videoId,
+					organizationId: orgId as never,
+					sharedByUserId: ownerId as never,
+				});
+			await database()
+				.insert(Db.comments)
+				.values(
+					(["text", "text", "text", "emoji", "emoji"] as const).map((type) => ({
+						id: id() as never,
+						type,
+						content: "hi",
+						authorId: ownerId as never,
+						videoId,
+					})),
+				);
+			fixture.sessionUserId = ownerId;
+
+			const page = await CapsPageView({ searchParams: {}, view: "library" });
+			const caps: {
+				id: string;
+				totalComments: number;
+				totalReactions: number;
+				sharedOrganizations: { id: string }[];
+			}[] = page.props.data;
+
+			expect(
+				caps.map((cap) => ({
+					id: cap.id,
+					totalComments: Number(cap.totalComments),
+					totalReactions: Number(cap.totalReactions),
+					sharedOrganizations: cap.sharedOrganizations.map((org) => org.id),
+				})),
+			).toEqual([
+				{
+					id: videoId,
+					totalComments: 3,
+					totalReactions: 2,
+					sharedOrganizations: [orgId],
+				},
+			]);
 		});
 
 		it("persists a custom space order for everyone and only lets managers change it", async () => {
