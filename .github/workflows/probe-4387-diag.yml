@@ -1,0 +1,57 @@
+name: Probe 4387 fixture diag (temporary)
+
+on:
+  push:
+    branches:
+      - "probe/pr4387-diag*"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  diag-linux:
+    name: linux fixture diff diag (hosted)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: CapSoftware/cap-performance-fixtures
+          path: performance-fixtures
+          persist-credentials: false
+      - name: Install desktop dependencies
+        uses: ./.github/actions/install-desktop-deps
+      - name: Native dependencies
+        env:
+          RUST_TARGET_TRIPLE: x86_64-unknown-linux-gnu
+        run: node scripts/setup.js
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan1 ffmpeg xvfb pulseaudio pulseaudio-utils x11-utils dbus >/dev/null
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cli-linux-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/bins
+          run-id: 46668318588
+          github-token: ${{ github.token }}
+      - name: Diag
+        timeout-minutes: 60
+        shell: bash
+        run: bash .github/pr4387ab/diag.sh
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diag-linux
+          path: |
+            ${{ runner.temp }}/diag/*.txt
+            ${{ runner.temp }}/diag/*.png
+            ${{ runner.temp }}/diag/*.fm
+          retention-days: 7
+
