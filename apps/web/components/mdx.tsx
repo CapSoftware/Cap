@@ -5,6 +5,7 @@ import React, { type ReactNode } from "react";
 import type { Options as RehypePrettyCodeOptions } from "rehype-pretty-code";
 import rehypePrettyCode from "rehype-pretty-code";
 import remarkGfm from "remark-gfm";
+import { CapEmbedPoster } from "./CapEmbedPoster";
 
 interface TableData {
 	headers: string[];
@@ -110,9 +111,17 @@ function Warning(props: WarningProps) {
 
 interface CapEmbedProps {
 	src: string;
+	poster?: string;
+	title?: string;
 }
 
-function CapEmbed({ src }: CapEmbedProps) {
+function CapEmbed({ src, poster, title }: CapEmbedProps) {
+	if (poster) {
+		return (
+			<CapEmbedPoster src={src} poster={poster} title={title ?? "Video"} />
+		);
+	}
+
 	return (
 		<iframe
 			src={src}
