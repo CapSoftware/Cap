@@ -22,10 +22,10 @@ export ANDROID_HOME=$HOME/Library/Android/sdk
 Run the checks from this directory. This is also what CI runs, apart from the debug build:
 
 ```sh
-./gradlew spotlessCheck :capkit:test :app:lintDebug :app:assembleDebug :app:assembleRelease
+./gradlew spotlessCheck :capkit:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
 ```
 
-- `:app:testDebugUnitTest` runs the app's JVM unit tests (the toast timing and the image request rules). It is not part of the line above yet.
+- `:app:testDebugUnitTest` runs the app's JVM unit tests: the toast timing, the image request rules and the thumbnail.
 - `spotlessCheck` checks Kotlin sources and Gradle scripts against ktfmt in the kotlinlang style. `./gradlew spotlessApply` rewrites them.
 - Kotlin warnings fail the build in both modules.
 - Android Lint treats warnings as errors. `app/lint-baseline.xml` is empty and should stay empty.
