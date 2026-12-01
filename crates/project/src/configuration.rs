@@ -1472,9 +1472,42 @@ pub struct ZoomSegment {
     pub instant_animation: bool,
     #[serde(default = "ZoomSegment::default_edge_snap_ratio")]
     pub edge_snap_ratio: f64,
+    /// How fast the zoom moves in and out, as a multiple of the project's
+    /// zoom spring: 0.5 takes twice as long, 2.0 half as long. Only written
+    /// when it differs from 1.0, so default segments save exactly as before.
+    #[serde(
+        default = "ZoomSegment::default_transition_speed",
+        skip_serializing_if = "ZoomSegment::is_default_transition_speed"
+    )]
+    pub transition_speed: f64,
 }
 
 impl ZoomSegment {
+    pub const TRANSITION_SPEED_SLOW: f64 = 0.5;
+    pub const TRANSITION_SPEED_NORMAL: f64 = 1.0;
+    pub const TRANSITION_SPEED_FAST: f64 = 2.0;
+    pub const TRANSITION_SPEED_MIN: f64 = 0.25;
+    pub const TRANSITION_SPEED_MAX: f64 = 4.0;
+
+    pub fn default_transition_speed() -> f64 {
+        Self::TRANSITION_SPEED_NORMAL
+    }
+
+    fn is_default_transition_speed(speed: &f64) -> bool {
+        *speed == Self::TRANSITION_SPEED_NORMAL
+    }
+
+    /// The speed the renderer uses: clamped, with non-finite values reading
+    /// as normal.
+    pub fn effective_transition_speed(&self) -> f64 {
+        if self.transition_speed.is_finite() {
+            self.transition_speed
+                .clamp(Self::TRANSITION_SPEED_MIN, Self::TRANSITION_SPEED_MAX)
+        } else {
+            Self::TRANSITION_SPEED_NORMAL
+        }
+    }
+
     fn default_glide_speed() -> f64 {
         0.5
     }
@@ -6621,6 +6654,41 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(segment.background_color.as_deref(), Some("#102030"));
+    }
+
+    #[test]
+    fn zoom_transition_speed_is_only_written_when_not_normal() {
+        let legacy: ZoomSegment = serde_json::from_value(serde_json::json!({
+            "start": 1.0, "end": 3.0, "amount": 2.0, "mode": "auto"
+        }))
+        .unwrap();
+        assert_eq!(legacy.transition_speed, 1.0);
+        assert_eq!(legacy.effective_transition_speed(), 1.0);
+        let saved = serde_json::to_value(&legacy).unwrap();
+        assert!(saved.get("transitionSpeed").is_none(), "{saved}");
+
+        let slow = ZoomSegment {
+            transition_speed: ZoomSegment::TRANSITION_SPEED_SLOW,
+            ..legacy.clone()
+        };
+        let saved = serde_json::to_value(&slow).unwrap();
+        assert_eq!(saved["transitionSpeed"], 0.5);
+        let reloaded: ZoomSegment = serde_json::from_value(saved).unwrap();
+        assert_eq!(reloaded, slow);
+
+        for (speed, effective) in [
+            (f64::NAN, 1.0),
+            (f64::INFINITY, 1.0),
+            (0.0, ZoomSegment::TRANSITION_SPEED_MIN),
+            (100.0, ZoomSegment::TRANSITION_SPEED_MAX),
+            (2.0, 2.0),
+        ] {
+            let segment = ZoomSegment {
+                transition_speed: speed,
+                ..legacy.clone()
+            };
+            assert_eq!(segment.effective_transition_speed(), effective);
+        }
     }
 
     #[test]

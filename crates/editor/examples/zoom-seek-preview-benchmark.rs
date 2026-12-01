@@ -51,6 +51,7 @@ async fn main() {
             glide_direction: GlideDirection::default(),
             glide_speed: 0.5,
             instant_animation: false,
+            transition_speed: 1.0,
             edge_snap_ratio: 0.25,
         })
         .collect();
