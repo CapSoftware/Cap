@@ -79,6 +79,32 @@ class OrganizationSettingsModelTest {
         }
 
     @Test
+    fun changingTheIconOrRefreshingKeepsTheDrafts() = runBlocking {
+        val session = session { request ->
+            if (request.method == "DELETE") {
+                json(organization("org_cap", "Cap", icon = null))
+            } else {
+                null
+            }
+        }
+        val model = session.organizationModel()
+        model.name.setTextAndPlaceCursorAtEnd("Draft name")
+        model.domain.setTextAndPlaceCursorAtEnd("draft.so")
+
+        checkNotNull(model.changeIcon({ session.api.removeOrganizationIcon() }, "Removed")).join()
+        assertNull(model.settings?.iconUrl)
+        assertEquals("Draft name", model.name.text.toString())
+        assertEquals("draft.so", model.domain.text.toString())
+
+        stored = mapOf("org_cap" to organization("org_cap", "Cap", domain = "cap.so"))
+        model.name.setTextAndPlaceCursorAtEnd("Cap")
+        model.load()
+        assertEquals("Cap", model.name.text.toString())
+        assertEquals("draft.so", model.domain.text.toString())
+        assertTrue(model.canSave)
+    }
+
+    @Test
     fun theEmailRestrictionTakesTheEntriesTheServerAccepts() = runBlocking {
         stored =
             mapOf("org_cap" to organization("org_cap", "Cap", domain = "richie@cap.so, cap.so"))

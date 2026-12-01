@@ -64,10 +64,16 @@ class OrganizationSettingsModel(
             return changed && domainIsValid && trimmedName.isNotEmpty()
         }
 
-    private fun apply(loaded: OrganizationSettings) {
+    private fun apply(loaded: OrganizationSettings, keepEdits: Boolean = false) {
+        val previous = settings
         settings = loaded
-        name.setTextAndPlaceCursorAtEnd(loaded.name)
-        domain.setTextAndPlaceCursorAtEnd(loaded.allowedEmailDomain.orEmpty())
+        if (!keepEdits || previous == null || trimmedName == previous.name) {
+            name.setTextAndPlaceCursorAtEnd(loaded.name)
+        }
+        val domainEdited = normalizedDomain != normalizeRestriction(previous?.allowedEmailDomain)
+        if (!keepEdits || previous == null || !domainEdited) {
+            domain.setTextAndPlaceCursorAtEnd(loaded.allowedEmailDomain.orEmpty())
+        }
     }
 
     suspend fun load() {
@@ -75,8 +81,9 @@ class OrganizationSettingsModel(
         try {
             val loaded = session.api.organizationSettings()
             if (organization != session.organizationId) return
+            val sameOrganization = loadedFor == organization
             loadedFor = organization
-            apply(loaded)
+            apply(loaded, keepEdits = sameOrganization)
             loadError = null
         } catch (failure: CapApiException) {
             if (settings == null) loadError = failure.error
@@ -107,7 +114,7 @@ class OrganizationSettingsModel(
         isUpdatingIcon = true
         return scope.launch {
             try {
-                apply(change())
+                apply(change(), keepEdits = true)
                 session.refreshBootstrap().join()
                 session.toasts.show(done, R.drawable.ic_photo_library)
             } catch (failure: CapApiException) {
