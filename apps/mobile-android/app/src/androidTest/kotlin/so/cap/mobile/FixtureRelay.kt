@@ -71,6 +71,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var extraReplies: Map<String, Int> = emptyMap()
 
+    @Volatile var editDuration: Double? = null
+
     @Volatile
     var capTitles: List<String> = emptyList()
         private set
@@ -150,6 +152,13 @@ class FixtureRelay(private val fixture: String) : Closeable {
         if (refused != null && method == "PATCH" && target.endsWith("/sharing")) {
             refused.await()
             return Reply(500, "application/json", "{}".toByteArray())
+        }
+        val edits = editDuration
+        if (edits != null && target.matches(Regex("/api/mobile/caps/[^/]+/edit(/restore)?"))) {
+            val answer =
+                if (method == "GET") """{"status":"available","duration":$edits,"hasEdits":false}"""
+                else """{"success":true}"""
+            return Reply(200, "application/json", answer.toByteArray())
         }
         if (method == "POST" && target == "/api/mobile/folders") folderHold?.await()
         if (method == "POST" && target.endsWith("/comments")) {
