@@ -104,7 +104,7 @@ Read from each artefact's published POM on 30 November 2026, and AndroidX Browse
 | Tests only | kotlinx.coroutines test 1.11.0 | Apache 2.0 |
 | Tests only | JUnit 4.13.2 | Eclipse Public License 1.0 |
 | Tests only | Hamcrest core 1.3, brought in by JUnit | New BSD, stated in `hamcrest-parent` |
-| Tests only | Compose UI test (`ui-test-junit4` from the BOM), AndroidX Test ext JUnit 1.3.0, runner 1.7.0 and Espresso core 3.7.0, and what they bring in: 15 artefacts that are not in the app, among them JSR 305, Error Prone annotations and `javax.inject` | Apache 2.0 for all 15 |
+| Tests only | Compose UI test (`ui-test-junit4` from the BOM), AndroidX Test ext JUnit 1.3.0, runner 1.7.0, Espresso core 3.7.0 and UI Automator 2.4.1 (with `uiautomator-shell`), and what they bring in: 18 artefacts that are not in the app, among them JSR 305, Error Prone annotations and `javax.inject` | Apache 2.0 for all 18 |
 | Tests only | Hamcrest library 1.3, brought in by Espresso | New BSD, stated in `hamcrest-parent` |
 | Build | Android Gradle plugin 9.5.3 | Apache 2.0 |
 | Build | Kotlin Gradle plugin, Compose compiler plugin and serialization plugin 2.4.21 | Apache 2.0 |

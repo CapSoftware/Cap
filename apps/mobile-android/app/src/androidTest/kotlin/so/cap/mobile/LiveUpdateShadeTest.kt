@@ -1,0 +1,122 @@
+package so.cap.mobile
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import androidx.compose.ui.test.IdlingResource
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import so.cap.mobile.app.SessionHolder
+import so.cap.mobile.app.UploadPhase
+import so.cap.mobile.app.UploadSource
+
+@RunWith(AndroidJUnit4::class)
+class LiveUpdateShadeTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private val app = ApplicationProvider.getApplicationContext<CapApplication>()
+    private val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+    private val relay =
+        FixtureRelay(
+            InstrumentationRegistry.getArguments().getString("capFixtureUrl")
+                ?: "http://localhost:4310"
+        )
+    private val richie = "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie"
+    private val picked = File(app.cacheDir, "Whiteboard.png")
+
+    private var scenario: ActivityScenario<MainActivity>? = null
+    private lateinit var sessions: SessionHolder
+
+    @Before
+    fun forgetEverything() {
+        app.services.vault.clear()
+        app.services.pendingUploads.removeAll()
+        runBlocking { app.services.cache.removeAll() }
+        app.getSystemService(NotificationManager::class.java).cancelAll()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            InstrumentationRegistry.getInstrumentation()
+                .uiAutomation
+                .grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val image = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
+        picked.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        image.recycle()
+    }
+
+    @After
+    fun closeTheApp() {
+        device.pressBack()
+        scenario?.close()
+        relay.close()
+        picked.delete()
+        app.services.vault.clear()
+        app.services.pendingUploads.removeAll()
+        runBlocking { app.services.cache.removeAll() }
+    }
+
+    private fun await(signal: () -> Boolean) {
+        val resource =
+            object : IdlingResource {
+                override val isIdleNow: Boolean
+                    get() = signal()
+            }
+        compose.registerIdlingResource(resource)
+        try {
+            compose.waitForIdle()
+        } finally {
+            compose.unregisterIdlingResource(resource)
+        }
+    }
+
+    @Test
+    fun aFinishedUploadSaysReadyToShareInTheShade() {
+        scenario =
+            ActivityScenario.launch<MainActivity>(
+                    Intent(Intent.ACTION_MAIN)
+                        .setClass(app, MainActivity::class.java)
+                        .putExtra(LaunchArguments.API_BASE_URL, relay.origin)
+                        .putExtra(LaunchArguments.DEBUG_SESSION, richie)
+                )
+                .onActivity { sessions = ViewModelProvider(it)[SessionHolder::class.java] }
+        await { sessions.session != null }
+        compose.waitForIdle()
+        val uploads = app.services.uploadCenter
+        checkNotNull(scenario).onActivity {
+            uploads.enqueue(Uri.fromFile(picked), UploadSource.Files, folderId = null)
+        }
+
+        await { uploads.visibleJob?.phase is UploadPhase.Done }
+
+        val capId = checkNotNull(uploads.visibleJob?.capId)
+        val posted =
+            app.getSystemService(NotificationManager::class.java).activeNotifications.single {
+                it.tag == capId
+            }
+        val extras = posted.notification.extras
+        assertEquals("Whiteboard", extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Ready to share", extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        device.openNotification()
+        device.waitForIdle()
+        assertNotNull(device.findObject(By.text("Ready to share")))
+        assertNotNull(device.findObject(By.text("Whiteboard")))
+    }
+}
