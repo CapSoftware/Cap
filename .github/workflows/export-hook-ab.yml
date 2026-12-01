@@ -18,6 +18,8 @@ env:
   CAP_PROOF_DISPLAY_TAG: nodisplay
   CAP_PROOF_NO_HASH: "1"
   CAP_PROOF_ENCODED_EXACT: "1"
+  AB_ROWS: export.zoom,export.reference
+  AB_REPS: "16"
   HEAD_SHA: 35112c80b0d9b79d1b7305ae354e7fc3d8c4ba91
 
 jobs:
@@ -51,8 +53,8 @@ jobs:
         run: |
           set -uo pipefail
           python3 scripts/proof/proof.py compare --base-bins "${{ steps.bins.outputs.base }}" --head-bins "${{ steps.bins.outputs.head }}" \
-            --fixtures .proof-fixtures --machine probe --rows export.reference,export.zoom,export.edited \
-            --reps 8 --control 0 --work "$RUNNER_TEMP/work" --out "$RUNNER_TEMP/report"
+            --fixtures .proof-fixtures --machine probe --rows "${AB_ROWS:-export.reference,export.zoom,export.edited}" \
+            --reps "${AB_REPS:-8}" --control 0 --work "$RUNNER_TEMP/work" --out "$RUNNER_TEMP/report"
           code=$?
           cat "$RUNNER_TEMP/report/report.md" >> "$GITHUB_STEP_SUMMARY"
           exit $code

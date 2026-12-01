@@ -73,13 +73,21 @@ def encoder_input(path):
     return len(lines), hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
 
 
-def stream_sha(ffmpeg, media):
-    """sha256 over every encoded packet of every stream, without the container:
-    two files with the same encoded video and audio bytes match even when the
-    MP4 metadata (creation time and the like) differs."""
-    out = subprocess.run([ffmpeg, "-v", "error", "-i", str(media), "-map", "0", "-c", "copy", "-f", "streamhash",
+def stream_sha(ffmpeg, media, streams="0"):
+    """sha256 over every encoded packet of the chosen streams, without the
+    container: two files with the same encoded bytes match even when the MP4
+    metadata (creation time and the like) differs."""
+    out = subprocess.run([ffmpeg, "-v", "error", "-i", str(media), "-map", streams, "-c", "copy", "-f", "streamhash",
                           "-hash", "sha256", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
     return hashlib.sha256(out.encode()).hexdigest()[:16] if out.strip() else None
+
+
+def decoded_audio_sha(ffmpeg, media):
+    """sha256 of the decoded audio samples (none when the file has no audio)."""
+    out = subprocess.run([ffmpeg, "-v", "error", "-i", str(media), "-map", "0:a", "-f", "framemd5", "-"],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+    lines = [l.rsplit(",", 1)[-1].strip() for l in out.splitlines() if l and not l.startswith("#")]
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16] if lines else None
 
 
 def psnr_db(ffmpeg, a, b):
@@ -123,6 +131,9 @@ def export_row(fixture_name):
             result["frames"], result["encoded_sha"] = frame_checksums(ctx.ffmpeg, out)
             result["file_sha"] = hashlib.sha256(out.read_bytes()).hexdigest()[:16]
             result["stream_sha"] = stream_sha(ctx.ffmpeg, out)
+            result["video_stream_sha"] = stream_sha(ctx.ffmpeg, out, "0:v")
+            result["audio_stream_sha"] = stream_sha(ctx.ffmpeg, out, "0:a")
+            result["audio_decoded_sha"] = decoded_audio_sha(ctx.ffmpeg, out)
         if ctx.keep_outputs and out.exists():
             result["_output"] = str(out)
         elif not ctx.keep and out.exists():
@@ -146,7 +157,8 @@ EXPORT_METRICS = {
 if os.environ.get("CAP_PROOF_ENCODED_EXACT") == "1":
     # For A/B proofs of the encode path itself: the encoded file's bytes and
     # its decoded frames must match too.
-    EXPORT_METRICS = dict(EXPORT_METRICS, encoded_sha="equal", stream_sha="equal", file_sha="equal")
+    EXPORT_METRICS = dict(EXPORT_METRICS, encoded_sha="equal", audio_decoded_sha="equal", video_stream_sha="equal",
+                          audio_stream_sha="equal", stream_sha="equal", file_sha="equal")
 PSNR_FLOOR_DB = 40.0
 
 # ---------------------------------------------------------------- playback
