@@ -31,6 +31,7 @@ data class RecentRecording(
     val capId: String? = null,
     val shareUrl: String? = null,
     val linkCopied: Boolean = false,
+    val screen: Boolean = false,
 )
 
 class RecordingCoordinator(
@@ -67,9 +68,27 @@ class RecordingCoordinator(
         scope.launch { recordings.events.collect(::handle) }
     }
 
-    fun cameraRecordingStopped(jobId: String) {
+    fun cameraRecordingStopped(jobId: String) = recordingStopped(jobId, screen = false)
+
+    fun screenRecordingStopped(jobId: String) = recordingStopped(jobId, screen = true)
+
+    fun screenRecordingTooShort() {
+        session
+            ?.toasts
+            ?.show("Recording was too short", R.drawable.ic_radio_button_checked, Toast.Style.Info)
+    }
+
+    private fun recordingStopped(jobId: String, screen: Boolean) {
         val link = links.remove(jobId)
-        insert(RecentRecording(jobId, RecentStatus.Uploading(0.0), link?.first, link?.second))
+        insert(
+            RecentRecording(
+                jobId,
+                RecentStatus.Uploading(0.0),
+                link?.first,
+                link?.second,
+                screen = screen,
+            )
+        )
         copyLinkIfNewest(jobId)
         recordings.job(jobId)?.let { publish(it, LivePhase.Uploading) }
         startUploads()

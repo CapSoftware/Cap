@@ -4,8 +4,6 @@ import android.Manifest
 import android.app.Activity
 import android.app.Service
 import android.content.BroadcastReceiver
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -36,7 +34,6 @@ import so.cap.kit.RecordedSegment
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingTrack
 import so.cap.kit.RecordingUploads
-import so.cap.kit.SafeUrl
 import so.cap.media.CaptureClock
 import so.cap.media.MicrophoneCapture
 import so.cap.media.ScreenCapture
@@ -246,28 +243,23 @@ class ScreenRecordingService : Service() {
                     keepScreenRecording(uploads, services.api, job.id, duration)
                 }
             if (kept) {
-                RecordingUploadWorker.enqueue(this@ScreenRecordingService)
+                services.recordingCoordinator.screenRecordingStopped(job.id)
                 saved(uploads.job(job.id), reason)
+            } else if (reason == ScreenRecordingStop.APP) {
+                services.recordingCoordinator.screenRecordingTooShort()
             }
             end()
         }
     }
 
     private fun saved(job: RecordingJob?, reason: ScreenRecordingStop) {
-        val link = job?.shareUrl?.let(SafeUrl::web)
-        if (link != null) {
-            getSystemService(ClipboardManager::class.java)
-                .setPrimaryClip(
-                    ClipData.newPlainText(getString(R.string.cap_link_clip_label), link)
-                )
-        }
         if (reason == ScreenRecordingStop.APP) return
         val text =
             getString(
                 when {
                     reason == ScreenRecordingStop.LIMIT -> R.string.screen_recording_limit
                     reason == ScreenRecordingStop.FAILED -> R.string.screen_recording_write_failed
-                    link != null -> R.string.screen_recording_saved_link
+                    job?.shareUrl != null -> R.string.screen_recording_saved_link
                     else -> R.string.screen_recording_saved_uploading
                 }
             )

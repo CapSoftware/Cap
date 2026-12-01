@@ -197,6 +197,31 @@ class RecordingCoordinatorTest {
     }
 
     @Test
+    fun aStoppedScreenRecordingIsListedAsOneAndItsLinkCopied() {
+        val coordinator = coordinator()
+        val job = job()
+        coordinator.recordings.begin(job)
+        coordinator.screenRecordingStopped(job.id)
+
+        assertEquals("https://cap.so/s/cap_rec", runBlocking { copied.await() })
+        val item = coordinator.recent.single()
+        assertTrue(item.screen)
+        assertTrue(item.linkCopied)
+    }
+
+    @Test
+    fun aScreenRecordingThatWasTooShortSaysSo() {
+        val coordinator = coordinator()
+        coordinator.screenRecordingTooShort()
+
+        assertEquals(
+            "Recording was too short",
+            coordinator.session?.toasts?.current?.value?.message,
+        )
+        assertTrue(coordinator.recent.isEmpty())
+    }
+
+    @Test
     fun theListKeepsTheSixNewestRecordings() {
         val coordinator = coordinator()
         val ids = List(7) { UUID.randomUUID().toString() }

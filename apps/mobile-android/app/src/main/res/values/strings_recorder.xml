@@ -32,6 +32,7 @@
     <string name="recorder_discard">Discard</string>
     <string name="recorder_keep">Keep recording</string>
     <string name="recent_camera_recording">Camera recording</string>
+    <string name="recent_screen_recording">Screen recording</string>
     <string name="recent_uploading">Uploading %1$d%%</string>
     <string name="recent_uploading_copied">Uploading %1$d%% · Link copied</string>
     <string name="recent_ready">Ready to share</string>

@@ -75,7 +75,10 @@ private fun RecentRow(
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                stringResource(R.string.recent_camera_recording),
+                stringResource(
+                    if (item.screen) R.string.recent_screen_recording
+                    else R.string.recent_camera_recording
+                ),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White,
