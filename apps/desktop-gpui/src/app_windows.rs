@@ -8794,8 +8794,6 @@ mod tests {
         });
     }
 
-    /// On Linux the notes window puts the main window away and leaves its
-    /// inputs as they are.
     #[cfg(target_os = "linux")]
     #[gpui::test]
     fn a_meeting_window_keeps_the_main_window_inputs_on_linux(cx: &mut gpui::TestAppContext) {
