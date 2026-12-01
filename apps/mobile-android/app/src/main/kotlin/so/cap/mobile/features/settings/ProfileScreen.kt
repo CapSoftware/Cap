@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -25,8 +26,10 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApiException
+import so.cap.kit.CapUser
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.designsystem.Avatar
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.ErrorText
 
@@ -37,10 +40,27 @@ fun ProfileScreen(session: SessionModel, onBack: () -> Unit) {
     val lastName = rememberTextFieldState()
     var loaded by rememberSaveable { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
+    var isUpdatingImage by remember { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val nameError = stringResource(R.string.profile_name_error)
     val updated = stringResource(R.string.profile_updated)
+    val photoUpdated = stringResource(R.string.profile_photo_updated)
+    val photoRemoved = stringResource(R.string.profile_photo_removed)
+
+    fun updateImage(change: suspend () -> CapUser, done: String) {
+        isUpdatingImage = true
+        scope.launch {
+            try {
+                session.updateUser(change())
+                session.toasts.show(done, R.drawable.ic_photo_library)
+            } catch (failure: CapApiException) {
+                session.toasts.show(failure.error)
+            } finally {
+                isUpdatingImage = false
+            }
+        }
+    }
 
     LaunchedEffect(user) {
         if (loaded || user == null) return@LaunchedEffect
@@ -84,6 +104,20 @@ fun ProfileScreen(session: SessionModel, onBack: () -> Unit) {
             )
         },
     ) {
+        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            ImagePickerControl(
+                title = stringResource(R.string.profile_photo),
+                hasImage = user?.imageUrl != null,
+                isWorking = isUpdatingImage,
+                toasts = session.toasts,
+                onPick = { image ->
+                    updateImage({ session.api.updateProfileImage(image) }, photoUpdated)
+                },
+                onRemove = { updateImage({ session.api.removeProfileImage() }, photoRemoved) },
+            ) {
+                Avatar(name = user?.displayName.orEmpty(), imageUrl = user?.imageUrl, size = 96.dp)
+            }
+        }
         SettingsSection(title = stringResource(R.string.profile_name)) {
             SettingsField(
                 state = firstName,

@@ -132,6 +132,9 @@
     <string name="home_title_personal">My Caps</string>
     <string name="home_title_space">Space</string>
     <string name="home_try_again">Try again</string>
+    <string name="image_picker_change">Change %1$s</string>
+    <string name="image_picker_choose">Choose photo</string>
+    <string name="image_picker_remove">Remove photo</string>
     <string name="link_error">That doesn\'t look like a Cap link.</string>
     <string name="link_footer">Paste a Cap share link to watch it here.</string>
     <string name="link_open">Open</string>
@@ -188,6 +191,9 @@
     <string name="profile_last_name">Last name (optional)</string>
     <string name="profile_name">Name</string>
     <string name="profile_name_error">Enter a first name up to 255 characters.</string>
+    <string name="profile_photo">profile photo</string>
+    <string name="profile_photo_removed">Photo removed</string>
+    <string name="profile_photo_updated">Photo updated</string>
     <string name="profile_title">Profile</string>
     <string name="profile_updated">Profile updated</string>
     <plurals name="reaction_count">
