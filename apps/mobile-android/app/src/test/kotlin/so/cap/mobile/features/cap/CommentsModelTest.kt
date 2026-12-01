@@ -159,6 +159,29 @@ class CommentsModelTest {
     }
 
     @Test
+    fun aFailedSendKeepsWhatWasTypedWhileItWasSending() = runBlocking {
+        val held = HeldReply(json("{}", status = 500))
+        val model = model(handler = serving(listOf(comment("c1")), post = { held.answer() }))
+        model.load().join()
+        model.draft = "First"
+        model.composerTimestamp = 12.5
+
+        val send = checkNotNull(model.sendComment())
+        held.arrived.await()
+        val parent = model.threads.first { it.id == "c1" }.root
+        model.startReply(parent)
+        model.draft = "Second"
+        held.release.complete(Unit)
+        send.join()
+
+        assertEquals("Second", model.draft)
+        assertEquals(parent, model.replyingTo)
+        assertNull(model.composerTimestamp)
+        assertEquals(listOf("c1"), model.threads.map { it.id })
+        assertEquals(CapApiError.Server(500).description, session.toasts.current.value?.message)
+    }
+
+    @Test
     fun aRefreshThatAlreadyHasTheSentCommentShowsItOnce() = runBlocking {
         val sent = comment("c_new", content = "Hello", author = "user_richie")
         val served = CopyOnWriteArrayList<String>()

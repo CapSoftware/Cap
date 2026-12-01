@@ -410,9 +410,11 @@ class CapDetailModel(
                 highlightedCommentId = created.parentCommentId ?: created.id
             } catch (failure: CapApiException) {
                 removeLocal(placeholder.id)
-                draft = text
-                replyingTo = parent
-                composerTimestamp = timestamp
+                if (draft.isEmpty() && replyingTo == null) {
+                    draft = text
+                    replyingTo = parent
+                    composerTimestamp = timestamp
+                }
                 session.toasts.show(failure.error)
             } finally {
                 isSendingComment = false
