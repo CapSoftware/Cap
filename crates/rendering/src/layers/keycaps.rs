@@ -475,8 +475,13 @@ fn push_typed(caps: &mut Vec<Keycap>, typed: &str, style: KeycapStyle) {
     let mut run = String::new();
     let flush = |caps: &mut Vec<Keycap>, run: &mut String| {
         // A comma or full stop that ends a typed word reads as clutter on a
-        // key; the words carry the typing.
-        let word = run.trim_end_matches([',', '.']).to_string();
+        // key; the words carry the typing. Typed on its own, it is the key.
+        let trimmed = run.trim_end_matches([',', '.']);
+        let word = if trimmed.trim().is_empty() {
+            run.clone()
+        } else {
+            trimmed.to_string()
+        };
         run.clear();
         if !word.trim().is_empty() {
             caps.push(Keycap {
@@ -778,6 +783,10 @@ mod tests {
             ]
         );
         assert_eq!(labels("my⇧name", KeycapStyle::MacOs)[0].0, "myName");
+        // Punctuation typed on its own keeps its key.
+        assert_eq!(labels("hi.", KeycapStyle::MacOs)[0].0, "hi");
+        assert_eq!(labels(".", KeycapStyle::MacOs)[0].0, ".");
+        assert_eq!(labels(",", KeycapStyle::Windows)[0].0, ",");
         // A word's first letter is already typed text, in its own case.
         let first = typed_keycaps("l", KeycapStyle::MacOs);
         assert_eq!(
