@@ -97,13 +97,23 @@ If the fixture listens somewhere else, say where:
 - minSdk is 29 and targetSdk is 37. compileSdk is 37.2 because Compose 1.13.0 only compiles against API 37.1 or later.
 - Backup is switched off (`allowBackup="false"`) and both backup rule files exclude every domain, for cloud backup and for device transfer. The saved session is a file in the no-backup directory, sealed with a key that stays in the Android Keystore, so it is neither copied off the device nor readable on it.
 
+## Baseline profile
+
+`baselineprofile/` is a test module that drives the release app and records the classes and methods it uses at start-up. The app ships the profile it produces, and ProfileInstaller compiles it ahead of time on devices that install the app from outside the Play Store. Generating one needs a device or emulator on API 33 or later, or a rooted one on API 28 or later:
+
+```sh
+./gradlew :app:generateBaselineProfile
+```
+
+The profile is written to `app/src/release/generated/baselineProfiles` and is meant to be committed. The journey only starts the app, which shows the sign-in screen, because a release build cannot be pointed at the fixture server. No profile has been generated or measured yet.
+
 ## Dependencies and licences
 
-Read from each artefact's published POM on 30 November 2026, and AndroidX Browser's, Media3's, DataStore's and Material 3 Adaptive's on 1 December 2026.
+Read from each artefact's published POM on 30 November 2026, and AndroidX Browser's, Media3's, DataStore's, Material 3 Adaptive's and the baseline profile libraries' on 1 December 2026.
 
 | Scope | Dependency | Licence |
 |---|---|---|
-| Shipped in the app | Jetpack Compose (BOM 2026.11.01, Material 3 1.5.0), Material 3 Adaptive 1.3.0 (`adaptive`), AndroidX Activity Compose 1.13.0, AndroidX Browser 1.10.0, Navigation 3 1.2.2, kotlinx.coroutines 1.11.0, Coil 3.6.3 (`coil-compose-core`, `coil-network-okhttp`), OkHttp 5.5.1, Media3 1.11.1 (`media3-exoplayer`, `media3-exoplayer-hls`, `media3-datasource-okhttp`, `media3-ui-compose`, `media3-session`), DataStore Preferences core 1.3.0, WorkManager 2.12.0 (`work-runtime`), `capkit` and what they bring in: 195 artefacts on the release runtime classpath. They are AndroidX, Kotlin, kotlinx, Compose Multiplatform, Coil, OkHttp and Okio libraries, plus Accompanist Drawable Painter, JSpecify, JetBrains annotations and Guava | Apache 2.0 for 194 of them; 191 state it in their own POM; Guava 33.3.1-android, `failureaccess` 1.0.2 and the empty `listenablefuture` state none and inherit it from `guava-parent`. `androidx.datastore:datastore-preferences-external-protobuf`, DataStore's repackaged copy of Protocol Buffers, is BSD 3-Clause |
+| Shipped in the app | Jetpack Compose (BOM 2026.11.01, Material 3 1.5.0), Material 3 Adaptive 1.3.0 (`adaptive`), ProfileInstaller 1.4.1, AndroidX Activity Compose 1.13.0, AndroidX Browser 1.10.0, Navigation 3 1.2.2, kotlinx.coroutines 1.11.0, Coil 3.6.3 (`coil-compose-core`, `coil-network-okhttp`), OkHttp 5.5.1, Media3 1.11.1 (`media3-exoplayer`, `media3-exoplayer-hls`, `media3-datasource-okhttp`, `media3-ui-compose`, `media3-session`), DataStore Preferences core 1.3.0, WorkManager 2.12.0 (`work-runtime`), `capkit` and what they bring in: 195 artefacts on the release runtime classpath. They are AndroidX, Kotlin, kotlinx, Compose Multiplatform, Coil, OkHttp and Okio libraries, plus Accompanist Drawable Painter, JSpecify, JetBrains annotations and Guava | Apache 2.0 for 194 of them; 191 state it in their own POM; Guava 33.3.1-android, `failureaccess` 1.0.2 and the empty `listenablefuture` state none and inherit it from `guava-parent`. `androidx.datastore:datastore-preferences-external-protobuf`, DataStore's repackaged copy of Protocol Buffers, is BSD 3-Clause |
 | Shipped in the app | The Cap logo and wordmark on the sign-in screen, converted without loss to WebP from the iOS app's `CapLogoLarge` and `CapWordmark` images | Cap's own artwork, from this repository |
 | Shipped in the app | The Google mark on "Continue with Google", the iOS app's `GoogleLogo` image as a vector drawable | From this repository; the mark is a trademark of Google |
 | Shipped in the app | The Apple mark on "Continue with Apple", the `apple` icon from [simple-icons](https://github.com/simple-icons/simple-icons) as a vector drawable | CC0 1.0 for the drawing, from that repository's LICENSE.md on 1 December 2026; the mark is a trademark of Apple |
@@ -116,9 +126,11 @@ Read from each artefact's published POM on 30 November 2026, and AndroidX Browse
 | Tests only | Hamcrest core 1.3, brought in by JUnit | New BSD, stated in `hamcrest-parent` |
 | Tests only | Compose UI test (`ui-test-junit4` from the BOM), AndroidX Test ext JUnit 1.3.0, runner 1.7.0, Espresso core 3.7.0 and UI Automator 2.4.1 (with `uiautomator-shell`), and what they bring in: 18 artefacts that are not in the app, among them JSR 305, Error Prone annotations and `javax.inject` | Apache 2.0 for all 18 |
 | Tests only | Hamcrest library 1.3, brought in by Espresso | New BSD, stated in `hamcrest-parent` |
+| Baseline profile generator | Macrobenchmark JUnit4 1.5.0 (`benchmark-macro-junit4`) and what it brings that the instrumented tests do not: 15 artefacts, among them the Perfetto tracing libraries, Moshi 1.13.0 and the Wire runtime 6.4.0 | Apache 2.0 for all 15 |
 | Build | Android Gradle plugin 9.5.3 | Apache 2.0 |
 | Build | Kotlin Gradle plugin, Compose compiler plugin and serialization plugin 2.4.21 | Apache 2.0 |
 | Build | Spotless Gradle plugin 8.12.0, ktfmt 0.64 | Apache 2.0 |
+| Build | Baseline Profile Gradle plugin 1.5.0 | Apache 2.0 |
 
 The build plugins' own dependencies were not surveyed; they run on the build machine and are not part of the app. To list what ships:
 
