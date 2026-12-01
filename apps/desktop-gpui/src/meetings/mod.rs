@@ -2415,6 +2415,13 @@ impl Meetings {
                 }
                 cx.background_executor().timer(FIRST_SAMPLE_CHECK).await;
             }
+            if let Some(ms) = std::env::var("CZ_SCRATCH_LID_LOOKUP_DELAY_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+            {
+                tracing::info!(ms, "scratch: holding the lid lookup");
+                cx.background_executor().timer(Duration::from_millis(ms)).await;
+            }
             let step = cx
                 .background_executor()
                 .spawn(async move {
