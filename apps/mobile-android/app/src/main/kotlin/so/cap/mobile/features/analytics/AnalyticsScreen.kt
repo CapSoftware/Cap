@@ -306,6 +306,28 @@ private fun AnalyticsContent(
             }
         }
         TrendCard(points = data.chart, range = range)
+        val breakdowns = data.breakdowns
+        BreakdownCard(
+            title = R.string.analytics_locations,
+            tabs =
+                listOf(
+                    BreakdownTab(
+                        R.string.analytics_countries,
+                        breakdowns.countries,
+                        isCountry = true,
+                    ),
+                    BreakdownTab(R.string.analytics_cities, breakdowns.cities),
+                ),
+        )
+        BreakdownCard(
+            title = R.string.analytics_technology,
+            tabs =
+                listOf(
+                    BreakdownTab(R.string.analytics_browsers, breakdowns.browsers),
+                    BreakdownTab(R.string.analytics_os, breakdowns.operatingSystems),
+                    BreakdownTab(R.string.analytics_devices, breakdowns.devices),
+                ),
+        )
     }
 }
 
