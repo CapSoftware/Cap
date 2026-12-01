@@ -325,22 +325,28 @@ struct Frames {
 impl ScreenFrames for Frames {
     fn frame(&self, frame: &ScreenFrame, timestamp: Duration) {
         use cap_recording::VideoFrame;
-        let tx = lock(&self.tx);
-        let Some(tx) = tx.as_ref() else {
+        let mut tx = lock(&self.tx);
+        let Some(sender) = tx.as_ref() else {
             return;
         };
         let sent = frame
             .duplicate()
-            .is_some_and(|frame| tx.try_send((frame, timestamp)).is_ok());
+            .is_some_and(|frame| sender.try_send((frame, timestamp)).is_ok());
         if !sent {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             let at = self.started.elapsed().as_millis() as u64;
             self.first_drop_ms.fetch_min(at, Ordering::Relaxed);
+            // One missed frame already rules the segment out as a head
+            // start: closing the hand-off ends the copy and the analysis.
+            *tx = None;
         }
     }
 
     fn missed(&self, frames: u64) {
         self.missed.fetch_add(frames, Ordering::Relaxed);
+        if frames > 0 {
+            *lock(&self.tx) = None;
+        }
     }
 }
 
@@ -548,4 +554,30 @@ fn analyse_segment(
         "Live auto redact analysed the segment as it was recorded"
     );
     Some(segment)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missed_frame_closes_the_hand_off() {
+        let (tx, rx) = mpsc::sync_channel::<(ScreenFrame, Duration)>(COPY_QUEUE);
+        let frames = Frames {
+            tx: Mutex::new(Some(tx)),
+            dropped: AtomicU64::new(0),
+            missed: AtomicU64::new(0),
+            started: Instant::now(),
+            first_drop_ms: AtomicU64::new(u64::MAX),
+        };
+        frames.missed(0);
+        assert!(lock(&frames.tx).is_some());
+        frames.missed(2);
+        assert!(lock(&frames.tx).is_none());
+        assert_eq!(frames.missed.load(Ordering::Relaxed), 2);
+        assert!(
+            rx.recv().is_err(),
+            "the analysis side sees the hand-off end"
+        );
+    }
 }
