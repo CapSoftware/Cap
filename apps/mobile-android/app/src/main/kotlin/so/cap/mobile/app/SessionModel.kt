@@ -246,6 +246,10 @@ class SessionModel(
         }
     }
 
+    fun capChanged(cap: CapSummary) {
+        libraries.values.forEach { library -> library.update(cap.id) { cap } }
+    }
+
     fun delete(cap: CapSummary): Job? {
         val id = CapId.parse(cap.id) ?: return null
         if (!deleting.add(cap.id)) return null
