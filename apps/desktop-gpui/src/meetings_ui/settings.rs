@@ -38,6 +38,7 @@ pub(crate) enum MeetingsMenu {
     Silence,
     Retention,
     Microphone,
+    BackupMicrophone,
     Language,
     Template,
     NotesLanguage,
@@ -284,6 +285,8 @@ pub(crate) struct PageState {
     pub(crate) calendar_requesting: bool,
     pub(crate) cloud: CloudState,
     pub(crate) microphones: Vec<String>,
+    /// The backup microphone chosen is a Bluetooth input (macOS can tell).
+    pub(crate) backup_bluetooth: bool,
     pub(crate) templates: Vec<Template>,
     pub(crate) download_tick: Option<Task<()>>,
     pub(crate) sweep: Option<Task<()>>,
@@ -372,6 +375,7 @@ impl PageState {
             calendar_requesting: false,
             cloud,
             microphones: Vec::new(),
+            backup_bluetooth: false,
             templates: Vec::new(),
             download_tick: None,
             sweep: None,
@@ -418,13 +422,24 @@ impl SettingsWindow {
             return;
         }
         crate::media_access::MediaAccess::refresh_global(cx);
+        let backup = self
+            .pages
+            .meetings
+            .settings
+            .recording
+            .backup_microphone
+            .clone();
         self.pages.meetings.sweep = Some(cx.spawn_in(window, async move |this, cx| {
-            let ((audio, accessibility, calendar), microphones) = cx
+            let ((audio, accessibility, calendar), microphones, backup_bluetooth) = cx
                 .background_executor()
-                .spawn(async {
+                .spawn(async move {
                     (
                         shared::sweep_permissions(),
                         cap_recording::feeds::microphone::MicrophoneFeed::list_names(),
+                        backup.is_some_and(|name| {
+                            crate::meetings::input_kind::of(&name)
+                                == Some(crate::meetings::input_kind::InputKind::Bluetooth)
+                        }),
                     )
                 })
                 .await;
@@ -436,6 +451,7 @@ impl SettingsWindow {
                 state.accessibility = accessibility;
                 state.calendar = calendar;
                 state.microphones = microphones;
+                state.backup_bluetooth = backup_bluetooth;
                 if calendar_changed && let Some(meetings) = Meetings::try_global(cx) {
                     meetings.update(cx, |m, cx| m.calendar_access_changed(cx));
                 }
@@ -921,6 +937,17 @@ impl SettingsWindow {
                 }));
                 items
             }
+            MeetingsMenu::BackupMicrophone => {
+                let mut items = vec![ui::MenuItem::new(
+                    tr::settings::meetings::recording::backup_off(),
+                    s.recording.backup_microphone.is_none(),
+                )];
+                items.extend(self.meetings_backup_microphones().into_iter().map(|name| {
+                    let checked = s.recording.backup_microphone.as_ref() == Some(&name);
+                    ui::MenuItem::new(name, checked)
+                }));
+                items
+            }
             MeetingsMenu::Language => CAPTION_LANGUAGES
                 .iter()
                 .map(|(code, label)| {
@@ -980,6 +1007,26 @@ impl SettingsWindow {
         names
     }
 
+    /// Every input but the one the microphone is set to: the backup is
+    /// never the same microphone.
+    pub(crate) fn meetings_backup_microphones(&self) -> Vec<String> {
+        let recording = &self.pages.meetings.settings.recording;
+        let mut names: Vec<String> = self
+            .pages
+            .meetings
+            .microphones
+            .iter()
+            .filter(|name| recording.microphone != Microphone::Named((*name).clone()))
+            .cloned()
+            .collect();
+        if let Some(name) = &recording.backup_microphone
+            && !names.contains(name)
+        {
+            names.push(name.clone());
+        }
+        names
+    }
+
     pub(crate) fn meetings_choose(
         &mut self,
         menu: MeetingsMenu,
@@ -1029,7 +1076,30 @@ impl SettingsWindow {
                         .map(Microphone::Named),
                 };
                 if let Some(value) = value {
-                    self.meetings_update(cx, |s| s.recording.microphone = value);
+                    self.meetings_update(cx, |s| {
+                        // The backup is never the microphone itself.
+                        if let Microphone::Named(name) = &value
+                            && s.recording.backup_microphone.as_ref() == Some(name)
+                        {
+                            s.recording.backup_microphone = None;
+                        }
+                        s.recording.microphone = value;
+                    });
+                }
+            }
+            MeetingsMenu::BackupMicrophone => {
+                let value = match index {
+                    0 => Some(None),
+                    i => self
+                        .meetings_backup_microphones()
+                        .get(i - 1)
+                        .cloned()
+                        .map(Some),
+                };
+                if let Some(value) = value {
+                    self.meetings_update(cx, |s| s.recording.backup_microphone = value);
+                    self.pages.meetings.backup_bluetooth = false;
+                    self.meetings_sweep(window, cx);
                 }
             }
             MeetingsMenu::Language => {
