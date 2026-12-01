@@ -21,6 +21,42 @@ def now():
     return time.monotonic()
 
 
+DISPLAY_RE = re.compile(r"(\d+)\s*x\s*(\d+)(?:.*?@\s*([\d.]+)\s*Hz)?")
+
+
+def main_display_mode():
+    """(width, height, refresh Hz) of the main display, or None. Proof
+    numbers from a 60 Hz and a 120 Hz display do not compare, so baselines
+    are keyed by this (see display_tag)."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import json
+        out = subprocess.run(["system_profiler", "SPDisplaysDataType", "-json"], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True, timeout=30).stdout
+        displays = [d for gpu in json.loads(out).get("SPDisplaysDataType", []) for d in gpu.get("spdisplays_ndrvs", [])]
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if not displays:
+        return None
+    main = next((d for d in displays if d.get("spdisplays_main") == "spdisplays_yes"), displays[0])
+    text = main.get("_spdisplays_resolution") or main.get("spdisplays_resolution") or ""
+    m = DISPLAY_RE.search(text)
+    if not m:
+        return None
+    hz = round(float(m.group(3))) if m.group(3) else None
+    return int(m.group(1)), int(m.group(2)), hz
+
+
+def display_tag():
+    """Short name of the main display mode for baseline names, e.g. 1920x1080-120hz."""
+    mode = main_display_mode()
+    if not mode:
+        return "nodisplay"
+    w, h, hz = mode
+    return "{}x{}-{}hz".format(w, h, hz if hz else "unknown")
+
+
 def gpu_busy_pct():
     """Device Utilization % of the busiest IOAccelerator, or None where there is none."""
     if sys.platform != "darwin":

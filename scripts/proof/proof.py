@@ -64,7 +64,9 @@ def fingerprint():
         fp["mem_gb"] = round(int(sh("sysctl", "-n", "hw.memsize") or 0) / 2**30)
         displays = sh("system_profiler", "SPDisplaysDataType")
         fp["gpu"] = next((l.split(":", 1)[1].strip() for l in displays.splitlines() if "Chipset Model" in l), "")
-        fp["display"] = next((l.split(":", 1)[1].strip() for l in displays.splitlines() if "Resolution" in l), "")
+        # Resolution and refresh rate of the main display: a 60 Hz and a
+        # 120 Hz box are different machines for every timing row.
+        fp["display"] = measure.display_tag()
     else:
         fp["os"] = platform.release()
         fp["cpu"] = platform.processor()
@@ -100,6 +102,8 @@ def available(ctx, have):
         caps.add("ffmpeg")
     if ctx.gpu_counter:
         caps.add("gpu-counter")
+    if sys.platform == "darwin" and shutil.which("swiftc"):
+        caps.add("high-refresh")  # a real 120 Hz main display, or a virtual one
     return caps
 
 
