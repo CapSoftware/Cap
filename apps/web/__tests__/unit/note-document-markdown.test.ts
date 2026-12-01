@@ -54,6 +54,27 @@ describe("shared note markdown", () => {
 		);
 	});
 
+	it("wraps a word longer than the page instead of running out of it", () => {
+		const html = renderToStaticMarkup(
+			createElement(NoteDocument, {
+				summaryMarkdown: "a".repeat(5000),
+				notesMarkdown: null,
+				participants: ["b".repeat(200)],
+				meetingStartedAt: null,
+				duration: 120,
+				ownerName: null,
+			}),
+		);
+		const wrapping = (text: string) => {
+			const at = html.indexOf(`>${text}<`);
+			const open = html.lastIndexOf('class="', at);
+			return html.slice(open, html.indexOf('"', open + 7));
+		};
+
+		expect(wrapping("a".repeat(5000))).toContain("[overflow-wrap:anywhere]");
+		expect(wrapping("b".repeat(200))).toContain("[overflow-wrap:anywhere]");
+	});
+
 	it("renders task lists without form controls", () => {
 		const html = render("- [x] Done\n- [ ] Next");
 

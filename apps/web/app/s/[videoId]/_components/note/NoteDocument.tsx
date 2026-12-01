@@ -6,7 +6,7 @@ import { NoteMeetingTime } from "./NoteMeetingTime";
 const SHOWN_PARTICIPANTS = 3;
 
 const PROSE_CLASS =
-	"text-sm leading-6 text-gray-12 prose prose-sm prose-gray max-w-none prose-p:my-2 prose-p:leading-6 prose-ul:my-2 prose-ol:my-2 prose-li:my-0.5 prose-li:leading-6 prose-strong:text-gray-12 prose-headings:font-medium prose-headings:tracking-normal prose-headings:text-gray-12 prose-h1:mt-8 prose-h1:mb-2 prose-h1:text-lg prose-h2:mt-8 prose-h2:mb-2 prose-h2:text-lg prose-h3:mt-6 prose-h3:mb-1.5 prose-h3:text-base prose-h4:mt-5 prose-h4:mb-1 prose-h4:text-sm prose-a:font-normal prose-a:text-blue-11 prose-code:text-gray-12 prose-blockquote:border-gray-5 prose-blockquote:font-normal prose-blockquote:not-italic prose-blockquote:text-gray-11 prose-hr:my-6 prose-hr:border-gray-4 first:[&>*]:mt-0 last:[&>*]:mb-0 [&_ul.contains-task-list]:pl-0 [&_li.task-list-item]:flex [&_li.task-list-item]:gap-2.5 [&_li.task-list-item]:items-start [&_li.task-list-item]:pl-0 [&_li.task-list-item]:list-none";
+	"text-sm leading-6 text-gray-12 [overflow-wrap:anywhere] prose prose-sm prose-gray max-w-none prose-p:my-2 prose-p:leading-6 prose-ul:my-2 prose-ol:my-2 prose-li:my-0.5 prose-li:leading-6 prose-strong:text-gray-12 prose-headings:font-medium prose-headings:tracking-normal prose-headings:text-gray-12 prose-h1:mt-8 prose-h1:mb-2 prose-h1:text-lg prose-h2:mt-8 prose-h2:mb-2 prose-h2:text-lg prose-h3:mt-6 prose-h3:mb-1.5 prose-h3:text-base prose-h4:mt-5 prose-h4:mb-1 prose-h4:text-sm prose-a:font-normal prose-a:text-blue-11 prose-code:text-gray-12 prose-blockquote:border-gray-5 prose-blockquote:font-normal prose-blockquote:not-italic prose-blockquote:text-gray-11 prose-hr:my-6 prose-hr:border-gray-4 first:[&>*]:mt-0 last:[&>*]:mb-0 [&_ul.contains-task-list]:pl-0 [&_li.task-list-item]:flex [&_li.task-list-item]:gap-2.5 [&_li.task-list-item]:items-start [&_li.task-list-item]:pl-0 [&_li.task-list-item]:list-none";
 
 const formatMeetingLength = (seconds: number) => {
 	const minutes = Math.max(1, Math.round(seconds / 60));
@@ -114,7 +114,7 @@ export function NoteDocument({
 						{people && (
 							<span
 								title={participants.join(", ")}
-								className="basis-full sm:basis-auto"
+								className="basis-full sm:basis-auto [overflow-wrap:anywhere]"
 							>
 								{people}
 							</span>
