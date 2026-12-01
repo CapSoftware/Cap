@@ -199,10 +199,6 @@ jobs:
     timeout-minutes: 90
     env:
       TARGET: ${{ matrix.settings.target }}
-      # The same release profile the desktop release builds with, minus the
-      # line tables only Sentry symbolication reads.
-      CARGO_PROFILE_RELEASE_DEBUG: "0"
-      CARGO_PROFILE_RELEASE_STRIP: symbols
     steps:
       - name: Built while this job waited?
         id: again
@@ -257,28 +253,12 @@ jobs:
             . -> target
             apps/desktop-gpui -> target
 
-      - name: Run setup
+      # How the binaries are built lives in a script that is part of the build
+      # inputs; this workflow can change without changing any key.
+      - name: Build
         if: steps.again.outputs.skip != 'true'
         shell: bash
-        run: node scripts/setup.js
-        env:
-          RUST_TARGET_TRIPLE: ${{ matrix.settings.target }}
-
-      - name: Build the CLI and muxer
-        if: steps.again.outputs.skip != 'true'
-        shell: bash
-        run: |
-          start=$(date +%s)
-          ./scripts/build-desktop-binaries.sh "$TARGET"
-          echo "CLI and muxer: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Build the desktop app
-        if: steps.again.outputs.skip != 'true'
-        shell: bash
-        run: |
-          start=$(date +%s)
-          ./scripts/build-gpui-binary.sh release "$TARGET"
-          echo "Desktop app: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+        run: ./.proof-tools/scripts/proof/build-release.sh "$TARGET"
 
       - name: Stage
         if: steps.again.outputs.skip != 'true'
@@ -305,12 +285,33 @@ jobs:
   # script the proofs use, verifies every file's hash and load-checks the
   # binaries. Blacksmith, not GitHub-hosted: hosted macOS jobs queued for
   # more than ten minutes behind the other macOS workflows.
-  verify:
-    name: Fetch and verify (macOS)
+  # Stacked pull requests wait here, on a small Linux runner, for the run
+  # that is building their key; a Mac is taken only once the build exists.
+  wait:
+    name: Wait for the build
     needs: [plan, build]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.macos == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
-    runs-on: blacksmith-6vcpu-macos-15
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 50
+    steps:
+      - name: Wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: cap-bin-${{ needs.plan.outputs.key }}-aarch64-apple-darwin
+        run: |
+          for _ in $(seq 1 45); do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=5" --jq '[.artifacts[] | select(.expired | not)] | length')
+            [[ "$n" != 0 ]] && { echo "$NAME is ready"; exit 0; }
+            sleep 60
+          done
+          echo "::error::$NAME was not built within 45 minutes"; exit 1
+
+  verify:
+    name: Fetch and verify (macOS)
+    needs: [plan, build, wait]
+    if: ${{ !cancelled() && needs.wait.result == 'success' }}
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 15
     steps:
       - name: Checkout the commit
         uses: actions/checkout@v4
