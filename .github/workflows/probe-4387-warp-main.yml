@@ -1,0 +1,79 @@
+name: Probe 4387 WARP pixel test on main, size and stability (temporary)
+
+on:
+  push:
+    branches: ["probe/pr4387-warpmain*"]
+
+permissions:
+  contents: read
+
+jobs:
+  pixel:
+    name: pixel test x20 with sizes, MAIN (${{ matrix.n }})
+    runs-on: windows-2022
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Allow long paths
+        run: git config --global core.longpaths true
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust
+          save-cache: "false"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Native dependencies
+        shell: bash
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+        run: node scripts/setup.js
+      - name: Add FFmpeg DLLs to PATH
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value "${{ github.workspace }}\\target\\ffmpeg\\bin"
+      - name: CPU
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors | Format-List
+      - name: Pixel test x20 on MAIN, every mismatch sized
+        shell: bash
+        run: |
+          set +e
+          set +o pipefail
+          cp probe-4387/warppx_patch.py "$RUNNER_TEMP/warppx_patch.py"
+          git -c protocol.version=2 fetch --no-tags --depth 1 "https://github.com/${{ github.repository }}" 217082d96bd05b1c156a164ecfaf620ff0be22f7
+          git checkout -q -f 217082d96bd05b1c156a164ecfaf620ff0be22f7
+          git rev-parse HEAD
+          python "$RUNNER_TEMP/warppx_patch.py"
+          cargo test --locked -p cap-rendering --test downscale_filter --no-run 2>&1 | tail -2
+          fails=0
+          for i in $(seq 1 20); do
+            cargo test --locked -p cap-rendering --test downscale_filter plain_pipeline_draws_the_same_pixels -- --nocapture > "out-$i.log" 2>&1
+            rc=$?
+            [ $rc != 0 ] && fails=$((fails + 1))
+            echo "ROW rep $i rc $rc | $(grep -m1 'COMPARED' "out-$i.log") | stalls $(grep -c -i -E 'timed out|BufferMap|device lost' "out-$i.log")"
+            grep 'MISMATCH' "out-$i.log" | cut -c1-900
+            [ $rc != 0 ] && grep -E 'panicked at|FAILED|mismatching draws|error' "out-$i.log" | head -8 | cut -c1-300
+          done
+          echo "FAILS $fails of 20"
+          # Once with the whole binary in parallel, as CI runs it.
+          cargo test --locked -p cap-rendering --test downscale_filter -- --nocapture > out-all.log 2>&1
+          echo "ALL rc $? | $(grep -m1 'COMPARED' out-all.log) | $(grep -m1 'test result' out-all.log)"
+          grep 'MISMATCH' out-all.log | cut -c1-900
+          grep -E 'panicked at|\.\.\. FAILED|mismatching draws' out-all.log | head -8 | cut -c1-300
+          for i in 2 3 4 5 6; do
+            cargo test --locked -p cap-rendering --test downscale_filter -- --nocapture > "out-all-$i.log" 2>&1
+            echo "ALL rep $i rc $? | $(grep -m1 'COMPARED' "out-all-$i.log") | $(grep -m1 'test result' "out-all-$i.log")"
+            grep 'MISMATCH' "out-all-$i.log" | cut -c1-900
+            grep -E 'panicked at|\.\.\. FAILED|mismatching draws' "out-all-$i.log" | head -8 | cut -c1-300
+          done
