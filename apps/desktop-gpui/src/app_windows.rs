@@ -1098,10 +1098,13 @@ pub fn heal_main_window_style(cx: &mut App) {
 
 /// The main window floats above normal windows, so a meeting window opened
 /// from it would sit underneath: put the main window away first, the way
-/// Settings does.
+/// Settings does, inputs included. Linux keeps them for now.
 pub fn hide_main_for_meeting_window(cx: &mut App) {
     if cx.has_global::<AppWindows>() {
+        #[cfg(target_os = "linux")]
         cx.defer(hide_main_window);
+        #[cfg(not(target_os = "linux"))]
+        cx.defer(hide_main_and_park_camera_preview);
     }
 }
 
@@ -8789,6 +8792,54 @@ mod tests {
             assert!(cx.global::<AppWindows>().camera.is_none());
             assert!(cx.global::<AppWindows>().camera_preview_hidden);
         });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn a_meeting_window_keeps_the_main_window_inputs_on_linux(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(test_app_windows(Vec::new()));
+            crate::session::RecordingSession::init(cx);
+            crate::feeds::Feeds::init(cx);
+            hide_main_for_meeting_window(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(cx.global::<AppWindows>().main_hidden_by_app);
+            assert!(
+                !crate::feeds::Feeds::global(cx)
+                    .read(cx)
+                    .mic_input_released()
+            );
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn parking_the_main_window_releases_its_inputs_only_when_idle(cx: &mut gpui::TestAppContext) {
+        for recording in [false, true] {
+            cx.update(|cx| {
+                cx.set_global(test_app_windows(Vec::new()));
+                let session = crate::session::RecordingSession::init(cx);
+                if recording {
+                    session.update(cx, |session, _| {
+                        session.phase = Phase::Recording { paused: false };
+                    });
+                }
+                crate::feeds::Feeds::init(cx);
+                hide_main_and_park_camera_preview(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|cx| {
+                assert!(cx.global::<AppWindows>().main_hidden_by_app);
+                assert_eq!(
+                    crate::feeds::Feeds::global(cx)
+                        .read(cx)
+                        .mic_input_released(),
+                    !recording
+                );
+            });
+        }
     }
 
     /// A start held for its shortcut already carries the picture, so the
