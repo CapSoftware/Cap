@@ -237,7 +237,7 @@ class SessionModel(
         cap: CapSummary,
         isPublic: Boolean,
         linkAccess: LinkAccess? = null,
-    ): Deferred<CapSummary?>? {
+    ): Deferred<SharingResult>? {
         val id = CapId.parse(cap.id) ?: return null
         val token = edits.beginVisibility(cap, isPublic)
         libraries.values.forEach { library ->
@@ -248,7 +248,9 @@ class SessionModel(
         return scope.async {
             try {
                 val updated = api.updateSharing(id, isPublic, linkAccess)
-                if (!edits.visibilitySaved(cap.id, token, updated.isPublic)) return@async updated
+                if (!edits.visibilitySaved(cap.id, token, updated.isPublic)) {
+                    return@async SharingResult.Superseded(edits.latestVisibility(cap.id))
+                }
                 libraries.values.forEach { library -> library.update(cap.id) { updated } }
                 val restricted = updated.isPublic && updated.linkRestricted == true
                 if (linkAccess != null) {
@@ -264,16 +266,18 @@ class SessionModel(
                 } else {
                     toasts.show("Only you and your team can view", R.drawable.ic_lock)
                 }
-                updated
+                SharingResult.Saved(updated)
             } catch (failure: CapApiException) {
-                val shown = edits.visibilityFailed(cap.id, token) ?: return@async null
+                val shown =
+                    edits.visibilityFailed(cap.id, token)
+                        ?: return@async SharingResult.Superseded(edits.latestVisibility(cap.id))
                 libraries.values.forEach { library ->
                     library.update(cap.id) {
                         it.copy(isPublic = shown, linkAccess = cap.linkAccess)
                     }
                 }
                 toasts.show(failure.error)
-                null
+                SharingResult.Refused(shown)
             }
         }
     }
@@ -340,4 +344,12 @@ class SessionHolder(
             }
         }
     }
+}
+
+sealed interface SharingResult {
+    data class Saved(val cap: CapSummary) : SharingResult
+
+    data class Refused(val isPublic: Boolean) : SharingResult
+
+    data class Superseded(val isPublic: Boolean?) : SharingResult
 }

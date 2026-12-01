@@ -1,5 +1,6 @@
 package so.cap.mobile.features.cap
 
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -226,6 +227,29 @@ class CapManagementTest {
 
         assertEquals(emptyList<String>(), library.caps.map { it.id })
         assertEquals("User blocked", toast)
+    }
+
+    @Test
+    fun aSharingReplyOvertakenFromTheLibraryShowsTheNewerChoice() = runBlocking {
+        val held = HeldReply(json(Samples.cap("cap_a", isPublic = false)))
+        val sharing = AtomicInteger()
+        val model = loaded {
+            when {
+                !it.path.endsWith("/sharing") -> libraryRoutes(it, Samples.cap("cap_a"))
+                sharing.getAndIncrement() == 0 -> held.answer()
+                else -> json(Samples.cap("cap_a", isPublic = true))
+            }
+        }
+        val library = libraryOf()
+
+        val detailChange = checkNotNull(model.management.setPublic(false))
+        held.arrived.await()
+        checkNotNull(session.setPublic(library.caps.single(), isPublic = true)).join()
+        held.release.complete(Unit)
+        detailChange.join()
+
+        assertTrue(model.cap.isPublic)
+        assertTrue(library.caps.single().isPublic)
     }
 
     @Test

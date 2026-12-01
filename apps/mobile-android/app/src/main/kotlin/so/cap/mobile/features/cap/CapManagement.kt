@@ -17,6 +17,7 @@ import so.cap.kit.LinkAccess
 import so.cap.kit.SafeUrl
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.SharingResult
 import so.cap.mobile.app.Toast
 
 class CapManagement(
@@ -48,15 +49,20 @@ class CapManagement(
         model.capUpdated(cap.copy(isPublic = isPublic, linkAccess = linkAccess ?: cap.linkAccess))
         return scope.launch {
             try {
-                val saved = saving.await()
-                if (saved != null) {
-                    model.capUpdated(saved)
-                } else {
-                    model.detail?.cap?.let {
-                        model.capUpdated(
-                            it.copy(isPublic = cap.isPublic, linkAccess = cap.linkAccess)
-                        )
-                    }
+                when (val result = saving.await()) {
+                    is SharingResult.Saved -> model.capUpdated(result.cap)
+                    is SharingResult.Refused ->
+                        model.detail?.cap?.let {
+                            model.capUpdated(
+                                it.copy(isPublic = result.isPublic, linkAccess = cap.linkAccess)
+                            )
+                        }
+                    is SharingResult.Superseded ->
+                        result.isPublic?.let { isPublic ->
+                            model.detail?.cap?.let {
+                                model.capUpdated(it.copy(isPublic = isPublic))
+                            }
+                        }
                 }
             } finally {
                 updatingSharing = false

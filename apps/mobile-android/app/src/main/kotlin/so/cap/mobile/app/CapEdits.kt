@@ -58,6 +58,9 @@ class CapEdits {
         return state.takeIf { token > it.saved }
     }
 
+    fun latestVisibility(id: String): Boolean? =
+        visibility[id]?.pending?.let { it[it.lastKey()] } ?: settled[id]?.second
+
     fun deleted(id: String) {
         deleted += id
     }
