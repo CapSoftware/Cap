@@ -106,6 +106,12 @@ fn feed(rig: &mut Rig, pick: Pick, at: u64, samples: &[f32]) {
     }
 }
 
+/// `by` before `now` (an `Instant` is never subtracted directly).
+fn before(now: Instant, by: Duration) -> Instant {
+    now.checked_sub(by)
+        .expect("the test clock reaches back that far")
+}
+
 fn jobs(rig: &Rig) -> Vec<SegmentJob> {
     rig.segments.try_iter().collect()
 }
@@ -287,7 +293,7 @@ fn a_silent_own_microphone_gets_the_backups_words_after_its_last_sound_once() {
     let now = Instant::now();
     rig.pair.primary.zeros_from.set(true);
     rig.pair.primary.health(now);
-    rig.pair.primary.last_nonzero = now - ZEROS_AFTER;
+    rig.pair.primary.last_nonzero = before(now, ZEROS_AFTER);
     rig.pair.tick(now);
     assert_eq!(rig.pair.pick, Pick::Backup);
     let filled = jobs(&rig);
@@ -421,7 +427,7 @@ fn a_microphone_muted_from_the_start_gets_every_word_from_second_zero() {
     feed(&mut rig, Pick::Backup, 0, &heard);
     assert!(jobs(&rig).is_empty(), "nothing under the person's name yet");
     let now = Instant::now();
-    rig.pair.primary.last_sound = now - SILENT_AFTER - Duration::from_millis(100);
+    rig.pair.primary.last_sound = before(now, SILENT_AFTER + Duration::from_millis(100));
     rig.pair.tick(now);
     assert_eq!(rig.pair.pick, Pick::Backup);
     let filled = jobs(&rig);
@@ -464,7 +470,7 @@ fn a_second_takeover_never_finds_the_first_ones_words_again() {
         &heard[..said.len() + 2 * SECOND as usize],
     );
     let now = Instant::now();
-    rig.pair.primary.last_sound = now - SILENT_AFTER - Duration::from_millis(100);
+    rig.pair.primary.last_sound = before(now, SILENT_AFTER + Duration::from_millis(100));
     rig.pair.tick(now);
     assert_eq!(rig.pair.pick, Pick::Backup);
     let tail = &heard[said.len() + 2 * SECOND as usize..];
@@ -476,7 +482,7 @@ fn a_second_takeover_never_finds_the_first_ones_words_again() {
     );
     let first: Vec<u64> = jobs(&rig).iter().map(|j| j.start_sample).collect();
     // The backup fails: the track goes back, then the backup is well again.
-    rig.pair.backup.last_data = Some(now - STALL_AFTER - Duration::from_millis(100));
+    rig.pair.backup.last_data = Some(before(now, STALL_AFTER + Duration::from_millis(100)));
     rig.pair.tick(now);
     assert_eq!(rig.pair.pick, Pick::Primary);
     let back_at = rig.pair.returned_at;
@@ -498,7 +504,7 @@ fn a_backup_sending_only_zeros_never_takes_over() {
     feed(&mut rig, Pick::Backup, 0, &vec![0.0; 6 * SECOND as usize]);
     let stalled = Instant::now() + STALL_AFTER + Duration::from_millis(100);
     rig.pair.backup.last_data = Some(stalled);
-    rig.pair.backup.last_sound = Instant::now() - ZEROS_AFTER - Duration::from_millis(100);
+    rig.pair.backup.last_sound = before(Instant::now(), ZEROS_AFTER + Duration::from_millis(100));
     rig.pair.tick(stalled);
     assert_eq!(rig.pair.pick, Pick::Primary, "nothing to fill with");
     // It sounds again: it covers.
@@ -517,8 +523,8 @@ fn a_gated_backup_quiet_at_the_two_minutes_still_gives_its_earlier_words() {
     heard.extend(vec![0.0; 4 * SECOND as usize]);
     feed(&mut rig, Pick::Backup, 0, &heard);
     let now = Instant::now();
-    rig.pair.primary.last_sound = now - SILENT_AFTER - Duration::from_millis(100);
-    rig.pair.backup.last_sound = now - ZEROS_AFTER - Duration::from_millis(100);
+    rig.pair.primary.last_sound = before(now, SILENT_AFTER + Duration::from_millis(100));
+    rig.pair.backup.last_sound = before(now, ZEROS_AFTER + Duration::from_millis(100));
     rig.pair.tick(now);
     assert_eq!(
         rig.pair.pick,
@@ -564,7 +570,7 @@ fn words_older_than_the_ring_go_to_the_ledger_for_the_backups_file() {
     heard.extend(noise(97, 0.001, 2.0));
     feed(&mut rig, Pick::Backup, 0, &heard);
     let now = Instant::now();
-    rig.pair.primary.last_sound = now - SILENT_AFTER - Duration::from_millis(100);
+    rig.pair.primary.last_sound = before(now, SILENT_AFTER + Duration::from_millis(100));
     rig.pair.tick(now);
     assert_eq!(rig.pair.pick, Pick::Backup);
     let held = rig.pair.ring.start;
