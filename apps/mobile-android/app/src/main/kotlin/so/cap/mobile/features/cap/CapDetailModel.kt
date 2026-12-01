@@ -52,7 +52,13 @@ class CapDetailModel(
     private val media: OkHttpClient,
     private val session: SessionModel,
     private val scope: CoroutineScope,
+    private val edits: CommentEdits = CommentEdits(),
 ) {
+    init {
+        edits.pages += this
+        scope.coroutineContext[Job]?.invokeOnCompletion { edits.pages -= this }
+    }
+
     sealed interface Content {
         data object Loading : Content
 
@@ -162,10 +168,6 @@ class CapDetailModel(
     private var burstCount = 0L
     private var lastBurst: TimeMark? = null
 
-    private var deletedCommentIds = emptySet<String>()
-    private var commentEdits = 0
-    private var createdComments = emptyList<Pair<Int, CapComment>>()
-
     internal var poll: Job? = null
         private set
 
@@ -256,7 +258,7 @@ class CapDetailModel(
     private suspend fun performLoad() {
         if (content is Content.Loaded) return
         content = Content.Loading
-        val asked = commentEdits
+        val asked = edits.count
         val fresh =
             try {
                 api.cap(id)
@@ -282,14 +284,12 @@ class CapDetailModel(
     }
 
     private fun apply(fresh: CapDetail, asked: Int) {
-        val deleted = deletedCommentIds
+        val deleted = edits.deleted
         val served = fresh.comments.mapTo(HashSet()) { it.id }
         val pending = detail?.comments.orEmpty().filter { it.id in pendingCommentIds }
-        val createdSince = createdComments.filter { (edit, comment) ->
-            edit > asked && comment.id !in served
-        }
+        val createdSince = edits.createdSince(asked, served)
         val comments =
-            (fresh.comments + createdSince.map { it.second } + pending).filter {
+            (fresh.comments + createdSince + pending).filter {
                 it.id !in deleted && it.parentCommentId !in deleted
             }
         content = Content.Loaded(fresh.copy(comments = comments))
@@ -309,7 +309,7 @@ class CapDetailModel(
                 var wait = POLL_FIRST
                 repeat(POLL_ATTEMPTS) {
                     delay(wait)
-                    val asked = commentEdits
+                    val asked = edits.count
                     val fresh =
                         try {
                             api.cap(id)
@@ -425,10 +425,9 @@ class CapDetailModel(
         return session.scope.launch {
             try {
                 val created = api.createComment(id, text, timestamp, parent?.id)
-                if (scope.isActive) {
-                    replaceLocal(placeholder.id, created)
-                    highlightedCommentId = created.parentCommentId ?: created.id
-                }
+                edits.recordCreated(created)
+                edits.pages.toList().forEach { it.replaceLocal(placeholder.id, created) }
+                if (scope.isActive) highlightedCommentId = created.parentCommentId ?: created.id
             } catch (failure: CapApiException) {
                 if (scope.isActive) {
                     removeLocal(placeholder.id)
@@ -456,7 +455,8 @@ class CapDetailModel(
         return session.scope.launch {
             try {
                 val created = api.createReaction(id, emoji, placeholder.timestamp)
-                if (scope.isActive) replaceLocal(placeholder.id, created)
+                edits.recordCreated(created)
+                edits.pages.toList().forEach { it.replaceLocal(placeholder.id, created) }
             } catch (failure: CapApiException) {
                 if (scope.isActive) removeLocal(placeholder.id)
                 session.toasts.show(failure.error)
@@ -515,19 +515,8 @@ class CapDetailModel(
                 session.toasts.show(failure.error)
                 return@launch
             }
-            val current = detail
-            if (scope.isActive && current != null) {
-                deletedCommentIds = deletedCommentIds + comment.id
-                content =
-                    Content.Loaded(
-                        current.copy(
-                            comments =
-                                current.comments.filter {
-                                    it.id != comment.id && it.parentCommentId != comment.id
-                                }
-                        )
-                    )
-            }
+            edits.recordDeleted(comment.id)
+            edits.pages.toList().forEach { it.removeDeleted(comment.id) }
             session.toasts.show("Comment deleted", R.drawable.ic_delete)
         }
     }
@@ -555,14 +544,25 @@ class CapDetailModel(
 
     private fun replaceLocal(localId: String, comment: CapComment) {
         pendingCommentIds = pendingCommentIds - localId
-        commentEdits += 1
-        createdComments = createdComments + (commentEdits to comment)
         val detail = detail ?: return
         val others = detail.comments.filter { it.id != comment.id }
         val index = others.indexOfFirst { it.id == localId }
         val comments =
             if (index < 0) others + comment else others.toMutableList().also { it[index] = comment }
         content = Content.Loaded(detail.copy(comments = comments))
+    }
+
+    private fun removeDeleted(commentId: String) {
+        val detail = detail ?: return
+        content =
+            Content.Loaded(
+                detail.copy(
+                    comments =
+                        detail.comments.filter {
+                            it.id != commentId && it.parentCommentId != commentId
+                        }
+                )
+            )
     }
 
     private fun removeLocal(localId: String) {
@@ -610,7 +610,7 @@ class CapDetailModel(
     }
 
     fun refresh(): Job = scope.launch {
-        val asked = commentEdits
+        val asked = edits.count
         val fresh =
             try {
                 api.cap(id)

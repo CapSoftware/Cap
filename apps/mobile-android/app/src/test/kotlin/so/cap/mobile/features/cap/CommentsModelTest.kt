@@ -39,6 +39,7 @@ class CommentsModelTest {
     private val clock = ModelClock()
     private var server: ApiServer? = null
     private lateinit var session: SessionModel
+    private lateinit var api: CapApi
 
     @After
     fun stopTheServer() {
@@ -48,13 +49,19 @@ class CommentsModelTest {
     private fun model(
         target: ShareTarget = ShareTarget(checkNotNull(CapId.parse("cap_a"))),
         page: CoroutineScope = clock.scope,
+        edits: CommentEdits = CommentEdits(),
         handler: (RecordedRequest) -> Reply,
     ): CapDetailModel {
         val started = ApiServer(handler)
         server = started
-        val api = CapApi(started.environment, "Cap-Android/test", credentials = { Samples.richie })
+        api = CapApi(started.environment, "Cap-Android/test", credentials = { Samples.richie })
         session = SessionModel(api, SnapshotCache(folder.root), Samples.richie, clock.scope)
-        return CapDetailModel(target, api, OkHttpClient(), session, page)
+        return CapDetailModel(target, api, OkHttpClient(), session, page, edits)
+    }
+
+    private fun reopened(edits: CommentEdits): CapDetailModel {
+        val target = ShareTarget(checkNotNull(CapId.parse("cap_a")))
+        return CapDetailModel(target, api, OkHttpClient(), session, clock.scope, edits)
     }
 
     private fun serving(
@@ -493,6 +500,50 @@ class CommentsModelTest {
 
         assertFalse(delete.isCancelled)
         assertEquals("Comment deleted", session.toasts.current.value?.message)
+    }
+
+    @Test
+    fun aCommentSentBeforeReopeningTheCapShowsOnTheReopenedPage() = runBlocking {
+        val held = HeldReply(json(comment("c_new", content = "Hello", author = "user_richie")))
+        val edits = CommentEdits()
+        val page = leavablePage()
+        val model = model(page = page, edits = edits, handler = serving(post = { held.answer() }))
+        model.load().join()
+        model.draft = "Hello"
+        val send = checkNotNull(model.sendComment())
+        held.arrived.await()
+        page.cancel()
+
+        val reopened = reopened(edits)
+        reopened.load().join()
+        assertTrue(reopened.threads.isEmpty())
+        held.release.complete(Unit)
+        send.join()
+
+        assertEquals(listOf("c_new"), reopened.detail?.comments?.map { it.id })
+    }
+
+    @Test
+    fun aDeleteFinishingAfterReopeningTheCapRemovesTheCommentThere() = runBlocking {
+        val held = HeldReply(json("""{"success":true}"""))
+        val edits = CommentEdits()
+        val page = leavablePage()
+        val comments = listOf(comment("c1", author = "user_richie"), comment("c2", minute = 2))
+        val model =
+            model(page = page, edits = edits) { request ->
+                if (request.method == "DELETE") held.answer() else serving(comments)(request)
+            }
+        model.load().join()
+        val delete = checkNotNull(model.deleteComment(model.threads.first().root))
+        held.arrived.await()
+        page.cancel()
+
+        val reopened = reopened(edits)
+        reopened.load().join()
+        held.release.complete(Unit)
+        delete.join()
+
+        assertEquals(listOf("c2"), reopened.detail?.comments?.map { it.id })
     }
 
     @Test

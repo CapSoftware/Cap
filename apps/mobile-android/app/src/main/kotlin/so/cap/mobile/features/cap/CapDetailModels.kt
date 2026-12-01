@@ -34,14 +34,17 @@ class CapDetailModels(
 
     private var session: SessionModel? = null
     private val entries = mutableMapOf<Route.Cap, Entry>()
+    private val commentEdits = mutableMapOf<String, CommentEdits>()
 
     fun model(route: Route.Cap, session: SessionModel): CapDetailModel {
         if (session !== this.session) {
             keep(emptyList())
+            commentEdits.clear()
             this.session = session
             session.onEnd {
                 if (this.session !== session) return@onEnd
                 keep(emptyList())
+                commentEdits.clear()
                 this.session = null
             }
         }
@@ -51,7 +54,8 @@ class CapDetailModels(
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val target =
             ShareTarget(checkNotNull(CapId.parse(route.id)), route.startTime, route.commentId)
-        val model = CapDetailModel(target, api, media, session, scope)
+        val edits = commentEdits.getOrPut(route.id) { CommentEdits() }
+        val model = CapDetailModel(target, api, media, session, scope, edits)
         val entry = Entry(model, scope)
         entries[route] = entry
         scope.launch {
