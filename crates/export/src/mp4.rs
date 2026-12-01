@@ -222,6 +222,26 @@ impl Mp4ExportSettings {
     ) -> Result<PathBuf, String> {
         let _export_activity = cap_rendering::ExportActivity::begin();
         let mut base = base.0;
+        if EncoderInputHashes::requested() {
+            // Turbo encodes in its own loop; with frame hashes requested the
+            // standard pipeline runs instead, so every frame is hashed.
+            info!("CAP_EXPORT_FRAME_HASHES is set: exporting with the standard pipeline");
+            let output_size = ProjectUniforms::get_output_size(
+                &base.render_constants.options,
+                &base.project_config,
+                self.resolution_base,
+            );
+            let mut on_progress = on_progress;
+            return self
+                .export_nv12(
+                    base,
+                    output_size,
+                    self.fps,
+                    move |frame| on_progress(frame),
+                    ExportNv12Mode::default(),
+                )
+                .await;
+        }
         let on_progress = Arc::new(Mutex::new(on_progress));
         let user_cancellation = base
             .audio_cancellation
@@ -743,6 +763,9 @@ impl Mp4ExportSettings {
                         atom.compare_exchange(u64::MAX, ms, Ordering::Relaxed, Ordering::Relaxed);
                 }
             }
+            if let Some(hashes) = input_hashes.take() {
+                hashes.finish();
+            }
 
             let encode_elapsed = encode_start.elapsed();
             if encoded_frames > 0 {
@@ -930,17 +953,26 @@ struct ExportFrame {
 /// With `CAP_EXPORT_FRAME_HASHES` set to a file path, every frame handed to
 /// the video encoder is hashed and written as `<frame number> <hash>`, one line
 /// per frame. Two exports can then be compared frame for frame independently
-/// of the encoder, whose output can differ from run to run.
+/// of the encoder, whose output can differ from run to run. A file that could
+/// not be written in full is removed, so a partial list never looks complete.
 struct EncoderInputHashes {
-    out: std::io::BufWriter<std::fs::File>,
+    path: std::path::PathBuf,
+    out: Option<std::io::BufWriter<std::fs::File>>,
 }
 
 impl EncoderInputHashes {
+    const VAR: &'static str = "CAP_EXPORT_FRAME_HASHES";
+
+    fn requested() -> bool {
+        std::env::var_os(Self::VAR).is_some()
+    }
+
     fn from_env() -> Option<Self> {
-        let path = std::env::var_os("CAP_EXPORT_FRAME_HASHES")?;
+        let path = std::path::PathBuf::from(std::env::var_os(Self::VAR)?);
         match std::fs::File::create(&path) {
             Ok(file) => Some(Self {
-                out: std::io::BufWriter::new(file),
+                path,
+                out: Some(std::io::BufWriter::new(file)),
             }),
             Err(error) => {
                 warn!(?path, %error, "could not create the frame hash file");
@@ -951,6 +983,9 @@ impl EncoderInputHashes {
 
     fn record(&mut self, frame: &ExportFrame) {
         use std::io::Write;
+        let Some(out) = self.out.as_mut() else {
+            return;
+        };
         let hash = frame.materialize_nv12().map(|(data, stride)| {
             nv12_visible_hash(
                 &data,
@@ -959,10 +994,28 @@ impl EncoderInputHashes {
                 frame.height as usize,
             )
         });
-        let _ = match hash {
-            Some(hash) => writeln!(self.out, "{} {hash:016x}", frame.frame_number),
-            None => writeln!(self.out, "{} unreadable", frame.frame_number),
+        let written = match hash {
+            Some(hash) => writeln!(out, "{} {hash:016x}", frame.frame_number),
+            None => writeln!(out, "{} unreadable", frame.frame_number),
         };
+        if let Err(error) = written {
+            self.abandon(&error);
+        }
+    }
+
+    fn finish(mut self) {
+        use std::io::Write;
+        if let Some(mut out) = self.out.take()
+            && let Err(error) = out.flush()
+        {
+            self.abandon(&error);
+        }
+    }
+
+    fn abandon(&mut self, error: &std::io::Error) {
+        warn!(path = ?self.path, %error, "could not write the frame hash file; removing it");
+        self.out = None;
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
