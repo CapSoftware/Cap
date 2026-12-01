@@ -20,6 +20,7 @@ import kotlin.time.TimeSource
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.CapId
 import so.cap.kit.CapJson
@@ -42,7 +43,8 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
         val record =
             services.pendingUploads.records.firstOrNull { it.capId == capId }
                 ?: return Result.failure()
-        if (services.vault.credentials?.userId != record.userId) {
+        val id = CapId.parse(capId)
+        if (services.vault.credentials?.userId != record.userId || id == null) {
             services.pendingUploads.remove(capId)
             return failure(SIGNED_OUT)
         }
@@ -51,6 +53,17 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
                 return it
             }
         }
+        setProgress(workDataOf(FRACTION to 1.0, FINISHING to true))
+        try {
+            services.api.completeUpload(id, record.rawFileKey, record.contentLength)
+        } catch (error: CapApiException) {
+            if (error.error.isRetryable || error.error == CapApiError.MissingSession) {
+                return Result.retry()
+            }
+            services.pendingUploads.remove(capId)
+            return failure(error.error.description)
+        }
+        services.pendingUploads.remove(capId)
         return Result.success()
     }
 
@@ -115,6 +128,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
         const val TAG = "upload"
         const val MESSAGE = "message"
         const val FRACTION = "fraction"
+        const val FINISHING = "finishing"
         private const val CAP_ID = "capId"
         private const val FILE_NAME = "fileName"
         private const val CONTENT_TYPE = "contentType"
