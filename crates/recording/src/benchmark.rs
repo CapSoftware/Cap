@@ -551,4 +551,40 @@ mod tests {
         assert_eq!(snap.max_pipeline_latency(), Some(Duration::from_millis(700)));
         assert!(snap.avg_conversion_time().is_some());
     }
+
+    #[test]
+    fn benchmark_memory_delta_109() {
+        use crate::memory_profiling::get_memory_usage;
+
+        let base_rss = get_memory_usage().map(|s| s.resident_mb).unwrap_or(0.0);
+        // Simulate 1,000,000 frame timing events (unbounded Vec vs bounded MetricTracker)
+        let mut unbounded: Vec<u64> = Vec::new();
+        for i in 0..1_000_000u64 {
+            unbounded.push(i);
+        }
+        let unbounded_bytes = unbounded.capacity() * std::mem::size_of::<u64>();
+        drop(unbounded);
+
+        let metrics = PipelineMetrics::new();
+        for i in 0..1_000_000u64 {
+            metrics.record_frame_converted(Duration::from_micros(i % 1000));
+            metrics.record_frame_encoded(Duration::from_micros(i % 1000), Duration::from_millis(5));
+        }
+        let snap = metrics.snapshot();
+        let bounded_bytes = (snap.conversion_times_ns.capacity()
+            + snap.encode_times_ns.capacity()
+            + snap.pipeline_latencies_ns.capacity())
+            * std::mem::size_of::<u64>();
+        let after_rss = get_memory_usage().map(|s| s.resident_mb).unwrap_or(0.0);
+        println!(
+            "CAP109_MEM_BENCH: unbounded_vec_bytes={} ({:.2} MB) | bounded_3vecs_bytes={} ({:.2} KB) | rss_before_mb={:.2} | rss_after_mb={:.2}",
+            unbounded_bytes,
+            unbounded_bytes as f64 / (1024.0 * 1024.0),
+            bounded_bytes,
+            bounded_bytes as f64 / 1024.0,
+            base_rss,
+            after_rss
+        );
+        assert!(bounded_bytes < 256 * 1024);
+    }
 }
