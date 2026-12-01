@@ -785,3 +785,46 @@ fn an_unreadable_sources_file_is_kept_aside_not_overwritten() {
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["sources"].as_array().map(Vec::len), Some(1));
 }
+
+#[test]
+fn calendars_saved_by_a_newer_version_survive_an_older_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(CALENDARS_FILE);
+    let newer = serde_json::json!({
+        "sources": [
+            { "id": "feed", "name": "Team", "config": { "kind": "ics", "url": "https://example.com/team.ics" } },
+            {
+                "id": "system",
+                "config": { "kind": "system" },
+                "status": { "errorKind": "rateLimited", "error": "slow down" }
+            },
+            {
+                "id": "later",
+                "name": "Elsewhere",
+                "config": { "kind": "account", "provider": "elsewhere", "email": "a@example.com" },
+                "status": { "eventCount": 3 }
+            }
+        ]
+    });
+    std::fs::write(&path, serde_json::to_vec_pretty(&newer).unwrap()).unwrap();
+
+    let mut state = CalendarState::in_dir(dir.path().to_path_buf());
+    state.ensure_loaded();
+    let ids: Vec<&str> = state.sources.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, vec!["feed", "system"]);
+    let system = state.sources.iter().find(|s| s.id == "system").unwrap();
+    assert_eq!(system.status.error_kind, None);
+    assert_eq!(system.status.error.as_deref(), Some("slow down"));
+    assert!(path.exists(), "the file stays in place");
+
+    state.remove("feed").unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let saved = saved["sources"].as_array().unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0]["id"], "system");
+    assert_eq!(saved[1], newer["sources"][2], "a calendar this version can't read is written back as it was");
+
+    let mut reloaded = CalendarState::in_dir(dir.path().to_path_buf());
+    reloaded.ensure_loaded();
+    assert_eq!(reloaded.sources.len(), 1);
+}
