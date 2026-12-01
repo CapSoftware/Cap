@@ -90,13 +90,18 @@ def export_row(fixture_name):
         hashes = rep_dir / "encoder-input.txt"
         # The frames handed to the encoder, hashed by the exporter itself: the
         # renderer's exact output, whatever the encoder then does with it.
-        env = ctx.env(rep_dir, {"CAP_EXPORT_FRAME_HASHES": str(hashes)})
+        # Hashing slows the export, so only each arm's first rep hashes, and
+        # that rep's timings are not used.
+        hashing = getattr(ctx, "current_rep", 0) == 0
+        env = ctx.env(rep_dir, {"CAP_EXPORT_FRAME_HASHES": str(hashes)} if hashing else {})
         with open(rep_dir / "export.log", "w") as log:
             code, wall, cpu = measure.run_with_usage(
                 [binary(bins, "cap"), "--log-level", "info", "export", str(project), "-o", str(out)] + EXPORT_ARGS,
                 env=env, timeout=600, stdout=log,
             )
-        result = {"exit": code, "wall_s": round(wall, 3), "cpu_s": round(cpu, 3)}
+        result = {"exit": code}
+        if not hashing or not hashes.exists():
+            result["wall_s"], result["cpu_s"] = round(wall, 3), round(cpu, 3)
         frames_in, input_sha = encoder_input(hashes)
         if input_sha:
             result["frames_in"], result["encoder_input_sha"] = frames_in, input_sha

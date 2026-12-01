@@ -89,6 +89,7 @@ class Context:
         self.sequential = False
         self.max_reps = 8
         self.keep_outputs = False
+        self.current_rep = 0
         self.gpu_counter = measure.gpu_busy_pct() is not None
 
     def env(self, rep_dir, extra=None):
@@ -128,6 +129,7 @@ def run_rep(ctx, row, bins, label, rep):
         shutil.rmtree(rep_dir)
     rep_dir.mkdir(parents=True)
     started = time.time()
+    ctx.current_rep = rep
     try:
         result = row.run(ctx, bins, rep_dir)
     except Exception as error:  # a crashed rep is a result, not a crash of the proof
@@ -138,11 +140,13 @@ def run_rep(ctx, row, bins, label, rep):
     return result
 
 
-def interleave(ctx, row, arms, reps, seed):
-    """arms: {label: bins}. Each rep runs every arm once, in a random order."""
+def interleave(ctx, row, arms, reps, seed, first=0):
+    """arms: {label: bins}. Each rep runs every arm once, in a random order.
+    Rep numbers start at `first` (rep 0 of an arm may do extra work, such as
+    hashing every exported frame, and its timings are then not used)."""
     rng = random.Random(seed)
     results = {label: [] for label in arms}
-    for rep in range(reps):
+    for rep in range(first, first + reps):
         order = list(arms)
         rng.shuffle(order)
         for label in order:
@@ -277,10 +281,11 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
                         decided = False
                 if decided and len(head_vals) >= 3:
                     break
-                head_vals = head_vals + interleave(ctx, row, {"head": head_bins}, 1, "{}-seq{}".format(seed, rep))["head"]
+                head_vals = head_vals + interleave(ctx, row, {"head": head_bins}, 1, "{}-seq{}".format(seed, rep),
+                                                   first=len(head_vals))["head"]
                 rep += 1
         else:
-            rest = interleave(ctx, row, {"head": head_bins}, max(0, reps - control), seed + "-rest")["head"]
+            rest = interleave(ctx, row, {"head": head_bins}, max(0, reps - control), seed + "-rest", first=control)["head"]
             head_vals = head_vals + rest
         moved = [n for n in perf if n in stored["metrics"] and stats.precise(stored["metrics"][n]) and stats.drifted(
             [r[n] for r in base_now if r.get(n) is not None], stored["metrics"][n])]
