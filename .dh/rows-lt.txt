@@ -1,0 +1,4 @@
+LT1-lid-closed-wired-current|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|6|gap:5
+LT2-lid-closed-wired-current|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|6|gap:5
+LT3-lid-closed-wired-current|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|6|gap:5
+LT4-lid-closed-wired-current|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0|6|gap:5
