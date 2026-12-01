@@ -1806,3 +1806,40 @@ fn a_call_with_no_copy_of_the_microphone_labels_it_the_same() {
     assert!(live.iter().all(|s| !s.2 && s.3), "{live:?}");
     assert_eq!(run(true), (live, last));
 }
+
+/// Loud speakers can put the call on the microphone louder than the call
+/// track itself, a little ahead of it when the computer's capture runs
+/// late. That is never taken for the person's voice copied onto the call:
+/// the remote sounds like someone else, so their lines on the call stay.
+#[test]
+fn a_loud_speaker_copy_of_the_call_never_takes_the_remotes_lines() {
+    for (call_lag, gain) in [(2u64, 2.0f32), (1, 3.0), (0, 2.0)] {
+        let case = format!("call lag {call_lag} gain {gain}");
+        let mut table = vec![axis(15); 101];
+        table[20] = axis(1);
+        table[30] = axis(2);
+        // the call through the speakers, coloured by the room
+        table[60] = axis(3);
+        table[90] = axis(3);
+        let mut d = diarizer(table);
+        push_samples(&mut d, Track::Mic, 0, &spoken(20, 0, 6_000, 3, 0, 1.0));
+        for i in 0..4u64 {
+            let t = 8_000 + i * 8_000;
+            let echo = spoken(30, t, 5_000, 30 + i, 0, gain);
+            let call = spoken(30, t, 5_000, 30 + i, call_lag, 1.0);
+            for call_first in [i % 2 == 0, i % 2 == 1] {
+                if call_first {
+                    let labels = push_samples(&mut d, Track::System, t, &call);
+                    assert!(labels.spans.iter().all(|s| !s.echo), "{case}: {labels:?}");
+                } else {
+                    push_samples(&mut d, Track::Mic, t, &echo);
+                }
+            }
+        }
+        assert!(d.take_mic_copies().is_empty(), "{case}");
+        let pass = d.finish();
+        for seg in pass.segments.iter().filter(|s| s.track == Track::System) {
+            assert!(seg.spans.iter().all(|s| !s.echo), "{case}: {seg:?}");
+        }
+    }
+}

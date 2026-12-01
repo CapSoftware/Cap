@@ -906,6 +906,7 @@ impl MeetingDiarizer {
         if track == Track::System
             && self.call_copies_mic(start_ms, end_ms)
             && let Some(id) = self.speaker_over(Track::Mic, start_ms, end_ms)
+            && self.sounds_like(id, embedding)
         {
             return Decision::Echo(id);
         }
@@ -1520,6 +1521,16 @@ impl MeetingDiarizer {
             && gaps.iter().sum::<f32>() / gaps.len() as f32 >= LEAK_ORIGIN_DB
     }
 
+    /// Whether a stretch sounds like microphone voice `id`: a copy of the
+    /// person is them, while the call a loud speaker plays into the
+    /// microphone is someone else.
+    fn sounds_like(&self, id: SpeakerId, embedding: &[f32]) -> bool {
+        self.clusters
+            .iter()
+            .find(|c| c.id == id)
+            .is_some_and(|c| c.centroid.similarity(embedding) >= self.config.mic_new_speaker)
+    }
+
     /// Stretches of the call labelled before this microphone segment came in
     /// that turn out to be its own sound played back become the person's
     /// echo. A call segment left with nothing else is kept for
@@ -1544,6 +1555,9 @@ impl MeetingDiarizer {
             let Some(id) = self.speaker_over(Track::Mic, p.start_ms, p.end_ms) else {
                 continue;
             };
+            if !p.embedding.as_deref().is_some_and(|e| self.sounds_like(id, e)) {
+                continue;
+            }
             let (ms, power, cluster, key) = (p.ms(), p.power, p.cluster, p.key);
             if let Some(c) = cluster.and_then(|c| self.clusters.iter_mut().find(|x| x.id == c)) {
                 c.speech_ms = c.speech_ms.saturating_sub(ms);
