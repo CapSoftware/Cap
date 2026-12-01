@@ -1,0 +1,182 @@
+{
+ "build": [
+  {
+   "label": "head5",
+   "ref": "46170c0a1a02b4bbae3cbdc3eb96fa125c72c4b9"
+  },
+  {
+   "label": "head5d",
+   "ref": "26ad9474a097c53bae6364fdd4e3abd90942234a"
+  }
+ ],
+ "drive": [
+  {
+   "build": "head5",
+   "rows": "rows-desk.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "1"
+  },
+  {
+   "build": "f4680",
+   "rows": "rows-desk.txt",
+   "run": "46643548568",
+   "devices": "many",
+   "slot": "1"
+  },
+  {
+   "build": "main",
+   "rows": "rows-desk.txt",
+   "run": "46643548568",
+   "devices": "many",
+   "slot": "1"
+  },
+  {
+   "build": "base",
+   "rows": "rows-desk.txt",
+   "run": "46640471861",
+   "devices": "many",
+   "slot": "1"
+  },
+  {
+   "build": "head5",
+   "rows": "rows-hd.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "1"
+  },
+  {
+   "build": "head5",
+   "rows": "rows-dh.txt",
+   "run": "",
+   "devices": "",
+   "slot": "1"
+  },
+  {
+   "build": "head5",
+   "rows": "rows-pr2.txt",
+   "run": "",
+   "devices": "",
+   "slot": "r"
+  },
+  {
+   "build": "head5",
+   "rows": "rows-lb.txt",
+   "run": "",
+   "devices": "",
+   "slot": "b1"
+  },
+  {
+   "build": "head5d",
+   "rows": "rows-pick.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "p1"
+  },
+  {
+   "build": "head5d",
+   "rows": "rows-pick.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "p2"
+  },
+  {
+   "build": "base",
+   "rows": "rows-coldlid.txt",
+   "run": "46640471861",
+   "devices": "few",
+   "slot": "1"
+  },
+  {
+   "build": "head5",
+   "rows": "rows-coldlid.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "1"
+  },
+  {
+   "build": "head5",
+   "rows": "rows-coldlid.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "2"
+  },
+  {
+   "build": "base",
+   "rows": "rows-coldlid.txt",
+   "run": "46640471861",
+   "devices": "few",
+   "slot": "2"
+  },
+  {
+   "build": "base",
+   "rows": "rows-coldlid.txt",
+   "run": "46640471861",
+   "devices": "few",
+   "slot": "3"
+  },
+  {
+   "build": "head5",
+   "rows": "rows-coldlid.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "3"
+  },
+  {
+   "build": "head5",
+   "rows": "rows-coldlid.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "4"
+  },
+  {
+   "build": "base",
+   "rows": "rows-coldlid.txt",
+   "run": "46640471861",
+   "devices": "few",
+   "slot": "4"
+  },
+  {
+   "build": "base",
+   "rows": "rows-cold.txt",
+   "run": "46640471861",
+   "devices": "few",
+   "slot": "1"
+  },
+  {
+   "build": "head5",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "1"
+  },
+  {
+   "build": "head5",
+   "rows": "rows-cold.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "2"
+  },
+  {
+   "build": "base",
+   "rows": "rows-cold.txt",
+   "run": "46640471861",
+   "devices": "few",
+   "slot": "2"
+  },
+  {
+   "build": "head5",
+   "rows": "rows-lt.txt",
+   "run": "",
+   "devices": "few",
+   "slot": "w"
+  },
+  {
+   "build": "base",
+   "rows": "rows-lt.txt",
+   "run": "46640471861",
+   "devices": "few",
+   "slot": "w2"
+  }
+ ]
+}
