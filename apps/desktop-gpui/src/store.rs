@@ -3898,6 +3898,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn bundled_resources_resolve_in_the_linux_package_layout() {
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("usr/bin/Cap");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::write(&executable, b"").unwrap();
+        std::fs::create_dir_all(root.path().join("usr/lib/Cap/assets/backgrounds/macOS")).unwrap();
+
+        assert!(
+            super::bundled_resource_dirs_for(Some(&executable), None)
+                .iter()
+                .any(|directory| directory.join("assets/backgrounds").is_dir()),
+            "no resource directory holds the packaged backgrounds"
+        );
+    }
+
     /// `normalizeTranscriptionHints`: NULs stripped, whitespace trimmed,
     /// empties and duplicates dropped, first occurrence wins.
     #[test]
