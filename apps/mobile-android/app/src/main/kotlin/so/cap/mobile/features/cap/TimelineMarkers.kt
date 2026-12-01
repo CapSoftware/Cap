@@ -33,7 +33,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
@@ -178,7 +177,7 @@ private fun MarkerBadge(
                     .padding(horizontal = 4.dp)
                     .clearAndSetSemantics {},
             color = Color.White,
-            fontSize = 9.sp,
+            fontSize = with(LocalDensity.current) { 9.dp.toSp() },
             fontWeight = FontWeight.Bold,
             style = MaterialTheme.typography.labelSmall.monospacedDigit(),
         )

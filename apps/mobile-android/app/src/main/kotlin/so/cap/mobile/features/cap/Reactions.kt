@@ -23,8 +23,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -139,8 +141,14 @@ private fun BurstView(
 ) {
     val density = LocalDensity.current
     val progress = remember { Animatable(0f) }
+    val reduceMotion =
+        rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor == 0f
     LaunchedEffect(burst.id) {
-        progress.animateTo(1f, tween(BURST_MILLIS, easing = FastOutSlowInEasing))
+        if (reduceMotion) {
+            delay(BURST_MILLIS.toLong())
+        } else {
+            progress.animateTo(1f, tween(BURST_MILLIS, easing = FastOutSlowInEasing))
+        }
         delay(BURST_TAIL_MILLIS)
         onFinish()
     }
