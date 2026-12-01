@@ -2250,6 +2250,35 @@ impl Meetings {
             tracing::info!(closed, "the lid at the meeting's start");
             closed
         };
+        if lid_closed {
+            let _ = std::thread::Builder::new()
+                .name("dh-thread-probe".into())
+                .spawn(|| {
+                    let start = Instant::now();
+                    for _ in 0..80 {
+                        let t = Instant::now();
+                        let names = MicrophoneFeed::list_names();
+                        let list_ms = t.elapsed().as_millis() as u64;
+                        let mut kinds = Vec::new();
+                        for name in &names {
+                            let t = Instant::now();
+                            let kind = input_kind::of(name);
+                            kinds.push(format!("{name}={kind:?}/{}ms", t.elapsed().as_millis()));
+                        }
+                        let t = Instant::now();
+                        let default = MicrophoneFeed::default_device().map(|(n, _, _)| n);
+                        tracing::info!(
+                            at_ms = start.elapsed().as_millis() as u64,
+                            list_ms,
+                            default_ms = t.elapsed().as_millis() as u64,
+                            ?default,
+                            kinds = kinds.join(" "),
+                            "DH thread probe"
+                        );
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                });
+        }
         let named = match &self.settings.recording.microphone {
             Microphone::Named(name) => Some(name.clone()),
             Microphone::Auto if lid_closed && current.is_none() => None,
@@ -2263,10 +2292,16 @@ impl Meetings {
             None => {
                 let doc_id = doc_id.to_string();
                 let sender = tx.clone();
+                let dh_spawned = Instant::now();
+                tracing::info!("DH lid choice (no feed mic): spawning");
                 cx.spawn(async move |this, cx| {
                     let (name, built_in) = cx
                         .background_executor()
                         .spawn(async move {
+                            tracing::info!(queued_ms = dh_spawned.elapsed().as_millis() as u64, "DH lid choice (no feed mic): running");
+                            if let Some(ms) = std::env::var("DH_SLOW_LOOKUP_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+                                std::thread::sleep(Duration::from_millis(ms));
+                            }
                             if !lid_closed {
                                 let name =
                                     MicrophoneFeed::default_device().map(|(name, _, _)| name);
@@ -2286,11 +2321,20 @@ impl Meetings {
                                 .as_ref()
                                 .filter(|(_, kind)| *kind == input_kind::InputKind::BuiltIn)
                                 .map(|(name, _)| name.clone());
-                            let inputs: Vec<_> = MicrophoneFeed::list_names()
+                            let t = Instant::now();
+                            let names = MicrophoneFeed::list_names();
+                            tracing::info!(?names, ms = t.elapsed().as_millis() as u64, "DH lid choice (no feed mic): list_names");
+                            let inputs: Vec<_> = names
                                 .into_iter()
-                                .map(kind_of)
+                                .map(|name| {
+                                    let t = Instant::now();
+                                    let out = kind_of(name);
+                                    tracing::info!(name = %out.0, kind = ?out.1, ms = t.elapsed().as_millis() as u64, "DH lid choice (no feed mic): kind");
+                                    out
+                                })
                                 .collect();
                             let name = input_kind::choose_lid_closed(current, &inputs);
+                            tracing::info!(total_ms = dh_spawned.elapsed().as_millis() as u64, "DH lid choice (no feed mic): done");
                             tracing::info!(
                                 ?name,
                                 ?built_in,
@@ -2346,6 +2390,23 @@ impl Meetings {
     fn move_off_built_in(&mut self, doc_id: &str, current: String, cx: &mut Context<Self>) {
         let doc_id = doc_id.to_string();
         let judged = current.clone();
+        let dh_t0 = Instant::now();
+        tracing::info!("DH lid lookup: begins");
+        for i in 0..40u64 {
+            let queued = Instant::now();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(i * 1000))
+                    .await;
+                let asked = Instant::now();
+                let ran = cx
+                    .background_executor()
+                    .spawn(async move { asked.elapsed().as_millis() as u64 })
+                    .await;
+                tracing::info!(i, queue_ms = ran, since_ms = queued.elapsed().as_millis() as u64, "DH canary");
+            })
+            .detach();
+        }
         cx.spawn(async move |this, cx| {
             // Listing the inputs asks Core Audio about each one; asked while a
             // cold launch opens its first microphone, it holds that open up.
@@ -2365,17 +2426,29 @@ impl Meetings {
                 }
                 cx.background_executor().timer(FIRST_SAMPLE_CHECK).await;
             }
+            tracing::info!(waited_ms = dh_t0.elapsed().as_millis() as u64, "DH lid lookup: first-sample wait over");
+            let dh_spawned = Instant::now();
             let step = cx
                 .background_executor()
                 .spawn(async move {
+                    tracing::info!(queued_ms = dh_spawned.elapsed().as_millis() as u64, "DH lid lookup: running");
+                    if let Some(ms) = std::env::var("DH_SLOW_LOOKUP_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+                        std::thread::sleep(Duration::from_millis(ms));
+                    }
                     let kind_of = |name: String| {
+                        let t = Instant::now();
+                        let kind = input_kind::of(&name).unwrap_or(input_kind::InputKind::Other);
+                        tracing::info!(%name, ?kind, ms = t.elapsed().as_millis() as u64, "DH lid lookup: kind");
+                        (name, kind)
+                    };
+                    let _unused = |name: String| {
                         let kind = input_kind::of(&name).unwrap_or(input_kind::InputKind::Other);
                         (name, kind)
                     };
-                    let inputs: Vec<_> = MicrophoneFeed::list_names()
-                        .into_iter()
-                        .map(kind_of)
-                        .collect();
+                    let t = Instant::now();
+                    let names = MicrophoneFeed::list_names();
+                    tracing::info!(?names, ms = t.elapsed().as_millis() as u64, "DH lid lookup: list_names");
+                    let inputs: Vec<_> = names.into_iter().map(kind_of).collect();
                     input_kind::lid_closed_move(kind_of(current), &inputs)
                 })
                 .await;
