@@ -1,0 +1,146 @@
+"""Noise envelopes and verdicts for proof rows.
+
+A baseline measures the base build as two arms, A and B: the same binaries
+from two folders, interleaved in random order. For a performance metric the
+envelope is the widest of
+
+    the A/B gap (|median A - median B| / median)
+    the interquartile spread of every A and B rep / median
+    FLOOR_PCT
+
+so it is the change this machine shows when nothing changed. An exact metric
+must give one value across every A and B rep; when it does not, it is marked
+nondeterministic on that machine and never fails a proof.
+
+A head is a REGRESSION on a metric when its median is worse than the base's
+by more than the envelope and most head reps are worse than the base median;
+IMPROVED is the same in the other direction; anything else is SAME.
+"""
+
+import statistics
+
+FLOOR_PCT = 1.0
+
+
+def quantile(values, q):
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    pos = (len(ordered) - 1) * q
+    low = int(pos)
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (ordered[high] - ordered[low]) * (pos - low)
+
+
+def summarize_perf(a, b):
+    values = list(a) + list(b)
+    median = statistics.median(values)
+    scale = abs(median) if median else 1.0
+    aa = abs(statistics.median(a) - statistics.median(b)) / scale * 100 if a and b else 0.0
+    iqr = (quantile(values, 0.75) - quantile(values, 0.25)) / scale * 100
+    return {
+        "median": round(median, 6),
+        "a": a,
+        "b": b,
+        "aa_pct": round(aa, 2),
+        "iqr_pct": round(iqr, 2),
+        "envelope_pct": round(max(aa, iqr, FLOOR_PCT), 2),
+    }
+
+
+def summarize_exact(a, b):
+    values = list(a) + list(b)
+    distinct = sorted({repr(v) for v in values})
+    return {
+        "value": values[0] if len(distinct) == 1 else None,
+        "deterministic": len(distinct) == 1,
+        "values": distinct[:6],
+    }
+
+
+def summarize_row(metrics, reps_a, reps_b):
+    """reps_*: list of {metric: value} dicts from each arm."""
+    out = {}
+    for name, kind in metrics.items():
+        a = [r[name] for r in reps_a if r.get(name) is not None]
+        b = [r[name] for r in reps_b if r.get(name) is not None]
+        if not a and not b:
+            continue
+        if kind == "equal":
+            out[name] = dict(summarize_exact(a, b), kind=kind)
+        else:
+            out[name] = dict(summarize_perf(a, b), kind=kind)
+    return out
+
+
+def verdict_perf(kind, base, head_values, envelope_pct):
+    if not head_values:
+        return "NOT RUN", None
+    head_median = statistics.median(head_values)
+    scale = abs(base) if base else 1.0
+    change = (head_median - base) / scale * 100
+    worse = change > 0 if kind == "lower" else change < 0
+    if kind == "lower":
+        worse_reps = sum(1 for v in head_values if v > base)
+    else:
+        worse_reps = sum(1 for v in head_values if v < base)
+    better_reps = len(head_values) - worse_reps
+    if abs(change) <= envelope_pct:
+        return "SAME", change
+    if worse and worse_reps * 2 > len(head_values):
+        return "REGRESSION", change
+    if not worse and better_reps * 2 > len(head_values):
+        return "IMPROVED", change
+    # The median sits outside the envelope but the reps disagree: not a
+    # failure, but it is said out loud rather than shown as SAME.
+    return "WATCH", change
+
+
+def verdict_exact(base_summary, head_values):
+    if not head_values:
+        return "NOT RUN"
+    if not base_summary.get("deterministic"):
+        return "SAME (nondeterministic here)"
+    distinct = {repr(v) for v in head_values}
+    if len(distinct) == 1 and head_values[0] == base_summary["value"]:
+        return "SAME"
+    return "CHANGED"
+
+
+def sequential_decision(kind, base, head_values, envelope_pct, min_reps=3, max_reps=8, z=2.0):
+    """Stop early once the head's evidence is clear.
+
+    After each head rep (from min_reps on), take the median change from the
+    base and its standard error (from the median absolute deviation). Stop
+    with SAME when the whole band (change +- z SE) sits inside the envelope,
+    and with REGRESSION or IMPROVED when it sits wholly beyond it. Otherwise
+    take another rep, up to max_reps, then decide as verdict_perf does.
+    Returns (verdict or None to continue, change %)."""
+    n = len(head_values)
+    if n < min_reps:
+        return None, None
+    scale = abs(base) if base else 1.0
+    changes = [(v - base) / scale * 100 for v in head_values]
+    change = statistics.median(changes)
+    mad = statistics.median(abs(c - change) for c in changes) * 1.4826
+    se = max(mad, 0.25) / (n ** 0.5) * 1.2533  # SE of a median under normal noise
+    lo, hi = change - z * se, change + z * se
+    worse_sign = 1 if kind == "lower" else -1
+    if -envelope_pct <= lo and hi <= envelope_pct:
+        return "SAME", change
+    if worse_sign * lo > envelope_pct and worse_sign * hi > envelope_pct:
+        return "REGRESSION", change
+    if -worse_sign * lo > envelope_pct and -worse_sign * hi > envelope_pct:
+        return "IMPROVED", change
+    if n >= max_reps:
+        return verdict_perf(kind, base, head_values, envelope_pct)
+    return None, change
+
+
+def drifted(control_values, base_summary):
+    """True when the base re-measured now sits outside its stored envelope."""
+    if not control_values:
+        return True
+    median = statistics.median(control_values)
+    scale = abs(base_summary["median"]) if base_summary["median"] else 1.0
+    return abs(median - base_summary["median"]) / scale * 100 > base_summary["envelope_pct"]

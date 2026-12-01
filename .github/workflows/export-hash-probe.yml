@@ -1,0 +1,57 @@
+name: Export pre-encode hash probe
+
+# One-off proof (scratch branch, not for main): main plus the
+# CAP_EXPORT_FRAME_HASHES hook, exported 10 times per fixture (5 reps in each
+# of two arms of the same binary). Every frame handed to the encoder must hash
+# the same in all 10, whatever the encoded file does.
+
+on:
+  push:
+    branches:
+      - "prebuilt/export-hashes"
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CAP_PROOF_DISPLAY_TAG: nodisplay
+
+jobs:
+  probe:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: CapSoftware/cap-performance-fixtures
+          path: .proof-fixtures
+          persist-credentials: false
+      - name: FFmpeg
+        run: command -v ffmpeg || brew install ffmpeg
+      - name: Fetch the build of this commit
+        id: bins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir="$(python3 scripts/proof/fetch_binaries.py "$GITHUB_SHA" --target macos --repo . --dest "$RUNNER_TEMP/cap-bin" --wait --wait-min 60 | tail -1)"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+      - name: Ten exports per fixture
+        run: |
+          set -uo pipefail
+          python3 scripts/proof/proof.py baseline --bins "${{ steps.bins.outputs.dir }}" --fixtures .proof-fixtures \
+            --machine probe --rows export.reference,export.zoom,export.edited --reps 5 \
+            --work "$RUNNER_TEMP/work" --out "$RUNNER_TEMP/baseline.json" | tee "$RUNNER_TEMP/table.md"
+          cat "$RUNNER_TEMP/table.md" >> "$GITHUB_STEP_SUMMARY"
+          python3 - "$RUNNER_TEMP/baseline.json" <<'PY'
+          import json, sys
+          b = json.load(open(sys.argv[1]))
+          for row, r in b["rows"].items():
+              m = r["metrics"]
+              print(row, "encoder input:", m.get("encoder_input_sha"), "| frames in:", m.get("frames_in"), "| errors:", r.get("errors"))
+          PY

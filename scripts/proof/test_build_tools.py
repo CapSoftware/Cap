@@ -1,0 +1,146 @@
+"""Tests for the prebuilt binary tools. Run: python3 -m unittest discover -s scripts/proof"""
+
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_key  # noqa: E402
+import fetch_binaries  # noqa: E402
+import stage_binaries  # noqa: E402
+
+INPUTS = ["Cargo.toml", "crates", "apps/desktop-gpui", "apps/web/public/backgrounds"]
+
+
+def git(repo, *args):
+    subprocess.run(["git", "-C", str(repo), *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def write(repo, rel, text):
+    path = Path(repo) / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def commit(repo, message):
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", message)
+
+
+class BuildKeyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name)
+        git(self.repo, "init", "-q")
+        write(self.repo, "Cargo.toml", "[workspace]\n")
+        write(self.repo, "crates/a/src/lib.rs", "pub fn a() {}\n")
+        write(self.repo, "apps/desktop-gpui/src/main.rs", "fn main() {}\n")
+        write(self.repo, "apps/web/app/page.tsx", "export default 1\n")
+        commit(self.repo, "one")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def key(self, rev="HEAD"):
+        return build_key.inputs_key(self.repo, rev, INPUTS)[0]
+
+    def test_changes_outside_the_inputs_keep_the_key(self):
+        before = self.key()
+        write(self.repo, "apps/web/app/page.tsx", "export default 2\n")
+        write(self.repo, "docs/x.md", "x\n")
+        commit(self.repo, "web only")
+        self.assertEqual(before, self.key())
+
+    def test_changes_inside_the_inputs_change_the_key(self):
+        before = self.key()
+        write(self.repo, "crates/a/src/lib.rs", "pub fn a() { }\n")
+        commit(self.repo, "crate")
+        self.assertNotEqual(before, self.key())
+
+    def test_nested_input_paths_count(self):
+        before = self.key()
+        write(self.repo, "apps/web/public/backgrounds/clouds/a.webp", "img\n")
+        commit(self.repo, "background")
+        self.assertNotEqual(before, self.key())
+
+    def test_key_does_not_depend_on_the_checkout(self):
+        first = self.key()
+        write(self.repo, "crates/a/src/lib.rs", "changed but not committed\n")
+        self.assertEqual(first, self.key())
+
+    def test_check_flags_reads_outside_the_inputs(self):
+        write(self.repo, "apps/desktop-gpui/Cargo.toml", "[package]\nname='x'\n")
+        write(self.repo, "apps/desktop-gpui/src/assets.rs",
+              'const A: &[u8] = include_bytes!("../../web/public/backgrounds/a.webp");\n'
+              'const B: &[u8] = include_bytes!("../../web/app/logo.png");\n')
+        write(self.repo, "apps/web/public/backgrounds/a.webp", "img")
+        write(self.repo, "apps/web/app/logo.png", "img")
+        write(self.repo, "apps/desktop-gpui/src/fonts.rs", 'const F: &[u8] = include_bytes!("../../assets/missing.ttf");\n')
+        write(self.repo, "crates/a/Cargo.toml", '[dependencies]\nz = { path = "../../../zed-cap/crates/z" }\n')
+        problems = build_key.check(self.repo, INPUTS)
+        self.assertEqual(problems, [("apps/desktop-gpui/src/assets.rs", "apps/web/app/logo.png")])
+
+    def test_shipped_inputs_list_is_well_formed(self):
+        inputs = build_key.read_inputs()
+        self.assertIn("crates", inputs)
+        self.assertIn("apps/desktop-gpui", inputs)
+        self.assertEqual(len(inputs), len(set(inputs)))
+        for path in inputs:
+            self.assertFalse(path.startswith("/") or ".." in path, path)
+
+
+class StageAndVerifyTest(unittest.TestCase):
+    def test_round_trip_and_tamper_detection(self):
+        target = "x86_64-unknown-linux-gnu"
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            for name, source in stage_binaries.binary_sources(repo, target).items():
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_bytes(name.encode())
+            write(repo, "target/native-deps/lib/libavcodec.so.61", "codec")
+            out = Path(tmp) / "out"
+            stage_binaries.main(["--target", target, "--key", "k", "--sha", "s" * 40, "--out", str(out), "--repo", str(repo)])
+            manifest = json.loads((out / "manifest.json").read_text())
+            self.assertEqual(sorted(manifest["files"]), ["bin/cap", "bin/cap-gpui", "bin/cap-muxer", "bin/libavcodec.so.61"])
+            tree = Path(tmp) / "tree"
+            with tarfile.open(out / "cap-bin.tar.gz") as tar:
+                tar.extractall(tree)
+            self.assertEqual(fetch_binaries.verify_tree(tree, manifest), [])
+            (tree / "bin/cap").write_bytes(b"other")
+            self.assertEqual(fetch_binaries.verify_tree(tree, manifest), ["hash mismatch bin/cap"])
+
+    def test_absolute_links_become_relative_or_go(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src.framework"
+            (src / "Versions/A/Headers").mkdir(parents=True)
+            dest = Path(tmp) / "dest.framework"
+            (dest / "Versions/A/Headers").mkdir(parents=True)
+            os.symlink(str(src / "Versions/A/Headers"), dest / "Headers")
+            os.symlink("/somewhere/else/Thing", dest / "Thing")
+            os.symlink("Versions/A", dest / "Current")
+            outside = Path(tmp) / "native-deps" / "lib"
+            outside.mkdir(parents=True)
+            (outside / "libavcodec.dylib").write_text("codec")
+            os.symlink(str(outside), dest / "Libraries")
+            stage_binaries.relink_absolute(dest, src)
+            self.assertEqual(os.readlink(dest / "Headers"), "Versions/A/Headers")
+            self.assertFalse(os.path.lexists(dest / "Thing"))
+            self.assertEqual(os.readlink(dest / "Current"), "Versions/A")
+            # A link outside the framework is replaced by the real files.
+            self.assertFalse((dest / "Libraries").is_symlink())
+            self.assertEqual((dest / "Libraries" / "libavcodec.dylib").read_text(), "codec")
+
+    def test_missing_binary_fails_staging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit):
+                stage_binaries.main(["--target", "x86_64-unknown-linux-gnu", "--key", "k", "--sha", "s",
+                                     "--out", os.path.join(tmp, "out"), "--repo", tmp])
+
+
+if __name__ == "__main__":
+    unittest.main()
