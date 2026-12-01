@@ -709,7 +709,9 @@ fn a_working_own_microphone_is_never_called_dead_while_the_backup_covers_it() {
 #[test]
 fn the_own_microphone_on_a_noise_floor_never_takes_the_track_back() {
     let mut rig = rig();
-    feed(&mut rig, Pick::Primary, 0, &noise(1, 0.01, 1.0));
+    // `feed` places audio without moving the lane's own position, so the
+    // takeover is at 0 here: nothing before it may be loud.
+    feed(&mut rig, Pick::Primary, 0, &noise(1, level(-72.0), 1.0));
     feed(&mut rig, Pick::Backup, 0, &noise(2, 0.01, 5.0));
     let later = Instant::now() + STALL_AFTER + Duration::from_millis(100);
     rig.pair.backup.last_data = Some(later);
