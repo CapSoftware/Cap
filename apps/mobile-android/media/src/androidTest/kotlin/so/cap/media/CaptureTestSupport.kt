@@ -70,6 +70,14 @@ internal fun outputDirectory(name: String): File {
     }
 }
 
+internal fun grant(permission: String) {
+    val instrumentation = InstrumentationRegistry.getInstrumentation()
+    instrumentation.uiAutomation.grantRuntimePermission(
+        instrumentation.targetContext.packageName,
+        permission,
+    )
+}
+
 internal class SensorPainter(surface: Surface) {
     private val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private val context: android.opengl.EGLContext
