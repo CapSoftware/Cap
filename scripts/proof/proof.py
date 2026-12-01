@@ -233,9 +233,17 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect):
         base_reps, head_vals = fresh["base"], fresh["head"]
         envelopes = {n: stored["metrics"][n] for n in perf if stored and n in stored["metrics"]}
         base_summary = stats.summarize_row(row.metrics, base_reps, [])
+        head_summary = stats.summarize_row(row.metrics, head_vals, [])
         for n, m in base_summary.items():
-            if m["kind"] != "equal" and n in envelopes:
-                m["envelope_pct"] = max(m["envelope_pct"], envelopes[n]["envelope_pct"])
+            if m["kind"] == "equal":
+                continue
+            # Without an A/A run on this machine, the noise is at least the
+            # base's own range and the head's spread.
+            values = m["a"]
+            scale = abs(m["median"]) or 1.0
+            m["envelope_pct"] = round(max(m["envelope_pct"], (max(values) - min(values)) / scale * 100,
+                                          (head_summary.get(n) or {}).get("iqr_pct", 0.0),
+                                          envelopes[n]["envelope_pct"] if n in envelopes else 0.0), 2)
     else:
         base_summary = stored["metrics"]
 
