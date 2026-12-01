@@ -116,6 +116,10 @@ const MIC_OPEN_LOOKS: u32 = 100;
 /// An input a closed lid moved to that has sent too little to judge by now
 /// counts as showing no real signal.
 const LID_TRIAL_LONGEST: Duration = Duration::from_millis(4_500);
+/// A lid-closed lookup that takes longer than this (an input the audio
+/// system holds up, for 30 s on some Macs) no longer keeps the note waiting
+/// silently: it goes on without the answer, which still moves it later.
+const LID_LOOKUP_BOUND: Duration = Duration::from_secs(3);
 const DISK_CHECK_EVERY: Duration = Duration::from_secs(30);
 const NO_TAP_CALLBACKS_AFTER: Duration = Duration::from_secs(3);
 const LOCAL_MODELS: [&str; 4] = ["best", "best-max", "medium", "small"];
@@ -2395,33 +2399,60 @@ impl Meetings {
                 let doc_id = doc_id.to_string();
                 let sender = tx.clone();
                 cx.spawn(async move |this, cx| {
-                    let (name, built_in) = cx
-                        .background_executor()
-                        .spawn(async move {
-                            if !lid_closed {
-                                let name =
-                                    MicrophoneFeed::default_device().map(|(name, _, _)| name);
-                                return (name, None);
-                            }
-                            let (inputs, prefs) = lid_inputs(heard);
-                            let current = current
-                                .or_else(|| {
-                                    MicrophoneFeed::default_device().map(|(name, _, _)| name)
-                                })
-                                .map(|name| kind_in(&inputs, name));
-                            let built_in = current
-                                .as_ref()
-                                .filter(|(_, kind)| *kind == input_kind::InputKind::BuiltIn)
-                                .map(|(name, _)| name.clone());
-                            let name = input_kind::choose_lid_closed(current, &inputs, &prefs);
-                            tracing::info!(
-                                ?name,
-                                ?built_in,
-                                "the lid is closed: the meeting's microphone"
-                            );
-                            (name, built_in)
+                    let fallback = lid_closed.then(|| {
+                        cx.background_executor().spawn(async {
+                            MicrophoneFeed::default_device().map(|(name, _, _)| kind_of(name))
                         })
-                        .await;
+                    });
+                    let choice = cx.background_executor().spawn(async move {
+                        if !lid_closed {
+                            let name = MicrophoneFeed::default_device().map(|(name, _, _)| name);
+                            return (name, None);
+                        }
+                        let (inputs, prefs) = lid_inputs(heard);
+                        let current = current
+                            .or_else(|| MicrophoneFeed::default_device().map(|(name, _, _)| name))
+                            .map(|name| kind_in(&inputs, name));
+                        let built_in = current
+                            .as_ref()
+                            .filter(|(_, kind)| *kind == input_kind::InputKind::BuiltIn)
+                            .map(|(name, _)| name.clone());
+                        let name = input_kind::choose_lid_closed(current, &inputs, &prefs);
+                        tracing::info!(
+                            ?name,
+                            ?built_in,
+                            "the lid is closed: the meeting's microphone"
+                        );
+                        (name, built_in)
+                    });
+                    let (name, built_in) = match fallback {
+                        None => choice.await,
+                        Some(fallback) => {
+                            let bound = cx.background_executor().timer(LID_LOOKUP_BOUND);
+                            match futures_util::future::select(choice, bound).await {
+                                futures_util::future::Either::Left((choice, _)) => choice,
+                                futures_util::future::Either::Right((_, choice)) => {
+                                    let fallback = fallback.await;
+                                    let attached = this
+                                        .update(cx, |this, cx| {
+                                            this.attach_while_lid_lookup_waits(
+                                                &doc_id, fallback, sender, cx,
+                                            )
+                                        })
+                                        .ok()
+                                        .flatten();
+                                    let (name, built_in) = choice.await;
+                                    this.update(cx, |this, cx| {
+                                        this.lid_lookup_answered_late(
+                                            &doc_id, attached, name, built_in, cx,
+                                        )
+                                    })
+                                    .ok();
+                                    return;
+                                }
+                            }
+                        }
+                    };
                     this.update(cx, |this, cx| {
                         if this.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
                             return;
@@ -2491,14 +2522,29 @@ impl Meetings {
                 }
                 cx.background_executor().timer(FIRST_SAMPLE_CHECK).await;
             }
-            let step = cx
-                .background_executor()
-                .spawn(async move {
-                    let (inputs, prefs) = lid_inputs(heard);
-                    input_kind::lid_closed_move(kind_in(&inputs, current), &inputs, &prefs)
-                })
-                .await;
-            tracing::info!(?step, "the lid is closed: the meeting's microphone");
+            let lookup = cx.background_executor().spawn(async move {
+                let (inputs, prefs) = lid_inputs(heard);
+                input_kind::lid_closed_move(kind_in(&inputs, current), &inputs, &prefs)
+            });
+            let bound = cx.background_executor().timer(LID_LOOKUP_BOUND);
+            let (step, slow) = match futures_util::future::select(lookup, bound).await {
+                futures_util::future::Either::Left((step, _)) => (step, false),
+                futures_util::future::Either::Right((_, lookup)) => {
+                    tracing::warn!("the lid-closed lookup is slow: the lid line until it answers");
+                    this.update(cx, |this, cx| {
+                        let feeds = crate::feeds::Feeds::global(cx).read(cx);
+                        if this.settings.recording.microphone == Microphone::Auto
+                            && feeds.microphone.as_deref() == Some(judged.as_str())
+                            && this.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
+                        {
+                            this.show_lid_line(cx);
+                        }
+                    })
+                    .ok();
+                    (lookup.await, true)
+                }
+            };
+            tracing::info!(?step, slow, "the lid is closed: the meeting's microphone");
             this.update(cx, |this, cx| {
                 let feeds = crate::feeds::Feeds::global(cx).read(cx);
                 if this.settings.recording.microphone != Microphone::Auto
@@ -2511,8 +2557,15 @@ impl Meetings {
                     return;
                 }
                 match step {
-                    input_kind::LidClosedMove::Stay => {}
+                    input_kind::LidClosedMove::Stay => {
+                        if slow {
+                            this.hide_lid_line(cx);
+                        }
+                    }
                     input_kind::LidClosedMove::MoveTo(name) => {
+                        if slow {
+                            this.hide_lid_line(cx);
+                        }
                         this.lid_move_to(&doc_id, name, judged.clone(), Vec::new(), cx);
                     }
                     input_kind::LidClosedMove::OnlyBuiltIn => this.show_lid_line(cx),
@@ -2776,6 +2829,82 @@ impl Meetings {
         }
         tracing::info!(%name, "a note heard this microphone");
         self.update_settings(|s| s.recording.heard_inputs.push(name), cx);
+    }
+
+    /// The lid-closed lookup at a start with no microphone is slow: the note
+    /// records from the default input meanwhile (the lid line if that is the
+    /// built-in microphone). The input attached.
+    fn attach_while_lid_lookup_waits(
+        &mut self,
+        doc_id: &str,
+        fallback: Option<(String, input_kind::InputKind)>,
+        sender: flume::Sender<MicrophoneSamples>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if self.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
+            return None;
+        }
+        tracing::warn!(
+            ?fallback,
+            "the lid-closed lookup is slow: the default input until it answers"
+        );
+        let Some((name, kind)) = fallback else {
+            if let Some(active) = self.active.as_mut() {
+                active.mic.health = SourceHealth::Error(HealthIssue::NoInputDevice);
+            }
+            self.mark_active(cx);
+            return None;
+        };
+        let actor = self.attach_mic(name.clone(), sender, cx);
+        if let Some(recording) = self.recording.as_mut() {
+            recording.mic_actor = actor;
+            recording.mic_own.get_or_insert(name.clone());
+        }
+        if kind == input_kind::InputKind::BuiltIn {
+            self.show_lid_line(cx);
+        }
+        Some(name)
+    }
+
+    /// The slow lid-closed lookup answered after the note went on from
+    /// `attached`: it moves the note as it would have at the start, unless the
+    /// microphone was picked or moved since.
+    fn lid_lookup_answered_late(
+        &mut self,
+        doc_id: &str,
+        attached: Option<String>,
+        name: Option<String>,
+        built_in: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::info!(?name, ?attached, "the slow lid-closed lookup answered");
+        let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        if self.recording.as_ref().is_none_or(|r| r.doc_id != doc_id)
+            || self.settings.recording.microphone != Microphone::Auto
+            || attached.is_none()
+            || feed != attached
+        {
+            return;
+        }
+        match (name, built_in) {
+            (Some(name), Some(built_in)) if name != built_in => {
+                if feed.as_deref() != Some(name.as_str()) {
+                    self.hide_lid_line(cx);
+                    self.lid_move_to(doc_id, name, built_in, Vec::new(), cx);
+                }
+            }
+            (Some(_), Some(_)) => self.show_lid_line(cx),
+            _ => self.hide_lid_line(cx),
+        }
+    }
+
+    fn hide_lid_line(&mut self, cx: &mut Context<Self>) {
+        if let Some(active) = self.active.as_mut()
+            && active.lid_closed
+        {
+            active.lid_closed = false;
+            self.mark_active(cx);
+        }
     }
 
     /// The lid line: only the cut-off built-in microphone is left. It goes
