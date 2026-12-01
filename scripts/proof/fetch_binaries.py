@@ -38,6 +38,7 @@ import build_key  # noqa: E402
 
 GH_REPO = os.environ.get("CAP_GH_REPO", "CapSoftware/Cap")
 WORKFLOW = "prebuilt-binaries.yml"
+WORKFLOW_NAME = "Prebuilt binaries"
 TARGET_ALIASES = {
     "macos": "aarch64-apple-darwin",
     "windows": "x86_64-pc-windows-msvc",
@@ -215,10 +216,11 @@ def request_build(repo, sha, target):
 
 def build_running(sha):
     """A Prebuilt binaries run for this commit that has not finished."""
+    # By workflow name across the repository's runs: a lookup by file name
+    # only finds workflows that are on the default branch.
     for status in ("in_progress", "queued", "pending", "waiting", "requested"):
-        data = gh_json("api", "repos/{}/actions/workflows/{}/runs?head_sha={}&status={}&per_page=5".format(
-            GH_REPO, WORKFLOW, sha, status))
-        if (data or {}).get("workflow_runs"):
+        data = gh_json("api", "repos/{}/actions/runs?head_sha={}&status={}&per_page=20".format(GH_REPO, sha, status))
+        if any(run.get("name") == WORKFLOW_NAME for run in (data or {}).get("workflow_runs", [])):
             return True
     return False
 
