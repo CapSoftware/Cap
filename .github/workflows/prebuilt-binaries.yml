@@ -168,8 +168,10 @@ jobs:
             running=""
             for line in $(cat "$RUNNER_TEMP/earlier-runs"); do
               id="${line%%:*}"; sha="${line#*:}"
-              git -C src fetch --quiet --depth=1 --filter=blob:none origin "$sha" 2> /dev/null || continue
-              if [[ "$(python3 tools/scripts/proof/build_key.py key --repo src "$sha")" == "$KEY" ]]; then running="$id"; break; fi
+              git -C src fetch --quiet --depth=1 --filter=blob:none origin "$sha" 2> /dev/null || { echo "run $id: cannot fetch $sha"; continue; }
+              other="$(python3 tools/scripts/proof/build_key.py key --repo src "$sha" || true)"
+              echo "run $id at ${sha:0:10}: inputs key ${other:-unknown}"
+              if [[ "$other" == "$KEY" ]]; then running="$id"; break; fi
             done
             if [[ -n "$existing" ]]; then
               echo "- $name: reusing \`$artifact\` from run $existing" >> "$GITHUB_STEP_SUMMARY"
