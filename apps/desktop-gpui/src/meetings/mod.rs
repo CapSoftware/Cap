@@ -944,7 +944,6 @@ fn lid_inputs(heard: Vec<String>) -> (Vec<(String, input_kind::InputKind)>, inpu
     )
 }
 
-/// `name` and its kind, from `inputs` when it is listed there.
 fn kind_in(
     inputs: &[(String, input_kind::InputKind)],
     name: String,
