@@ -26,7 +26,6 @@ GH_REPO = "CapSoftware/Cap"
 
 
 def glob_regex(pattern):
-    """Glob with ** crossing folders and * staying inside one."""
     out, i = [], 0
     while i < len(pattern):
         if pattern.startswith("**/", i):

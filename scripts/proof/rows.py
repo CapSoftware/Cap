@@ -37,7 +37,7 @@ EXPORT_ARGS = ["--format", "mp4", "--fps", "60", "--resolution", "1920x1080", "-
 
 
 class Row:
-    def __init__(self, row_id, summary, needs, metrics, run, fixture=None, timeout=240):
+    def __init__(self, row_id, summary, needs, metrics, run, fixture=None, timeout=240, require_any=()):
         self.id = row_id
         self.summary = summary
         self.needs = set(needs)
@@ -45,6 +45,9 @@ class Row:
         self.run = run
         self.fixture = fixture
         self.timeout = timeout
+        # At least one of these exact metrics must be compared (deterministic on
+        # main) or the row is incomplete.
+        self.require_any = tuple(require_any)
 
 
 def binary(bins, name):
@@ -55,7 +58,6 @@ def binary(bins, name):
 
 
 def frame_checksums(ffmpeg, media):
-    """(frame count, sha256 over every decoded video frame's md5)."""
     out = subprocess.run(
         [ffmpeg, "-v", "error", "-i", str(media), "-map", "0:v:0", "-f", "framemd5", "-"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True,
@@ -84,7 +86,6 @@ def stream_sha(ffmpeg, media, streams="0"):
 
 
 def decoded_audio_sha(ffmpeg, media):
-    """sha256 of the decoded audio samples (none when the file has no audio)."""
     out = subprocess.run([ffmpeg, "-v", "error", "-i", str(media), "-map", "0:a", "-f", "framemd5", "-"],
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
     lines = [l.rsplit(",", 1)[-1].strip() for l in out.splitlines() if l and not l.startswith("#")]
@@ -92,7 +93,6 @@ def decoded_audio_sha(ffmpeg, media):
 
 
 def psnr_db(ffmpeg, a, b):
-    """Average PSNR of video a against video b (inf when identical)."""
     out = subprocess.run([ffmpeg, "-v", "info", "-i", str(a), "-i", str(b), "-lavfi", "[0:v][1:v]psnr", "-f", "null", "-"],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
     m = re.search(r"average:(inf|[\d.]+)", out)
@@ -151,14 +151,16 @@ EXPORT_METRICS = {
     "exit": "equal",
     "frames_in": "equal",
     "encoder_input_sha": "equal",
+    "encoded_sha": "equal",
     "frames": "equal",
     "wall_s": "lower",
     "cpu_s": "lower",
 }
 if os.environ.get("CAP_PROOF_ENCODED_EXACT") == "1":
-    EXPORT_METRICS = dict(EXPORT_METRICS, encoded_sha="equal", audio_decoded_sha="equal", video_stream_sha="equal",
+    EXPORT_METRICS = dict(EXPORT_METRICS, audio_decoded_sha="equal", video_stream_sha="equal",
                           audio_stream_sha="equal", stream_sha="equal", file_sha="equal")
 PSNR_FLOOR_DB = 40.0
+FRAME_CHECKS = ("encoder_input_sha", "encoded_sha")
 
 
 PLAY_RE = re.compile(r"playback fps=([\d.]+) frames=(\d+) dropped=(\d+)")
@@ -385,7 +387,6 @@ PATH_KEYS = {"path", "projectPath", "project_path", "recordingsDir", "prettyName
 
 
 def normalized(value, root):
-    """JSON with machine-specific paths and times removed."""
     if isinstance(value, dict):
         return {k: normalized(v, root) for k, v in sorted(value.items()) if k not in PATH_KEYS}
     if isinstance(value, list):
@@ -478,11 +479,14 @@ def register(row):
 
 
 register(Row("export.reference", "cap export of the reference (old) project, 1080p60 mp4: time, CPU, frame checksums",
-             ["ffmpeg"], EXPORT_METRICS, export_row("reference"), fixture="reference"))
+             ["ffmpeg"], EXPORT_METRICS, export_row("reference"), fixture="reference",
+             require_any=FRAME_CHECKS))
 register(Row("export.zoom", "cap export of the reference project with zoom segments every ~3 s",
-             ["ffmpeg"], EXPORT_METRICS, export_row("zoom"), fixture="zoom"))
+             ["ffmpeg"], EXPORT_METRICS, export_row("zoom"), fixture="zoom",
+             require_any=FRAME_CHECKS))
 register(Row("export.edited", "cap export with cuts, speed changes, zooms and captions together",
-             ["ffmpeg"], EXPORT_METRICS, export_row("edited"), fixture="edited"))
+             ["ffmpeg"], EXPORT_METRICS, export_row("edited"), fixture="edited",
+             require_any=FRAME_CHECKS))
 register(Row("playback.reference", "12 s editor playback of the reference project: fps, drops, p99, CPU, memory, GPU busy",
              ["display"], PLAYBACK_METRICS, playback_row("reference"), fixture="reference"))
 register(Row("playback.zoom", "12 s editor playback inside zoom segments",

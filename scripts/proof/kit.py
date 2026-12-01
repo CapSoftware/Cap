@@ -172,7 +172,6 @@ def prove_machine_rows(args, rows, base_bins, head_bins, base_key, base_sha, out
 
 
 def prove_notes(args, head, branch, base_key, out):
-    """The head's scripted-meeting runs against main's stored Notes rows."""
     runs = gh_json("api", "repos/{}/actions/workflows/meetings-reliability.yml/runs?head_sha={}&per_page=5".format(GH_REPO, head))
     dispatched = False
     if not (runs or {}).get("workflow_runs") and branch and args.dispatch_notes:

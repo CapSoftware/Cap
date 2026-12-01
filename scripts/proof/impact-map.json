@@ -309,19 +309,15 @@
 		{
 			"paths": [
 				"crates/recording/**",
-				"crates/enc-ffmpeg/**",
 				"crates/enc-avfoundation/**",
 				"crates/enc-mediafoundation/**",
-				"crates/media/**",
 				"crates/timestamp/**",
 				"crates/mediafoundation-*/**",
 				"crates/scap-*/**",
 				"crates/camera*/**",
 				"crates/cursor-capture/**",
 				"crates/cpal-ffmpeg/**",
-				"crates/ffmpeg-hw-device/**",
 				"crates/d3d-adapter/**",
-				"crates/frame-converter/**",
 				"crates/cap-muxer*/**"
 			],
 			"rows": [
@@ -336,6 +332,32 @@
 			],
 			"evidence": "#4517 #4525 #4545 #4557 #4574 #4581 #4585 #4588 #4606 #4638 #4666 #4670: stop time, frames and recovery found every recording defect this week",
 			"timing": true
+		},
+		{
+			"paths": [
+				"crates/enc-ffmpeg/**",
+				"crates/media/**",
+				"crates/ffmpeg-hw-device/**",
+				"crates/frame-converter/**"
+			],
+			"rows": [
+				"ci.tests",
+				"ci.recording-verify",
+				"ci.av-sync",
+				"ci.engine-verify",
+				"recording.studio",
+				"recording.instant",
+				"recording.mini",
+				"recording.120fps",
+				"export.reference",
+				"export.zoom",
+				"export.edited",
+				"playback.reference",
+				"playback.zoom",
+				"golden.frames"
+			],
+			"timing": true,
+			"evidence": "Shared media crates: enc-ffmpeg also supplies the export encoders and playback readers (#4711 decode path, #4666 h264)"
 		},
 		{
 			"paths": ["crates/audio/**"],

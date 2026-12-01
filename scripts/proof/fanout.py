@@ -51,7 +51,6 @@ def pr_files(number):
 
 
 def mini_shares(plan, minis, area="auto"):
-    """Split the mini rows over at most `minis` boxes, one row per box first."""
     rows = []
     for entry in plan["rows"]["kit"]:
         if area not in ("auto", "render") and entry.get("area") != area:
@@ -102,10 +101,32 @@ def run_on_mini(owner, rows, args):
 
 
 def start_hosted(args):
+    started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
     subprocess.run(["gh", "workflow", "run", "proof-kit.yml", "-R", GH_REPO, "--ref", args.tools_ref,
                     "-f", "pr={}".format(args.pr), "-f", "area={}".format(args.area), "-f", "reps={}".format(args.reps)],
                    check=True)
     log("Proof kit workflow started for #{} (hosted rows)".format(args.pr))
+    return started
+
+
+def wait_hosted(args, started, wait_min=120):
+    """(code, url) of the Proof kit run dispatched at `started`: 0 pass, 1 fail,
+    None when it never appeared or did not finish."""
+    deadline = time.time() + wait_min * 60
+    run = None
+    while time.time() < deadline:
+        data = json.loads(subprocess.run(
+            ["gh", "api", "repos/{}/actions/runs?event=workflow_dispatch&branch={}&created=>={}"
+             "&per_page=20".format(GH_REPO, args.tools_ref, started)],
+            stdout=subprocess.PIPE, text=True).stdout or "{}")
+        runs = sorted((r for r in data.get("workflow_runs", []) if r.get("name") == "Proof kit"),
+                      key=lambda r: r["created_at"])
+        run = runs[0] if runs else None
+        if run and run["status"] == "completed":
+            code = {"success": 0, "failure": 1}.get(run["conclusion"])
+            return code, run["html_url"]
+        time.sleep(60)
+    return None, run["html_url"] if run else "no run found"
 
 
 def main(argv=None):
@@ -126,20 +147,23 @@ def main(argv=None):
     if args.dry_run:
         print(json.dumps({"areas": plan["areas"], "mini_shares": shares, "hosted": not args.no_hosted}, indent=1))
         return 0
-    if not args.no_hosted and plan["areas"]:
-        start_hosted(args)
+    hosted = not args.no_hosted and bool(plan["areas"])
+    started = start_hosted(args) if hosted else None
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(shares))) as pool:
         futures = [pool.submit(run_on_mini, "proof-{}-{}".format(args.pr, i), share, args) for i, share in enumerate(shares)]
         for future in futures:
             results.append(future.result())
+    if hosted:
+        code, url = wait_hosted(args, started)
+        results.append({"rows": ["hosted rows"], "host": "Proof kit workflow", "code": code,
+                        "report": url if code is not None else "INCOMPLETE: " + url})
     failed = any(r["code"] for r in results if r["code"] is not None)
     incomplete = any(r["code"] is None for r in results)
     verdict = "FAIL" if failed else "INCOMPLETE" if incomplete else "PASS"
-    print("# {} minis for #{}\n".format(verdict, args.pr))
+    print("# {} for #{}\n".format(verdict, args.pr))
     for r in results:
         print("## {} on {}\n\n{}\n".format(", ".join(r["rows"]), r["host"] or "no mini", r["report"]))
-    print("Hosted rows: see the Proof kit workflow run for #{}.".format(args.pr))
     return {"FAIL": 1, "INCOMPLETE": 2}.get(verdict, 0)
 
 

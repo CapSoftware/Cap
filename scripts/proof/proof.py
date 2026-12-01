@@ -55,7 +55,6 @@ def sh(*args):
 
 
 def fingerprint():
-    """What makes two machines' numbers comparable."""
     fp = {"system": platform.system(), "machine": platform.machine(), "cpus": os.cpu_count()}
     if sys.platform == "darwin":
         fp["os"] = sh("sw_vers", "-productVersion")
@@ -155,7 +154,6 @@ def interleave(ctx, row, arms, reps, seed, first=0):
 
 
 def aa_copy(bins, work):
-    """The same binaries from a second folder, for the A/B arm of an A/A run."""
     copy = Path(work) / "bins-aa"
     if copy.exists():
         shutil.rmtree(copy)
@@ -220,7 +218,6 @@ def baseline_table(baseline):
 
 
 def golden_ready(row, stored):
-    """Every exact metric of the row has one deterministic stored value."""
     exact = [n for n, k in row.metrics.items() if k == "equal"]
     if not exact or stored is None:
         return False
@@ -242,14 +239,24 @@ def compare_golden(ctx, row, head_bins, stored, expect):
         if verdict != "SAME" and not verdict.startswith("CHANGED (expected"):
             failed.append(name)
         lines.append((name, str(stored["metrics"][name]["value"]), fmt(values), "exact", verdict))
+    require_incomplete(row, lines, failed)
     errors = [r["error"] for r in head if r.get("error")]
     if errors:
         failed.append("error")
     return {"mode": "golden", "failed": failed, "errors": errors, "lines": lines, "head": head}
 
 
+def require_incomplete(row, lines, failed):
+    if not row.require_any:
+        return
+    compared = {line[0] for line in lines if line[4] == "SAME" or line[4].startswith("CHANGED")}
+    if not compared & set(row.require_any):
+        failed.append("frames")
+        lines.append(("frames", "-", "-", "", "INCOMPLETE: no exact frame check was possible ({})".format(
+            " or ".join(row.require_any))))
+
+
 def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, golden=False):
-    """Returns (row result dict, list of table lines)."""
     if golden and golden_ready(row, stored):
         return compare_golden(ctx, row, head_bins, stored, expect)
     seed = "compare-" + row.id
@@ -363,6 +370,7 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
                 failed.append(name)
             lines.append((name, "{:.4g}".format(base["median"]), "{:.4g}".format(statistics.median(head_values)) if head_values else "-",
                           "{:+.1f}% (env {}%){}".format(change, base["envelope_pct"], note) if change is not None else "", verdict))
+    require_incomplete(row, lines, failed)
     if ctx.keep_outputs:
         head_out = next((r["_output"] for r in head_vals if r.get("_output")), None)
         base_out = next((r["_output"] for r in (base_now or base_reps) if r.get("_output")), None)
