@@ -4,7 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiException
@@ -53,6 +55,26 @@ class CapManagement(
                 session.toasts.show("Title updated", R.drawable.ic_edit)
             } catch (failure: CapApiException) {
                 session.toasts.show(failure.error)
+            }
+        }
+    }
+
+    fun setPassword(password: String?): Deferred<Boolean>? {
+        if (model.detail == null) return null
+        return scope.async {
+            try {
+                val updated = api.updatePassword(model.id, password)
+                model.capUpdated(updated)
+                session.capChanged(updated)
+                if (password == null) {
+                    session.toasts.show("Password removed", R.drawable.ic_lock_open)
+                } else {
+                    session.toasts.show("Password set", R.drawable.ic_lock)
+                }
+                true
+            } catch (failure: CapApiException) {
+                session.toasts.show(failure.error)
+                false
             }
         }
     }

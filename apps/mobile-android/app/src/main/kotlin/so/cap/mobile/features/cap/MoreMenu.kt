@@ -59,6 +59,12 @@ internal fun CapMoreActions(
                 },
                 onDismiss = { dialog = null },
             )
+        MoreDialog.Password ->
+            PasswordSheet(
+                isProtected = cap.isProtected,
+                onSave = { management.setPassword(it)?.await() == true },
+                onDismiss = { dialog = null },
+            )
         null -> {}
     }
     if (webUrl != null) {
@@ -136,6 +142,14 @@ internal fun CapMoreActions(
                     R.drawable.ic_edit,
                     onClick = pick { dialog = MoreDialog.Rename },
                 )
+                MoreItem(
+                    stringResource(
+                        if (cap.isProtected) R.string.cap_action_change_password
+                        else R.string.cap_action_add_password
+                    ),
+                    R.drawable.ic_key,
+                    onClick = pick { dialog = MoreDialog.Password },
+                )
             }
             if (webUrl != null) {
                 HorizontalDivider()
@@ -151,6 +165,7 @@ internal fun CapMoreActions(
 
 private enum class MoreDialog {
     Rename,
+    Password,
 }
 
 @Composable

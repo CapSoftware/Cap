@@ -106,6 +106,9 @@ internal fun PasswordGate(model: CapDetailModel) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 PasswordField(
                     password = password,
+                    label = stringResource(R.string.cap_password_label),
+                    contentType = ContentType.Password,
+                    imeAction = ImeAction.Go,
                     modifier = Modifier.focusRequester(focus),
                     onSubmit = { model.unlock(password.text.toString()) },
                 )
@@ -137,12 +140,14 @@ private fun unlockMessage(error: CapApiError): String =
     }
 
 @Composable
-private fun PasswordField(
+internal fun PasswordField(
     password: TextFieldState,
+    label: String,
+    contentType: ContentType,
+    imeAction: ImeAction,
     modifier: Modifier,
     onSubmit: () -> Unit,
 ) {
-    val label = stringResource(R.string.cap_password_label)
     val interactions = remember { MutableInteractionSource() }
     val focused by interactions.collectIsFocusedAsState()
     val ink = MaterialTheme.colorScheme.onSurface
@@ -156,11 +161,11 @@ private fun PasswordField(
         modifier =
             modifier.fillMaxWidth().semantics {
                 contentDescription = label
-                contentType = ContentType.Password
+                this.contentType = contentType
             },
         textStyle = CapType.body.copy(color = ink),
         keyboardOptions =
-            KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
+            KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = imeAction),
         onKeyboardAction = { onSubmit() },
         interactionSource = interactions,
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),

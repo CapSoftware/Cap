@@ -237,4 +237,55 @@ class CapManagementTest {
         assertEquals("Walkthrough", model.cap.title)
         assertEquals(CapApiError.Server(500).description, toast)
     }
+
+    private fun isProtected(cap: String) =
+        cap.replace(""""protected":false""", """"protected":true""")
+
+    @Test
+    fun settingAPasswordProtectsTheCap() = runBlocking {
+        val model = loaded {
+            if (it.path.endsWith("/password")) json(isProtected(Samples.cap("cap_a"))) else null
+        }
+
+        val saved = checkNotNull(model.management.setPassword("letmein")).await()
+
+        assertTrue(saved)
+        assertEquals(
+            """{"password":"letmein"}""",
+            sent("PATCH", "/api/mobile/caps/cap_a/password").single().body,
+        )
+        assertTrue(model.cap.isProtected)
+        assertEquals("Password set", toast)
+    }
+
+    @Test
+    fun removingThePasswordSendsNull() = runBlocking {
+        val model =
+            loaded(isProtected(Samples.cap("cap_a"))) {
+                if (it.path.endsWith("/password")) json(Samples.cap("cap_a")) else null
+            }
+
+        val saved = checkNotNull(model.management.setPassword(null)).await()
+
+        assertTrue(saved)
+        assertEquals(
+            """{"password":null}""",
+            sent("PATCH", "/api/mobile/caps/cap_a/password").single().body,
+        )
+        assertFalse(model.cap.isProtected)
+        assertEquals("Password removed", toast)
+    }
+
+    @Test
+    fun aRefusedPasswordKeepsTheSheetOpenAndSaysWhy() = runBlocking {
+        val model = loaded {
+            if (it.path.endsWith("/password")) json("{}", status = 400) else null
+        }
+
+        val saved = checkNotNull(model.management.setPassword("letmein")).await()
+
+        assertFalse(saved)
+        assertFalse(model.cap.isProtected)
+        assertEquals(CapApiError.BadRequest.description, toast)
+    }
 }
