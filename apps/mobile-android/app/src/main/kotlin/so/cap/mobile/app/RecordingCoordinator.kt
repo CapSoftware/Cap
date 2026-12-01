@@ -41,6 +41,14 @@ class RecordingCoordinator(
     private val startUploads: () -> Unit,
 ) : RecordingUploadFeed {
     var session: SessionModel? = null
+        set(value) {
+            if (value?.credentials?.userId != field?.credentials?.userId) {
+                recent = emptyList()
+                links.clear()
+            }
+            field = value
+        }
+
     var activeModel: RecordModel? = null
     var isRecorderVisible = false
 

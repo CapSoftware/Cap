@@ -17,6 +17,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import so.cap.kit.CapApi
+import so.cap.kit.CredentialSnapshot
 import so.cap.kit.RecordedSegment
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingTrack
@@ -174,6 +175,25 @@ class RecordingCoordinatorTest {
         assertEquals(message, updates.last().state.message)
         assertEquals("cap_rec", updates.last().state.capId)
         assertEquals("/api/mobile/caps/cap_rec", runBlocking { deleted.await() })
+    }
+
+    @Test
+    fun anotherAccountStartsWithAnEmptyList() {
+        val coordinator = coordinator()
+        coordinator.cameraRecordingStopped(UUID.randomUUID().toString())
+        assertEquals(1, coordinator.recent.size)
+        val api =
+            CapApi(
+                checkNotNull(server).environment,
+                "Cap-Android/test",
+                credentials = { Samples.richie },
+            )
+        val other = CredentialSnapshot("6c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f", "user_other")
+
+        coordinator.session =
+            SessionModel(api, SnapshotCache(folder.newFolder("other")), other, clock.scope)
+
+        assertTrue(coordinator.recent.isEmpty())
     }
 
     @Test
