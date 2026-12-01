@@ -2153,23 +2153,55 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if recover {
+            self.run_incomplete_recording_action(true, window, cx);
+            return;
+        }
         if self.recovery_pending || self.session.read(cx).phase != Phase::Idle {
             return;
         }
         let Some(recording) = self.incomplete_recording.clone() else {
             return;
         };
-        if !recover
-            && !crate::platform::confirm_dialog(
+        // The alert spins a modal loop that re-enters gpui, so it must not run
+        // inside this click's update: the first task to update the app while
+        // it is open aborts the app with "RefCell already borrowed".
+        cx.spawn_in(window, async move |this, cx| {
+            if !crate::platform::confirm_dialog(
                 "Cap",
                 tr::main::delete_recording_confirm(),
                 tr::common::yes(),
                 tr::common::no(),
                 false,
-            )
-        {
+            ) {
+                return;
+            }
+            this.update_in(cx, |this, window, cx| {
+                let unchanged = matches!(
+                    &this.incomplete_recording,
+                    Some(current) if current.project_path == recording.project_path
+                );
+                if unchanged {
+                    this.run_incomplete_recording_action(false, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn run_incomplete_recording_action(
+        &mut self,
+        recover: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.recovery_pending || self.session.read(cx).phase != Phase::Idle {
             return;
         }
+        let Some(recording) = self.incomplete_recording.clone() else {
+            return;
+        };
 
         self.recovery_pending = true;
         self.recovery_error = None;
