@@ -280,6 +280,14 @@ fn os_error(detail: &str) -> Option<OsFailure> {
 #[cfg(target_os = "macos")]
 const START_FAILED_TAG: &str = "cap-notes-start-failed";
 
+pub fn mic_not_switched(name: &str, cx: &mut App) {
+    window::open_with_message(
+        crate::i18n::tr::documents::panel::mic_not_switched(name),
+        None,
+        cx,
+    );
+}
+
 /// A recording Cap started by itself (a detected call, a scheduled meeting)
 /// could not start, and no window was there to say so. A system notification
 /// says "Recording couldn't start." and why when Cap can tell; clicking it
