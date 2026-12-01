@@ -114,6 +114,27 @@ class StageAndVerifyTest(unittest.TestCase):
             (tree / "bin/cap").write_bytes(b"other")
             self.assertEqual(fetch_binaries.verify_tree(tree, manifest), ["hash mismatch bin/cap"])
 
+    def test_absolute_links_become_relative_or_go(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src.framework"
+            (src / "Versions/A/Headers").mkdir(parents=True)
+            dest = Path(tmp) / "dest.framework"
+            (dest / "Versions/A/Headers").mkdir(parents=True)
+            os.symlink(str(src / "Versions/A/Headers"), dest / "Headers")
+            os.symlink("/somewhere/else/Thing", dest / "Thing")
+            os.symlink("Versions/A", dest / "Current")
+            outside = Path(tmp) / "native-deps" / "lib"
+            outside.mkdir(parents=True)
+            (outside / "libavcodec.dylib").write_text("codec")
+            os.symlink(str(outside), dest / "Libraries")
+            stage_binaries.relink_absolute(dest, src)
+            self.assertEqual(os.readlink(dest / "Headers"), "Versions/A/Headers")
+            self.assertFalse(os.path.lexists(dest / "Thing"))
+            self.assertEqual(os.readlink(dest / "Current"), "Versions/A")
+            # A link outside the framework is replaced by the real files.
+            self.assertFalse((dest / "Libraries").is_symlink())
+            self.assertEqual((dest / "Libraries" / "libavcodec.dylib").read_text(), "codec")
+
     def test_missing_binary_fails_staging(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(SystemExit):
