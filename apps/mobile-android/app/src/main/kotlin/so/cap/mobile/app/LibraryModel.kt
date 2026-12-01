@@ -120,14 +120,14 @@ class LibraryModel(
 
     fun refresh(): Job = scope.launch { load() }
 
-    private suspend fun load() {
+    private suspend fun load(): Boolean {
         generation += 1
         val current = generation
         val asked = edits.stamp
         if (isEmpty) status = Status.Loading
         try {
             val first = api.listCaps(key.folderId, key.scope.spaceId, page = 1, limit = PAGE_SIZE)
-            if (current != generation) return
+            if (current != generation) return true
             apply(first, asked)
             status = Status.Loaded
             lastRefresh = timeSource.markNow()
@@ -135,9 +135,11 @@ class LibraryModel(
             cache.write(CapsPage.serializer(), first, userId, key.cacheKey)
             schedulePolling()
             if (caps.isEmpty()) loadMore()?.join()
+            return true
         } catch (failure: CapApiException) {
-            if (current != generation) return
+            if (current != generation) return true
             if (isEmpty) status = Status.Failed(failure.error) else toasts.show(failure.error)
+            return false
         }
     }
 
@@ -236,8 +238,7 @@ class LibraryModel(
             }
             cap.copy(upload = status.upload)
         }
-        if (finished) load()
-        return finished
+        return finished && load()
     }
 
     fun cancel() {

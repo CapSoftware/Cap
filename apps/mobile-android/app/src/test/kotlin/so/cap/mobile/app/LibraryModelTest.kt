@@ -767,6 +767,28 @@ class LibraryModelTest {
     }
 
     @Test
+    fun theOtherCapsAreStillPolledWhenTheRefreshAfterAFinishedCapFails() = runBlocking {
+        val model = model { request ->
+            when {
+                isStatuses(request) && request.body.contains("\"a\"") ->
+                    json(Samples.statuses("a" to null, "b" to Samples.processing(40)))
+                isStatuses(request) -> json(Samples.statuses("b" to Samples.processing(70)))
+                listRequests() == 1 -> processingPage("a", "b")
+                else -> json("{}", status = 500)
+            }
+        }
+        model.loadIfNeeded().join()
+
+        assertEquals(false, model.pollOnce())
+        assertEquals(listOf(null, 40.0), model.progress)
+        assertEquals(false, model.pollOnce())
+
+        assertEquals("""{"ids":["b"]}""", checkNotNull(server).requests.last().body)
+        assertEquals(listOf(null, 70.0), model.progress)
+        assertEquals(2, listRequests())
+    }
+
+    @Test
     fun aCapWhoseUploadIsCompleteRefreshesTheList() = runBlocking {
         val model = model { request ->
             when {
