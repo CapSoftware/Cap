@@ -93,6 +93,11 @@ fn feed(rig: &mut Rig, pick: Pick, at: u64, samples: &[f32]) {
             lane.last_sound = now;
             lane.sound_end = position + chunk.len() as u64;
         }
+        let peak = chunk.iter().fold(0f32, |peak, x| peak.max(x.abs()));
+        let rms = (chunk.iter().map(|x| x * x).sum::<f32>() / chunk.len() as f32).sqrt();
+        if SignalFrame::new(rms, peak).loud() {
+            lane.loud_end = position + chunk.len() as u64;
+        }
         match pick {
             Pick::Primary => rig.pair.on_primary_placed(position, chunk),
             Pick::Backup => rig.pair.on_backup(position, chunk),
@@ -699,4 +704,42 @@ fn a_working_own_microphone_is_never_called_dead_while_the_backup_covers_it() {
         assert_eq!(signals(&rig), vec![(input, true)], "{what}");
         assert!(signal.judged(input).unwrap().alive, "{what}");
     }
+}
+
+#[test]
+fn the_own_microphone_on_a_noise_floor_never_takes_the_track_back() {
+    let mut rig = rig();
+    feed(&mut rig, Pick::Primary, 0, &noise(1, 0.01, 1.0));
+    feed(&mut rig, Pick::Backup, 0, &noise(2, 0.01, 5.0));
+    let later = Instant::now() + STALL_AFTER + Duration::from_millis(100);
+    rig.pair.backup.last_data = Some(later);
+    rig.pair.backup.last_sound = later;
+    rig.pair.tick(later);
+    assert_eq!(rig.pair.pick, Pick::Backup);
+    // Moved onto a cable that sends a dither floor: about -92 dBFS, with
+    // samples over the sound line now and then.
+    let mut at = rig.pair.out.aligner.written();
+    let mut floor = noise(5, level(-87.0), 10.0);
+    for sample in floor.iter_mut().step_by(400) {
+        *sample = level(-78.0);
+    }
+    feed(&mut rig, Pick::Primary, at, &floor);
+    at += floor.len() as u64;
+    let now = Instant::now();
+    for wait in [Duration::ZERO, RETURN_AFTER, RETURN_AFTER * 3] {
+        rig.pair.primary.last_data = Some(now + wait);
+        rig.pair.backup.last_data = Some(now + wait);
+        rig.pair.tick(now + wait);
+        assert_eq!(rig.pair.pick, Pick::Backup, "on the floor after {wait:?}");
+    }
+    // Speech on it brings it back once it has been well three seconds.
+    feed(&mut rig, Pick::Primary, at, &utterance(6));
+    let now = Instant::now();
+    rig.pair.primary.last_data = Some(now);
+    rig.pair.backup.last_data = Some(now);
+    rig.pair.tick(now);
+    rig.pair.primary.last_data = Some(now + RETURN_AFTER);
+    rig.pair.backup.last_data = Some(now + RETURN_AFTER);
+    rig.pair.tick(now + RETURN_AFTER);
+    assert_eq!(rig.pair.pick, Pick::Primary);
 }

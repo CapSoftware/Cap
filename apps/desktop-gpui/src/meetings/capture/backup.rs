@@ -34,9 +34,10 @@ enum Pick {
 
 /// Which microphone the note's track is taken from next: the backup only
 /// while the note's own one is failing and the backup is well; back once
-/// the own one has been well for [`RETURN_AFTER`] and has carried sound since
-/// it failed (one moved onto an input that sends only zeros has not come
-/// back). When both fail, the own one, as with no backup.
+/// the own one has been well for [`RETURN_AFTER`] and has carried a real
+/// signal since it failed (one moved onto an input that sends only zeros or
+/// a noise floor has not come back). When both fail, the own one, as with no
+/// backup.
 fn choose(
     pick: Pick,
     primary: &SourceHealth,
@@ -89,6 +90,10 @@ struct Lane {
     last_sound: Instant,
     /// Where (this recording's samples) its last audio with any sound ends.
     sound_end: u64,
+    /// Where its last audio loud enough to be a real signal ends (a live
+    /// room or speech, not an input's noise floor).
+    loud_end: u64,
+    loud: bool,
     zeros_from: Arc<MicZeros>,
     zeros: (u64, bool),
     last_nonzero: Instant,
@@ -108,6 +113,8 @@ impl Lane {
             last_data: None,
             last_sound: now,
             sound_end: 0,
+            loud_end: 0,
+            loud: false,
             zeros_from,
             zeros: (0, false),
             last_nonzero: now,
@@ -159,6 +166,9 @@ impl Lane {
         if sound {
             self.last_sound = now;
         }
+        let peak = self.mono.iter().fold(0f32, |peak, x| peak.max(x.abs()));
+        let rms = (self.mono.iter().map(|x| x * x).sum::<f32>() / self.mono.len() as f32).sqrt();
+        self.loud = SignalFrame::new(rms, peak).loud();
         Some(sound)
     }
 
@@ -190,6 +200,9 @@ impl Lane {
         let at = base + placement.pad;
         if sound {
             self.sound_end = at + self.out.len() as u64;
+        }
+        if self.loud {
+            self.loud_end = at + self.out.len() as u64;
         }
         Some(at)
     }
@@ -766,7 +779,9 @@ impl Pair {
         } else {
             backup.clone()
         };
-        let heard = self.primary.sound_end > self.taken_at;
+        // Back only on a real signal: an input's floor (a cable's dither
+        // after a move, a dead input) peaks over the sound line now and then.
+        let heard = self.primary.loud_end > self.taken_at;
         // The sound test decides only whether the backup takes over: once
         // covering it stays while its rules say it is well (a gate between
         // words is not a failure).
