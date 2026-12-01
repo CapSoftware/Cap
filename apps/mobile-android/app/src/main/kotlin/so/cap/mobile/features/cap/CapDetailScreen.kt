@@ -202,7 +202,12 @@ private fun LoadedContent(
                 !detail.viewer.overShareLimit &&
                 (player.duration ?: 0.0) > 0
         val chapters = if (detail.viewer.settings.disableChapters) emptyList() else detail.chapters
-        if (player != null && player.isFullscreen && !model.playbackFailed) {
+        if (
+            player != null &&
+                player.isFullscreen &&
+                !player.isPictureInPicture &&
+                !model.playbackFailed
+        ) {
             FullscreenPlayer(player, detail.cap.title, chapters, model.captions)
         }
         if (player != null && showsTimeline) {

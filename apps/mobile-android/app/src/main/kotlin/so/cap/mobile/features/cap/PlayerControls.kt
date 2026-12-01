@@ -151,7 +151,7 @@ fun CapPlayerSurface(
     val pictureInPicture = LocalPictureInPicture.current
     DisposableEffect(player, isFullscreen, pictureInPicture) {
         player.presented()
-        if (!isFullscreen) pictureInPicture?.shown(player)
+        pictureInPicture?.shown(player)
         onDispose {
             pictureInPicture?.hidden(player)
             player.dismissed()
