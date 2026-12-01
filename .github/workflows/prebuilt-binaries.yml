@@ -10,8 +10,10 @@ name: Prebuilt binaries
 #
 # Pushes and pull requests build macOS arm64. Add the prebuilt-all-targets
 # label to a pull request, or dispatch with targets=macos,windows,linux, for
-# Windows and Linux. Dispatch with ref=<commit or tag> builds any commit, such
-# as a release tag; fetch_binaries.py --build-if-missing does that for you.
+# Windows and Linux. A dispatch builds the branch it runs on, nothing else. To
+# build any other commit (a release tag, an old merge base), push it with the
+# tools on top to prebuilt/<name>; fetch_binaries.py --build-if-missing does
+# that for you, and the result keys the same as the commit itself.
 
 on:
   # A push to prebuilt/<anything> builds that commit, for one that is neither
@@ -66,15 +68,12 @@ on:
       - ".github/workflows/prebuilt-binaries.yml"
   workflow_dispatch:
     inputs:
-      ref:
-        description: "Commit, tag or branch to build (default: the dispatched commit)"
-        default: ""
       targets:
         description: "Comma-separated: macos, windows, linux"
         default: "macos"
 
 concurrency:
-  group: prebuilt-binaries-${{ github.event.pull_request.number || github.sha }}-${{ inputs.ref }}-${{ inputs.targets }}
+  group: prebuilt-binaries-${{ github.event.pull_request.number || github.sha }}-${{ inputs.targets }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -97,7 +96,7 @@ jobs:
       - name: Checkout the commit to build
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           path: src
 
@@ -112,10 +111,10 @@ jobs:
       - name: Test the proof tools
         run: python3 -m unittest discover -s tools/scripts/proof -p 'test_build_tools.py' -v
 
-      # A dispatched old commit (a release tag) predates the inputs list, so
-      # only commits built with their own tools are checked.
+      # prebuilt/ pushes can carry an old tree (a release tag) that predates
+      # the inputs list; the list is checked on everything else.
       - name: Build inputs cover what the Rust build reads
-        if: inputs.ref == ''
+        if: ${{ !startsWith(github.ref, 'refs/heads/prebuilt/') }}
         run: python3 tools/scripts/proof/build_key.py check --repo src
 
       - name: Inputs key
