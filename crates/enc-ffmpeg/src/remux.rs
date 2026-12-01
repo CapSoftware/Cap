@@ -260,14 +260,10 @@ fn open_input_with_format(
     }
 }
 
-/// Where the video track should end, counted from its first packet.
+/// Where the video track should end, counted from its first packet. The
+/// last frame is only ever held longer to reach it, never cut shorter.
 #[derive(Clone, Copy)]
-struct VideoEnd {
-    span: Duration,
-    /// The span is the samples' own end, so the last one takes exactly the
-    /// rest of it; otherwise the last frame is only ever held longer.
-    exact: bool,
-}
+struct VideoEnd(Duration);
 
 struct StreamRemuxer {
     stream_mapping: Vec<Option<usize>>,
@@ -344,12 +340,12 @@ impl StreamRemuxer {
         {
             let time_base = octx.stream(packet.stream()).unwrap().time_base();
             let span = ffmpeg::Rescale::rescale(
-                &i64::try_from(end.span.as_micros()).unwrap_or(i64::MAX),
-                ffmpeg::Rational(1, 1_000_000),
+                &i64::try_from(end.0.as_nanos()).unwrap_or(i64::MAX),
+                ffmpeg::Rational(1, 1_000_000_000),
                 time_base,
             );
             let duration = first.saturating_add(span).saturating_sub(dts);
-            if duration > 0 && (end.exact || duration > packet.duration()) {
+            if duration > packet.duration() {
                 packet.set_duration(duration);
             }
         }
@@ -1380,7 +1376,7 @@ fn fragments_end(init_path: &Path, segments: &[PathBuf]) -> Option<VideoEnd> {
             .ok()?
             .duration;
     }
-    (!span.is_zero()).then_some(VideoEnd { span, exact: true })
+    (!span.is_zero()).then_some(VideoEnd(span))
 }
 
 /// Holds the last video frame on screen until `span` after the first one,
@@ -1392,7 +1388,7 @@ pub fn extend_video_to(path: &Path, span: Duration) -> Result<(), RemuxError> {
     let result = (|| {
         let mut ictx = avformat::input(path)?;
         let mut octx = avformat::output(&extended)?;
-        remux_streams_ending_at(&mut ictx, &mut octx, Some(VideoEnd { span, exact: false }))
+        remux_streams_ending_at(&mut ictx, &mut octx, Some(VideoEnd(span)))
     })();
     match result {
         Ok(()) => {
@@ -1876,8 +1872,8 @@ mod tests {
 
     fn ticks(span: Duration, time_base: ffmpeg::Rational) -> i64 {
         ffmpeg::Rescale::rescale(
-            &(span.as_micros() as i64),
-            ffmpeg::Rational(1, 1_000_000),
+            &(span.as_nanos() as i64),
+            ffmpeg::Rational(1, 1_000_000_000),
             time_base,
         )
     }
@@ -1969,6 +1965,39 @@ mod tests {
             assert_eq!(
                 video_track_end(&output) - first,
                 ticks(expected, time_base),
+                "validated {validated}"
+            );
+        }
+    }
+
+    /// With a segment missing, the fragments' durations add up to less than
+    /// the track spans. The remux only ever lengthens the last frame, so the
+    /// output is the plain remux of the same bytes.
+    #[test]
+    fn missing_segment_never_shortens_the_last_frame() {
+        let directory = tempfile::tempdir().unwrap();
+        let (init, segments) = encode_test_segments(&directory.path().join("source"));
+        assert!(segments.len() >= 3, "{segments:?}");
+        let kept = vec![segments[0].clone(), segments[2].clone()];
+        let combined = directory.path().join("combined.mp4");
+        {
+            let mut file = std::fs::File::create(&combined).unwrap();
+            for path in std::iter::once(&init).chain(kept.iter()) {
+                std::io::copy(&mut std::fs::File::open(path).unwrap(), &mut file).unwrap();
+            }
+        }
+        let plain = directory.path().join("plain.mp4");
+        super::remux_file(&combined, &plain).unwrap();
+        for validated in [false, true] {
+            let output = directory.path().join(format!("gap-{validated}.mp4"));
+            if validated {
+                concatenate_m4s_segments_with_init_validated(&init, &kept, &output).unwrap();
+            } else {
+                concatenate_m4s_segments_with_init(&init, &kept, &output).unwrap();
+            }
+            assert_eq!(
+                video_packet_contents(&output),
+                video_packet_contents(&plain),
                 "validated {validated}"
             );
         }
