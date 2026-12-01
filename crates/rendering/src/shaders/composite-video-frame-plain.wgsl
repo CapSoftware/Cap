@@ -44,8 +44,12 @@ fn settle_into_detail(smeared: vec4<f32>, detail: vec3<f32>, smear_uv: vec2<f32>
 }
 
 // stand-in: path_kernel
+// The same test as the full shader's, so fs_main compiles to the same code in
+// both pipelines and their pixels stay identical. A draw that turns the path
+// kernel on never reaches this pipeline (uses_layer_filters), so the loops
+// below are left out.
 fn path_kernel_on(blur_active: bool) -> bool {
-    return false;
+    return blur_active && uniforms.motion_blur_kernel >= 0.5;
 }
 
 fn path_shadow(

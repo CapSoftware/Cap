@@ -190,9 +190,7 @@ mod plain_pipeline_gate_tests {
         ] {
             assert!(!plain.contains(path_code), "plain shader keeps {path_code}");
         }
-        assert!(
-            plain.contains("fn path_kernel_on(blur_active: bool) -> bool {\n    return false;")
-        );
+        assert!(plain.contains("fn path_kernel_on(blur_active: bool) -> bool {"));
         let full = include_str!("shaders/composite-video-frame.wgsl");
         assert!(full.contains("i < PATH_MOVE_TAPS"));
     }
