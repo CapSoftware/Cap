@@ -42,3 +42,42 @@ fn sample_detail(
 fn settle_into_detail(smeared: vec4<f32>, detail: vec3<f32>, smear_uv: vec2<f32>) -> vec4<f32> {
     return smeared;
 }
+
+// stand-in: path_kernel
+fn path_kernel_on(blur_active: bool) -> bool {
+    return false;
+}
+
+fn path_shadow(
+    p: vec2<f32>,
+    center: vec2<f32>,
+    size: vec2<f32>,
+    shadow_size: f32,
+    shadow_blur: f32,
+    shadow_opacity: f32,
+    target_uv: vec2<f32>,
+    blur_mode: f32,
+    still: vec4<f32>,
+) -> vec4<f32> {
+    return still;
+}
+
+fn path_move_taps(
+    target_uv: vec2<f32>,
+    velocity_uv: vec2<f32>,
+    crop_bounds_uv: vec4<f32>,
+    shrink: ShrinkRing,
+    p: vec2<f32>,
+) -> vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
+fn path_zoom_taps(
+    target_uv: vec2<f32>,
+    scaled_dir: vec2<f32>,
+    crop_bounds_uv: vec4<f32>,
+    shrink: ShrinkRing,
+    dither: f32,
+) -> vec4<f32> {
+    return vec4<f32>(0.0);
+}

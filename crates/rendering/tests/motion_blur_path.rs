@@ -350,8 +350,8 @@ fn shadow_trails_with_the_card_only_on_the_path_kernel() {
 #[test]
 fn exports_draw_the_path_kernel_as_the_full_pipeline_does() {
     let Some(gpu) = gpu() else { return };
-    // A pan with the path kernel and a trailing shadow takes no layer
-    // filter, so where the plain pipeline exists an export draws it there.
+    // A pan with the path kernel and a trailing shadow keeps the full
+    // pipeline: the plain one leaves the path kernel out.
     let output = [520, 320];
     let pan = CompositeVideoFrameUniforms {
         output_size: [output[0] as f32, output[1] as f32],
@@ -364,13 +364,11 @@ fn exports_draw_the_path_kernel_as_the_full_pipeline_does() {
         motion_blur_params: [1.0, 1.0, 0.0, 0.0],
         ..card(1.0)
     };
-    assert!(!pan.uses_layer_filters());
-    if gpu.plain {
-        assert!(!std::ptr::eq(
-            gpu.export.pipeline_for(&pan),
-            gpu.export.render_pipeline()
-        ));
-    }
+    assert!(pan.uses_layer_filters());
+    assert!(std::ptr::eq(
+        gpu.export.pipeline_for(&pan),
+        gpu.export.render_pipeline()
+    ));
     let full = render(&gpu, pan, output);
     let export = render_for_export(&gpu, pan, output);
     let worst = full

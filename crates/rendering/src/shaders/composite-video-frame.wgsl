@@ -81,8 +81,18 @@ fn interleaved_noise(p: vec2<f32>) -> f32 {
 // Taps for the path kernel: a pan streak and a zoom ray.
 const PATH_MOVE_TAPS: i32 = 20;
 const PATH_ZOOM_TAPS: i32 = 16;
+
+// The path kernel's code sits in its own layer filter region, so the plain
+// pipeline compiles none of it: software renderers run the plain module at
+// main's cost, and a frame that blurs with the path kernel takes the full
+// pipeline (CompositeVideoFrameUniforms::uses_layer_filters).
+// layer filters: begin path_kernel
 // Positions along the path where the shadow is evaluated.
 const PATH_SHADOW_TAPS: i32 = 8;
+
+fn path_kernel_on(blur_active: bool) -> bool {
+    return blur_active && uniforms.motion_blur_kernel >= 0.5;
+}
 
 // How far (card UV) the content under this pixel travelled since the
 // previous frame, for the active blur mode. Zero when nothing moved.
@@ -100,6 +110,80 @@ fn blur_path_uv(target_uv: vec2<f32>, blur_mode: f32) -> vec2<f32> {
     return dir / center_dist * min(center_dist * min(zoom_amount, 1.0), MAX_ZOOM_RAY_UV)
         * ray_sign;
 }
+
+// The shadow trails with the card: averaged over where the card stood along
+// the same path the content took.
+fn path_shadow(
+    p: vec2<f32>,
+    center: vec2<f32>,
+    size: vec2<f32>,
+    shadow_size: f32,
+    shadow_blur: f32,
+    shadow_opacity: f32,
+    target_uv: vec2<f32>,
+    blur_mode: f32,
+    still: vec4<f32>,
+) -> vec4<f32> {
+    let path_px = blur_path_uv(target_uv, blur_mode) * uniforms.target_size;
+    if dot(path_px, path_px) <= 1e-6 {
+        return still;
+    }
+    let phase = interleaved_noise(p + vec2<f32>(7.0, 3.0));
+    var shadow_sum = 0.0;
+    for (var i = 0; i < PATH_SHADOW_TAPS; i = i + 1) {
+        let q = p + path_px * ((f32(i) + phase) / f32(PATH_SHADOW_TAPS)) - center;
+        let d = sdf_rounded_rect(q, size, corner_radius_for(q), uniforms.rounding_type);
+        shadow_sum += smoothstep(shadow_size + shadow_blur, -shadow_blur, abs(d));
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, shadow_sum / f32(PATH_SHADOW_TAPS) * shadow_opacity);
+}
+
+// Equal taps over the whole frame-to-frame path, each pixel starting at its
+// own phase so the streak reads as a smooth smear rather than repeated
+// copies. Returns the premultiplied colour sum and the alpha sum.
+fn path_move_taps(
+    target_uv: vec2<f32>,
+    velocity_uv: vec2<f32>,
+    crop_bounds_uv: vec4<f32>,
+    shrink: ShrinkRing,
+    p: vec2<f32>,
+) -> vec4<f32> {
+    let phase = interleaved_noise(p);
+    let tap_total = f32(PATH_MOVE_TAPS);
+    var accum = vec3<f32>(0.0);
+    var alpha_sum = 0.0;
+    for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
+        let sample_uv = target_uv + velocity_uv * ((f32(i) + phase) / tap_total);
+        var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
+        tap = apply_rounded_corners(tap, sample_uv);
+        accum += tap.rgb * tap.a;
+        alpha_sum += tap.a;
+    }
+    return vec4<f32>(accum, alpha_sum);
+}
+
+// Equal weights along the whole zoom ray, the same path kernel a pan uses.
+// Returns the premultiplied colour sum and the alpha sum.
+fn path_zoom_taps(
+    target_uv: vec2<f32>,
+    scaled_dir: vec2<f32>,
+    crop_bounds_uv: vec4<f32>,
+    shrink: ShrinkRing,
+    dither: f32,
+) -> vec4<f32> {
+    let taps = f32(PATH_ZOOM_TAPS);
+    var accum = vec3<f32>(0.0);
+    var alpha_sum = 0.0;
+    for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
+        let sample_uv = target_uv + scaled_dir * ((f32(i) + dither) / taps);
+        var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
+        tap = apply_rounded_corners(tap, sample_uv);
+        accum += tap.rgb * tap.a;
+        alpha_sum += tap.a;
+    }
+    return vec4<f32>(accum, alpha_sum);
+}
+// layer filters: end path_kernel
 
 fn superellipse_norm(p: vec2<f32>, power: f32) -> f32 {
     let x = pow(abs(p.x), power);
@@ -311,27 +395,20 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let blur_mode = uniforms.motion_blur_params.x;
     let blur_strength = uniforms.motion_blur_params.y;
     let blur_active = blur_mode >= 0.5 && blur_strength >= 0.001;
-    let path_kernel = blur_active && uniforms.motion_blur_kernel >= 0.5;
+    let path_kernel = path_kernel_on(blur_active);
 
-    // The shadow trails with the card: averaged over where the card stood
-    // along the same path the content took.
     if path_kernel && shadow_opacity > 0.0 {
-        let path_px = blur_path_uv(target_uv, blur_mode) * uniforms.target_size;
-        if dot(path_px, path_px) > 1e-6 {
-            let phase = interleaved_noise(p + vec2<f32>(7.0, 3.0));
-            var shadow_sum = 0.0;
-            for (var i = 0; i < PATH_SHADOW_TAPS; i = i + 1) {
-                let q = p + path_px * ((f32(i) + phase) / f32(PATH_SHADOW_TAPS)) - center;
-                let d = sdf_rounded_rect(q, size, corner_radius_for(q), uniforms.rounding_type);
-                shadow_sum += smoothstep(shadow_size + shadow_blur, -shadow_blur, abs(d));
-            }
-            shadow_color = vec4<f32>(
-                0.0,
-                0.0,
-                0.0,
-                shadow_sum / f32(PATH_SHADOW_TAPS) * shadow_opacity,
-            );
-        }
+        shadow_color = path_shadow(
+            p,
+            center,
+            size,
+            shadow_size,
+            shadow_blur,
+            shadow_opacity,
+            target_uv,
+            blur_mode,
+            shadow_color,
+        );
     }
     var blur_reach_uv = vec2<f32>(0.0);
     if blur_active {
@@ -418,18 +495,10 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         var tap_total = 21.0;
 
         if path_kernel {
-            // Equal taps over the whole frame-to-frame path, each pixel
-            // starting at its own phase so the streak reads as a smooth
-            // smear rather than repeated copies.
-            let phase = interleaved_noise(p);
+            let sums = path_move_taps(target_uv, velocity_uv, crop_bounds_uv, shrink, p);
+            accum = sums.rgb;
+            alpha_sum = sums.a;
             tap_total = f32(PATH_MOVE_TAPS);
-            for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
-                let sample_uv = target_uv + velocity_uv * ((f32(i) + phase) / tap_total);
-                var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-                tap = apply_rounded_corners(tap, sample_uv);
-                accum += tap.rgb * tap.a;
-                alpha_sum += tap.a;
-            }
         } else {
             // 21 taps along [0, 0.95 v], the pixel's own tap counted twice:
             // t = 0, 0, 1/20 ... 19/20, divided by 21. The streak trails the
@@ -488,16 +557,10 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     var weight_sum = 0.0;
 
     if path_kernel {
-        // Equal weights along the whole ray, the same path kernel a pan uses.
-        let taps = f32(PATH_ZOOM_TAPS);
-        for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
-            let sample_uv = target_uv + scaled_dir * ((f32(i) + dither) / taps);
-            var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-            tap = apply_rounded_corners(tap, sample_uv);
-            accum += tap.rgb * tap.a;
-            alpha_sum += tap.a;
-        }
-        weight_sum = taps;
+        let sums = path_zoom_taps(target_uv, scaled_dir, crop_bounds_uv, shrink, dither);
+        accum = sums.rgb;
+        alpha_sum = sums.a;
+        weight_sum = f32(PATH_ZOOM_TAPS);
     } else {
         for (var i = 0; i < 13; i = i + 1) {
             let percent = (f32(i) + dither) / max_kernel;
