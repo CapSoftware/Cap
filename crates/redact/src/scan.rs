@@ -1657,8 +1657,8 @@ fn same_spot(a: &RedactionKey, b: &RedactionKey) -> bool {
 
 /// A held `mask` (read on `line`) moved onto the line's box `now`. A line
 /// drawn larger or smaller than when the value was read (the page zooms, even
-/// a step at a time) carries the mask both moved and scaled with the line, so
-/// its text stays covered either way.
+/// a step at a time) carries the mask moved, and scaled with the line's height
+/// and with its width, so its text stays covered whichever way it changed.
 fn held_rect(mask: Rect, line: Rect, now: Rect) -> Rect {
     let held = Rect::new(
         mask.x + now.x - line.x,
@@ -1666,13 +1666,16 @@ fn held_rect(mask: Rect, line: Rect, now: Rect) -> Rect {
         mask.w,
         mask.h,
     );
-    let zoom = (now.h / line.h.max(1.0)).max(now.w / line.w.max(1.0));
-    held.union(&Rect::new(
-        now.x + (mask.x - line.x) * zoom,
-        now.y + (mask.y - line.y) * zoom,
-        mask.w * zoom,
-        mask.h * zoom,
-    ))
+    let scaled = |zoom: f32| {
+        Rect::new(
+            now.x + (mask.x - line.x) * zoom,
+            now.y + (mask.y - line.y) * zoom,
+            mask.w * zoom,
+            mask.h * zoom,
+        )
+    };
+    held.union(&scaled(now.h / line.h.max(1.0)))
+        .union(&scaled(now.w / line.w.max(1.0)))
 }
 
 /// The characters of `text` (at most `len`) that are a piece of a value still
@@ -2594,6 +2597,41 @@ mod tests {
             (same.x, same.y, same.w, same.h),
             (mask.x, mask.y, mask.w, mask.h)
         );
+    }
+
+    #[test]
+    fn a_held_email_mask_covers_its_line_scaled_either_way() {
+        let mask = Rect::new(150.0, 97.0, 200.0, 26.0);
+        let line = Rect::new(100.0, 100.0, 300.0, 20.0);
+        let contains = |outer: Rect, inner: Rect| {
+            outer.x <= inner.x + 0.01
+                && outer.y <= inner.y + 0.01
+                && outer.right() >= inner.right() - 0.01
+                && outer.bottom() >= inner.bottom() - 0.01
+        };
+        // Taller but narrower, and wider but shorter, than when it was read.
+        for now in [
+            Rect::new(110.0, 104.0, 240.0, 26.0),
+            Rect::new(90.0, 96.0, 390.0, 16.0),
+        ] {
+            let held = held_rect(mask, line, now);
+            let moved = Rect::new(
+                mask.x + now.x - line.x,
+                mask.y + now.y - line.y,
+                mask.w,
+                mask.h,
+            );
+            assert!(contains(held, moved), "{held:?}");
+            for zoom in [now.h / line.h, now.w / line.w] {
+                let scaled = Rect::new(
+                    now.x + (mask.x - line.x) * zoom,
+                    now.y + (mask.y - line.y) * zoom,
+                    mask.w * zoom,
+                    mask.h * zoom,
+                );
+                assert!(contains(held, scaled), "{zoom} {held:?}");
+            }
+        }
     }
 
     #[test]
