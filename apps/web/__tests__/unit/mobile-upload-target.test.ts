@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
 	createUploadTarget: vi.fn(),
 	getAccessForVideo: vi.fn(),
 	getById: vi.fn(),
+	headObject: vi.fn(),
 	rows: [] as { isScreenshot: boolean; uploadVideoId: string | null }[],
 	signedIn: true,
 }));
@@ -187,14 +188,21 @@ beforeEach(() => {
 				headers: { "Content-Type": input.contentType },
 			}),
 		);
-	mocks.getAccessForVideo
-		.mockReset()
-		.mockReturnValue(
-			Effect.succeed([
-				{ createUploadTarget: mocks.createUploadTarget },
-				Option.none(),
-			]),
-		);
+	mocks.headObject.mockReset().mockReturnValue(
+		Effect.fail({
+			_tag: "S3Error",
+			cause: { name: "NotFound", $metadata: { httpStatusCode: 404 } },
+		}),
+	);
+	mocks.getAccessForVideo.mockReset().mockReturnValue(
+		Effect.succeed([
+			{
+				createUploadTarget: mocks.createUploadTarget,
+				headObject: mocks.headObject,
+			},
+			Option.none(),
+		]),
+	);
 });
 
 afterAll(async () => {
@@ -240,6 +248,37 @@ describe("POST /api/mobile/uploads/:id/target", () => {
 			key,
 			expect.objectContaining({ contentType: "image/jpeg" }),
 		);
+	});
+
+	it("refuses a new target once the photo has landed", async () => {
+		mocks.rows = [{ isScreenshot: true, uploadVideoId: null }];
+		mocks.headObject.mockReturnValue(Effect.succeed({ ContentLength: 10 }));
+
+		const response = await retarget({
+			rawFileKey: "uploader/video/screenshot/screen-capture.jpg",
+			contentType: "image/jpeg",
+		});
+
+		expect(response.status).toBe(400);
+		expect(mocks.createUploadTarget).not.toHaveBeenCalled();
+	});
+
+	it("refuses a photo target when storage cannot say whether it landed", async () => {
+		mocks.rows = [{ isScreenshot: true, uploadVideoId: null }];
+		mocks.headObject.mockReturnValue(
+			Effect.fail({
+				_tag: "S3Error",
+				cause: { name: "SlowDown", $metadata: { httpStatusCode: 503 } },
+			}),
+		);
+
+		const response = await retarget({
+			rawFileKey: "uploader/video/screenshot/screen-capture.jpg",
+			contentType: "image/jpeg",
+		});
+
+		expect(response.status).toBe(500);
+		expect(mocks.createUploadTarget).not.toHaveBeenCalled();
 	});
 
 	it("refuses a request that is not signed in", async () => {

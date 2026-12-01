@@ -105,6 +105,7 @@ import { acceptsClientEvents, sendClientEvents } from "@/lib/server-analytics";
 import { isVideoOverShareableLinkLimit } from "@/lib/shareable-link-quota";
 import { playbackUrlValidity } from "@/lib/signed-url-validity";
 import { canViewSpaceAnalytics } from "@/lib/space-analytics-access";
+import { isStorageObjectNotFound } from "@/lib/storage-not-found";
 import { enqueueVideoStorageNameSync } from "@/lib/sync-video-storage-names";
 import { shouldRefuseTorExit, type TorExitSurface } from "@/lib/tor-exit-gate";
 import { userPreferencesObject } from "@/lib/user-preferences-sql";
@@ -3562,6 +3563,13 @@ const createUploadTarget = Effect.fn("Mobile.createUploadTarget")(function* (
 
 	const storage = yield* Storage;
 	const [bucket] = yield* storage.getAccessForVideo(video);
+	if (row.isScreenshot) {
+		const landed = yield* bucket.headObject(input.rawFileKey).pipe(
+			Effect.as(true),
+			Effect.catchIf(isStorageObjectNotFound, () => Effect.succeed(false)),
+		);
+		if (landed) return yield* Effect.fail(new HttpApiError.BadRequest());
+	}
 	const upload = yield* bucket.createUploadTarget(input.rawFileKey, {
 		contentType,
 		method: "put",
