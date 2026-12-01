@@ -134,6 +134,7 @@ class LibraryModel(
             loadMoreError = null
             cache.write(CapsPage.serializer(), first, userId, key.cacheKey)
             schedulePolling()
+            if (caps.isEmpty()) loadMore()?.join()
         } catch (failure: CapApiException) {
             if (current != generation) return
             if (isEmpty) status = Status.Failed(failure.error) else toasts.show(failure.error)
@@ -158,14 +159,17 @@ class LibraryModel(
         val asked = edits.stamp
         return scope.launch {
             try {
-                val next =
-                    api.listCaps(key.folderId, key.scope.spaceId, page + 1, limit = PAGE_SIZE)
-                if (current != generation) return@launch
-                val known = caps.mapTo(mutableSetOf()) { it.id }
-                caps = caps + edits.shown(next.caps.filter { it.id !in known }, asked)
-                page = next.page
-                hasMore = next.hasMore && next.caps.isNotEmpty()
-                total = next.total
+                do {
+                    val next =
+                        api.listCaps(key.folderId, key.scope.spaceId, page + 1, limit = PAGE_SIZE)
+                    if (current != generation) return@launch
+                    val known = caps.mapTo(mutableSetOf()) { it.id }
+                    val added = edits.shown(next.caps.filter { it.id !in known }, asked)
+                    caps = caps + added
+                    hasMore = next.hasMore && next.page > page
+                    page = next.page
+                    total = next.total
+                } while (added.isEmpty() && hasMore)
                 schedulePolling()
             } catch (failure: CapApiException) {
                 if (current == generation) loadMoreError = failure.error
