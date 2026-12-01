@@ -1,0 +1,6 @@
+TTLBS1-slow-feed|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0 DH_SLOW_LOOKUP_MS=6000|14|toneB:20,gap:14
+TTSLC1-slow-nofeed|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0 DH_SLOW_LOOKUP_MS=6000|14|toneB:20,gap:14
+TTLBSP-slow-feed-pick64-sounding|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired;BlackHole 64ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0 DH_SLOW_LOOKUP_MS=7000|16|toneB:22,toneA64:22,gap:4.5,pick:BlackHole 64ch,gap:12
+TTSLCP-slow-nofeed-pick64-sounding|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired;BlackHole 64ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0 DH_SLOW_LOOKUP_MS=7000|16|toneB:22,toneA64:22,gap:4.5,pick:BlackHole 64ch,gap:12
+TTLBSN-slow-feed-pick64-silent|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired;BlackHole 64ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0 DH_SLOW_LOOKUP_MS=7000|16|toneB:22,gap:4.5,pick:BlackHole 64ch,gap:12
+TTSLCN-slow-nofeed-pick64-silent|auto|BlackHole 2ch=builtin;BlackHole 16ch=wired;BlackHole 64ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=closed CAP_GPUI_MEETING_TAP_DEAD=0 DH_SLOW_LOOKUP_MS=7000|16|toneB:22,gap:4.5,pick:BlackHole 64ch,gap:12
