@@ -2401,6 +2401,10 @@ impl Meetings {
                 cx.spawn(async move |this, cx| {
                     let fallback = lid_closed.then(|| {
                         cx.background_executor().spawn(async {
+                            if let Some(ms) = std::env::var("DH_SLOW_KIND_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+                                tracing::info!(ms, "scratch: a slow kind query");
+                                std::thread::sleep(Duration::from_millis(ms));
+                            }
                             MicrophoneFeed::default_device().map(|(name, _, _)| kind_of(name))
                         })
                     });
@@ -2408,6 +2412,10 @@ impl Meetings {
                         if !lid_closed {
                             let name = MicrophoneFeed::default_device().map(|(name, _, _)| name);
                             return (name, None);
+                        }
+                        if let Some(ms) = std::env::var("DH_SLOW_LOOKUP_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+                            tracing::info!(ms, "scratch: a slow lid lookup");
+                            std::thread::sleep(Duration::from_millis(ms));
                         }
                         let (inputs, prefs) = lid_inputs(heard);
                         let current = current
@@ -2522,6 +2530,13 @@ impl Meetings {
                 }
                 cx.background_executor().timer(FIRST_SAMPLE_CHECK).await;
             }
+            if let Some(ms) = std::env::var("CZ_SCRATCH_LID_LOOKUP_DELAY_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+            {
+                tracing::info!(ms, "scratch: holding the lid lookup");
+                cx.background_executor().timer(Duration::from_millis(ms)).await;
+            }
             // Its own thread, as the watch's: whether the input is the
             // built-in microphone, for while the lookup is slow.
             let (kind_tx, kind_rx) = flume::bounded(1);
@@ -2529,9 +2544,17 @@ impl Meetings {
             let _ = std::thread::Builder::new()
                 .name("cap-meeting-lid-kind".into())
                 .spawn(move || {
+                    if let Some(ms) = std::env::var("DH_SLOW_KIND_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+                        tracing::info!(ms, "scratch: a slow kind query");
+                        std::thread::sleep(Duration::from_millis(ms));
+                    }
                     let _ = kind_tx.send(input_kind::of(&asked));
                 });
             let lookup = cx.background_executor().spawn(async move {
+                if let Some(ms) = std::env::var("DH_SLOW_LOOKUP_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+                    tracing::info!(ms, "scratch: a slow lid lookup");
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
                 let (inputs, prefs) = lid_inputs(heard);
                 input_kind::lid_closed_move(kind_in(&inputs, current), &inputs, &prefs)
             });
