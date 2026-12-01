@@ -494,7 +494,7 @@ Package and application id: `so.cap.mobile`, matching the iOS bundle id, with a 
 | ASWebAuthenticationSession (ephemeral) | [F]/Auth/SignInModel.swift:101-123 | Auth Tab where supported, else an ephemeral Custom Tab, else a normal Custom Tab with a cap://auth intent filter | See risk R6 on redirect interception |
 | SFSafariViewController sheet | [D]/SafariView.swift | Custom Tabs | |
 | Open in Safari, dashboard links | [F]/Settings/SettingsView.swift:37-56, :87-111 | `ACTION_VIEW` to the default browser | |
-| cap:// URL scheme | [C]/Info.plist:7-19 | Intent filters for cap://s/*, cap://auth | cap://record/stop is not needed: the notification Stop action talks to the service directly |
+| cap:// URL scheme | [C]/Info.plist:7-19 | Intent filters for cap://s/*, cap://auth | cap://record/stop needs no intent filter: the recording notification and its Stop action open it in MainActivity directly |
 | Universal links (not enabled) | [C]/Cap.entitlements | App Links for https://cap.so/s/* would be new scope and need assetlinks.json on cap.so | Not parity (Q7) |
 | APNs | [A]/PushNotifications.swift | FCM, blocked on server work | Q5 |
 | Local notification "Your recording is saved" | [B]/SampleHandler.swift:288-301 | Notification from the recording service | |
