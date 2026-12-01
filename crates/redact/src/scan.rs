@@ -1400,6 +1400,29 @@ impl Scan {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
+        // The hold run backwards: runs of the line just before a hit that read
+        // close to it (the value was there, misread, before it was read)
+        // carry the hit's mask, moved and sized with the line.
+        let mut before: Vec<Option<Rect>> = vec![None; identity.runs.len()];
+        let mut ahead: Option<(Rect, Rect, u32, f64)> = None;
+        for (run_index, run) in identity.runs.iter().enumerate().rev() {
+            let reading = &self.readings[run.reading as usize];
+            let ranges = self.strict_hits(identity, run.reading, category, known);
+            if !ranges.is_empty() {
+                let rect = self.span_rect(run.rect, reading, &ranges);
+                let limit = self.nth_frame_before(run.t0, self.switches.strict);
+                ahead = Some((rect, run.rect, run.reading, limit));
+            } else if let Some((mask, line, seed, limit)) = ahead
+                && run.t1 >= limit - 1e-6
+                && similar_reads(&self.readings[seed as usize].text, &reading.text)
+            {
+                before[run_index] = Some(held_rect(mask, line, run.rect));
+                let limit = self.nth_frame_before(run.t0, self.switches.strict);
+                ahead = Some((mask, line, seed, limit));
+            } else if run.t1 < ahead.map_or(f64::MAX, |held| held.3) {
+                ahead = None;
+            }
+        }
         for (run_index, run) in identity.runs.iter().enumerate() {
             let reading = &self.readings[run.reading as usize];
             let ranges = self.strict_hits(identity, run.reading, category, known);
@@ -1437,26 +1460,6 @@ impl Scan {
                 && run.t0 <= limit + 1e-6
                 && similar_reads(&self.readings[seed as usize].text, &reading.text)
             {
-                // A line drawn clearly larger or smaller than when the value
-                // was read (the page zoomed) carries the mask both moved and
-                // scaled with the line, so its text stays covered either way.
-                let zoom = run.rect.h / line.h.max(1.0);
-                let held = Rect::new(
-                    mask.x + run.rect.x - line.x,
-                    mask.y + run.rect.y - line.y,
-                    mask.w,
-                    mask.h,
-                );
-                let moved = if (zoom - 1.0).abs() > HOLD_ZOOM {
-                    held.union(&Rect::new(
-                        run.rect.x + (mask.x - line.x) * zoom,
-                        run.rect.y + (mask.y - line.y) * zoom,
-                        mask.w * zoom,
-                        mask.h * zoom,
-                    ))
-                } else {
-                    held
-                };
                 // The line is alive with a noisy read of the value: held for
                 // the whole run, then for `strict` frames after it.
                 hold = Some((
@@ -1465,6 +1468,9 @@ impl Scan {
                     seed,
                     self.nth_frame_after(run.t1, self.switches.strict),
                 ));
+                (held_rect(mask, line, run.rect), run.t1)
+            } else if let Some(moved) = before[run_index] {
+                hit.2 = true;
                 (moved, run.t1)
             } else {
                 if run.t0 > hold.map_or(f64::MIN, |held| held.3) {
@@ -1603,6 +1609,20 @@ impl Scan {
         }
     }
 
+    /// The time of the `n`th frame before `t`, or the first frame's.
+    fn nth_frame_before(&self, t: f64, n: usize) -> f64 {
+        let at = self.frame_times.partition_point(|&time| time < t - 1e-6);
+        match at.checked_sub(n.max(1)) {
+            Some(index) => self.frame_times[index],
+            None => self
+                .frame_times
+                .first()
+                .copied()
+                .unwrap_or(t - n as f64)
+                .min(t),
+        }
+    }
+
     /// When the frame shown at `t` is replaced: the next frame's time, or the
     /// segment's end after its last frame.
     fn shown_until(&self, t: f64, frame: f64) -> f64 {
@@ -1636,6 +1656,30 @@ fn same_spot(a: &RedactionKey, b: &RedactionKey) -> bool {
     let h = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
     let smaller = (a.w * a.h).min(b.w * b.h);
     w > 0.0 && h > 0.0 && smaller > 0.0 && w * h >= smaller * 0.5
+}
+
+/// A held `mask` (read on `line`) moved onto the line's box `now`. A line
+/// drawn clearly larger or smaller than when the value was read (the page
+/// zoomed) carries the mask both moved and scaled with the line, so its text
+/// stays covered either way.
+fn held_rect(mask: Rect, line: Rect, now: Rect) -> Rect {
+    let held = Rect::new(
+        mask.x + now.x - line.x,
+        mask.y + now.y - line.y,
+        mask.w,
+        mask.h,
+    );
+    let zoom = now.h / line.h.max(1.0);
+    if (zoom - 1.0).abs() > HOLD_ZOOM {
+        held.union(&Rect::new(
+            now.x + (mask.x - line.x) * zoom,
+            now.y + (mask.y - line.y) * zoom,
+            mask.w * zoom,
+            mask.h * zoom,
+        ))
+    } else {
+        held
+    }
 }
 
 /// The characters of `text` (at most `len`) that are a piece of a value still
@@ -2539,6 +2583,71 @@ mod tests {
         let masked = |t| regions.iter().any(|region| region.rect_at(t).is_some());
         assert!(masked(0.15), "{regions:?}");
         assert!(masked(0.75), "{regions:?}");
+    }
+
+    #[test]
+    fn misreads_just_before_an_email_is_read_carry_its_mask() {
+        // The page zooms in: the line reads with its '@' misread for a few
+        // frames before the address is read whole at twice the size.
+        let mut scan = Scan::new(0, 1000, 500, 960);
+        scan.fps_estimate = 30.0;
+        scan.end_time = Some(4.0);
+        scan.frame_times = (0..120).map(|i| f64::from(i) / 30.0).collect();
+        let hit = Finding {
+            category: RedactCategory::Email,
+            start: 0,
+            end: 15,
+        };
+        let mut identity = Identity::default();
+        for (index, (t0, t1, text, w, h, own)) in [
+            (0.0, 0.3, "Profile settings", 200.0, 20.0, false),
+            (0.3, 0.6, "jo\u{a9}mail.example", 200.0, 20.0, false),
+            (0.6, 2.0, "jo@mail.example", 400.0, 40.0, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let len = text.chars().count();
+            scan.readings.push(Reading {
+                text: text.into(),
+                spans: (0..len)
+                    .map(|i| (i as f32 / len as f32, (i + 1) as f32 / len as f32))
+                    .collect(),
+                own: if own { vec![hit] } else { Vec::new() },
+                cut_left: false,
+                cut_right: false,
+                confidence: 1.0,
+            });
+            if own {
+                identity.findings.insert(index as u32, vec![hit]);
+            }
+            identity.runs.push(Run {
+                t0,
+                t1,
+                rect: Rect::new(100.0, 100.0, w, h),
+                reading: index as u32,
+            });
+        }
+        scan.identities.push(identity);
+        let regions = scan.regions();
+        let mask = |t| {
+            regions
+                .iter()
+                .filter_map(|region| region.rect_at(t))
+                .map(|m| (m.x * 1000.0, (m.x + m.w) * 1000.0, m.h * 500.0))
+                .next()
+        };
+        assert!(mask(0.15).is_none(), "{regions:?}");
+        let (left, right, _) = mask(0.45).expect("masked before the hit");
+        assert!(
+            left <= 100.5 && right >= 299.5,
+            "{left} {right} {regions:?}"
+        );
+        let (left, right, _) = mask(1.0).expect("masked at the hit");
+        assert!(
+            left <= 100.5 && right >= 499.5,
+            "{left} {right} {regions:?}"
+        );
     }
 
     #[test]
