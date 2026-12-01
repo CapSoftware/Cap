@@ -78,6 +78,9 @@ class BuildKeyTest(unittest.TestCase):
         write(self.repo, "apps/desktop-gpui/src/assets.rs",
               'const A: &[u8] = include_bytes!("../../web/public/backgrounds/a.webp");\n'
               'const B: &[u8] = include_bytes!("../../web/app/logo.png");\n')
+        write(self.repo, "apps/web/public/backgrounds/a.webp", "img")
+        write(self.repo, "apps/web/app/logo.png", "img")
+        write(self.repo, "apps/desktop-gpui/src/fonts.rs", 'const F: &[u8] = include_bytes!("../../assets/missing.ttf");\n')
         write(self.repo, "crates/a/Cargo.toml", '[dependencies]\nz = { path = "../../../zed-cap/crates/z" }\n')
         problems = build_key.check(self.repo, INPUTS)
         self.assertEqual(problems, [("apps/desktop-gpui/src/assets.rs", "apps/web/app/logo.png")])

@@ -120,6 +120,9 @@ def check(root, inputs=None, scan_dirs=None):
             continue
         if rel == "target" or rel.startswith("target/") or "/target/" in rel:
             continue
+        # A file that is not in the tree cannot feed a build that compiles.
+        if not resolved.exists():
+            continue
         if not within(rel, inputs):
             problems.append((source.relative_to(root).as_posix(), rel))
     return sorted(set(problems))
