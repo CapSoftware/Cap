@@ -29,6 +29,9 @@ class NewFolderTest {
     private var bootstrap = Samples.bootstrap()
     private var listed = listOf("old")
     private var pages: () -> Reply = ::page
+    private var switching: () -> Reply = {
+        json(Samples.bootstrap(activeOrganizationId = "org_acme"))
+    }
     private var server: ApiServer? = null
 
     @After
@@ -43,6 +46,7 @@ class NewFolderTest {
                 "/api/desktop/plan" -> json(Samples.plan(upgraded = true))
                 "/api/mobile/caps" -> pages()
                 "/api/mobile/folders" -> folders(request)
+                "/api/mobile/user/active-organization" -> switching()
                 else -> json("{}", status = 404)
             }
         }
@@ -83,6 +87,30 @@ class NewFolderTest {
         assertTrue(session.canCreateFolder)
         session.beginFolder()
         assertEquals(design, session.folderDraft?.scope)
+    }
+
+    @Test
+    fun noFolderIsMadeWhileTheOrganizationIsChanging() = runBlocking {
+        val held = HeldReply(json(Samples.bootstrap(activeOrganizationId = "org_acme")))
+        switching = held::answer
+        val session = session { created }
+        session.start()?.join()
+        val draft = session.draft("Launch")
+        val acme = checkNotNull(session.bootstrap).organizations.first { it.id == "org_acme" }
+
+        val switch = checkNotNull(session.switchOrganization(acme))
+        held.arrived.await()
+        assertFalse(session.canCreateFolder)
+        assertNull(session.saveFolder())
+        session.cancelFolder()
+        session.beginFolder()
+        assertNull(session.folderDraft)
+
+        held.release.complete(Unit)
+        switch.join()
+        assertTrue(posts.isEmpty())
+        assertFalse(draft.isSaving)
+        assertTrue(session.canCreateFolder)
     }
 
     @Test

@@ -191,7 +191,9 @@ class SessionModel(
         private set
 
     val canCreateFolder: Boolean
-        get() = libraryScope == LibraryScope.Personal || selectedSpace?.canManage == true
+        get() =
+            !isSwitchingOrganization &&
+                (libraryScope == LibraryScope.Personal || selectedSpace?.canManage == true)
 
     fun beginFolder() {
         if (canCreateFolder) folderDraft = FolderDraft(libraryScope)
@@ -205,7 +207,7 @@ class SessionModel(
         val draft = folderDraft ?: return null
         val organization = organizationId ?: return null
         val name = draft.name.text.trim().toString()
-        if (name.isEmpty() || draft.isSaving) return null
+        if (name.isEmpty() || draft.isSaving || isSwitchingOrganization) return null
         draft.isSaving = true
         draft.error = null
         return scope.launch {
