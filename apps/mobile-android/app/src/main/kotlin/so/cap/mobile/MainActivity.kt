@@ -17,6 +17,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import so.cap.mobile.app.AppModel
 import so.cap.mobile.app.Phase
 import so.cap.mobile.designsystem.CapTheme
@@ -29,7 +32,12 @@ class MainActivity : ComponentActivity() {
         get() = (application as CapApplication).services
 
     private val model: AppModel by viewModels {
-        viewModelFactory { initializer { AppModel(services.vault) } }
+        viewModelFactory {
+            initializer {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                AppModel(services.vault, services.api, scope)
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -60,7 +68,7 @@ private fun Root(model: AppModel) {
         contentKey = { (it as? Phase.SignedIn)?.credentials?.apiKey },
     ) { current ->
         when (current) {
-            Phase.SignedOut -> SignInScreen()
+            is Phase.SignedOut -> SignInScreen(current.signIn)
             is Phase.SignedIn -> MainShell()
         }
     }

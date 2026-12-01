@@ -167,7 +167,7 @@ private fun Gallery(sections: List<GallerySection>) {
 @Composable
 private fun ButtonSamples() {
     InkButton(onClick = {}) {
-        Icon(painterResource(R.drawable.ic_gallery_mail), contentDescription = null)
+        Icon(painterResource(R.drawable.ic_mail), contentDescription = null)
         Text("Continue with email")
     }
     InkButton(onClick = {}, enabled = false) { Text("Verify and sign in") }

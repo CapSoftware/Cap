@@ -40,6 +40,10 @@ object CapMotion {
 
     fun <T> press(): FiniteAnimationSpec<T> = durationSpring(seconds = 0.18, bounce = 0.15)
 
+    fun <T> focus(): FiniteAnimationSpec<T> = durationSpring(seconds = 0.15, bounce = 0.15)
+
+    fun <T> signInStep(): FiniteAnimationSpec<T> = durationSpring(seconds = 0.4, bounce = 0.15)
+
     fun <T> toastEnter(): FiniteAnimationSpec<T> = durationSpring(seconds = 0.35, bounce = 0.25)
 
     fun <T> toastExit(): FiniteAnimationSpec<T> = tween(250, easing = EaseOut)

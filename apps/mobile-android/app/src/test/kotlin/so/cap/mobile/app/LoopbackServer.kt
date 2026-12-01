@@ -14,7 +14,12 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import kotlin.concurrent.thread
 
-class RecordedRequest(val path: String, val headers: Map<String, String>)
+class RecordedRequest(
+    val method: String,
+    val path: String,
+    val headers: Map<String, String>,
+    val body: String,
+)
 
 class Reply(
     val status: Int = 200,
@@ -56,7 +61,15 @@ private constructor(
             if (line.isNullOrEmpty()) break
             headers[line.substringBefore(':').trim().lowercase()] = line.substringAfter(':').trim()
         }
-        val request = RecordedRequest(requestLine.split(' ')[1], headers)
+        val body = CharArray(headers["content-length"]?.toInt() ?: 0)
+        var filled = 0
+        while (filled < body.size) {
+            val count = reader.read(body, filled, body.size - filled)
+            if (count < 0) break
+            filled += count
+        }
+        val (method, path) = requestLine.split(' ')
+        val request = RecordedRequest(method, path, headers, String(body, 0, filled))
         requests += request
         val reply = handler(request)
         val head = buildString {

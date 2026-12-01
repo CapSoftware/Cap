@@ -4,6 +4,13 @@
     <string name="button_loading_label">%1$s, loading</string>
     <string name="error_text_label">Error: %1$s</string>
     <string name="recorder_close">Close</string>
+    <string name="sign_in_code_sent_to">Enter the code sent to %1$s</string>
+    <string name="sign_in_code_subtitle">We sent you a 6-digit sign in code.</string>
+    <string name="sign_in_code_title">Check your email</string>
+    <string name="sign_in_continue_email">Continue with email</string>
+    <string name="sign_in_different_email">Different email</string>
+    <string name="sign_in_email_label">Email address</string>
+    <string name="sign_in_email_placeholder">you@company.com</string>
     <string name="sign_in_legal">By continuing you agree to Cap\'s %1$s and %2$s.</string>
     <string name="sign_in_privacy">Privacy Policy</string>
     <string name="sign_in_subtitle">Beautiful screen recordings, owned by you.</string>
