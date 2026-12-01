@@ -3873,7 +3873,11 @@ mod tests {
         assert_eq!(build(CAMERA_FRAME), build(None));
     }
 
-    /// `default_speed_fixture_hashes` on the timeline before zoom speeds.
+    /// `default_speed_fixture_hashes` on the timeline before zoom speeds,
+    /// recorded on Linux x86_64: the spring and fixture use platform `libm`,
+    /// so exact sample bits differ between targets. Default output on every
+    /// OS is compared against the base build by export frame checksums.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     const FROZEN_DEFAULT_SPEED_HASHES: [u64; 6] = [
         9_367_272_121_506_955_226,
         10_106_120_239_486_868_466,
@@ -4609,6 +4613,7 @@ mod tests {
 
     /// Segments, cursor and springs covering auto (both follow rules), manual,
     /// instant, back-to-back and early zooms.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn default_speed_fixture_hashes() -> Vec<u64> {
         let mut instant = manual_segment(9.0, 10.5, 2.2, 0.8, 0.2);
         instant.instant_animation = true;
@@ -4635,6 +4640,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn default_speed_samples_match_the_motion_before_speeds_existed() {
         // Captured from the timeline before `transition_speed` existed; a
         // default segment must still produce these samples bit for bit.
