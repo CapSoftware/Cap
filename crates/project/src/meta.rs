@@ -2074,6 +2074,39 @@ mod cursor_shape_version_tests {
     }
 
     #[test]
+    fn a_cursor_shape_from_a_newer_version_does_not_hide_the_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("content/segments/segment-0")).unwrap();
+        std::fs::write(
+            dir.path().join("content/segments/segment-0/cursor.json"),
+            HOVER,
+        )
+        .unwrap();
+        let meta = r#"{"platform":"MacOS","pretty_name":"Later","sharing":null,
+            "segments":[{"display":{"path":"content/segments/segment-0/display.mp4","fps":60},
+            "cursor":"content/segments/segment-0/cursor.json"}],
+            "cursors":{
+              "0":{"imagePath":"content/cursors/cursor_0.png","hotspot":{"x":0.2,"y":0.1},"shape":"MacOS|TahoeArrow"},
+              "1":{"imagePath":"content/cursors/cursor_1.png","hotspot":{"x":0.5,"y":0.5},"shape":"MacOS|SomeLaterCursor"},
+              "2":{"imagePath":"content/cursors/cursor_2.png","hotspot":{"x":0.4,"y":0.3},"shape":"Linux|Arrow"}
+            },
+            "status":{"status":"Complete"}}"#;
+        std::fs::write(dir.path().join("recording-meta.json"), meta).unwrap();
+
+        let meta = RecordingMeta::load_for_project(dir.path()).unwrap();
+        let Some(StudioRecordingMeta::MultipleSegments { inner }) = meta.studio_meta() else {
+            panic!("expected a multi-segment recording");
+        };
+        let shape = |id: &str| match &inner.cursors {
+            Cursors::Correct(cursors) => cursors[id].shape.as_ref().map(ToString::to_string),
+            Cursors::Old(_) => panic!("expected cursor details"),
+        };
+        assert_eq!(shape("0").as_deref(), Some("MacOS|TahoeArrow"));
+        assert_eq!(shape("1"), None);
+        assert_eq!(shape("2"), None);
+    }
+
+    #[test]
     fn saved_recordings_keep_the_one_second_debounce() {
         let (_dir, meta) = project(None);
         assert_eq!(meta.studio_meta().unwrap().cursor_shape_version(), 0);
