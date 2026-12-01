@@ -13,6 +13,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
@@ -27,6 +28,8 @@ sealed interface RecordingUploadEvent {
     data class Completed(val job: RecordingJob) : RecordingUploadEvent
 
     data class Failed(val job: RecordingJob, val message: String) : RecordingUploadEvent
+
+    data class Discarded(val jobId: String) : RecordingUploadEvent
 }
 
 class RecordingUploads(
@@ -105,6 +108,7 @@ class RecordingUploads(
             }
         transfer?.cancel()
         synchronized(persistLock) { File(root, jobId).deleteRecursively() }
+        if (job != null) channel.trySend(RecordingUploadEvent.Discarded(jobId))
         return job?.capId
     }
 
@@ -120,6 +124,11 @@ class RecordingUploads(
         get() = synchronized(lock) { saved.values.sortedBy { it.createdAt } }
 
     fun job(id: String): RecordingJob? = synchronized(lock) { saved[id] }
+
+    suspend fun awaitNoUnfinishedJobs() {
+        if (jobs.all { it.isFinished }) return
+        events.first { jobs.all { it.isFinished } }
+    }
 
     suspend fun resumeAll() {
         val empty = mutableListOf<String>()

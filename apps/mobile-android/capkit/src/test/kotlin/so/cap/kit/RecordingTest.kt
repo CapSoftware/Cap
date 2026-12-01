@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -909,6 +910,25 @@ class RecordingUploadTest {
             assertTrue(completion.audioSegments.isEmpty())
             assertEquals(3, world.storage.requests.size)
             assertEquals(1, world.api.requests.count { it.path == "/api/mobile/recordings" })
+        }
+    }
+
+    @Test
+    fun discardingTheLastUnfinishedJobEndsTheWaitForUnfinishedJobs() = runTest {
+        world().use { world ->
+            val uploads = world.uploads(backgroundScope, userId = null)
+            val recording = recording(hasAudio = true)
+            uploads.begin(recording)
+            val waiting = async { uploads.awaitNoUnfinishedJobs() }
+            testScheduler.advanceUntilIdle()
+            assertFalse(waiting.isCompleted)
+
+            uploads.discard(recording.id)
+            waiting.await()
+
+            assertEquals(emptyList<RecordingJob>(), uploads.jobs)
+            uploads.discard(recording.id)
+            uploads.awaitNoUnfinishedJobs()
         }
     }
 

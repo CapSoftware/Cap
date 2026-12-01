@@ -5,17 +5,21 @@ import androidx.work.WorkManager
 import coil3.ImageLoader
 import coil3.disk.DiskCache
 import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import so.cap.kit.CapApi
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CredentialSnapshot
 import so.cap.kit.PendingUploads
+import so.cap.kit.RecordingUploads
 import so.cap.kit.SnapshotCache
 import so.cap.kit.UploadEngine
 import so.cap.mobile.services.UploadWorker
@@ -64,6 +68,17 @@ class AppServices(
 
     val uploadCenter = UploadCenter(this, context)
 
+    val recordingUploads: RecordingUploads by lazy {
+        val origin = environment.baseUrl.toHttpUrl()
+        RecordingUploads(
+            root = context.noBackupFilesDir.resolve("recordings/${origin.host}-${origin.port}"),
+            api = api,
+            engine = uploads,
+            currentUserId = { vault.credentials?.userId },
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        )
+    }
+
     val images: ImageLoader =
         imageLoader(
             context,
@@ -78,6 +93,7 @@ class AppServices(
             try {
                 pendingUploads.removeAll()
             } catch (_: IOException) {}
+            recordingUploads.discardAll()
             images.memoryCache?.clear()
             imageCache.clear()
         }
