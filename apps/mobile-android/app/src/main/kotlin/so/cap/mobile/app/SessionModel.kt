@@ -236,7 +236,7 @@ class SessionModel(
                 try {
                     val updated = api.updateSharing(id, isPublic)
                     if (!edits.visibilitySaved(cap.id, token, updated.isPublic)) return@withLock
-                    libraries.values.forEach { library ->
+                    libraries.values.toList().forEach { library ->
                         library.update(cap.id) { updated }
                         library.saveSnapshot()
                     }
@@ -252,7 +252,7 @@ class SessionModel(
                     }
                 } catch (failure: CapApiException) {
                     val shown = edits.visibilityFailed(cap.id, token) ?: return@withLock
-                    libraries.values.forEach { library ->
+                    libraries.values.toList().forEach { library ->
                         library.update(cap.id) { it.copy(isPublic = shown) }
                         library.saveSnapshot()
                     }
@@ -269,7 +269,7 @@ class SessionModel(
             try {
                 api.deleteCap(id)
                 edits.deleted(cap.id)
-                libraries.values.forEach {
+                libraries.values.toList().forEach {
                     it.remove(cap.id)
                     it.saveSnapshot()
                 }

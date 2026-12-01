@@ -1,7 +1,13 @@
 package so.cap.mobile.app
 
+import androidx.compose.runtime.snapshots.Snapshot
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.builtins.serializer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -476,6 +482,54 @@ class CapActionsTest {
         assertEquals(listOf("a", "c"), library.ids)
         assertEquals(listOf("a", "c"), savedIds())
         assertEquals(2, savedPage()?.total)
+    }
+
+    @Test
+    fun aLibraryOpenedWhileTheSavedPagesAreWrittenDoesNotBreakTheDelete() = runBlocking {
+        val held = HeldReply(json("""{"success":true}"""))
+        val session = session { if (isDelete(it)) held.answer() else null }
+        val library = session.loaded()
+        val inFolder = session.library(launch).also { it.loadIfNeeded().join() }
+        val hold = holdTheCache()
+
+        val delete = checkNotNull(session.delete(library.cap("b")))
+        held.arrived.await()
+        val removed = CompletableDeferred<Unit>()
+        val observer = Snapshot.registerGlobalWriteObserver { removed.complete(Unit) }
+        held.release.complete(Unit)
+        removed.await()
+        observer.dispose()
+        session.library(launch.copy(folderId = "folder_other"))
+        hold.release()
+        delete.join()
+
+        assertEquals(listOf("a", "c"), library.ids)
+        assertEquals(listOf("a", "c"), inFolder.ids)
+        assertEquals(listOf("a", "c"), savedIds())
+        assertEquals(
+            listOf("a", "c"),
+            cache.read(CapsPage.serializer(), Samples.richie.userId, launch.cacheKey)?.caps?.map {
+                it.id
+            },
+        )
+        assertEquals("Cap deleted", session.toast)
+    }
+
+    private suspend fun holdTheCache(): HeldCache {
+        cache.write(String.serializer(), "", Samples.richie.userId, "hold")
+        val file = folder.root.walk().single { it.name == "hold.json" }
+        check(file.delete())
+        check(ProcessBuilder("mkfifo", file.path).start().waitFor() == 0)
+        val reading =
+            clock.scope.launch { cache.read(String.serializer(), Samples.richie.userId, "hold") }
+        return HeldCache(file, reading)
+    }
+
+    private class HeldCache(private val file: File, private val reading: Job) {
+        suspend fun release() {
+            file.writeText("\"\"")
+            reading.join()
+        }
     }
 
     @Test
