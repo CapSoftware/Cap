@@ -676,9 +676,11 @@ impl Pair {
             self.out.set_health(primary.clone());
         }
         let backup = self.backup.health(now);
-        // A backup sending only zeros has nothing to fill with.
+        // A backup sending only zeros, now and over the stretch it would
+        // fill, has nothing to fill with.
         let usable = if backup == SourceHealth::Ok
             && now.duration_since(self.backup.last_sound) > ZEROS_AFTER
+            && self.backup.sound_end <= self.fill_from(self.out.aligner.written())
         {
             SourceHealth::Silent
         } else {
@@ -704,16 +706,14 @@ impl Pair {
     /// sent on their own.
     fn to_backup(&mut self) {
         let written = self.out.aligner.written();
-        // One that never sounded has given no words: all of it is found again.
-        let from = match self.primary.sound_end {
-            0 => 0,
-            end => (end + AFTER_LAST_SOUND).min(written),
-        }
-        .max(self.returned_at.min(written));
+        let from = self.fill_from(written);
         self.taken_at = self.primary.aligner.written();
         let offset = self.out.shared.offset;
         if let Ok(mut spans) = self.spans.lock() {
-            spans.push((offset + from, u64::MAX));
+            spans.via.push((offset + from, u64::MAX));
+            if from < written {
+                spans.fill.push((offset + from, offset + written));
+            }
         }
         if from < written {
             self.find_words(from, written);
@@ -732,11 +732,22 @@ impl Pair {
         self.tell(from);
     }
 
+    /// Where the words to find again in the backup start: after the note's
+    /// own microphone's last sound (all of it, when it never sounded), and
+    /// never before the track last came back from the backup.
+    fn fill_from(&self, written: u64) -> u64 {
+        match self.primary.sound_end {
+            0 => 0,
+            end => (end + AFTER_LAST_SOUND).min(written),
+        }
+        .max(self.returned_at.min(written))
+    }
+
     fn to_primary(&mut self) {
         let written = self.out.aligner.written();
         let offset = self.out.shared.offset;
         if let Ok(mut spans) = self.spans.lock()
-            && let Some(last) = spans.last_mut()
+            && let Some(last) = spans.via.last_mut()
             && last.1 == u64::MAX
         {
             last.1 = offset + written;

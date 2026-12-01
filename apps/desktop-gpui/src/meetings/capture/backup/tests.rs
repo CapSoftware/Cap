@@ -214,7 +214,7 @@ fn both_well_the_words_are_the_own_microphones_only() {
         segments[0].samples,
         own[start..start + segments[0].samples.len()].to_vec()
     );
-    assert!(rig.spans.lock().unwrap().is_empty());
+    assert!(rig.spans.lock().unwrap().via.is_empty());
     assert_eq!(rig.pair.out.aligner.written(), own.len() as u64);
 }
 
@@ -249,7 +249,7 @@ fn a_stalled_own_microphone_is_filled_from_the_backup_with_no_gap() {
     assert_eq!(segments.len(), 1);
     assert!(segments[0].start_sample >= own.len() as u64 - RATE as u64 / 2);
     assert_eq!(
-        rig.spans.lock().unwrap().as_slice(),
+        rig.spans.lock().unwrap().via.as_slice(),
         [(own.len() as u64, u64::MAX)]
     );
 }
@@ -288,7 +288,7 @@ fn a_silent_own_microphone_gets_the_backups_words_after_its_last_sound_once() {
         "found again from {} but the own words end at {own_end}",
         filled[0].start_sample
     );
-    let span = rig.spans.lock().unwrap()[0];
+    let span = rig.spans.lock().unwrap().via[0];
     assert!(span.0 >= own_end && span.0 <= said.len() as u64 + AFTER_LAST_SOUND);
 }
 
@@ -313,7 +313,7 @@ fn the_own_microphone_takes_the_track_back_and_the_span_closes() {
     rig.pair.backup.last_data = Some(now + RETURN_AFTER);
     rig.pair.tick(now + RETURN_AFTER);
     assert_eq!(rig.pair.pick, Pick::Primary);
-    let spans = rig.spans.lock().unwrap().clone();
+    let spans = rig.spans.lock().unwrap().via.clone();
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].1, rig.pair.out.aligner.written());
     let told: Vec<bool> = rig
@@ -416,7 +416,7 @@ fn a_microphone_muted_from_the_start_gets_every_word_from_second_zero() {
         "{}",
         filled[0].start_sample
     );
-    assert_eq!(rig.spans.lock().unwrap()[0].0, 0);
+    assert_eq!(rig.spans.lock().unwrap().via[0].0, 0);
 }
 
 #[test]
@@ -489,4 +489,26 @@ fn a_backup_sending_only_zeros_never_takes_over() {
     rig.pair.backup.last_sound = stalled;
     rig.pair.tick(stalled);
     assert_eq!(rig.pair.pick, Pick::Backup);
+}
+
+#[test]
+fn a_gated_backup_quiet_at_the_two_minutes_still_gives_its_earlier_words() {
+    let mut rig = rig();
+    // The note's own microphone, muted from the start: under -80 dBFS.
+    feed(&mut rig, Pick::Primary, 0, &noise(81, 0.000_05, 8.0));
+    // The backup heard words, then its gate closed: exact zeros since.
+    let mut heard = utterance(82);
+    heard.extend(vec![0.0; 4 * SECOND as usize]);
+    feed(&mut rig, Pick::Backup, 0, &heard);
+    let now = Instant::now();
+    rig.pair.primary.last_sound = now - SILENT_AFTER - Duration::from_millis(100);
+    rig.pair.backup.last_sound = now - ZEROS_AFTER - Duration::from_millis(100);
+    rig.pair.tick(now);
+    assert_eq!(
+        rig.pair.pick,
+        Pick::Backup,
+        "its earlier words are worth taking"
+    );
+    assert_eq!(jobs(&rig).len(), 1);
+    assert_eq!(rig.spans.lock().unwrap().fill.len(), 1);
 }
