@@ -272,7 +272,10 @@ fn run_opts(opts: Opts) -> Ran {
         commands_rx,
         Arc::new(AtomicBool::new(false)),
     );
-    worker.backup_spans = Arc::new(std::sync::Mutex::new(backup_spans));
+    worker.backup_spans = Arc::new(std::sync::Mutex::new(super::super::capture::Spans {
+        via: backup_spans.clone(),
+        fill: backup_spans,
+    }));
     worker.policy = RetryPolicy {
         first: Duration::from_millis(1),
         max: Duration::from_millis(2),
@@ -1675,4 +1678,33 @@ fn audio_taken_from_the_backup_waits_in_the_ledger_as_the_backups() {
         ..Opts::default()
     });
     assert_eq!(ran.transcript.gaps()[0].reason, reason::CLOUD);
+}
+
+#[test]
+fn a_failed_clip_mixing_the_backups_words_and_the_microphones_keeps_each_with_its_file() {
+    let later = SegmentJob {
+        start_sample: START + 64_000,
+        ..job()
+    };
+    let ran = run_opts(Opts {
+        cloud: Some(Answer::Fail),
+        budget: Duration::ZERO,
+        segments: vec![job(), later],
+        backup_spans: vec![(START, START + 32_000)],
+        ..Opts::default()
+    });
+    let mut reasons: Vec<(String, Vec<(u64, u64)>)> = ran
+        .transcript
+        .gaps()
+        .iter()
+        .map(|g| (g.reason.clone(), g.segments.clone()))
+        .collect();
+    reasons.sort();
+    assert_eq!(
+        reasons,
+        vec![
+            (reason::BACKUP.to_string(), vec![(START, 32_000)]),
+            (reason::CLOUD.to_string(), vec![(START + 64_000, 32_000)]),
+        ]
+    );
 }

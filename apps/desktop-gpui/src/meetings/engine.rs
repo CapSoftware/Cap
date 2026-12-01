@@ -1069,13 +1069,25 @@ impl Worker {
     /// Writes down audio whose words did not land, joining the track's last
     /// gap when it is close and the same kind.
     fn open_gap(&mut self, source: Source, segments: Vec<(u64, u64)>, why: &str) {
+        if source != Source::Mic {
+            self.open_gap_as(source, segments, why);
+            return;
+        }
+        // Words found again in the backup have their audio in its file only.
+        let (fill, own): (Vec<_>, Vec<_>) = segments
+            .into_iter()
+            .partition(|(start, _)| self.in_backup_fill(*start));
+        if !fill.is_empty() {
+            self.open_gap_as(source, fill, reason::BACKUP);
+        }
+        if !own.is_empty() {
+            self.open_gap_as(source, own, why);
+        }
+    }
+
+    fn open_gap_as(&mut self, source: Source, segments: Vec<(u64, u64)>, why: &str) {
         let Some(start) = segments.iter().map(|s| s.0).min() else {
             return;
-        };
-        let why = if source == Source::Mic && self.in_backup_span(start) {
-            reason::BACKUP
-        } else {
-            why
         };
         let end = segments.iter().map(|s| s.0 + s.1).max().unwrap_or(start);
         if end <= start {
@@ -1553,7 +1565,11 @@ impl Worker {
         };
         let start = timeline::ms_to_samples(line.start_ms);
         let end = timeline::ms_to_samples(line.end_ms.max(line.start_ms));
-        if spans.iter().any(|(from, to)| start < *to && end >= *from) {
+        if spans
+            .via
+            .iter()
+            .any(|(from, to)| start < *to && end >= *from)
+        {
             line.via = Some(BACKUP_VIA.into());
         }
     }
@@ -1961,16 +1977,19 @@ impl Worker {
         }
     }
 
-    fn in_backup_span(&self, at: u64) -> bool {
+    fn in_backup_fill(&self, at: u64) -> bool {
         self.backup_spans
             .lock()
-            .is_ok_and(|spans| spans.iter().any(|(from, to)| at >= *from && at < *to))
+            .is_ok_and(|spans| spans.fill.iter().any(|(from, to)| at >= *from && at < *to))
     }
 
     fn gap_jobs(&mut self, gap: &Gap) -> Option<Vec<SegmentJob>> {
         self.reading_backup = gap.reason == reason::BACKUP && !self.backup_audio.is_empty();
         if self.reading_backup {
-            tracing::info!(id = gap.id, "a gap of the backup's stretch is read from the backup's file");
+            tracing::info!(
+                id = gap.id,
+                "a gap of the backup's stretch is read from the backup's file"
+            );
         }
         let jobs = self.gap_jobs_from_parts(gap);
         self.reading_backup = false;

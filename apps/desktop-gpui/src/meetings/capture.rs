@@ -340,13 +340,22 @@ pub struct CaptureConfig {
 pub struct BackupInput {
     pub input: flume::Receiver<MicrophoneSamples>,
     pub zeros: Arc<MicZeros>,
-    /// Where on the meeting timeline the note's microphone track was taken
-    /// from the backup (end `u64::MAX` while it still is). The engine marks
-    /// the lines it finishes there.
     pub spans: BackupSpans,
 }
 
-pub type BackupSpans = Arc<std::sync::Mutex<Vec<(u64, u64)>>>;
+pub type BackupSpans = Arc<std::sync::Mutex<Spans>>;
+
+/// Meeting timeline stretches, shared with the engine.
+#[derive(Debug, Default)]
+pub struct Spans {
+    /// Where the note's microphone track was taken from the backup (end
+    /// `u64::MAX` while it still is): lines finished there say so.
+    pub via: Vec<(u64, u64)>,
+    /// Words found again in the backup whose audio is only in the backup's
+    /// file (the microphone track holds silence there): a repair reads them
+    /// from that file.
+    pub fill: Vec<(u64, u64)>,
+}
 
 pub fn backup_file_name(suffix: &str) -> String {
     format!("{}{suffix}.ogg", backup::STEM)
