@@ -59,7 +59,7 @@ class AppServices(
 
     val workManager = WorkManager.getInstance(context)
 
-    val uploadCenter = UploadCenter(this, context.contentResolver)
+    val uploadCenter = UploadCenter(this, context)
 
     val images: ImageLoader =
         imageLoader(

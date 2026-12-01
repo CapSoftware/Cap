@@ -1,5 +1,7 @@
 package so.cap.mobile
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -56,6 +58,7 @@ import so.cap.mobile.features.cap.CapDetailScreen
 import so.cap.mobile.features.home.AddAction
 import so.cap.mobile.features.home.FolderScreen
 import so.cap.mobile.features.home.HomeScreen
+import so.cap.mobile.features.home.LoomImportSheet
 import so.cap.mobile.features.home.OpenLinkSheet
 
 enum class AppTab(@StringRes val title: Int, @DrawableRes val icon: Int) {
@@ -73,8 +76,6 @@ sealed interface Route : NavKey {
         Route
 
     @Serializable data class Folder(val id: String, val name: String, val spaceId: String?) : Route
-
-    @Serializable data class Pending(val action: AddAction) : Route
 
     @Serializable data class CapEdit(val id: String, val title: String) : Route
 
@@ -121,6 +122,26 @@ fun MainShell(
     }
 
     var linkSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var loomSheetOpen by rememberSaveable { mutableStateOf(false) }
+    val notificationPermission =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val askForNotifications = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    if (loomSheetOpen) {
+        LoomImportSheet(
+            uploads = uploads,
+            onImported = { id ->
+                loomSheetOpen = false
+                askForNotifications()
+                tab = AppTab.Caps
+                capsStack.add(Route.Cap(id.rawValue))
+            },
+            onCancel = { loomSheetOpen = false },
+        )
+    }
     var uploadFolderId by rememberSaveable { mutableStateOf<String?>(null) }
     val photos =
         rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -147,7 +168,8 @@ fun MainShell(
                     uploadFolderId = folderId
                     files.launch(arrayOf("video/*", "image/*"))
                 }
-                else -> capsStack.add(Route.Pending(action))
+                AddAction.ImportLoom -> loomSheetOpen = true
+                AddAction.NewFolder -> Unit
             }
         }
     }
@@ -258,13 +280,6 @@ fun MainShell(
                             BackPlaceholder(
                                 title = stringResource(R.string.cap_action_analytics),
                                 body = route.title,
-                                onBack = { capsStack.removeLastOrNull() },
-                            )
-                        }
-                        entry<Route.Pending> { route ->
-                            BackPlaceholder(
-                                title = stringResource(route.action.label),
-                                body = null,
                                 onBack = { capsStack.removeLastOrNull() },
                             )
                         }

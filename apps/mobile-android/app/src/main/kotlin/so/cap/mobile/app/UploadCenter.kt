@@ -1,6 +1,6 @@
 package so.cap.mobile.app
 
-import android.content.ContentResolver
+import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -8,10 +8,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.work.Data
 import androidx.work.WorkInfo
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onEach
@@ -21,8 +23,10 @@ import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.CapId
 import so.cap.kit.PendingUpload
+import so.cap.kit.UploadPhase as ServerPhase
 import so.cap.kit.UploadRequest
 import so.cap.mobile.R
+import so.cap.mobile.services.UploadNotifications
 import so.cap.mobile.services.UploadWorker
 
 sealed interface UploadPhase {
@@ -68,7 +72,9 @@ class UploadJob(val fileName: String) {
             }
 }
 
-class UploadCenter(private val services: AppServices, private val resolver: ContentResolver) {
+class UploadCenter(private val services: AppServices, context: Context) {
+    private val resolver = context.contentResolver
+    private val notifications = UploadNotifications(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val tasks = mutableMapOf<UploadJob, Job>()
     private var session: SessionModel? = null
@@ -185,6 +191,42 @@ class UploadCenter(private val services: AppServices, private val resolver: Cont
         }
     }
 
+    suspend fun importLoom(url: String): CapId? {
+        val result = services.api.importLoom(url)
+        val session = session
+        session?.refreshLibraries()
+        session?.toasts?.show("Importing from Loom", icon = R.drawable.ic_download)
+        trackImport(result.id)
+        return CapId.parse(result.id)
+    }
+
+    private fun trackImport(capId: String) {
+        notifications.importing(capId, fraction = null)
+        scope.launch {
+            var wait = 5.seconds
+            repeat(IMPORT_CHECKS) {
+                delay(wait)
+                wait = minOf(wait + 3.seconds, 20.seconds)
+                val status =
+                    try {
+                        services.api.capStatuses(listOf(capId)).firstOrNull { it.id == capId }
+                    } catch (_: CapApiException) {
+                        null
+                    } ?: return@repeat
+                val upload = status.upload
+                if (upload == null || upload.phase == ServerPhase.COMPLETE) {
+                    notifications.imported(capId)
+                    return@launch
+                }
+                if (upload.phase == ServerPhase.ERROR) {
+                    notifications.importFailed(capId)
+                    return@launch
+                }
+                notifications.importing(capId, upload.fractionCompleted)
+            }
+        }
+    }
+
     private fun follow(job: UploadJob, capId: String) {
         scope.launch {
             val finished =
@@ -227,5 +269,6 @@ class UploadCenter(private val services: AppServices, private val resolver: Cont
 
     private companion object {
         const val FAILED = "The upload failed. Try again."
+        const val IMPORT_CHECKS = 120
     }
 }

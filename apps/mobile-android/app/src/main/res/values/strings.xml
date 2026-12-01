@@ -114,6 +114,13 @@
     <string name="link_open">Open</string>
     <string name="link_paste">Paste</string>
     <string name="link_placeholder">https://cap.so/s/…</string>
+    <string name="loom_error_link">Enter a loom.com share link.</string>
+    <string name="loom_error_pro">Loom import requires Cap Pro.</string>
+    <string name="loom_error_refused">Cap couldn\'t import that link. Check the Loom video is shared publicly and isn\'t already in this organization, then try again in a minute.</string>
+    <string name="loom_footer">Cap copies the video into your library. Loom import is available on Cap Pro.</string>
+    <string name="loom_import">Import</string>
+    <string name="loom_link_header">Loom share link</string>
+    <string name="loom_placeholder">https://www.loom.com/share/…</string>
     <string name="marker_and">%1$s and %2$s</string>
     <plurals name="marker_comments">
         <item quantity="one">%1$d comment</item>
@@ -125,6 +132,12 @@
         <item quantity="other">%1$d reactions</item>
     </plurals>
     <string name="navigate_back">Back</string>
+    <string name="notification_channel_uploads">Uploads</string>
+    <string name="notification_loom_failed">The Loom import failed.</string>
+    <string name="notification_loom_importing">Importing from Loom</string>
+    <string name="notification_loom_importing_percent">Importing from Loom · %1$d%%</string>
+    <string name="notification_loom_title">Loom import</string>
+    <string name="notification_ready">Ready to share</string>
     <string name="organization_chip_label">Organization, %1$s</string>
     <string name="organization_current">Current</string>
     <string name="organization_fallback">Organization</string>
