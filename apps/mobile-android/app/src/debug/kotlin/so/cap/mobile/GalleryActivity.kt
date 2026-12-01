@@ -89,7 +89,11 @@ class GalleryActivity : ComponentActivity() {
         val environment =
             checkNotNull(CapEnvironment.parse(imageServer.origin, allowInsecureLocalhost = true))
         val images =
-            imageLoader(this, imageHttpClient(ImageRequestInterceptor(environment) { null }))
+            imageLoader(
+                this,
+                imageHttpClient(ImageRequestInterceptor(environment) { null }),
+                (application as CapApplication).services.imageCache,
+            )
         setContent {
             val darkTheme =
                 when (theme) {

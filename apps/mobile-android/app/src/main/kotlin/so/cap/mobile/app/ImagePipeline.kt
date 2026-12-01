@@ -80,14 +80,15 @@ fun imageHttpClient(interceptor: ImageRequestInterceptor): OkHttpClient =
         .addNetworkInterceptor(interceptor)
         .build()
 
-fun imageLoader(context: Context, client: OkHttpClient): ImageLoader =
+fun imageDiskCache(context: Context): DiskCache =
+    DiskCache.Builder()
+        .directory(context.cacheDir.resolve("so.cap.mobile.images").toOkioPath())
+        .maxSizeBytes(150L * 1024 * 1024)
+        .build()
+
+fun imageLoader(context: Context, client: OkHttpClient, diskCache: DiskCache): ImageLoader =
     ImageLoader.Builder(context)
         .components { add(OkHttpNetworkFetcherFactory(callFactory = { client })) }
         .memoryCache { MemoryCache.Builder().maxSizeBytes(96L * 1024 * 1024).build() }
-        .diskCache {
-            DiskCache.Builder()
-                .directory(context.cacheDir.resolve("so.cap.mobile.images").toOkioPath())
-                .maxSizeBytes(150L * 1024 * 1024)
-                .build()
-        }
+        .diskCache(diskCache)
         .build()
