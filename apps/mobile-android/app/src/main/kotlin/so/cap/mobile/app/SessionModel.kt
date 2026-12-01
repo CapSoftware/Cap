@@ -12,13 +12,17 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.serialization.builtins.serializer
 import so.cap.kit.Bootstrap
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.CredentialSnapshot
+import so.cap.kit.Organization
 import so.cap.kit.PlanStatus
 import so.cap.kit.SnapshotCache
+import so.cap.kit.Space
+import so.cap.mobile.R
 
 class SessionModel(
     private val api: CapApi,
@@ -38,8 +42,16 @@ class SessionModel(
     var plan: PlanStatus? by mutableStateOf(null)
         private set
 
+    var libraryScope: LibraryScope by mutableStateOf(LibraryScope.Personal)
+        private set
+
+    var isSwitchingOrganization: Boolean by mutableStateOf(false)
+        private set
+
     private var started = false
     private var bootstrapRefresh: Job? = null
+    private var bootstrapGeneration = 0
+    private var scopeRestoredFor: String? = null
     private val libraries = mutableMapOf<LibraryKey, LibraryModel>()
 
     val organizationId: String?
@@ -48,8 +60,17 @@ class SessionModel(
     val isPro: Boolean
         get() = plan?.upgraded ?: false
 
+    val spaces: List<Space>
+        get() = bootstrap?.spaces.orEmpty()
+
+    val selectedSpace: Space?
+        get() = libraryScope.spaceId?.let { id -> spaces.firstOrNull { it.id == id } }
+
+    val showsScopeBar: Boolean
+        get() = spaces.isNotEmpty() || (bootstrap?.organizations?.size ?: 0) > 1
+
     val currentLibraryKey: LibraryKey?
-        get() = organizationId?.let { LibraryKey(it, LibraryScope.Personal, folderId = null) }
+        get() = organizationId?.let { LibraryKey(it, libraryScope, folderId = null) }
 
     fun library(key: LibraryKey): LibraryModel =
         libraries.getOrPut(key) {
@@ -61,7 +82,7 @@ class SessionModel(
         started = true
         return scope.launch {
             val cached = cache.read(Bootstrap.serializer(), credentials.userId, BOOTSTRAP_KEY)
-            if (cached != null && bootstrap == null) bootstrap = cached
+            if (cached != null && bootstrap == null) apply(cached, bootstrapGeneration)
             joinAll(refreshBootstrap(), refreshPlan())
         }
     }
@@ -72,15 +93,16 @@ class SessionModel(
             ?.let {
                 return it
             }
+        val generation = bootstrapGeneration
         val refresh = scope.launch {
             val fresh =
                 try {
                     api.bootstrap()
                 } catch (failure: CapApiException) {
-                    bootstrapError = failure.error
+                    if (generation == bootstrapGeneration) bootstrapError = failure.error
                     return@launch
                 }
-            apply(fresh)
+            if (!apply(fresh, generation)) return@launch
             bootstrapError = null
             cache.write(Bootstrap.serializer(), fresh, credentials.userId, BOOTSTRAP_KEY)
         }
@@ -94,15 +116,70 @@ class SessionModel(
         } catch (_: CapApiException) {}
     }
 
-    private fun apply(fresh: Bootstrap) {
-        val organizationChanged =
-            organizationId != (fresh.activeOrganizationId ?: fresh.user.activeOrganizationId)
-        bootstrap = fresh
-        if (organizationChanged) {
+    // The remembered scope is read before anything changes, so that the bootstrap, the dropped
+    // libraries and the scope change together and no library is made for a scope about to change.
+    private suspend fun apply(fresh: Bootstrap, generation: Int): Boolean {
+        val organization = fresh.activeOrganizationId ?: fresh.user.activeOrganizationId
+        val remembered =
+            if (organization == scopeRestoredFor) {
+                null
+            } else {
+                cache.read(String.serializer(), credentials.userId, scopeKey(organization))
+            }
+        if (generation != bootstrapGeneration) return false
+        if (organizationId != organization) {
             libraries.values.forEach { it.cancel() }
             libraries.clear()
         }
+        bootstrap = fresh
+        val known = fresh.spaces.mapTo(mutableSetOf()) { it.id }
+        if (remembered != null && remembered in known) {
+            libraryScope = LibraryScope.Space(remembered)
+        } else if (libraryScope.spaceId?.let { it !in known } == true) {
+            libraryScope = LibraryScope.Personal
+        }
+        scopeRestoredFor = organization
+        return true
     }
+
+    fun select(selected: LibraryScope): Job? {
+        libraryScope = selected
+        val organization = organizationId ?: return null
+        return scope.launch {
+            val spaceId = selected.spaceId
+            if (spaceId == null) {
+                cache.remove(credentials.userId, scopeKey(organization))
+            } else {
+                cache.write(
+                    String.serializer(),
+                    spaceId,
+                    credentials.userId,
+                    scopeKey(organization),
+                )
+            }
+        }
+    }
+
+    fun switchOrganization(organization: Organization): Job? {
+        if (organization.id == organizationId || isSwitchingOrganization) return null
+        isSwitchingOrganization = true
+        return scope.launch {
+            try {
+                val fresh = api.setActiveOrganization(organization.id)
+                bootstrapGeneration += 1
+                apply(fresh, bootstrapGeneration)
+                bootstrapError = null
+                toasts.show("Switched to ${organization.name}", icon = R.drawable.ic_domain)
+                cache.write(Bootstrap.serializer(), fresh, credentials.userId, BOOTSTRAP_KEY)
+            } catch (failure: CapApiException) {
+                toasts.show(failure.error)
+            } finally {
+                isSwitchingOrganization = false
+            }
+        }
+    }
+
+    private fun scopeKey(organizationId: String) = "scope-$organizationId"
 
     private companion object {
         const val BOOTSTRAP_KEY = "bootstrap"

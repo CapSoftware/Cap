@@ -6,6 +6,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.builtins.serializer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,6 +23,8 @@ import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
 import so.cap.kit.CapJson
 import so.cap.kit.CredentialSnapshot
+import so.cap.kit.MemberRole
+import so.cap.kit.Organization
 import so.cap.kit.SnapshotCache
 import so.cap.mobile.app.ApiServer.Companion.json
 import so.cap.mobile.features.auth.SignInModel
@@ -338,6 +341,323 @@ class SessionModelTest {
         assertEquals("org_acme", model.currentLibraryKey?.organizationId)
         assertNotSame(library, model.library(key))
         assertTrue(library.caps.isEmpty())
+    }
+
+    private val design = LibraryScope.Space("space_design")
+    private val acme =
+        Organization("org_acme", "Acme Studio", iconUrl = null, role = MemberRole.MEMBER)
+    private val switchPath = "/api/mobile/user/active-organization"
+
+    private fun organisations(
+        requests: (RecordedRequest) -> Reply? = { null }
+    ): (RecordedRequest) -> Reply {
+        var active = "org_cap"
+        return { request ->
+            requests(request)
+                ?: when (request.path.substringBefore('?')) {
+                    switchPath -> {
+                        active = request.body.substringAfter(""":"""").substringBefore('"')
+                        json(bootstrapOf(active))
+                    }
+                    "/api/desktop/plan" -> json(Samples.plan(upgraded = true))
+                    "/api/mobile/caps" -> json(Samples.page(listOf(Samples.cap("a"))))
+                    else -> json(bootstrapOf(active))
+                }
+        }
+    }
+
+    private fun bootstrapOf(organization: String) =
+        Samples.bootstrap(
+            activeOrganizationId = organization,
+            spaces =
+                if (organization == "org_cap") {
+                    listOf("space_design" to "Design")
+                } else {
+                    listOf("space_sales" to "Sales")
+                },
+        )
+
+    private suspend fun rememberedScope(organization: String) =
+        cache.read(String.serializer(), Samples.richie.userId, "scope-$organization")
+
+    @Test
+    fun theLibraryStartsOnTheUsersOwnCaps() = runBlocking {
+        val model = model(handler = organisations())
+
+        checkNotNull(model.start()).join()
+
+        assertEquals(LibraryScope.Personal, model.libraryScope)
+        assertNull(model.selectedSpace)
+        assertEquals(
+            LibraryKey("org_cap", LibraryScope.Personal, folderId = null),
+            model.currentLibraryKey,
+        )
+    }
+
+    @Test
+    fun theScopeBarIsShownForSpacesOrSeveralOrganisations() {
+        fun shows(organizations: Int, spaces: Int): Boolean = runBlocking {
+            val bootstrap =
+                Samples.bootstrap(
+                    organizations =
+                        listOf("org_cap" to "Cap", "org_acme" to "Acme Studio").take(organizations),
+                    spaces = listOf("space_design" to "Design").take(spaces),
+                )
+            server?.close()
+            val model = model(handler = answers(json(bootstrap)))
+            assertEquals(false, model.showsScopeBar)
+            checkNotNull(model.start()).join()
+            model.showsScopeBar
+        }
+
+        assertEquals(false, shows(organizations = 1, spaces = 0))
+        assertTrue(shows(organizations = 1, spaces = 1))
+        assertTrue(shows(organizations = 2, spaces = 0))
+    }
+
+    @Test
+    fun selectingASpaceShowsItsLibraryAndIsRememberedForTheNextLaunch() = runBlocking {
+        val model = model(handler = organisations())
+        checkNotNull(model.start()).join()
+
+        checkNotNull(model.select(design)).join()
+
+        assertEquals(design, model.libraryScope)
+        assertEquals("Design", model.selectedSpace?.name)
+        assertEquals(LibraryKey("org_cap", design, folderId = null), model.currentLibraryKey)
+        assertEquals("space_design", rememberedScope("org_cap"))
+
+        val api =
+            CapApi(
+                checkNotNull(server).environment,
+                "Cap-Android/test",
+                credentials = { Samples.richie },
+            )
+        val relaunched = SessionModel(api, cache, Samples.richie, clock.scope)
+        checkNotNull(relaunched.start()).join()
+        assertEquals(design, relaunched.libraryScope)
+    }
+
+    @Test
+    fun theRememberedSpaceIsShownWithTheCachedBootstrap() = runBlocking {
+        remember(bootstrapOf("org_cap"))
+        cache.write(String.serializer(), "space_design", Samples.richie.userId, "scope-org_cap")
+        val arrived = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val model =
+            model(
+                handler =
+                    organisations { request ->
+                        if (request.path == "/api/mobile/bootstrap") {
+                            arrived.complete(Unit)
+                            runBlocking { release.await() }
+                        }
+                        null
+                    }
+            )
+
+        val start = checkNotNull(model.start())
+        arrived.await()
+        assertEquals(design, model.libraryScope)
+
+        release.complete(Unit)
+        start.join()
+    }
+
+    @Test
+    fun selectingTheUsersOwnCapsForgetsTheSpace() = runBlocking {
+        val model = model(handler = organisations())
+        checkNotNull(model.start()).join()
+        checkNotNull(model.select(design)).join()
+
+        checkNotNull(model.select(LibraryScope.Personal)).join()
+
+        assertEquals(LibraryScope.Personal, model.libraryScope)
+        assertNull(rememberedScope("org_cap"))
+    }
+
+    @Test
+    fun aRememberedSpaceThatIsGoneFallsBackToTheUsersOwnCaps() = runBlocking {
+        cache.write(String.serializer(), "space_gone", Samples.richie.userId, "scope-org_cap")
+        val model = model(handler = organisations())
+
+        checkNotNull(model.start()).join()
+
+        assertEquals(LibraryScope.Personal, model.libraryScope)
+    }
+
+    @Test
+    fun aSelectedSpaceThatLeavesTheBootstrapFallsBackToTheUsersOwnCaps() = runBlocking {
+        var spaces = listOf("space_design" to "Design")
+        val model =
+            model(
+                handler =
+                    organisations { request ->
+                        if (request.path == "/api/mobile/bootstrap") {
+                            json(Samples.bootstrap(spaces = spaces))
+                        } else {
+                            null
+                        }
+                    }
+            )
+        checkNotNull(model.start()).join()
+        checkNotNull(model.select(design)).join()
+
+        spaces = emptyList()
+        model.refreshBootstrap().join()
+
+        assertEquals(LibraryScope.Personal, model.libraryScope)
+    }
+
+    @Test
+    fun theRememberedSpaceIsReadOncePerOrganisation() = runBlocking {
+        val model = model(handler = organisations())
+        checkNotNull(model.start()).join()
+        cache.write(String.serializer(), "space_design", Samples.richie.userId, "scope-org_cap")
+
+        model.refreshBootstrap().join()
+
+        assertEquals(LibraryScope.Personal, model.libraryScope)
+    }
+
+    @Test
+    fun switchingOrganisationReplacesTheBootstrapAndDropsTheLibraries() = runBlocking {
+        val arrived = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val model =
+            model(
+                handler =
+                    organisations { request ->
+                        if (request.path == switchPath) {
+                            arrived.complete(Unit)
+                            runBlocking { release.await() }
+                        }
+                        null
+                    }
+            )
+        checkNotNull(model.start()).join()
+        checkNotNull(model.select(design)).join()
+        val key = checkNotNull(model.currentLibraryKey)
+        val library = model.library(key)
+        library.loadIfNeeded().join()
+
+        val switch = checkNotNull(model.switchOrganization(acme))
+        arrived.await()
+        assertTrue(model.isSwitchingOrganization)
+        assertNull(model.switchOrganization(acme))
+        assertEquals("org_cap", model.organizationId)
+
+        release.complete(Unit)
+        switch.join()
+
+        val request = checkNotNull(server).requests.single { it.path == switchPath }
+        assertEquals("PATCH", request.method)
+        assertEquals("""{"organizationId":"org_acme"}""", request.body)
+        assertEquals(false, model.isSwitchingOrganization)
+        assertEquals("org_acme", model.organizationId)
+        assertEquals(LibraryScope.Personal, model.libraryScope)
+        assertEquals(listOf("space_sales"), model.spaces.map { it.id })
+        assertNotSame(library, model.library(key))
+        assertEquals(false, library.refresh().isActive)
+        assertEquals("Switched to Acme Studio", model.toasts.current.value?.message)
+        assertEquals(
+            "org_acme",
+            cache
+                .read(Bootstrap.serializer(), Samples.richie.userId, "bootstrap")
+                ?.activeOrganizationId,
+        )
+    }
+
+    @Test
+    fun theScopeIsRememberedPerOrganisation() = runBlocking {
+        val cap = Organization("org_cap", "Cap", iconUrl = null, role = MemberRole.OWNER)
+        val model = model(handler = organisations())
+        checkNotNull(model.start()).join()
+        checkNotNull(model.select(design)).join()
+        checkNotNull(model.switchOrganization(acme)).join()
+        checkNotNull(model.select(LibraryScope.Space("space_sales"))).join()
+
+        checkNotNull(model.switchOrganization(cap)).join()
+        assertEquals(design, model.libraryScope)
+
+        checkNotNull(model.switchOrganization(acme)).join()
+        assertEquals(LibraryScope.Space("space_sales"), model.libraryScope)
+    }
+
+    @Test
+    fun switchingToTheCurrentOrganisationDoesNothing() = runBlocking {
+        val model = model(handler = organisations())
+        checkNotNull(model.start()).join()
+
+        assertNull(model.switchOrganization(acme.copy(id = "org_cap")))
+
+        assertEquals(0, checkNotNull(server).count("PATCH", switchPath))
+    }
+
+    @Test
+    fun aSwitchThatFailsKeepsTheOrganisationAndSaysWhy() = runBlocking {
+        val model =
+            model(
+                handler =
+                    organisations { request ->
+                        if (request.path == switchPath) json("{}", status = 500) else null
+                    }
+            )
+        checkNotNull(model.start()).join()
+        checkNotNull(model.select(design)).join()
+        val key = checkNotNull(model.currentLibraryKey)
+        val library = model.library(key)
+
+        checkNotNull(model.switchOrganization(acme)).join()
+
+        assertEquals("org_cap", model.organizationId)
+        assertEquals(design, model.libraryScope)
+        assertSame(library, model.library(key))
+        assertEquals(false, model.isSwitchingOrganization)
+        assertEquals(CapApiError.Server(500).description, model.toasts.current.value?.message)
+        assertNull(model.bootstrapError)
+    }
+
+    private suspend fun switchedWhileRefreshing(late: Reply): SessionModel {
+        var hold = false
+        val arrived = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val model =
+            model(
+                handler =
+                    organisations { request ->
+                        if (hold && request.path == "/api/mobile/bootstrap") {
+                            arrived.complete(Unit)
+                            runBlocking { release.await() }
+                            late
+                        } else {
+                            null
+                        }
+                    }
+            )
+        checkNotNull(model.start()).join()
+        hold = true
+        val refresh = model.refreshBootstrap()
+        arrived.await()
+        checkNotNull(model.switchOrganization(acme)).join()
+        release.complete(Unit)
+        refresh.join()
+        return model
+    }
+
+    @Test
+    fun aBootstrapRequestedBeforeASwitchIsDiscarded() = runBlocking {
+        val model = switchedWhileRefreshing(late = json(bootstrapOf("org_cap")))
+
+        assertEquals("org_acme", model.organizationId)
+        assertEquals(listOf("space_sales"), model.spaces.map { it.id })
+    }
+
+    @Test
+    fun aBootstrapFailureFromBeforeASwitchIsNotRecorded() = runBlocking {
+        val model = switchedWhileRefreshing(late = json("{}", status = 500))
+
+        assertNull(model.bootstrapError)
     }
 
     private fun holder(phase: MutableStateFlow<Phase>, scopes: MutableList<CoroutineScope>) =

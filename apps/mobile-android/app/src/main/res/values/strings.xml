@@ -23,8 +23,14 @@
     <string name="home_load_more_failed">Couldn\'t load more. Tap to retry.</string>
     <string name="home_loading">Loading Caps</string>
     <string name="home_title_personal">My Caps</string>
+    <string name="home_title_space">Space</string>
     <string name="home_try_again">Try again</string>
     <string name="navigate_back">Back</string>
+    <string name="organization_chip_label">Organization, %1$s</string>
+    <string name="organization_current">Current</string>
+    <string name="organization_fallback">Organization</string>
+    <string name="organization_switch_action">switch organization</string>
+    <string name="organization_switch_title">Switch organization</string>
     <string name="recorder_close">Close</string>
     <string name="settings_cancel">Cancel</string>
     <string name="settings_sign_out">Sign out</string>

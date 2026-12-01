@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import so.cap.kit.CapId
 import so.cap.kit.Folder
 import so.cap.mobile.R
@@ -35,11 +36,21 @@ fun HomeScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = stringResource(R.string.home_title_personal),
+                        text =
+                            when (session.libraryScope) {
+                                LibraryScope.Personal ->
+                                    stringResource(R.string.home_title_personal)
+                                is LibraryScope.Space ->
+                                    session.selectedSpace?.name
+                                        ?: stringResource(R.string.home_title_space)
+                            },
                         modifier = Modifier.semantics { heading() },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             )
+            if (session.showsScopeBar) ScopeBar(session)
             val libraryKey = session.currentLibraryKey
             val error = session.bootstrapError
             if (libraryKey != null) {
