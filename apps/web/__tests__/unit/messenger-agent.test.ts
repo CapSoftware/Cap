@@ -401,6 +401,34 @@ describe("generateMessengerAgentReply", () => {
 		);
 	});
 
+	it("searches a new topic without the previous user message", async () => {
+		const model = new MockLanguageModelV4({
+			doGenerate: [textResult("Yeah, viewers can comment!")],
+		});
+		getAiProviderChainMock.mockReturnValue([makeSelection(model)]);
+
+		const { generateMessengerAgentReply } = await import(
+			"@/lib/messenger/agent"
+		);
+
+		await generateMessengerAgentReply({
+			...baseArgs,
+			query: "Can viewers leave comments on my shared videos?",
+			history: [
+				{ role: "user" as const, content: "Can I install Cap on Linux?" },
+				{ role: "agent" as const, content: "Yeah we support Linux." },
+				{
+					role: "user" as const,
+					content: "Can viewers leave comments on my shared videos?",
+				},
+			],
+		});
+
+		const prompt = JSON.stringify(model.doGenerateCalls[0]?.prompt);
+		expect(prompt).toContain("https://cap.so/docs/sharing/comments");
+		expect(prompt).not.toContain("https://cap.so/docs/installation");
+	});
+
 	it("omits temperature for anthropic like the previous implementation", async () => {
 		const model = new MockLanguageModelV4({
 			doGenerate: [textResult("Hello!")],

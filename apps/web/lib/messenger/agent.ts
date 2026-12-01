@@ -8,6 +8,7 @@ import { CAP_REFERENCE_GUIDE, MESSENGER_AGENT_PROMPT } from "./constants";
 import {
 	buildMessengerKnowledge,
 	getMessengerKnowledgeSources,
+	tokenizeChatQuery,
 } from "./knowledge";
 import { getKnowledgeTag, searchSupermemory } from "./supermemory";
 
@@ -121,9 +122,13 @@ Critical rules:
 		.filter((line) => line.length > 0)
 		.join("\n\n");
 
-// Short follow-ups ("does that work on Windows?") carry little to search on,
-// so the previous user message joins the search.
+// Short follow-ups ("how do I get it?") carry little to search on, so only
+// then does the previous user message join the search. A question with its
+// own topic is searched alone, so an earlier topic can't crowd it out.
+const FOLLOW_UP_MAX_TERMS = 1;
+
 const buildKnowledgeQuery = (query: string, history: ConversationMessage[]) => {
+	if (tokenizeChatQuery(query).length > FOLLOW_UP_MAX_TERMS) return query;
 	const userMessages = history
 		.filter((message) => message.role === "user")
 		.map((message) => message.content.trim())
