@@ -64,33 +64,68 @@ def frame_checksums(ffmpeg, media):
 
 # ---------------------------------------------------------------- export
 
+def encoder_input(path):
+    """(frames, sha) of the per-frame hashes an export wrote before encoding
+    (CAP_EXPORT_FRAME_HASHES), or (None, None) on a build without the hook."""
+    if not path.exists():
+        return None, None
+    lines = [l.strip() for l in path.read_text().splitlines() if l.strip()]
+    return len(lines), hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
+
+
+def psnr_db(ffmpeg, a, b):
+    """Average PSNR of video a against video b (inf when identical)."""
+    out = subprocess.run([ffmpeg, "-v", "info", "-i", str(a), "-i", str(b), "-lavfi", "[0:v][1:v]psnr", "-f", "null", "-"],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+    m = re.search(r"average:(inf|[\d.]+)", out)
+    if not m:
+        return None
+    return 999.0 if m.group(1) == "inf" else float(m.group(1))
+
+
 def export_row(fixture_name):
     def run(ctx, bins, rep_dir):
         project = fixtures.fresh_copy(ctx.fixtures[fixture_name], rep_dir / "project.cap")
         out = rep_dir / "out.mp4"
+        hashes = rep_dir / "encoder-input.txt"
+        # The frames handed to the encoder, hashed by the exporter itself: the
+        # renderer's exact output, whatever the encoder then does with it.
+        env = ctx.env(rep_dir, {"CAP_EXPORT_FRAME_HASHES": str(hashes)})
         with open(rep_dir / "export.log", "w") as log:
             code, wall, cpu = measure.run_with_usage(
                 [binary(bins, "cap"), "--log-level", "info", "export", str(project), "-o", str(out)] + EXPORT_ARGS,
-                env=ctx.env(rep_dir), timeout=600, stdout=log,
+                env=env, timeout=600, stdout=log,
             )
         result = {"exit": code, "wall_s": round(wall, 3), "cpu_s": round(cpu, 3)}
+        frames_in, input_sha = encoder_input(hashes)
+        if input_sha:
+            result["frames_in"], result["encoder_input_sha"] = frames_in, input_sha
         if code == 0 and out.exists() and ctx.ffmpeg:
-            result["frames"], result["frames_sha"] = frame_checksums(ctx.ffmpeg, out)
+            # Secondary: the encoded file. Its bytes depend on the encoder
+            # (hardware encoders differ run to run), so only its frame count
+            # is exact; its picture is compared with main's by PSNR.
+            result["frames"], result["encoded_sha"] = frame_checksums(ctx.ffmpeg, out)
+        if ctx.keep_outputs and out.exists():
+            result["_output"] = str(out)
+        elif not ctx.keep and out.exists():
+            out.unlink()
         if not ctx.keep:
             shutil.rmtree(project, ignore_errors=True)
-            if out.exists():
-                out.unlink()
+            if hashes.exists():
+                hashes.unlink()
         return result
     return run
 
 
 EXPORT_METRICS = {
     "exit": "equal",
+    "frames_in": "equal",
+    "encoder_input_sha": "equal",
     "frames": "equal",
-    "frames_sha": "equal",
     "wall_s": "lower",
     "cpu_s": "lower",
 }
+PSNR_FLOOR_DB = 40.0
 
 # ---------------------------------------------------------------- playback
 
