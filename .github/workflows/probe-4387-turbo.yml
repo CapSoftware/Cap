@@ -1,0 +1,68 @@
+name: Probe 4387 Turbo off by default (temporary)
+
+on:
+  push:
+    branches: ["probe/pr4387-turbo*"]
+
+permissions:
+  contents: read
+
+jobs:
+  app-tests:
+    name: app crate build and tests (ubuntu)
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-unknown-linux-gnu
+          prefix-key: v1-rust-gpui
+          save-cache: false
+          workspaces: apps/desktop-gpui -> target
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: x86_64-unknown-linux-gnu
+      - name: Prepare GPUI dependency
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Export page and store tests (gating)
+        shell: bash
+        run: |
+          set +e
+          set +o pipefail
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/x86_64-unknown-linux-gnu/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" \
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked \
+              --target x86_64-unknown-linux-gnu --bin cap-gpui -- editor_export:: store:: > gate.log 2>&1
+          rc=$?
+          grep -E "^test .*turbo|test result|^error|panicked at|FAILED" gate.log | head -40
+          grep -B2 -A24 -E "^error(\[E[0-9]+\])?" gate.log | head -80
+          echo "GATE_RC=$rc"
+          exit $rc
+      - name: Whole app test binary (reported)
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          set +o pipefail
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/x86_64-unknown-linux-gnu/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" \
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked \
+              --target x86_64-unknown-linux-gnu --bin cap-gpui > all.log 2>&1
+          rc=$?
+          grep -E "test result|\.\.\. FAILED|panicked at" all.log | head -40
+          echo "ALL_RC=$rc"
+          exit 0
