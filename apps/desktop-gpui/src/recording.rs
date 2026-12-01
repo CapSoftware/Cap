@@ -472,10 +472,11 @@ async fn run_instant_operation<T>(
     (true, result)
 }
 
-/// Where the picture of the Studio recording stopped last stops changing,
-/// when its screen capture lost its device. Stop takes it once, for its
+/// Where the picture of each saved Studio recording last stops changing, when
+/// its screen capture lost its device. Stop takes its own once, for its
 /// notice.
-static SCREEN_STOPPED_UPDATING: Mutex<Option<(PathBuf, std::time::Duration)>> = Mutex::new(None);
+static SCREEN_STOPPED_UPDATING: Mutex<std::collections::BTreeMap<PathBuf, std::time::Duration>> =
+    Mutex::new(std::collections::BTreeMap::new());
 
 pub(crate) fn take_screen_stopped_updating(
     project: &std::path::Path,
@@ -483,8 +484,7 @@ pub(crate) fn take_screen_stopped_updating(
     SCREEN_STOPPED_UPDATING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
-        .and_then(|(recording, at)| (recording == project).then_some(at))
+        .remove(project)
 }
 
 async fn finalize_studio(
@@ -495,11 +495,6 @@ async fn finalize_studio(
 ) -> anyhow::Result<PathBuf> {
     let started = std::time::Instant::now();
     let project_path = completed.project_path.clone();
-    *SCREEN_STOPPED_UPDATING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = completed
-        .screen_stopped_updating_at
-        .map(|at| (project_path.clone(), at));
     let needs_remux = matches!(
         completed.meta.status(),
         cap_project::StudioRecordingStatus::NeedsRemux
@@ -573,6 +568,15 @@ async fn finalize_studio(
     .await
     .context("studio finalize task")?
     .context("studio finalize")?;
+    {
+        let mut stopped_updating = SCREEN_STOPPED_UPDATING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match completed.screen_stopped_updating_at {
+            Some(at) => stopped_updating.insert(completed.project_path.clone(), at),
+            None => stopped_updating.remove(&completed.project_path),
+        };
+    }
     tracing::info!(
         elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
         "Studio stop remux complete"
@@ -794,6 +798,8 @@ async fn finish_late_studio_stop(
                 match save.await {
                     Ok((_, Ok(project_dir))) => {
                         tracing::info!(path = %project_dir.display(), "Studio recording finished saving in the background");
+                        // Stop already answered for this recording, so nothing takes its notice.
+                        take_screen_stopped_updating(&project_dir);
                         crate::automation::studio_recording_finished(project_dir);
                     }
                     Ok((_, Err(error))) => {
@@ -5447,6 +5453,68 @@ mod studio_finalization_tests {
 
         next_thumbnail_event(&written).await;
         assert!(!root.exists());
+    }
+
+    async fn finalize_with_screen_stop(
+        tag: &str,
+        at: Option<std::time::Duration>,
+        written: &flume::Receiver<()>,
+    ) -> PathBuf {
+        let mut completed = stopped_studio_project(tag);
+        completed.screen_stopped_updating_at = at;
+        let root = finalize_studio(completed, ScreenCaptureTarget::CameraOnly, None, None)
+            .await
+            .unwrap();
+        next_thumbnail_event(written).await;
+        std::fs::remove_dir_all(&root).unwrap();
+        root
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn screen_stop_notice_outlives_another_recording_finalizing() {
+        let _serial = THUMBNAIL_TESTS.lock().await;
+        let written = studio_thumbnail_events();
+        while written.try_recv().is_ok() {}
+        let at = std::time::Duration::from_secs(20);
+
+        let newer = finalize_with_screen_stop("notice-newer", Some(at), &written).await;
+        let older = finalize_with_screen_stop("notice-older", None, &written).await;
+
+        assert_eq!(take_screen_stopped_updating(&older), None);
+        assert_eq!(take_screen_stopped_updating(&newer), Some(at));
+        assert_eq!(take_screen_stopped_updating(&newer), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn screen_stop_notice_is_taken_only_by_its_own_recording() {
+        let _serial = THUMBNAIL_TESTS.lock().await;
+        let written = studio_thumbnail_events();
+        while written.try_recv().is_ok() {}
+        let at = std::time::Duration::from_secs(20);
+
+        let older = finalize_with_screen_stop("notice-older", None, &written).await;
+        let newer = finalize_with_screen_stop("notice-newer", Some(at), &written).await;
+
+        assert_eq!(take_screen_stopped_updating(&older), None);
+        assert_eq!(take_screen_stopped_updating(&newer), Some(at));
+        assert_eq!(take_screen_stopped_updating(&newer), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn screen_stop_notices_of_two_recordings_do_not_mix() {
+        let _serial = THUMBNAIL_TESTS.lock().await;
+        let written = studio_thumbnail_events();
+        while written.try_recv().is_ok() {}
+        let first_at = std::time::Duration::from_secs(5);
+        let second_at = std::time::Duration::from_secs(20);
+
+        let first = finalize_with_screen_stop("notice-first", Some(first_at), &written).await;
+        let second = finalize_with_screen_stop("notice-second", Some(second_at), &written).await;
+
+        assert_eq!(take_screen_stopped_updating(&second), Some(second_at));
+        assert_eq!(take_screen_stopped_updating(&first), Some(first_at));
+        assert_eq!(take_screen_stopped_updating(&first), None);
+        assert_eq!(take_screen_stopped_updating(&second), None);
     }
 
     #[tokio::test(flavor = "multi_thread")]
