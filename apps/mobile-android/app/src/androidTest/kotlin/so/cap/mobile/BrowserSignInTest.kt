@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.ParcelFileDescriptor
 import android.view.accessibility.AccessibilityEvent
 import androidx.browser.customtabs.CustomTabsClient
+import androidx.browser.customtabs.CustomTabsService
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
@@ -16,7 +17,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
@@ -107,7 +107,16 @@ class BrowserSignInTest {
 
     @Test
     fun googleSignInOpensTheDefaultBrowserWhenNoBrowserHasAuthTab() {
-        assumeFalse(CustomTabsClient.isAuthTabSupported(app, CHROME))
+        val customTabsBrowsers =
+            app.packageManager.queryIntentServices(
+                Intent(CustomTabsService.ACTION_CUSTOM_TABS_CONNECTION),
+                0,
+            )
+        assumeTrue(
+            customTabsBrowsers.none {
+                CustomTabsClient.isAuthTabSupported(app, it.serviceInfo.packageName)
+            }
+        )
 
         assertEquals(fakeBrowser, browserOpenedByGoogleSignIn())
     }
