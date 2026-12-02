@@ -58,15 +58,18 @@ seed() {
 #    (closes), drag end with Option (stays).
 seed card "$CARD" ""
 run_app card CAP_GPUI_AUTO_HOTKEY=screenshotDisplay,screenshotDisplay \
-  CAP_GPUI_AUTO_SCREENSHOT_CARD=key:close,wait,wait,wait,wait,hover,wait,wait,key:copy,wait,wait,wait,fold,wait,wait,unfold,wait,key:close,wait,restore,wait,wait,save,wait,wait,wait,restore,wait,drag_end,wait,wait,restore,drag_end_keep,wait,wait,wait
+  CAP_GPUI_AUTO_SCREENSHOT_CARD=key:close,wait,wait,wait,wait,hover,wait,wait,key:preview,wait,wait,key:preview,wait,key:copy,wait,wait,wait,fold,wait,wait,unfold,wait,swipe:-90:0,wait,swipe:90:0,wait,restore,wait,wait,save,wait,wait,wait,restore,wait,drag_end,wait,wait,restore,drag_end_keep,wait,wait,wait
 sleep 6;  SHOT 01-card-after-first-shot
 sleep 3;  SHOT 02-stack-of-two
 sleep 2;  SHOT 03-hover-controls
-sleep 3;  SHOT 04-after-key-copy
+sleep 2;  SHOT 03b-space-preview
+sleep 3;  SHOT 03c-preview-closed
+sleep 2;  SHOT 04-after-key-copy
 CLIP 04-clipboard
 sleep 3;  SHOT 05-folded-tab
 sleep 3;  SHOT 06-unfolded
-sleep 2;  SHOT 07-after-key-close
+sleep 2;  SHOT 07a-after-swipe-wrong-way
+sleep 2;  SHOT 07-after-swipe-close
 sleep 2;  SHOT 08-after-restore
 sleep 4;  SHOT 09-after-save
 ls -la "$W/export" > "$W/stills/09-export-dir.txt" 2>&1
@@ -92,6 +95,6 @@ if [ "$OS" != linux ]; then
   sleep 6;  SHOT 13-restored-from-tray
   stop_app tray
 fi
-grep -h "screenshot card\|screenshot cards\|after-capture\|global hotkey" "$W"/*/app.log > "$W/stills/log-excerpt.txt" 2>/dev/null
+grep -h "screenshot card\|screenshot cards\|screenshot preview\|after-capture\|global hotkey\|panicked" "$W"/*/app.log > "$W/stills/log-excerpt.txt" 2>/dev/null
 echo done
 exit 0
