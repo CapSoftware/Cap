@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,8 +59,10 @@ import so.cap.mobile.features.screenshot.ScreenshotShareContent
 import so.cap.mobile.features.screenshot.textSize
 import so.cap.mobile.features.studio.ExportFormat
 import so.cap.mobile.features.studio.ExportProgress
-import so.cap.mobile.features.studio.ExportQuality
+import so.cap.mobile.features.studio.StudioBatch
+import so.cap.mobile.features.studio.StudioEditorModel
 import so.cap.mobile.features.studio.StudioExportContent
+import so.cap.mobile.features.studio.StudioExportModel
 
 @Composable
 fun RecordModeSample(initial: CaptureMode) {
@@ -292,24 +295,31 @@ fun StudioExportSample(
     format: ExportFormat = ExportFormat.ORIGINAL,
     progress: ExportProgress? = null,
 ) {
+    val scope = rememberCoroutineScope()
+    val exports =
+        remember(format, progress) {
+            StudioExportModel(StudioEditorModel(sampleStudioProject(), scope) {}) { true }
+                .apply {
+                    choose(format)
+                    if (progress != null) {
+                        start { StudioBatch(emptyList()) }
+                        progressed(progress.index, progress.fraction)
+                    }
+                }
+        }
     CapTheme(darkTheme = true) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            StudioEditorSample(so.cap.mobile.features.studio.StudioEditorModel.Tool.BACKGROUND) {
+            StudioEditorSample(StudioEditorModel.Tool.BACKGROUND) {
                 if (format != ExportFormat.ALL) it.showReframe(format.aspects.single())
             }
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)))
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom) {
                 StudioExportContent(
-                    quality = ExportQuality.FULL_HD,
-                    format = format,
-                    progress = progress,
+                    exports = exports,
                     duration = "0:42",
-                    onQuality = {},
-                    onFormat = {},
-                    onUpload = {}.takeIf { format != ExportFormat.ALL },
+                    onUpload = {},
                     onShare = {},
                     onSave = {},
-                    onCancel = {},
                     modifier =
                         Modifier.clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                             .background(Color(0xFF1C1C1E))

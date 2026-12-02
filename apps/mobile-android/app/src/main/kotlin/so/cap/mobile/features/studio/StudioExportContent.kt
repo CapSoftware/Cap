@@ -48,16 +48,11 @@ data class ExportProgress(val files: List<SocialAspect?>, val index: Int, val fr
 
 @Composable
 fun StudioExportContent(
-    quality: ExportQuality,
-    format: ExportFormat,
-    progress: ExportProgress?,
+    exports: StudioExportModel,
     duration: String,
-    onQuality: (ExportQuality) -> Unit,
-    onFormat: (ExportFormat) -> Unit,
-    onUpload: (() -> Unit)?,
+    onUpload: () -> Unit,
     onShare: () -> Unit,
     onSave: () -> Unit,
-    onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -74,22 +69,21 @@ fun StudioExportContent(
             style = MaterialTheme.typography.bodyMedium,
             color = Color.White.copy(alpha = 0.6f),
         )
-        AnimatedContent(progress != null, label = "export") { exporting ->
-            val shown = progress
-            if (!exporting || shown == null) {
+        AnimatedContent(exports.progress, contentKey = { it != null }, label = "export") { shown ->
+            if (shown == null) {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     AspectChips(
                         options = ExportFormat.entries,
-                        selected = format,
+                        selected = exports.format,
                         tag = "export-aspect",
-                        onSelect = onFormat,
+                        onSelect = exports::choose,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                         ExportQuality.entries.forEachIndexed { index, option ->
                             SegmentedButton(
-                                selected = option == quality,
-                                onClick = { onQuality(option) },
+                                selected = option == exports.quality,
+                                onClick = { exports.choose(option) },
                                 colors =
                                     SegmentedButtonDefaults.colors(
                                         activeContainerColor = Color.White,
@@ -110,7 +104,7 @@ fun StudioExportContent(
                             }
                         }
                     }
-                    if (onUpload != null) {
+                    if (exports.canUpload) {
                         Button(
                             onClick = onUpload,
                             modifier = Modifier.fillMaxWidth().height(52.dp),
@@ -178,7 +172,10 @@ fun StudioExportContent(
                             modifier = Modifier.testTag("export-progress-$file"),
                         )
                     }
-                    TextButton(onClick = onCancel, modifier = Modifier.align(Alignment.End)) {
+                    TextButton(
+                        onClick = exports::cancel,
+                        modifier = Modifier.align(Alignment.End),
+                    ) {
                         Text(stringResource(R.string.export_cancel))
                     }
                 }
