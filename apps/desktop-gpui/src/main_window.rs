@@ -2614,6 +2614,7 @@ impl MainWindow {
         let area = auto_area_rect();
 
         self.mode = mode;
+        self.screenshot_hidden_target = None;
         self.target = Some(overlay.unwrap_or(TargetType::Display));
         self.system_audio =
             std::env::var("CAP_GPUI_AUTO_SYSTEM_AUDIO").is_ok_and(|value| value == "1");
@@ -2879,6 +2880,7 @@ impl MainWindow {
                 tracing::info!(app = %window.app, title = %window.label, "auto window target");
             }
         }
+        self.screenshot_hidden_target = None;
         self.target = Some(kind);
         self.sync_overlays(cx);
         cx.notify();
@@ -7248,6 +7250,7 @@ impl MainWindow {
                             selected,
                             cx.listener(move |this, _, _window, cx| {
                                 this.selected_display = Some(chosen.clone());
+                                this.screenshot_hidden_target = None;
                                 this.target = Some(TargetType::Display);
                                 this.end_capture_mode(cx);
                                 this.close_panel(cx);
@@ -7282,6 +7285,7 @@ impl MainWindow {
                             selected,
                             cx.listener(move |this, _, _window, cx| {
                                 this.selected_window = Some(chosen.clone());
+                                this.screenshot_hidden_target = None;
                                 this.target = Some(TargetType::Window);
                                 this.end_capture_mode(cx);
                                 this.close_panel(cx);
@@ -8410,6 +8414,7 @@ impl MainWindow {
     }
 
     fn arm_target(&mut self, target: TargetType, cx: &mut Context<Self>) {
+        self.screenshot_hidden_target = None;
         self.target = Some(target);
         self.end_capture_mode(cx);
         self.sync_overlays(cx);
