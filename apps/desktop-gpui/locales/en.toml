@@ -1904,7 +1904,6 @@ upload_task = { text = "The upload task failed: {error}", context = "{error} is 
 [screenshot_editor.header]
 aspect_ratio = "Aspect Ratio"
 copy = "Copy to Clipboard"
-crop_image = "Crop Image"
 more_actions = "More Actions"
 
 [screenshot_editor.layers]
@@ -4666,3 +4665,89 @@ editor = "Open in editor"
 heading = "After a screenshot"
 set_up = "Set up"
 shortcuts = "Keyboard shortcuts"
+
+
+[screenshot_canvas.add]
+choose_file = "Choose From File…"
+move_bottom = "Move Below"
+move_image = "Move Added Image"
+move_left = "Move to the Left"
+move_right = "Move to the Right"
+move_top = "Move Above"
+take_screenshot = "Take Screenshot"
+
+[screenshot_canvas.background]
+add_preset = "Add New Preset"
+alignment = "Alignment"
+auto_balance = "Auto-balance"
+blurred = "Blurred"
+corners = "Corners"
+gradients = "Gradients"
+inset = "Inset"
+none = "None"
+plain_color = "Plain color"
+preset_base = "Preset"
+presets = "Presets…"
+ratio = "Ratio"
+remove_presets = "Remove All Presets"
+show_less = "Show less"
+show_more = "Show more"
+wallpapers = "Wallpapers"
+
+[screenshot_canvas.bottom]
+drag_me = "Drag Me"
+pin = "Pin to the screen"
+share = "Share"
+
+[screenshot_canvas.close]
+detail = "Your edits stay in your Cap library either way."
+title = "Save the screenshot before closing?"
+
+[screenshot_canvas.crop]
+crop = "Crop"
+custom_ratio = "Custom Ratio"
+fill = "Fill color"
+flip_horizontal = "Flip Horizontal"
+flip_vertical = "Flip Vertical"
+freeform = "Freeform"
+height = "Height"
+image_size = { text = "Image size: {width} × {height} px", context = "{width} and {height} are pixel sizes." }
+keeps_ratio = "Width and height keep the image's proportions."
+original_ratio = "Original Ratio"
+original_size = "Original"
+ratio = "Aspect ratio"
+revert = "Revert to Original"
+rotate = "Rotate"
+snap_hint = "Hold Command ⌘ to disable snapping."
+snap_to_edges = "Snap to edges"
+square = "Square"
+width = "Width"
+
+[screenshot_canvas.fill]
+auto = "Auto"
+black = "Black"
+custom = "Custom Color…"
+gray = "Gray"
+transparent = "Transparent"
+white = "White"
+
+[screenshot_canvas.header]
+add_screenshot = "Add screenshot"
+background = "Add background (B)"
+crop_resize = "Crop & Resize (K)"
+
+[screenshot_canvas.save]
+project = "Cap Project"
+save_as = "Save as…"
+save_as_tooltip = "Choose export location (⇧⌘S)"
+
+[screenshot_canvas.settings]
+always_on_top = "Always on top"
+auto_expand = "Automatically expand canvas"
+auto_expand_help = "Ensures all annotations fit by dynamically resizing canvas."
+dock_icon = "Show Dock icon"
+remember_background = "Remember if background tool was opened"
+title = "Screenshot editor"
+
+[screenshot_canvas.zoom]
+fit = "Fit Canvas"

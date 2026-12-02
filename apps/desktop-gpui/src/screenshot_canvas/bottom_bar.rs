@@ -1,0 +1,420 @@
+//! The bottom bar: zoom on the left, Drag Me in the middle, Share, Pin, Copy
+//! and Upload on the right. While cropping it carries Snap to edges and
+//! Revert to Original instead. Empty space drags the window.
+
+use gpui::{
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+
+use super::{CanvasAnchor, CanvasMenu};
+use crate::i18n::tr;
+use crate::screenshot_editor::{ExportStatus, ScreenshotEditorWindow};
+use crate::theme::Theme;
+use crate::ui;
+
+pub(crate) const BOTTOM_BAR_HEIGHT: f32 = 52.;
+
+/// The zoom menu's fixed percentages (actual pixels).
+pub const ZOOM_PRESETS: [f32; 4] = [0.5, 1., 2., 4.];
+/// How far one Zoom In / Zoom Out step goes.
+pub const ZOOM_STEP: f32 = 1.25;
+
+pub fn zoom_menu_items() -> Vec<ui::MenuItem> {
+    let mut items = vec![
+        ui::MenuItem::new(format!("{}    ⌘+", tr::screenshot_editor::zoom_in()), false),
+        ui::MenuItem::new(format!("{}    ⌘−", tr::screenshot_editor::zoom_out()), false),
+        ui::MenuItem::new(format!("{}    ⌘1", tr::screenshot_canvas::zoom::fit()), false),
+    ];
+    for preset in ZOOM_PRESETS {
+        let label = if preset == 1. {
+            "100%    ⌘0".to_string()
+        } else {
+            format!("{}%", (preset * 100.).round() as i32)
+        };
+        items.push(ui::MenuItem::new(label, false));
+    }
+    items
+}
+
+/// The zoom that shows the frame at `actual` (1 = one image pixel per screen
+/// pixel), given the preview's fit scale and the display's scale factor.
+pub fn zoom_for_actual(actual: f32, fit_scale: f32, scale_factor: f32) -> f32 {
+    if fit_scale <= 0. || scale_factor <= 0. {
+        return 1.;
+    }
+    actual / (fit_scale * scale_factor)
+}
+
+/// The percentage the zoom button shows.
+pub fn actual_percent(zoom: f32, fit_scale: f32, scale_factor: f32) -> i32 {
+    (zoom * fit_scale * scale_factor * 100.).round() as i32
+}
+
+impl ScreenshotEditorWindow {
+    pub(crate) fn step_zoom(&mut self, zoom_in: bool, cx: &mut Context<Self>) {
+        let next = if zoom_in {
+            self.zoom * ZOOM_STEP
+        } else {
+            self.zoom / ZOOM_STEP
+        };
+        let next = Self::clamp_zoom(next);
+        let centre = self
+            .preview_geometry()
+            .map(|geometry| (geometry.size.0 / 2., geometry.size.1 / 2.))
+            .unwrap_or((0., 0.));
+        self.zoom_at_point(centre, next, cx);
+    }
+
+    pub(crate) fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
+        self.zoom = 1.;
+        self.pan = (0., 0.);
+        cx.notify();
+    }
+
+    pub(crate) fn zoom_to_actual(&mut self, actual: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(geometry) = self.preview_geometry() else {
+            return;
+        };
+        self.zoom = Self::clamp_zoom(zoom_for_actual(actual, geometry.fit_scale, window.scale_factor()));
+        self.pan = (0., 0.);
+        cx.notify();
+    }
+
+    pub(crate) fn commit_zoom_menu(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match index {
+            0 => self.step_zoom(true, cx),
+            1 => self.step_zoom(false, cx),
+            2 => self.zoom_to_fit(cx),
+            other => {
+                if let Some(preset) = ZOOM_PRESETS.get(other - 3) {
+                    self.zoom_to_actual(*preset, window, cx);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn render_bottom_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let percent = self
+            .preview_geometry()
+            .map(|geometry| actual_percent(self.zoom, geometry.fit_scale, window.scale_factor()))
+            .unwrap_or(100);
+        let zoom_cell = self.canvas.anchor(CanvasAnchor::Zoom);
+        let zoom_button = super::anchored(
+            zoom_cell,
+            ui::EditorButton::plain(&theme, "screenshot-canvas-zoom")
+                .label(format!("{percent}%"))
+                .right_icon("icons/chevron-down.svg")
+                .icon_size(px(14.))
+                .width(px(84.))
+                .pressed(self.canvas.menu.as_ref().is_some_and(|(menu, _)| *menu == CanvasMenu::Zoom))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.toggle_canvas_menu(CanvasMenu::Zoom, CanvasAnchor::Zoom, window, cx);
+                })),
+        );
+
+        let (middle, right) = match self.render_crop_bottom(cx) {
+            Some((snap, revert)) => (Some(snap), revert.into_iter().collect::<Vec<_>>()),
+            None => (
+                cfg!(target_os = "macos").then(|| self.render_drag_me(cx)),
+                self.render_output_buttons(cx),
+            ),
+        };
+
+        div()
+            .id("screenshot-canvas-bottom-bar")
+            .relative()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .h(px(BOTTOM_BAR_HEIGHT))
+            .px(px(12.))
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(theme.gray_3)
+            .bg(if theme.is_dark() { theme.gray_2 } else { theme.gray_1 })
+            // Empty bar drags the window.
+            .child(
+                div()
+                    .id("screenshot-canvas-bottom-drag")
+                    .absolute()
+                    .inset_0()
+                    .when(cfg!(target_os = "windows"), |this| {
+                        this.window_control_area(gpui::WindowControlArea::Drag)
+                    })
+                    .on_mouse_down(MouseButton::Left, |_event: &MouseDownEvent, window, _cx| {
+                        if !cfg!(target_os = "windows") {
+                            window.start_window_move();
+                        }
+                    }),
+            )
+            .child(div().flex().items_center().child(zoom_button))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(0.))
+                    .right(px(0.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(middle.map(|middle| div().child(middle))),
+            )
+            .child(div().flex().items_center().gap(px(4.)).children(right))
+            .into_any_element()
+    }
+
+    /// The grip pill: hover renders the file, press drags it out.
+    fn render_drag_me(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let ready = self.drag_file_ready();
+        div()
+            .id("screenshot-canvas-drag-me")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .h(px(33.))
+            .w(px(117.))
+            .justify_center()
+            .rounded(px(9.))
+            .border_1()
+            .border_color(theme.gray_5)
+            .bg(theme.gray_3)
+            .cursor(if ready {
+                gpui::CursorStyle::OpenHand
+            } else {
+                gpui::CursorStyle::Arrow
+            })
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                if *hovered {
+                    this.prepare_drag_file(window, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.start_drag_out(window, cx);
+                }),
+            )
+            .child(
+                gpui::svg()
+                    .path("icons/grip-vertical.svg")
+                    .size(px(14.))
+                    .text_color(theme.gray_10),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if ready { theme.gray_12 } else { theme.gray_10 })
+                    .child(tr::screenshot_canvas::bottom::drag_me()),
+            )
+            .into_any_element()
+    }
+
+    fn render_output_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = self.theme;
+        let busy = self.exporting || self.canvas.output.busy || self.canvas.reloading;
+        let upload_tooltip = match self.export_status {
+            ExportStatus::Rendering => tr::screenshot_editor::share::rendering(),
+            ExportStatus::Encoding => tr::screenshot_editor::share::preparing(),
+            ExportStatus::Uploading => tr::screenshot_editor::share::uploading(),
+            ExportStatus::Idle => tr::screenshot_editor::share::create_link(),
+        };
+        let button = |id: &'static str, icon: &'static str, tooltip: gpui::SharedString| {
+            ui::EditorButton::plain(&theme, id)
+                .left_icon(icon)
+                .icon_size(px(16.))
+                .disabled(busy)
+                .tooltip(&theme, tooltip)
+        };
+        let mut buttons = Vec::new();
+        if self
+            .canvas
+            .info
+            .as_ref()
+            .is_some_and(|info| !info.edit.layers.is_empty())
+        {
+            let cell = self.canvas.anchor(CanvasAnchor::MoveImage);
+            buttons.push(super::anchored(
+                cell,
+                button(
+                    "screenshot-canvas-move-image",
+                    "icons/move.svg",
+                    tr::screenshot_canvas::add::move_image().into(),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.toggle_canvas_menu(CanvasMenu::MoveImage, CanvasAnchor::MoveImage, window, cx);
+                })),
+            ));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let cell = self.canvas.anchor(CanvasAnchor::Share);
+            buttons.push(super::anchored(
+                cell,
+                button(
+                    "screenshot-canvas-share",
+                    "icons/share.svg",
+                    tr::screenshot_canvas::bottom::share().into(),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.share_output(window, cx);
+                })),
+            ));
+        }
+        if super::output::pin_hook(cx).is_some() {
+            buttons.push(
+                button(
+                    "screenshot-canvas-pin",
+                    "icons/pin.svg",
+                    tr::screenshot_canvas::bottom::pin().into(),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.pin_output(window, cx);
+                }))
+                .into_any_element(),
+            );
+        }
+        buttons.push(
+            button(
+                "screenshot-canvas-copy",
+                "icons/copy.svg",
+                format!("{} (⇧⌘C)", tr::screenshot_editor::header::copy()).into(),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.copy_output(window, cx);
+            }))
+            .into_any_element(),
+        );
+        buttons.push(
+            button("screenshot-canvas-upload", "icons/cloud-upload.svg", upload_tooltip.into())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.upload_output(window, cx);
+                }))
+                .into_any_element(),
+        );
+        buttons
+    }
+
+    /// The header's canvas buttons after Crop: Add screenshot and the
+    /// background tool.
+    pub(crate) fn render_canvas_header_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = self.theme;
+        let cell = self.canvas.anchor(CanvasAnchor::AddScreenshot);
+        vec![
+            super::anchored(
+                cell,
+                ui::EditorButton::plain(&theme, "screenshot-canvas-add")
+                    .left_icon("icons/circle-plus.svg")
+                    .icon_size(px(16.))
+                    .disabled(self.canvas.reloading)
+                    .pressed(
+                        self.canvas
+                            .menu
+                            .as_ref()
+                            .is_some_and(|(menu, _)| *menu == CanvasMenu::AddScreenshot),
+                    )
+                    .tooltip(&theme, tr::screenshot_canvas::header::add_screenshot())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_canvas_menu(CanvasMenu::AddScreenshot, CanvasAnchor::AddScreenshot, window, cx);
+                    })),
+            ),
+            ui::EditorButton::plain(&theme, "screenshot-canvas-background")
+                .left_icon("icons/image.svg")
+                .icon_size(px(16.))
+                .pressed(self.canvas.background_open)
+                .tooltip(&theme, tr::screenshot_canvas::header::background())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.toggle_background_panel(window, cx);
+                }))
+                .into_any_element(),
+        ]
+    }
+
+    /// The header's right end: Save as (a format menu) and Done.
+    pub(crate) fn render_save_buttons(&self, exporting: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = self.theme;
+        let busy = exporting || self.canvas.output.busy;
+        let cell = self.canvas.anchor(CanvasAnchor::SaveAs);
+        vec![
+            super::anchored(
+                cell,
+                ui::EditorButton::plain(&theme, "screenshot-canvas-save-as")
+                    .left_icon("icons/save.svg")
+                    .icon_size(px(16.))
+                    .label(tr::screenshot_canvas::save::save_as())
+                    .disabled(busy)
+                    .tooltip(&theme, tr::screenshot_canvas::save::save_as_tooltip())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_canvas_menu(CanvasMenu::SaveAs, CanvasAnchor::SaveAs, window, cx);
+                    })),
+            ),
+            ui::Button::plain(&theme, "screenshot-canvas-done", ui::ButtonVariant::Blue, ui::ButtonSize::Sm)
+                .label(tr::screenshot_editor::annotation::done())
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.save_and_close(window, cx);
+                }))
+                .into_any_element(),
+        ]
+    }
+
+    /// Everything the canvas layer paints over the window: the crop mode's
+    /// popover and drag layer, and the busy veil while a canvas edit loads.
+    pub(crate) fn render_canvas_overlays(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut overlays = self.render_crop_overlays(cx);
+        overlays.extend(self.render_inset_drag_layer(cx));
+        if self.canvas.reloading {
+            overlays.push(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(Theme::with_alpha(gpui::rgb(0x000000), 0.15))
+                    .into_any_element(),
+            );
+        }
+        overlays
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_presets_map_to_actual_pixels() {
+        // A frame fitted at half size on a 2x display is shown at 100%.
+        assert_eq!(actual_percent(1., 0.5, 2.), 100);
+        assert!((zoom_for_actual(2., 0.5, 2.) - 2.).abs() < 1e-6);
+        assert!((zoom_for_actual(0.5, 0.25, 1.) - 2.).abs() < 1e-6);
+        assert_eq!(zoom_for_actual(1., 0., 2.), 1.);
+    }
+
+    #[test]
+    fn the_zoom_menu_matches_the_reference_rows() {
+        let items = zoom_menu_items();
+        assert_eq!(items.len(), 3 + ZOOM_PRESETS.len());
+        assert!(items[3].label.starts_with("50%"));
+        assert!(items[4].label.starts_with("100%"));
+        assert!(items[6].label.starts_with("400%"));
+    }
+}

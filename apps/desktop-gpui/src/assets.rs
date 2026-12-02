@@ -198,6 +198,7 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "zap.svg",
     "zoom-in.svg",
     "zoom-out.svg",
+    "share.svg",
     // The settings Recordings page. `link` is Cap's own
     // (`packages/ui-solid/icons/link.svg`, which is Lucide's glyph); `import`
     // and `edit` are the Lucide 24x24 originals `~icons/lucide/*` resolves to;
@@ -388,6 +389,11 @@ mod tests {
         include_str!("screenshot_annotations.rs"),
         // The crop overlay's own ratio glyph.
         include_str!("screenshot_crop.rs"),
+        // The screenshot editor's canvas layer: crop mode, background panel,
+        // bottom bar.
+        include_str!("screenshot_canvas/crop_mode.rs"),
+        include_str!("screenshot_canvas/background_panel.rs"),
+        include_str!("screenshot_canvas/bottom_bar.rs"),
         // `ui::SelectionHeader` names the check and the trash itself.
         include_str!("ui/selection_header.rs"),
         include_str!("ui/radio_cards.rs"),

@@ -1902,7 +1902,6 @@ upload_task = "上传任务失败：{error}"
 [screenshot_editor.header]
 aspect_ratio = "宽高比"
 copy = "复制到剪贴板"
-crop_image = "裁剪图像"
 more_actions = "更多操作"
 
 [screenshot_editor.layers]
@@ -4664,3 +4663,89 @@ editor = "在编辑器中打开"
 heading = "截图之后"
 set_up = "设置"
 shortcuts = "键盘快捷键"
+
+
+[screenshot_canvas.add]
+choose_file = "从文件选择…"
+move_bottom = "移到下方"
+move_image = "移动添加的图片"
+move_left = "移到左侧"
+move_right = "移到右侧"
+move_top = "移到上方"
+take_screenshot = "截取屏幕"
+
+[screenshot_canvas.background]
+add_preset = "添加新预设"
+alignment = "对齐"
+auto_balance = "自动平衡"
+blurred = "模糊"
+corners = "圆角"
+gradients = "渐变"
+inset = "内边距"
+none = "无"
+plain_color = "纯色"
+preset_base = "预设"
+presets = "预设…"
+ratio = "比例"
+remove_presets = "移除所有预设"
+show_less = "收起"
+show_more = "展开更多"
+wallpapers = "壁纸"
+
+[screenshot_canvas.bottom]
+drag_me = "拖动我"
+pin = "固定到屏幕"
+share = "共享"
+
+[screenshot_canvas.close]
+detail = "无论如何，你的编辑都会保留在 Cap 资料库中。"
+title = "关闭前保存截图吗？"
+
+[screenshot_canvas.crop]
+crop = "裁剪"
+custom_ratio = "自定义比例"
+fill = "填充颜色"
+flip_horizontal = "水平翻转"
+flip_vertical = "垂直翻转"
+freeform = "自由"
+height = "高度"
+image_size = "图片尺寸：{width} × {height} px"
+keeps_ratio = "宽度和高度保持图片比例。"
+original_ratio = "原始比例"
+original_size = "原始"
+ratio = "宽高比"
+revert = "恢复原图"
+rotate = "旋转"
+snap_hint = "按住 Command ⌘ 可关闭吸附。"
+snap_to_edges = "吸附到边缘"
+square = "正方形"
+width = "宽度"
+
+[screenshot_canvas.fill]
+auto = "自动"
+black = "黑色"
+custom = "自定义颜色…"
+gray = "灰色"
+transparent = "透明"
+white = "白色"
+
+[screenshot_canvas.header]
+add_screenshot = "添加截图"
+background = "添加背景 (B)"
+crop_resize = "裁剪和调整大小 (K)"
+
+[screenshot_canvas.save]
+project = "Cap 项目"
+save_as = "另存为…"
+save_as_tooltip = "选择导出位置 (⇧⌘S)"
+
+[screenshot_canvas.settings]
+always_on_top = "始终置顶"
+auto_expand = "自动扩展画布"
+auto_expand_help = "动态调整画布大小，确保所有标注都能容纳。"
+dock_icon = "显示程序坞图标"
+remember_background = "记住背景工具是否已打开"
+title = "截图编辑器"
+
+[screenshot_canvas.zoom]
+fit = "适合画布"

@@ -2724,7 +2724,7 @@ impl SettingsWindow {
             ]
         };
 
-        vec![
+        let mut sections = vec![
             self.section(
                 tr::settings::screenshots::title(),
                 Some(tr::settings::screenshots::description()),
@@ -2732,7 +2732,9 @@ impl SettingsWindow {
                 children,
             )
             .into_any_element(),
-        ]
+        ];
+        sections.extend(crate::screenshot_canvas::settings::section(self, cx));
+        sections
     }
 
     fn render_screenshots_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {

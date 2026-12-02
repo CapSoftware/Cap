@@ -1902,7 +1902,6 @@ upload_task = "अपलोड टास्क विफल रहा: {error}"
 [screenshot_editor.header]
 aspect_ratio = "आस्पेक्ट रेशियो"
 copy = "क्लिपबोर्ड पर कॉपी करें"
-crop_image = "इमेज क्रॉप करें"
 more_actions = "और कार्रवाइयाँ"
 
 [screenshot_editor.layers]
@@ -4664,3 +4663,89 @@ editor = "एडिटर में खोलें"
 heading = "स्क्रीनशॉट के बाद"
 set_up = "सेट करें"
 shortcuts = "कीबोर्ड शॉर्टकट"
+
+
+[screenshot_canvas.add]
+choose_file = "फ़ाइल से चुनें…"
+move_bottom = "नीचे ले जाएँ"
+move_image = "जोड़ी गई इमेज ले जाएँ"
+move_left = "बाईं ओर ले जाएँ"
+move_right = "दाईं ओर ले जाएँ"
+move_top = "ऊपर ले जाएँ"
+take_screenshot = "स्क्रीनशॉट लें"
+
+[screenshot_canvas.background]
+add_preset = "नया प्रीसेट जोड़ें"
+alignment = "संरेखण"
+auto_balance = "ऑटो-बैलेंस"
+blurred = "धुंधला"
+corners = "कोने"
+gradients = "ग्रेडिएंट"
+inset = "इनसेट"
+none = "कोई नहीं"
+plain_color = "सादा रंग"
+preset_base = "प्रीसेट"
+presets = "प्रीसेट…"
+ratio = "अनुपात"
+remove_presets = "सभी प्रीसेट हटाएँ"
+show_less = "कम दिखाएँ"
+show_more = "और दिखाएँ"
+wallpapers = "वॉलपेपर"
+
+[screenshot_canvas.bottom]
+drag_me = "मुझे खींचें"
+pin = "स्क्रीन पर पिन करें"
+share = "शेयर करें"
+
+[screenshot_canvas.close]
+detail = "आपके बदलाव हर हाल में आपकी Cap लाइब्रेरी में रहते हैं।"
+title = "बंद करने से पहले स्क्रीनशॉट सेव करें?"
+
+[screenshot_canvas.crop]
+crop = "क्रॉप करें"
+custom_ratio = "कस्टम अनुपात"
+fill = "भरने का रंग"
+flip_horizontal = "क्षैतिज पलटें"
+flip_vertical = "लंबवत पलटें"
+freeform = "मुक्त"
+height = "ऊँचाई"
+image_size = "इमेज आकार: {width} × {height} px"
+keeps_ratio = "चौड़ाई और ऊँचाई इमेज का अनुपात बनाए रखते हैं।"
+original_ratio = "मूल अनुपात"
+original_size = "मूल"
+ratio = "आस्पेक्ट अनुपात"
+revert = "मूल पर लौटें"
+rotate = "घुमाएँ"
+snap_hint = "स्नैपिंग बंद करने के लिए Command ⌘ दबाए रखें।"
+snap_to_edges = "किनारों पर स्नैप करें"
+square = "वर्ग"
+width = "चौड़ाई"
+
+[screenshot_canvas.fill]
+auto = "ऑटो"
+black = "काला"
+custom = "कस्टम रंग…"
+gray = "धूसर"
+transparent = "पारदर्शी"
+white = "सफ़ेद"
+
+[screenshot_canvas.header]
+add_screenshot = "स्क्रीनशॉट जोड़ें"
+background = "बैकग्राउंड जोड़ें (B)"
+crop_resize = "क्रॉप और आकार बदलें (K)"
+
+[screenshot_canvas.save]
+project = "Cap प्रोजेक्ट"
+save_as = "इस रूप में सेव करें…"
+save_as_tooltip = "एक्सपोर्ट स्थान चुनें (⇧⌘S)"
+
+[screenshot_canvas.settings]
+always_on_top = "हमेशा ऊपर"
+auto_expand = "कैनवस अपने आप बढ़ाएँ"
+auto_expand_help = "सभी एनोटेशन फ़िट करने के लिए कैनवस का आकार बदलता है।"
+dock_icon = "Dock आइकन दिखाएँ"
+remember_background = "याद रखें कि बैकग्राउंड टूल खुला था या नहीं"
+title = "स्क्रीनशॉट एडिटर"
+
+[screenshot_canvas.zoom]
+fit = "कैनवस में फ़िट करें"

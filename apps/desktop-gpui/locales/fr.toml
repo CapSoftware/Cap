@@ -1902,7 +1902,6 @@ upload_task = "La tâche d'envoi a échoué : {error}"
 [screenshot_editor.header]
 aspect_ratio = "Format d'image"
 copy = "Copier dans le presse-papiers"
-crop_image = "Recadrer l'image"
 more_actions = "Plus d'actions"
 
 [screenshot_editor.layers]
@@ -4664,3 +4663,89 @@ editor = "Ouvrir dans l'éditeur"
 heading = "Après une capture"
 set_up = "Configurer"
 shortcuts = "Raccourcis clavier"
+
+
+[screenshot_canvas.add]
+choose_file = "Choisir un fichier…"
+move_bottom = "Déplacer en dessous"
+move_image = "Déplacer l'image ajoutée"
+move_left = "Déplacer à gauche"
+move_right = "Déplacer à droite"
+move_top = "Déplacer au-dessus"
+take_screenshot = "Prendre une capture"
+
+[screenshot_canvas.background]
+add_preset = "Ajouter un préréglage"
+alignment = "Alignement"
+auto_balance = "Équilibrage auto"
+blurred = "Flou"
+corners = "Coins"
+gradients = "Dégradés"
+inset = "Marge intérieure"
+none = "Aucun"
+plain_color = "Couleur unie"
+preset_base = "Préréglage"
+presets = "Préréglages…"
+ratio = "Format"
+remove_presets = "Supprimer tous les préréglages"
+show_less = "Afficher moins"
+show_more = "Afficher plus"
+wallpapers = "Fonds d'écran"
+
+[screenshot_canvas.bottom]
+drag_me = "Glissez-moi"
+pin = "Épingler à l'écran"
+share = "Partager"
+
+[screenshot_canvas.close]
+detail = "Vos modifications restent dans votre bibliothèque Cap dans tous les cas."
+title = "Enregistrer la capture avant de fermer ?"
+
+[screenshot_canvas.crop]
+crop = "Rogner"
+custom_ratio = "Format personnalisé"
+fill = "Couleur de remplissage"
+flip_horizontal = "Retourner horizontalement"
+flip_vertical = "Retourner verticalement"
+freeform = "Libre"
+height = "Hauteur"
+image_size = "Taille de l'image : {width} × {height} px"
+keeps_ratio = "La largeur et la hauteur gardent les proportions de l'image."
+original_ratio = "Format d'origine"
+original_size = "Original"
+ratio = "Format"
+revert = "Revenir à l'original"
+rotate = "Pivoter"
+snap_hint = "Maintenez Commande ⌘ pour désactiver le magnétisme."
+snap_to_edges = "Aimanter aux bords"
+square = "Carré"
+width = "Largeur"
+
+[screenshot_canvas.fill]
+auto = "Auto"
+black = "Noir"
+custom = "Couleur personnalisée…"
+gray = "Gris"
+transparent = "Transparent"
+white = "Blanc"
+
+[screenshot_canvas.header]
+add_screenshot = "Ajouter une capture"
+background = "Ajouter un fond (B)"
+crop_resize = "Rogner et redimensionner (K)"
+
+[screenshot_canvas.save]
+project = "Projet Cap"
+save_as = "Enregistrer sous…"
+save_as_tooltip = "Choisir l'emplacement d'export (⇧⌘S)"
+
+[screenshot_canvas.settings]
+always_on_top = "Toujours au premier plan"
+auto_expand = "Agrandir le canevas automatiquement"
+auto_expand_help = "Redimensionne le canevas pour que toutes les annotations tiennent."
+dock_icon = "Afficher l'icône dans le Dock"
+remember_background = "Se souvenir si l'outil Fond était ouvert"
+title = "Éditeur de captures"
+
+[screenshot_canvas.zoom]
+fit = "Ajuster au canevas"

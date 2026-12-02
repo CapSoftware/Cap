@@ -8094,6 +8094,12 @@ pub fn screenshot_finished(
     rule_deletes: bool,
     cx: &mut App,
 ) {
+    // A capture an open editor asked for (Add screenshot) goes into it.
+    if let Some(png) = captured.as_deref()
+        && crate::screenshot_canvas::combine::claim_capture(png, cx)
+    {
+        return;
+    }
     let Some(png) = captured else {
         crate::recordings_overlay::screenshot_captured(None, cx);
         let hidden = std::mem::take(&mut cx.global_mut::<AppWindows>().main_hidden_for_picker);
