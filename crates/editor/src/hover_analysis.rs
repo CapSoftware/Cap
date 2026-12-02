@@ -1385,8 +1385,6 @@ mod tests {
         (dir.join("display.mp4"), cursor)
     }
 
-    /// Runs the analysis, cancelling once `stop_after` frames are analysed.
-    /// Returns its result and how many frames it analysed.
     fn analysed(
         display: &Path,
         cursor: &CursorEvents,
