@@ -312,10 +312,21 @@ class CapDetailModel(
             (fresh.comments + createdSince + pending).filter {
                 it.id !in deleted && it.parentCommentId !in deleted
             }
-        val cap = if (edits.capEditedAt > asked) detail?.cap ?: fresh.cap else fresh.cap
+        val local = detail?.cap
+        val cap =
+            if (local != null && edits.capEditedAt > asked) {
+                fresh.cap.copy(
+                    title = local.title,
+                    isPublic = local.isPublic,
+                    isProtected = local.isProtected,
+                    linkAccess = local.linkAccess,
+                    linkRestricted = local.linkRestricted,
+                )
+            } else {
+                fresh.cap
+            }
         content = Content.Loaded(fresh.copy(cap = cap, comments = comments))
-        if (cap === fresh.cap && fresh.cap.isOwned(session.credentials.userId))
-            session.capChanged(fresh.cap.id) { fresh.cap }
+        if (cap.isOwned(session.credentials.userId)) session.capChanged(cap.id) { cap }
     }
 
     private fun startPollingIfNeeded(detail: CapDetail) {
