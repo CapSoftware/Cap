@@ -165,6 +165,10 @@ fun MainShell(
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
+    val leaveRecorder = {
+        recorderOpen = false
+        if (recordings.recent.isNotEmpty()) askForNotifications()
+    }
     if (loomSheetOpen) {
         LoomImportSheet(
             uploads = uploads,
@@ -443,9 +447,9 @@ fun MainShell(
                 session = session,
                 coordinator = recordings,
                 folderId = recorderFolderId,
-                onClose = { recorderOpen = false },
+                onClose = leaveRecorder,
                 onOpenCap = { id ->
-                    recorderOpen = false
+                    leaveRecorder()
                     tab = AppTab.Caps
                     capsStack.add(Route.Cap(id))
                 },
