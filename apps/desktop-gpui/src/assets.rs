@@ -47,6 +47,7 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "tile-audio.svg",
     "tile-chevron.svg",
     "tooltip-arrow.svg",
+    "row-copy.svg",
     "app-window-mac.svg",
     "app-window.svg",
     "audio-lines.svg",

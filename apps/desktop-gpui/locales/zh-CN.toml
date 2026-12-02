@@ -4639,7 +4639,10 @@ yes = "是"
 hide = "隐藏转写"
 show = "显示转写"
 
-[main.recent_shots]
-heading = "最近的截图"
-view_all = "查看全部"
-empty = "你的截图会显示在这里。"
+[main.after_shot]
+copy = "复制到剪贴板"
+edit = "编辑"
+editor = "在编辑器中打开"
+heading = "截图之后"
+set_up = "设置"
+shortcuts = "键盘快捷键"

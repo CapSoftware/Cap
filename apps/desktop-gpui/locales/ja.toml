@@ -4639,7 +4639,10 @@ yes = "はい"
 hide = "文字起こしを隠す"
 show = "文字起こしを表示"
 
-[main.recent_shots]
-heading = "最近のスクリーンショット"
-view_all = "すべて表示"
-empty = "スクリーンショットはここに表示されます。"
+[main.after_shot]
+copy = "クリップボードにコピー"
+edit = "編集"
+editor = "エディタで開く"
+heading = "スクリーンショットの後"
+set_up = "設定"
+shortcuts = "キーボードショートカット"

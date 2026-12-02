@@ -4639,7 +4639,10 @@ yes = "ja"
 hide = "Transkript ausblenden"
 show = "Transkript einblenden"
 
-[main.recent_shots]
-heading = "Letzte Screenshots"
-view_all = "Alle anzeigen"
-empty = "Ihre Screenshots erscheinen hier."
+[main.after_shot]
+copy = "In Zwischenablage kopieren"
+edit = "Bearbeiten"
+editor = "Im Editor öffnen"
+heading = "Nach einem Bildschirmfoto"
+set_up = "Einrichten"
+shortcuts = "Tastenkürzel"

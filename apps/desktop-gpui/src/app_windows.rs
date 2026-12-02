@@ -1384,6 +1384,42 @@ pub(crate) fn refresh_settings(cx: &mut App) {
 /// getCurrentWindow().hide();` -- both halves, in that order. Must be reached
 /// through `cx.defer` from anything inside an entity update: opening a window
 /// paints it synchronously and would double-lease the caller.
+/// The main window's screenshot mode reads Settings' "After a screenshot"
+/// choice and the screenshot shortcuts; Settings calls this after changing
+/// either.
+pub fn reload_main_screenshot_prefs(cx: &mut App) {
+    let main = cx.global::<AppWindows>().main;
+    main.update(cx, |view, _, cx| view.reload_screenshot_prefs(cx))
+        .ok();
+}
+
+/// An open Settings window re-reads the general settings, for a change made
+/// from the main window.
+pub fn reload_open_settings(cx: &mut App) {
+    if let Some(settings) = cx.global::<AppWindows>().settings {
+        settings
+            .update(cx, |view, _, cx| {
+                view.settings = crate::store::GeneralSettings::load();
+                cx.notify();
+            })
+            .ok();
+    }
+}
+
+/// Settings › Shortcuts with `action` already recording.
+pub fn open_settings_listening(action: &'static str, cx: &mut App) {
+    open_settings(Page::Shortcuts, cx);
+    cx.defer(move |cx| {
+        if let Some(settings) = cx.global::<AppWindows>().settings {
+            settings
+                .update(cx, |view, window, cx| {
+                    view.listen_for_shortcut(action, window, cx)
+                })
+                .ok();
+        }
+    });
+}
+
 pub fn open_settings(page: Page, cx: &mut App) {
     #[cfg(target_os = "linux")]
     if defer_window_until_capture_safe(cx) {

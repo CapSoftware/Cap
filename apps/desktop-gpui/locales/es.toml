@@ -4639,7 +4639,10 @@ yes = "sí"
 hide = "Ocultar transcripción"
 show = "Mostrar transcripción"
 
-[main.recent_shots]
-heading = "Capturas recientes"
-view_all = "Ver todas"
-empty = "Tus capturas aparecerán aquí."
+[main.after_shot]
+copy = "Copiar al portapapeles"
+edit = "Editar"
+editor = "Abrir en el editor"
+heading = "Después de una captura"
+set_up = "Configurar"
+shortcuts = "Atajos de teclado"

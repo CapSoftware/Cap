@@ -4639,7 +4639,10 @@ yes = "oui"
 hide = "Masquer la transcription"
 show = "Afficher la transcription"
 
-[main.recent_shots]
-heading = "Captures récentes"
-view_all = "Tout afficher"
-empty = "Vos captures apparaîtront ici."
+[main.after_shot]
+copy = "Copier dans le presse-papiers"
+edit = "Modifier"
+editor = "Ouvrir dans l'éditeur"
+heading = "Après une capture"
+set_up = "Configurer"
+shortcuts = "Raccourcis clavier"

@@ -4641,7 +4641,10 @@ yes = "yes"
 hide = "Hide transcript"
 show = "Show transcript"
 
-[main.recent_shots]
-heading = "Recent screenshots"
-view_all = "View all"
-empty = "Your screenshots will show up here."
+[main.after_shot]
+copy = "Copy to clipboard"
+edit = "Edit"
+editor = "Open in editor"
+heading = "After a screenshot"
+set_up = "Set up"
+shortcuts = "Keyboard shortcuts"

@@ -92,8 +92,35 @@ const TILE_ROW_HEIGHT: f32 = 58.;
 /// The device block until its first layout: an 18px heading, three 42px rows
 /// and the 8px gaps between them.
 const BASE_CONTROLS_HEIGHT: f32 = 168.;
-/// Screenshot mode shows this many of the newest screenshots.
-const RECENT_SHOTS: usize = 4;
+/// The screenshot shortcuts in tile order, by their hotkey store names.
+const SCREENSHOT_SHORTCUT_ACTIONS: [&str; 3] =
+    ["screenshotDisplay", "screenshotWindow", "screenshotArea"];
+
+/// What the two "After a screenshot" switches add up to.
+fn after_screenshot_behaviour(copy: bool, editor: bool) -> crate::store::PostScreenshotBehaviour {
+    match (copy, editor) {
+        (true, true) => crate::store::PostScreenshotBehaviour::CopyAndOpenEditor,
+        (true, false) => crate::store::PostScreenshotBehaviour::Copy,
+        (false, true) => crate::store::PostScreenshotBehaviour::OpenEditor,
+        (false, false) => crate::store::PostScreenshotBehaviour::Save,
+    }
+}
+
+/// The screenshot shortcut the "Keyboard shortcuts" row starts recording:
+/// the first one unbound in tile order, else Area.
+fn first_unbound_screenshot_action(bound: [bool; 3]) -> &'static str {
+    SCREENSHOT_SHORTCUT_ACTIONS
+        .into_iter()
+        .zip(bound)
+        .find(|(_, bound)| !bound)
+        .map_or("screenshotArea", |(action, _)| action)
+}
+
+fn load_screenshot_hotkeys() -> [Option<crate::store::Hotkey>; 3] {
+    let raw = crate::store::hotkeys_raw();
+    SCREENSHOT_SHORTCUT_ACTIONS
+        .map(|action| raw.get(action).and_then(crate::store::hotkey_from_value))
+}
 
 fn remembered_camera(id: &recording::DeviceOrModelID, cameras: &[CameraOption]) -> CameraOption {
     cameras
@@ -1313,8 +1340,10 @@ pub struct MainWindow {
     /// The camera, microphone and system audio block's laid-out height, so
     /// screenshot mode can fold it away and shrink the window by as much.
     base_controls_height: Rc<Cell<f32>>,
-    recent_shots: Vec<LibraryRow<ScreenshotItem>>,
-    recent_shots_task: Option<Task<()>>,
+    /// Screenshot mode's "After a screenshot" rows and tile shortcut chips,
+    /// read from the store and refreshed when Settings changes them.
+    post_screenshot: crate::store::PostScreenshotBehaviour,
+    screenshot_hotkeys: [Option<crate::store::Hotkey>; 3],
     pub(crate) devices: DeviceSnapshot,
     camera: Option<CameraOption>,
     camera_id: Option<recording::DeviceOrModelID>,
@@ -1708,8 +1737,8 @@ impl MainWindow {
             tile_morph_level: 0.,
             tile_morph_started: false,
             base_controls_height: Rc::new(Cell::new(BASE_CONTROLS_HEIGHT)),
-            recent_shots: Vec::new(),
-            recent_shots_task: None,
+            post_screenshot: crate::store::GeneralSettings::load().post_screenshot_behaviour,
+            screenshot_hotkeys: load_screenshot_hotkeys(),
             devices: DeviceSnapshot::default(),
             camera: None,
             camera_id: None,
@@ -5138,7 +5167,7 @@ impl MainWindow {
                                 .flex_1()
                                 .w_full()
                                 .opacity(self.tile_morph_level)
-                                .child(self.render_recent_shots(cx)),
+                                .child(self.render_after_screenshot(cx)),
                         )
                     }),
             ),
@@ -5591,11 +5620,6 @@ impl MainWindow {
     pub fn refresh_open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Panel::Library(kind)) = self.panel {
             self.refresh_library(kind, window, cx);
-        }
-        // Screenshot mode's recent grid is a library view too: a screenshot
-        // taken or deleted while it shows lands here.
-        if self.tile_morph.to == 1. {
-            self.refresh_recent_shots(window, cx);
         }
         cx.notify();
     }
@@ -8133,12 +8157,10 @@ impl MainWindow {
                     .text_color(self.theme.gray_11)
                     .child(tr::main::target::heading()),
             )
-            .child(
-                self.render_source_row(
-                    [SourceTile::Display, SourceTile::Window, SourceTile::Area],
-                    cx,
-                )
-            )
+            .child(self.render_source_row(
+                [SourceTile::Display, SourceTile::Window, SourceTile::Area],
+                cx,
+            ))
             .when(morph < 1., |this| {
                 this.child(
                     div()
@@ -8148,12 +8170,10 @@ impl MainWindow {
                                 .overflow_hidden()
                                 .opacity(1. - morph)
                         })
-                        .child(
-                            self.render_source_row(
-                                [SourceTile::Camera, SourceTile::Audio, SourceTile::Notes],
-                                cx,
-                            ),
-                        ),
+                        .child(self.render_source_row(
+                            [SourceTile::Camera, SourceTile::Audio, SourceTile::Notes],
+                            cx,
+                        )),
                 )
             })
     }
@@ -8183,7 +8203,7 @@ impl MainWindow {
         self.tile_morph_started = true;
         let animate = !first && !cx.reduce_motion();
         if self.tile_morph.to != want && want == 1. {
-            self.refresh_recent_shots(window, cx);
+            self.reload_screenshot_prefs(cx);
         }
         self.tile_morph.aim(want, now, animate);
         let (level, animating) = self.tile_morph.level(now);
@@ -8193,104 +8213,139 @@ impl MainWindow {
         }
     }
 
-    /// The four newest screenshots for screenshot mode, thumbnails included.
-    fn refresh_recent_shots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.recent_shots_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let rows = cx
-                .background_executor()
-                .spawn(async move {
-                    library::list_screenshots_limited(RECENT_SHOTS)
-                        .into_iter()
-                        .map(|item| {
-                            let thumbnail =
-                                item.thumbnail.as_deref().and_then(library::decode_thumbnail);
-                            LibraryRow {
-                                item,
-                                thumbnail,
-                                thumbnail_stale: false,
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                for old in std::mem::replace(&mut this.recent_shots, rows) {
-                    if let Some(image) = old.thumbnail {
-                        let _ = window.drop_image(image);
-                    }
-                }
-                cx.notify();
-            });
-        }));
+    /// Settings' "After a screenshot" choice and the screenshot shortcuts,
+    /// read again whenever either may have changed.
+    pub(crate) fn reload_screenshot_prefs(&mut self, cx: &mut Context<Self>) {
+        self.post_screenshot = crate::store::GeneralSettings::load().post_screenshot_behaviour;
+        self.screenshot_hotkeys = load_screenshot_hotkeys();
+        cx.notify();
     }
 
-    fn render_recent_shots(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let header = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .h(px(18.))
-            .px(px(4.))
-            .text_size(px(10.))
-            .line_height(px(14.))
-            .text_color(theme.gray_11)
-            .child(tr::main::recent_shots::heading())
-            .child(
-                div()
-                    .id("recent-shots-all")
-                    .cursor_pointer()
-                    .text_color(theme.blue_11)
-                    .hover(|style| style.opacity(0.8))
-                    .child(tr::main::recent_shots::view_all())
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        if let Some(page) = LibraryKind::Screenshots.settings_page() {
-                            cx.defer(move |cx| app_windows::open_settings(page, cx));
-                        }
-                    })),
-            );
-        let body = if self.recent_shots.is_empty() {
-            div()
-                .flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .text_size(px(12.))
-                .text_color(theme.gray_10)
-                .child(tr::main::recent_shots::empty())
-                .into_any_element()
-        } else {
-            let mut cards: Vec<gpui::AnyElement> = self
-                .recent_shots
-                .iter()
-                .map(|row| self.render_screenshot_card(row, cx).into_any_element())
-                .collect();
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .w_full()
-                .children(cards.chunks_mut(2).map(|pair| {
-                    let mut row = div().flex().flex_row().gap(px(8.)).w_full().items_stretch();
-                    for card in pair.iter_mut() {
-                        row = row.child(std::mem::replace(card, div().into_any_element()));
-                    }
-                    if pair.len() == 1 {
-                        row = row.child(div().flex_1().min_w_0());
-                    }
-                    row
-                }))
-                .into_any_element()
-        };
+    fn set_after_screenshot(&mut self, copy: bool, editor: bool, cx: &mut Context<Self>) {
+        use crate::store::SettingsEnum as _;
+        let behaviour = after_screenshot_behaviour(copy, editor);
+        self.post_screenshot = behaviour;
+        crate::store::set_store_setting(
+            crate::store::GENERAL_SETTINGS,
+            "postScreenshotBehaviour",
+            serde_json::Value::String(behaviour.as_json().to_string()),
+        );
+        cx.defer(app_windows::reload_open_settings);
+        cx.notify();
+    }
+
+    /// Where the device rows sit in the other modes: what happens after a
+    /// capture, and the way to its shortcuts, in the same row style.
+    fn render_after_screenshot(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let copies = self.post_screenshot.copies();
+        let opens = self.post_screenshot.opens_editor();
+        let bound = self
+            .screenshot_hotkeys
+            .iter()
+            .filter(|hotkey| hotkey.is_some())
+            .count();
+        let pill = |on: bool| if on { PillState::On } else { PillState::Off };
         div()
             .flex()
             .flex_col()
-            .flex_1()
             .gap(px(8.))
             .w_full()
-            .child(header)
-            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(18.))
+                    .px(px(4.))
+                    .text_size(px(10.))
+                    .line_height(px(14.))
+                    .text_color(self.theme.gray_11)
+                    .child(tr::main::after_shot::heading()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        self.render_device_row(
+                            "after-shot-copy",
+                            "icons/row-copy.svg",
+                            tr::main::after_shot::copy().to_string(),
+                            pill(copies),
+                            None,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_after_screenshot(!copies, opens, cx);
+                        })),
+                    )
+                    .child(
+                        self.render_device_row(
+                            "after-shot-editor",
+                            "icons/header-editor.svg",
+                            tr::main::after_shot::editor().to_string(),
+                            pill(opens),
+                            None,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_after_screenshot(copies, !opens, cx);
+                        })),
+                    )
+                    .child(
+                        self.render_device_row(
+                            "after-shot-shortcuts",
+                            "icons/hotkeys.svg",
+                            tr::main::after_shot::shortcuts().to_string(),
+                            if bound == 0 {
+                                PillState::Accent(tr::main::after_shot::set_up())
+                            } else {
+                                PillState::Label(tr::main::after_shot::edit())
+                            },
+                            None,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let bound = this.screenshot_hotkeys.each_ref().map(Option::is_some);
+                            let action = first_unbound_screenshot_action(bound);
+                            cx.defer(move |cx| app_windows::open_settings_listening(action, cx));
+                        })),
+                    ),
+            )
+    }
+
+    /// A tile's screenshot shortcut, as Settings writes it, in the corner
+    /// across from its number. Screenshot mode only.
+    fn render_tile_shortcut(&self, tile: SourceTile, split: bool) -> Option<gpui::Div> {
+        let index = match tile {
+            SourceTile::Display => 0,
+            SourceTile::Window => 1,
+            SourceTile::Area => 2,
+            _ => return None,
+        };
+        if self.tile_morph_level <= 0. {
+            return None;
+        }
+        let hotkey = self.screenshot_hotkeys[index].as_ref()?;
+        let theme = self.theme;
+        Some(
+            div()
+                .absolute()
+                .top(px(4.))
+                .right(px(if split { TILE_CHEVRON_WIDTH + 4. } else { 5. }))
+                .h(px(13.))
+                .px(px(3.))
+                .flex()
+                .items_center()
+                .rounded(px(3.))
+                .border_1()
+                .border_color(Theme::with_alpha(theme.gray_9, 0.35))
+                .text_size(px(9.))
+                .line_height(px(11.))
+                .text_color(theme.gray_10)
+                .opacity(self.tile_morph_level)
+                .child(crate::settings_pages::hotkey_inline_text(hotkey)),
+        )
     }
 
     /// Screenshot mode cannot use Camera or Audio: put either aside while it
@@ -8424,6 +8479,7 @@ impl MainWindow {
                     })),
             )
             .child(self.render_tile_number(tile, selected))
+            .children(self.render_tile_shortcut(tile, true))
     }
 
     /// Area and Audio are plain tiles with their own border.
@@ -8446,6 +8502,7 @@ impl MainWindow {
             .map(|this| glass_button(this, theme, selected))
             .child(self.target_button_inner(target, false, cx))
             .child(self.render_tile_number(tile, selected))
+            .children(self.render_tile_shortcut(tile, false))
     }
 
     fn render_notes_tile(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -9722,5 +9779,63 @@ mod tile_key_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod after_screenshot_tests {
+    use super::*;
+    use crate::store::PostScreenshotBehaviour;
+
+    #[test]
+    fn the_two_switches_map_onto_every_behaviour_and_back() {
+        for (copy, editor, behaviour) in [
+            (true, true, PostScreenshotBehaviour::CopyAndOpenEditor),
+            (true, false, PostScreenshotBehaviour::Copy),
+            (false, true, PostScreenshotBehaviour::OpenEditor),
+            (false, false, PostScreenshotBehaviour::Save),
+        ] {
+            assert_eq!(after_screenshot_behaviour(copy, editor), behaviour);
+            assert_eq!(
+                (behaviour.copies(), behaviour.opens_editor()),
+                (copy, editor)
+            );
+        }
+    }
+
+    #[test]
+    fn shortcut_setup_starts_on_the_first_unbound_screenshot_action() {
+        assert_eq!(
+            first_unbound_screenshot_action([false; 3]),
+            "screenshotDisplay"
+        );
+        assert_eq!(
+            first_unbound_screenshot_action([true, false, false]),
+            "screenshotWindow"
+        );
+        assert_eq!(
+            first_unbound_screenshot_action([true, true, false]),
+            "screenshotArea"
+        );
+        assert_eq!(
+            first_unbound_screenshot_action([false, true, true]),
+            "screenshotDisplay"
+        );
+        assert_eq!(first_unbound_screenshot_action([true; 3]), "screenshotArea");
+    }
+
+    #[test]
+    fn tile_chips_read_like_the_shortcuts_page() {
+        let hotkey = crate::store::Hotkey {
+            code: "Digit4".to_string(),
+            meta: false,
+            ctrl: false,
+            alt: true,
+            shift: true,
+        };
+        let chip = crate::settings_pages::hotkey_inline_text(&hotkey);
+        #[cfg(target_os = "macos")]
+        assert_eq!(chip, "\u{2325}\u{21e7}4");
+        assert!(chip.ends_with('4'));
     }
 }
