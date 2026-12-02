@@ -70,6 +70,7 @@ class SessionModel(
     private val edits = CapEdits()
     private val deleting = mutableSetOf<String>()
     private val visibilityWrites = mutableMapOf<String, Mutex>()
+    internal val profileWrites = Mutex()
 
     val organizationId: String?
         get() = bootstrap?.let { it.activeOrganizationId ?: it.user.activeOrganizationId }
