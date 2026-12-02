@@ -80,6 +80,7 @@ data class ZoomSegment(
     val amount: Double = Studio.DEFAULT_ZOOM,
     val x: Double = 0.5,
     val y: Double = 0.5,
+    val suggested: Boolean = false,
 ) {
     val duration: Double
         get() = end - start

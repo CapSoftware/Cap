@@ -1,0 +1,306 @@
+package so.cap.kit
+
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+class LumaFrame(val time: Double, val width: Int, val height: Int, val luma: ByteArray)
+
+class ZoomDetector {
+    private class Box(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+    private data class Region(
+        val left: Double,
+        val top: Double,
+        val right: Double,
+        val bottom: Double,
+    ) {
+        val extent: Double
+            get() = max(right - left, bottom - top)
+
+        fun union(other: Region) =
+            Region(
+                min(left, other.left),
+                min(top, other.top),
+                max(right, other.right),
+                max(bottom, other.bottom),
+            )
+    }
+
+    private sealed interface Change {
+        val from: Double
+        val to: Double
+    }
+
+    private class Activity(override val from: Double, override val to: Double, val region: Region) :
+        Change
+
+    private class Break(override val from: Double, override val to: Double) : Change
+
+    private class Cluster(val first: Activity, var last: Activity, var region: Region)
+
+    private var previous: LumaFrame? = null
+    private var keyboardTop: Int? = null
+    private var inBand = false
+    private var opening = false
+    private val changes = mutableListOf<Change>()
+
+    fun add(frame: LumaFrame) {
+        val before = previous
+        previous = frame
+        if (before == null) return
+        if (before.width != frame.width || before.height != frame.height) {
+            keyboardTop = null
+            changes += Break(before.time, frame.time)
+            return
+        }
+        compare(before, frame)?.let { changes += it }
+    }
+
+    fun suggestions(duration: Double): List<ZoomSegment> {
+        val found = mutableListOf<ZoomSegment>()
+        var floor = 0.0
+        var cluster: Cluster? = null
+        fun close(limit: Double) {
+            val closing = cluster ?: return
+            cluster = null
+            if (closing.last.to - closing.first.from < MIN_ACTIVITY) return
+            val start = maxOf(floor, found.lastOrNull()?.end ?: 0.0, closing.first.from - LEAD)
+            val end = minOf(limit, duration, closing.last.to + HOLD)
+            if (end - start < MIN_LENGTH) return
+            val region = closing.region
+            found +=
+                ZoomSegment(
+                    start = start,
+                    end = end,
+                    amount =
+                        ((1 / (region.extent + MARGIN)).coerceIn(MIN_AMOUNT, MAX_AMOUNT) * 10)
+                            .roundToInt() / 10.0,
+                    x = (region.left + region.right) / 2,
+                    y = (region.top + region.bottom) / 2,
+                    suggested = true,
+                )
+        }
+        for (change in changes) {
+            when (change) {
+                is Break -> {
+                    close(change.from)
+                    floor = change.to
+                }
+                is Activity -> {
+                    val current = cluster
+                    val joined = current?.region?.union(change.region)
+                    if (
+                        current != null &&
+                            joined != null &&
+                            change.from - current.last.to <= MERGE_GAP &&
+                            joined.extent <= MAX_EXTENT
+                    ) {
+                        current.last = change
+                        current.region = joined
+                    } else {
+                        close(change.from)
+                        cluster = Cluster(change, change, change.region)
+                    }
+                }
+            }
+        }
+        close(duration)
+        return found
+    }
+
+    private fun compare(before: LumaFrame, after: LumaFrame): Change? {
+        val width = after.width
+        val height = after.height
+        val changed = BooleanArray(width * height)
+        val rows = IntArray(height)
+        var total = 0
+        for (index in changed.indices) {
+            val difference =
+                abs((before.luma[index].toInt() and 0xFF) - (after.luma[index].toInt() and 0xFF))
+            if (difference > PIXEL_THRESHOLD) {
+                changed[index] = true
+                rows[index / width]++
+                total++
+            }
+        }
+        if (total < MIN_PIXELS) {
+            inBand = false
+            return null
+        }
+        val band = bottomBand(changed, rows, width, height)
+        if (band != null) {
+            if (!inBand) opening = keyboardTop == null
+            inBand = true
+            keyboardTop = if (opening) min(keyboardTop ?: band, band) else null
+            return Break(before.time, after.time)
+        }
+        inBand = false
+        val limit = keyboardTop ?: height
+        val box = bounds(changed, width, limit) ?: return null
+        if (scrolled(before, after, box)) return Break(before.time, after.time)
+        val visible = (0 until limit).sumOf { rows[it] }
+        if (visible > width * limit * TRANSITION_SHARE) {
+            keyboardTop = null
+            return Break(before.time, after.time)
+        }
+        val region = largestRegion(changed, width, height, limit) ?: return null
+        return Activity(before.time, after.time, region)
+    }
+
+    private fun bottomBand(changed: BooleanArray, rows: IntArray, width: Int, height: Int): Int? {
+        val allowedGap = (height * BAND_GAP).roundToInt()
+        var top = height
+        var gap = 0
+        for (y in height - 1 downTo 0) {
+            if (rows[y] > 0) {
+                top = y
+                gap = 0
+            } else if (++gap > allowedGap) break
+        }
+        if (top >= height || height - top < height * MIN_BAND || top < height * MAX_BAND)
+            return null
+        val covered =
+            (0 until width).count { x -> (top until height).any { y -> changed[y * width + x] } }
+        return top.takeIf { covered >= width * BAND_COVERAGE }
+    }
+
+    private fun bounds(changed: BooleanArray, width: Int, limit: Int): Box? {
+        var left = width
+        var top = limit
+        var right = -1
+        var bottom = -1
+        for (y in 0 until limit) {
+            for (x in 0 until width) {
+                if (!changed[y * width + x]) continue
+                left = min(left, x)
+                right = max(right, x)
+                top = min(top, y)
+                bottom = max(bottom, y)
+            }
+        }
+        return if (right < 0) null else Box(left, top, right, bottom)
+    }
+
+    private fun scrolled(before: LumaFrame, after: LumaFrame, box: Box): Boolean {
+        val rows = box.bottom - box.top + 1
+        val columns = box.right - box.left + 1
+        fun rowProfile(frame: LumaFrame) =
+            DoubleArray(rows) { y ->
+                (box.left..box.right).sumOf { x ->
+                    frame.luma[(box.top + y) * frame.width + x].toInt() and 0xFF
+                } / columns.toDouble()
+            }
+        fun columnProfile(frame: LumaFrame) =
+            DoubleArray(columns) { x ->
+                (box.top..box.bottom).sumOf { y ->
+                    frame.luma[y * frame.width + box.left + x].toInt() and 0xFF
+                } / rows.toDouble()
+            }
+        return (rows >= after.height * MIN_SCROLL &&
+            shifted(rowProfile(before), rowProfile(after))) ||
+            (columns >= after.width * MIN_SCROLL &&
+                shifted(columnProfile(before), columnProfile(after)))
+    }
+
+    private fun shifted(before: DoubleArray, after: DoubleArray): Boolean {
+        val still = mismatch(before, after, 0)
+        if (still < MIN_PROFILE_ERROR) return false
+        val best =
+            (1..before.size / 2).minOf {
+                min(mismatch(before, after, it), mismatch(before, after, -it))
+            }
+        return best < still * SCROLL_RATIO
+    }
+
+    private fun mismatch(before: DoubleArray, after: DoubleArray, shift: Int): Double {
+        var sum = 0.0
+        var count = 0
+        for (index in after.indices) {
+            val source = index + shift
+            if (source !in before.indices) continue
+            sum += abs(after[index] - before[source])
+            count++
+        }
+        return if (count == 0) Double.MAX_VALUE else sum / count
+    }
+
+    private fun largestRegion(changed: BooleanArray, width: Int, height: Int, limit: Int): Region? {
+        val cell = max(2, width / CELLS)
+        val columns = (width + cell - 1) / cell
+        val rows = (limit + cell - 1) / cell
+        val weights = IntArray(columns * rows)
+        for (y in 0 until limit) {
+            for (x in 0 until width) {
+                if (changed[y * width + x]) weights[(y / cell) * columns + x / cell]++
+            }
+        }
+        val seen = BooleanArray(weights.size)
+        var best: Region? = null
+        var bestWeight = 0
+        for (start in weights.indices) {
+            if (seen[start] || weights[start] < MIN_CELL) continue
+            val queue = ArrayDeque(listOf(start))
+            seen[start] = true
+            var weight = 0
+            var left = columns
+            var top = rows
+            var right = 0
+            var bottom = 0
+            while (queue.isNotEmpty()) {
+                val index = queue.removeFirst()
+                val cx = index % columns
+                val cy = index / columns
+                weight += weights[index]
+                left = min(left, cx)
+                right = max(right, cx)
+                top = min(top, cy)
+                bottom = max(bottom, cy)
+                for (ny in max(0, cy - 1)..min(rows - 1, cy + 1)) {
+                    for (nx in max(0, cx - 1)..min(columns - 1, cx + 1)) {
+                        val next = ny * columns + nx
+                        if (seen[next] || weights[next] < MIN_CELL) continue
+                        seen[next] = true
+                        queue.addLast(next)
+                    }
+                }
+            }
+            if (weight > bestWeight) {
+                bestWeight = weight
+                best =
+                    Region(
+                        left * cell / width.toDouble(),
+                        top * cell / height.toDouble(),
+                        min(width, (right + 1) * cell) / width.toDouble(),
+                        min(limit, (bottom + 1) * cell) / height.toDouble(),
+                    )
+            }
+        }
+        return best.takeIf { bestWeight >= MIN_PIXELS }
+    }
+
+    private companion object {
+        const val PIXEL_THRESHOLD = 24
+        const val MIN_PIXELS = 12
+        const val CELLS = 30
+        const val MIN_CELL = 2
+        const val BAND_GAP = 0.06
+        const val MIN_BAND = 0.2
+        const val MAX_BAND = 0.35
+        const val BAND_COVERAGE = 0.9
+        const val MIN_SCROLL = 0.15
+        const val MIN_PROFILE_ERROR = 2.0
+        const val SCROLL_RATIO = 0.3
+        const val TRANSITION_SHARE = 0.4
+        const val MERGE_GAP = 1.5
+        const val MAX_EXTENT = 0.85
+        const val MIN_ACTIVITY = 0.5
+        const val LEAD = 0.4
+        const val HOLD = 1.0
+        const val MIN_LENGTH = 2 * StudioLayout.ZOOM_RAMP
+        const val MARGIN = 0.1
+        const val MIN_AMOUNT = 1.25
+        const val MAX_AMOUNT = 2.5
+    }
+}
