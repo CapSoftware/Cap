@@ -51,6 +51,8 @@ pub enum HotkeyAction {
     ScreenshotDisplay,
     ScreenshotWindow,
     ScreenshotArea,
+    ScreenshotPreviousArea,
+    ScreenshotSelfTimer,
     AddRecordingMarker,
     ToggleDrawing,
     ToggleMeetingNotes,
@@ -62,7 +64,10 @@ pub const MEETING_TOGGLE_HOTKEY: &str = "toggleMeetingNotes";
 pub const MEETING_OPEN_HOTKEY: &str = "openMeetingNotes";
 pub const NEW_NOTE_HOTKEY: &str = "newNote";
 
-const ACTION_KEYS: [(&str, HotkeyAction); 19] = [
+pub const PREVIOUS_AREA_HOTKEY: &str = "screenshotPreviousArea";
+pub const SELF_TIMER_HOTKEY: &str = "screenshotSelfTimer";
+
+const ACTION_KEYS: [(&str, HotkeyAction); 21] = [
     ("startRecording", HotkeyAction::StartRecording),
     ("startStudioRecording", HotkeyAction::StartStudioRecording),
     ("startInstantRecording", HotkeyAction::StartInstantRecording),
@@ -86,6 +91,8 @@ const ACTION_KEYS: [(&str, HotkeyAction); 19] = [
     ("screenshotDisplay", HotkeyAction::ScreenshotDisplay),
     ("screenshotWindow", HotkeyAction::ScreenshotWindow),
     ("screenshotArea", HotkeyAction::ScreenshotArea),
+    (PREVIOUS_AREA_HOTKEY, HotkeyAction::ScreenshotPreviousArea),
+    (SELF_TIMER_HOTKEY, HotkeyAction::ScreenshotSelfTimer),
     (
         store::RECORDING_MARKER_HOTKEY,
         HotkeyAction::AddRecordingMarker,
@@ -150,7 +157,10 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
             ModePlan::Picker(TargetType::Area, selected.for_recording())
         }
         HotkeyAction::ScreenshotArea => ModePlan::Picker(TargetType::Area, Mode::Screenshot),
-        HotkeyAction::ScreenshotDisplay | HotkeyAction::ScreenshotWindow => ModePlan::Capture,
+        HotkeyAction::ScreenshotDisplay
+        | HotkeyAction::ScreenshotWindow
+        | HotkeyAction::ScreenshotPreviousArea
+        | HotkeyAction::ScreenshotSelfTimer => ModePlan::Capture,
         HotkeyAction::CycleRecordingMode => ModePlan::Select(match selected {
             Mode::Studio => Mode::Instant,
             Mode::Instant => Mode::Screenshot,
@@ -1131,6 +1141,8 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
                 None => tracing::warn!("no window under the cursor to screenshot"),
             }
         }
+        HotkeyAction::ScreenshotPreviousArea => crate::capture_overlay::capture_previous_area(cx),
+        HotkeyAction::ScreenshotSelfTimer => crate::capture_overlay::start_self_timer(cx),
         HotkeyAction::StartRecording
         | HotkeyAction::StartStudioRecording
         | HotkeyAction::StartInstantRecording
@@ -1544,9 +1556,10 @@ mod tests {
                     HotkeyAction::ScreenshotArea => {
                         ModePlan::Picker(TargetType::Area, Mode::Screenshot)
                     }
-                    HotkeyAction::ScreenshotWindow | HotkeyAction::ScreenshotDisplay => {
-                        ModePlan::Capture
-                    }
+                    HotkeyAction::ScreenshotWindow
+                    | HotkeyAction::ScreenshotDisplay
+                    | HotkeyAction::ScreenshotPreviousArea
+                    | HotkeyAction::ScreenshotSelfTimer => ModePlan::Capture,
                     HotkeyAction::CycleRecordingMode => ModePlan::Select(match selected {
                         Mode::Studio => Mode::Instant,
                         Mode::Instant => Mode::Screenshot,
@@ -1618,6 +1631,8 @@ mod tests {
             "screenshotDisplay",
             "screenshotWindow",
             "screenshotArea",
+            "screenshotPreviousArea",
+            "screenshotSelfTimer",
         ] {
             assert!(
                 HotkeyAction::from_store_key(key).is_some(),

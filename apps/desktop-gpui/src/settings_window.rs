@@ -2724,7 +2724,8 @@ impl SettingsWindow {
             ]
         };
 
-        vec![
+        let mut sections = self.render_capture_settings(cx);
+        sections.push(
             self.section(
                 tr::settings::screenshots::title(),
                 Some(tr::settings::screenshots::description()),
@@ -2732,7 +2733,8 @@ impl SettingsWindow {
                 children,
             )
             .into_any_element(),
-        ]
+        );
+        sections
     }
 
     fn render_screenshots_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5619,6 +5621,8 @@ fn format_project_name(template: &str) -> String {
 
 #[cfg(test)]
 mod server_change_tests;
+
+mod capture_section;
 
 const BITRATE_SLIDER_MIN: f32 = store::MIN_STUDIO_VIDEO_BITRATE_MBPS as f32;
 const BITRATE_SLIDER_MAX: f32 = store::MAX_STUDIO_VIDEO_BITRATE_MBPS as f32;
