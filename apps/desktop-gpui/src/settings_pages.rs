@@ -8884,17 +8884,22 @@ mod tests {
     #[test]
     fn every_screenshot_slot_is_listed_once_with_a_label_and_effect() {
         let group = screenshot_group_shortcuts();
-        assert_eq!(
-            &group[..6],
-            &[
-                "screenshotAllInOne",
-                "toggleDesktopIcons",
-                "openCaptureHistory",
-                "restoreLastCapture",
-                "screenshotArea",
-                "screenshotPreviousArea",
-            ]
-        );
+        // Linux hides the desktop icons slot; every other platform lists it.
+        let expected: Vec<&str> = [
+            "screenshotAllInOne",
+            "toggleDesktopIcons",
+            "openCaptureHistory",
+            "restoreLastCapture",
+            "screenshotArea",
+            "screenshotPreviousArea",
+        ]
+        .into_iter()
+        .filter(|key| {
+            crate::screenshot_entry::ShotAction::from_store_key(key)
+                .is_some_and(|action| action.supported())
+        })
+        .collect();
+        assert_eq!(&group[..expected.len()], expected.as_slice());
         for slot in [
             "screenshotAreaCopy",
             "screenshotAreaSave",
