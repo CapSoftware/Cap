@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="screenshot_title">Screenshot</string>
+    <string name="screenshot_close">Close</string>
+    <string name="screenshot_done">Done</string>
+    <string name="screenshot_tool_select">Select</string>
+    <string name="screenshot_tool_arrow">Arrow</string>
+    <string name="screenshot_tool_rectangle">Box</string>
+    <string name="screenshot_tool_circle">Circle</string>
+    <string name="screenshot_tool_text">Text</string>
+    <string name="screenshot_tool_draw">Draw</string>
+    <string name="screenshot_tool_highlight">Highlight</string>
+    <string name="screenshot_tool_blur">Blur</string>
+    <string name="screenshot_tool_pixelate">Pixelate</string>
+    <string name="screenshot_tool_crop">Crop</string>
+    <string name="screenshot_tool_style">Style</string>
+    <string name="screenshot_stroke">Width</string>
+    <string name="screenshot_delete">Delete</string>
+    <string name="screenshot_colour">Color %1$d of %2$d</string>
+    <string name="screenshot_text_placeholder">Type your text</string>
+    <string name="screenshot_crop_hint">Drag across the screenshot to crop it.</string>
+    <string name="screenshot_crop_reset">Reset</string>
+    <string name="screenshot_mask_hint">Drag over anything private to hide it.</string>
+    <string name="screenshot_share_title">Your screenshot is ready</string>
+    <string name="screenshot_copy">Copy</string>
+    <string name="screenshot_share">Share</string>
+    <string name="screenshot_save">Save</string>
+    <string name="screenshot_upload">Upload to Cap</string>
+    <string name="screenshot_upload_hint">Get a cap.so link anyone can open.</string>
+    <string name="screenshot_counting">Taking a screenshot</string>
+    <string name="screenshot_counting_detail">Cap captures your screen when the timer ends.</string>
+    <string name="screenshot_ready">Your screenshot is ready</string>
+    <string name="screenshot_ready_detail">Tap to mark it up and share it.</string>
+    <string name="screenshot_failed">Cap couldn\'t take a screenshot. Try again.</string>
+    <string name="screenshot_import_failed">Cap couldn\'t open that image.</string>
+    <string name="screenshot_export_failed">Cap couldn\'t render your screenshot.</string>
+    <string name="screenshot_copied">Screenshot copied</string>
+    <string name="screenshot_saved">Saved to Pictures/Cap</string>
+    <string name="screenshot_save_failed">Cap couldn\'t save the screenshot to your phone.</string>
+    <string name="screenshot_uploading">Uploading your screenshot</string>
+</resources>
