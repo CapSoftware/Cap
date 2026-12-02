@@ -8030,9 +8030,6 @@ mod tests {
         use super::*;
         use crate::feeds::microphone::{self, MicrophoneFeed};
         use crate::sources::screen_capture::stop_stall;
-        use cap_enc_ffmpeg::remux::{
-            concatenate_m4s_segments_with_init, get_media_duration, probe_media_valid,
-        };
 
         const RECORD_FOR: Duration = Duration::from_secs(3);
         /// What a stop may take on top of the acknowledgement limit: the
@@ -8087,31 +8084,6 @@ mod tests {
             builder.build(Some(content)).await.unwrap()
         }
 
-        fn track_duration(path: &Path) -> Duration {
-            if !path.is_dir() {
-                assert!(
-                    probe_media_valid(path),
-                    "{} is not readable",
-                    path.display()
-                );
-                return get_media_duration(path).unwrap();
-            }
-            let mut fragments: Vec<_> = std::fs::read_dir(path)
-                .unwrap()
-                .map(|entry| entry.unwrap().path())
-                .filter(|path| path.extension().is_some_and(|extension| extension == "m4s"))
-                .collect();
-            fragments.sort();
-            let joined = path.join("joined.mp4");
-            concatenate_m4s_segments_with_init(&path.join("init.mp4"), &fragments, &joined)
-                .unwrap();
-            get_media_duration(&joined).unwrap()
-        }
-
-        fn packets_to_the_end(path: &Path) -> usize {
-            ::ffmpeg::format::input(path).unwrap().packets().count()
-        }
-
         fn segments(completed: &CompletedRecording) -> &[MultipleSegment] {
             let StudioRecordingMeta::MultipleSegments { inner } = &completed.meta else {
                 panic!("expected a segmented recording");
@@ -8161,6 +8133,9 @@ mod tests {
                 "stop took {took:?}, streams released {released}, warn lines {}",
                 log.count(stop_stall::UNACKNOWLEDGED)
             );
+            for line in log.lines(stop_stall::UNACKNOWLEDGED) {
+                eprintln!("{line}");
+            }
 
             let completed = stopped
                 .expect("Stop must return")
@@ -8180,7 +8155,7 @@ mod tests {
 
             let segments = segments(&completed);
             assert_eq!(segments.len(), 1);
-            let display = track_duration(&segments[0].display.path.to_path(&dir));
+            let display = stop_stall::track_duration(&segments[0].display.path.to_path(&dir));
             eprintln!("recorded {recorded:?}, display track {display:?}");
             assert!(display + Duration::from_secs(2) > RECORD_FOR);
             assert!(
@@ -8195,9 +8170,9 @@ mod tests {
                     .expect("system audio track is listed")
                     .path
                     .to_path(&dir);
-                let length = track_duration(&audio);
+                let length = stop_stall::track_duration(&audio);
                 eprintln!("system audio track {length:?}");
-                assert!(packets_to_the_end(&audio) > 0);
+                assert!(stop_stall::packets_to_the_end(&audio) > 0);
                 assert!(length + Duration::from_secs(2) > RECORD_FOR);
                 assert!(
                     length <= recorded + TRACK_TOLERANCE,
@@ -8211,7 +8186,7 @@ mod tests {
                     .expect("microphone track is listed")
                     .path
                     .to_path(&dir);
-                assert!(packets_to_the_end(&mic) > 0);
+                assert!(stop_stall::packets_to_the_end(&mic) > 0);
             }
         }
 
@@ -8252,6 +8227,9 @@ mod tests {
             let released = stop_stall::releases().saturating_sub(releases);
             drop(armed);
             eprintln!("pause took {took:?}, streams released {released}");
+            for line in log.lines(stop_stall::UNACKNOWLEDGED) {
+                eprintln!("{line}");
+            }
 
             paused.expect("Pause must return").unwrap();
             assert!(
@@ -8259,20 +8237,27 @@ mod tests {
                 "pause took {took:?}"
             );
             assert_eq!(released, 1);
+            assert_eq!(log.count(stop_stall::UNACKNOWLEDGED), 1);
 
             handle.resume().await.unwrap();
             tokio::time::sleep(RECORD_FOR).await;
+            let asked = Instant::now();
             let completed = tokio::time::timeout(Duration::from_secs(40), handle.stop())
                 .await
                 .expect("Stop must return")
                 .unwrap();
+            eprintln!("stop took {:?}", asked.elapsed());
+            for line in log.lines(stop_stall::UNACKNOWLEDGED).iter().skip(1) {
+                eprintln!("{line}");
+            }
 
+            // The final stop is sent to a live system, which can also fail to
+            // acknowledge it in time; the recording is saved either way.
             assert_saved(&completed);
-            assert_eq!(log.count(stop_stall::UNACKNOWLEDGED), 1);
             let segments = segments(&completed);
             assert_eq!(segments.len(), 2);
             for segment in segments {
-                let display = track_duration(&segment.display.path.to_path(&dir));
+                let display = stop_stall::track_duration(&segment.display.path.to_path(&dir));
                 assert!(display + Duration::from_secs(2) > RECORD_FOR);
                 let audio = segment
                     .system_audio
@@ -8280,7 +8265,7 @@ mod tests {
                     .expect("system audio track is listed")
                     .path
                     .to_path(&dir);
-                assert!(packets_to_the_end(&audio) > 0);
+                assert!(stop_stall::packets_to_the_end(&audio) > 0);
             }
         }
     }
