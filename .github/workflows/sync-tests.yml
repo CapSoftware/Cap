@@ -227,6 +227,7 @@ jobs:
           cargo test --locked -p cap-editor --lib audio::tests::
           cargo test --locked -p cap-editor --lib audio_output::tests::
           cargo test --locked -p cap-editor --lib playback::tests::
+          cargo test --locked -p cap-editor --lib hover_analysis::tests::
 
       - name: Render farm engine
         if: contains(format(',{0},', matrix.parts), ',units,')

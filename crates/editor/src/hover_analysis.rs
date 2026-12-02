@@ -1,7 +1,7 @@
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use cap_project::CursorEvents;
@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 pub const DETECTOR_VERSION: u32 = 2;
 
 const CACHE_FILE: &str = "cursor-hover.json";
+const PROGRESS_FILE: &str = "cursor-hover.progress.json";
+const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Decoding stays on the analysis thread itself: decoder worker threads would
 /// not inherit its background priority on every platform.
@@ -26,8 +28,49 @@ struct HoverCache {
     changes_ms: Vec<f64>,
 }
 
+/// Where an interrupted analysis stopped. Decoding again from `warmup_ticks`
+/// refills the detector's frame ring by `ticks`, and the rest of its state is
+/// taken from here.
+///
+/// Times are kept as bit patterns: a float read back from JSON text is not
+/// always the float that was written.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HoverProgress {
+    version: u32,
+    display_bytes: u64,
+    cursor_offset_bits: u64,
+    ticks: i64,
+    warmup_ticks: i64,
+    detector: DetectorState,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DetectorState {
+    ring_hash: u64,
+    changes_bits: Vec<u64>,
+    last_active_bits: Option<u64>,
+    burst: Option<SavedBurst>,
+}
+
+/// An open burst, placed by how many frames back from the newest it began
+/// and last grew.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedBurst {
+    start_back: usize,
+    end_back: usize,
+    end_bits: u64,
+    quiet_before: bool,
+}
+
 fn cache_path(display: &Path) -> Option<PathBuf> {
     Some(display.parent()?.join(CACHE_FILE))
+}
+
+fn progress_path(display: &Path) -> Option<PathBuf> {
+    Some(display.parent()?.join(PROGRESS_FILE))
 }
 
 fn display_bytes(display: &Path) -> Option<u64> {
@@ -62,15 +105,60 @@ fn write_cache(display: &Path, changes_ms: &[f64]) -> Result<(), String> {
     std::fs::rename(&partial, &path).map_err(|e| e.to_string())
 }
 
+fn saved_progress(display: &Path, cursor_offset_ms: f64) -> Option<HoverProgress> {
+    let file = std::fs::read(progress_path(display)?).ok()?;
+    let progress: HoverProgress = serde_json::from_slice(&file).ok()?;
+    (progress.version == DETECTOR_VERSION
+        && Some(progress.display_bytes) == display_bytes(display)
+        && progress.cursor_offset_bits == cursor_offset_ms.to_bits()
+        && progress.warmup_ticks <= progress.ticks)
+        .then_some(progress)
+}
+
+fn write_progress(display: &Path, progress: &HoverProgress) -> Result<(), String> {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let path = progress_path(display).ok_or("display video has no folder")?;
+    // Each write has its own temporary file, so two analyses of one recording
+    // can only replace the saved progress whole. Either one's is a position
+    // the analysis can continue from.
+    let partial = path.with_extension(format!(
+        "json.{}.{}.partial",
+        std::process::id(),
+        WRITES.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(
+        &partial,
+        serde_json::to_vec(progress).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::rename(&partial, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&partial);
+        e.to_string()
+    })
+}
+
+fn clear_progress(display: &Path) {
+    if let Some(path) = progress_path(display) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Every display video the analysis has opened, so tests can prove it never
 /// decodes anything for projects that have not asked for it.
 #[cfg(test)]
 pub(crate) static OPENED_FOR_TEST: std::sync::Mutex<Vec<PathBuf>> =
     std::sync::Mutex::new(Vec::new());
 
+enum Run {
+    Finished(Vec<f64>),
+    Cancelled,
+    ResumeFailed,
+}
+
 /// `cursor_offset_ms` is added to video timestamps to reach cursor time.
 /// Waits while `should_pause` holds (playback, an export). Returns
-/// `Ok(None)` when cancelled, without saving anything.
+/// `Ok(None)` when cancelled, having saved how far it got: the next call
+/// continues from there and ends with the result an uninterrupted run gives.
 pub fn analyze(
     display: &Path,
     cursor: &CursorEvents,
@@ -84,6 +172,44 @@ pub fn analyze(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(display.to_path_buf());
+    if let Some(saved) = saved_progress(display, cursor_offset_ms) {
+        match run(
+            display,
+            cursor,
+            cursor_offset_ms,
+            cancel,
+            should_pause,
+            progress,
+            Some(saved),
+        )? {
+            Run::Finished(changes) => return Ok(Some(changes)),
+            Run::Cancelled => return Ok(None),
+            Run::ResumeFailed => clear_progress(display),
+        }
+    }
+    match run(
+        display,
+        cursor,
+        cursor_offset_ms,
+        cancel,
+        should_pause,
+        progress,
+        None,
+    )? {
+        Run::Finished(changes) => Ok(Some(changes)),
+        Run::Cancelled | Run::ResumeFailed => Ok(None),
+    }
+}
+
+fn run(
+    display: &Path,
+    cursor: &CursorEvents,
+    cursor_offset_ms: f64,
+    cancel: &AtomicBool,
+    should_pause: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(f32),
+    resume: Option<HoverProgress>,
+) -> Result<Run, String> {
     let mut input = ffmpeg::format::input(&display).map_err(|e| format!("open video: {e}"))?;
     let stream = input
         .streams()
@@ -109,7 +235,7 @@ pub fn analyze(
         .max(2) as u32
         / 2)
         * 2;
-    let mut scaler = ffmpeg::software::scaling::context::Context::get(
+    let scaler = ffmpeg::software::scaling::context::Context::get(
         decoder.format(),
         decoder.width(),
         decoder.height(),
@@ -120,42 +246,41 @@ pub fn analyze(
     )
     .map_err(|e| format!("create scaler: {e}"))?;
 
-    let pointer = PointerTrack::new(cursor);
-    let mut detector = HoverDetector::new(width as usize, height as usize);
-    let mut decoded = ffmpeg::frame::Video::empty();
-    let mut gray = ffmpeg::frame::Video::empty();
-    let mut drain = |decoder: &mut ffmpeg::decoder::Video,
-                     detector: &mut HoverDetector|
-     -> Result<(), String> {
-        while decoder.receive_frame(&mut decoded).is_ok() {
-            scaler
-                .run(&decoded, &mut gray)
-                .map_err(|e| format!("scale frame: {e}"))?;
-            let ticks = decoded.timestamp().or_else(|| decoded.pts()).unwrap_or(0);
-            let video_secs = ticks as f64 * seconds_per_tick;
-            let time_ms = video_secs * 1000.0 + cursor_offset_ms;
-            let stride = gray.stride(0);
-            let mut luma = Vec::with_capacity(width as usize * height as usize);
-            for row in gray.data(0).chunks(stride).take(height as usize) {
-                luma.extend_from_slice(&row[..width as usize]);
-            }
-            let position = pointer.position(time_ms).and_then(|(x, y)| {
-                let (px, py) = (x * f64::from(width), y * f64::from(height));
-                (px >= 0.0 && py >= 0.0 && px < f64::from(width) && py < f64::from(height))
-                    .then_some((px as usize, py as usize))
-            });
-            detector.push(time_ms, luma, position, pointer.busy(time_ms));
-            progress((video_secs / duration_secs).clamp(0.0, 1.0) as f32);
+    if let Some(saved) = &resume {
+        let warmup_ticks = saved
+            .warmup_ticks
+            .min(saved.ticks - (RESUME_WARMUP_MS / 1000.0 / seconds_per_tick).ceil() as i64);
+        let micros = (warmup_ticks as f64 * seconds_per_tick * 1_000_000.0).floor() as i64;
+        if input.seek(micros, ..micros).is_err() {
+            return Ok(Run::ResumeFailed);
         }
-        Ok(())
+    }
+
+    let mut frames = FrameFeed {
+        scaler,
+        decoded: ffmpeg::frame::Video::empty(),
+        gray: ffmpeg::frame::Video::empty(),
+        pointer: PointerTrack::new(cursor),
+        detector: HoverDetector::new(width as usize, height as usize),
+        width: width as usize,
+        height: height as usize,
+        seconds_per_tick,
+        duration_secs,
+        cursor_offset_ms,
+        resume,
+        resume_failed: false,
+        recent_ticks: VecDeque::with_capacity(RESUME_WARMUP_FRAMES + 1),
     };
+    // Progress is saved between packets, never inside a frame's analysis.
+    let mut saved_at = std::time::Instant::now();
 
     for (packet_stream, packet) in input.packets() {
         while should_pause() && !cancel.load(Ordering::Relaxed) {
             std::thread::sleep(PAUSE_POLL);
         }
         if cancel.load(Ordering::Relaxed) {
-            return Ok(None);
+            frames.save_progress(display);
+            return Ok(Run::Cancelled);
         }
         if packet_stream.index() != stream_index {
             continue;
@@ -163,14 +288,118 @@ pub fn analyze(
         decoder
             .send_packet(&packet)
             .map_err(|e| format!("send packet: {e}"))?;
-        drain(&mut decoder, &mut detector)?;
+        frames.drain(&mut decoder, progress)?;
+        if frames.resume_failed {
+            return Ok(Run::ResumeFailed);
+        }
+        if saved_at.elapsed() >= PROGRESS_INTERVAL {
+            frames.save_progress(display);
+            saved_at = std::time::Instant::now();
+        }
     }
     decoder.send_eof().map_err(|e| format!("send eof: {e}"))?;
-    drain(&mut decoder, &mut detector)?;
+    frames.drain(&mut decoder, progress)?;
+    if frames.resume_failed || frames.resume.is_some() {
+        return Ok(Run::ResumeFailed);
+    }
 
-    let changes = detector.finish();
+    let changes = frames.detector.finish();
     write_cache(display, &changes)?;
-    Ok(Some(changes))
+    clear_progress(display);
+    Ok(Run::Finished(changes))
+}
+
+struct FrameFeed {
+    scaler: ffmpeg::software::scaling::context::Context,
+    decoded: ffmpeg::frame::Video,
+    gray: ffmpeg::frame::Video,
+    pointer: PointerTrack,
+    detector: HoverDetector,
+    width: usize,
+    height: usize,
+    seconds_per_tick: f64,
+    duration_secs: f64,
+    cursor_offset_ms: f64,
+    /// The saved position still ahead; `None` once the detector has taken it
+    /// over, and in a run that started from the first frame.
+    resume: Option<HoverProgress>,
+    resume_failed: bool,
+    recent_ticks: VecDeque<i64>,
+}
+
+impl FrameFeed {
+    fn drain(
+        &mut self,
+        decoder: &mut ffmpeg::decoder::Video,
+        progress: &mut dyn FnMut(f32),
+    ) -> Result<(), String> {
+        while !self.resume_failed && decoder.receive_frame(&mut self.decoded).is_ok() {
+            self.scaler
+                .run(&self.decoded, &mut self.gray)
+                .map_err(|e| format!("scale frame: {e}"))?;
+            let ticks = self
+                .decoded
+                .timestamp()
+                .or_else(|| self.decoded.pts())
+                .unwrap_or(0);
+            let video_secs = ticks as f64 * self.seconds_per_tick;
+            let time_ms = video_secs * 1000.0 + self.cursor_offset_ms;
+            let stride = self.gray.stride(0);
+            let mut luma = Vec::with_capacity(self.width * self.height);
+            for row in self.gray.data(0).chunks(stride).take(self.height) {
+                luma.extend_from_slice(&row[..self.width]);
+            }
+            let (width, height) = (self.width as f64, self.height as f64);
+            let position = self.pointer.position(time_ms).and_then(|(x, y)| {
+                let (px, py) = (x * width, y * height);
+                (px >= 0.0 && py >= 0.0 && px < width && py < height)
+                    .then_some((px as usize, py as usize))
+            });
+            self.detector
+                .push(time_ms, luma, position, self.pointer.busy(time_ms));
+            if let Some(saved) = &self.resume
+                && ticks >= saved.ticks
+            {
+                if ticks == saved.ticks && self.detector.resume_from(&saved.detector) {
+                    self.resume = None;
+                } else {
+                    self.resume_failed = true;
+                }
+            }
+            if self.recent_ticks.len() > RESUME_WARMUP_FRAMES {
+                self.recent_ticks.pop_front();
+            }
+            self.recent_ticks.push_back(ticks);
+            progress((video_secs / self.duration_secs).clamp(0.0, 1.0) as f32);
+        }
+        Ok(())
+    }
+
+    /// Saves nothing while a saved position is still ahead: until then the
+    /// detector holds warm-up state, and the file on disk is the one to keep.
+    fn save_progress(&self, display: &Path) {
+        if self.resume.is_some() || self.resume_failed {
+            return;
+        }
+        let (Some(&warmup_ticks), Some(&ticks), Some(display_bytes)) = (
+            self.recent_ticks.front(),
+            self.recent_ticks.back(),
+            display_bytes(display),
+        ) else {
+            return;
+        };
+        let progress = HoverProgress {
+            version: DETECTOR_VERSION,
+            display_bytes,
+            cursor_offset_bits: self.cursor_offset_ms.to_bits(),
+            ticks,
+            warmup_ticks,
+            detector: self.detector.state(),
+        };
+        if let Err(error) = write_progress(display, &progress) {
+            tracing::debug!(%error, "could not save hover analysis progress");
+        }
+    }
 }
 
 /// Background priority for the calling thread, so the analysis only uses
@@ -317,6 +546,11 @@ const SCROLL_RATIO: f32 = 0.5;
 const MIN_SCROLL_TEXTURE: f32 = 6.0;
 const MERGE_MS: f64 = 120.0;
 const RING_FRAMES: usize = 48;
+/// How far before a saved position decoding starts again, in frames and in
+/// time. More than the ring needs, so a decoder that takes a few frames to
+/// settle after a seek still arrives with the ring the saved run had.
+const RESUME_WARMUP_FRAMES: usize = 2 * RING_FRAMES;
+const RESUME_WARMUP_MS: f64 = 2000.0;
 
 /// Streams frames and reports short, isolated bursts of change around the
 /// pointer: quiet before and after, a visibly different picture at some point,
@@ -486,6 +720,76 @@ impl HoverDetector {
         }
     }
 
+    /// A fingerprint of every frame in the ring, to tell whether a run that
+    /// started later holds the frames the saved one did.
+    fn ring_hash(&self) -> u64 {
+        let mut hash = RingHash::new();
+        for frame in &self.frames {
+            hash.word(frame.time_ms.to_bits());
+            hash.word(match frame.pointer {
+                Some((x, y)) => ((x as u64) << 32 | y as u64) + 1,
+                None => 0,
+            });
+            hash.word(u64::from(frame.busy) | u64::from(frame.active) << 1);
+            hash.word(u64::from(frame.global.to_bits()));
+            hash.bytes(&frame.luma);
+        }
+        hash.0
+    }
+
+    fn state(&self) -> DetectorState {
+        let newest = (self.first_index + self.frames.len()).saturating_sub(1);
+        DetectorState {
+            ring_hash: self.ring_hash(),
+            changes_bits: self.changes.iter().map(|ms| ms.to_bits()).collect(),
+            last_active_bits: self.last_active_ms.map(f64::to_bits),
+            burst: self.burst.map(|burst| SavedBurst {
+                start_back: newest - burst.start,
+                end_back: newest - burst.end,
+                end_bits: burst.end_ms.to_bits(),
+                quiet_before: burst.quiet_before,
+            }),
+        }
+    }
+
+    /// Continues a saved run from the frame it stopped on, if this detector's
+    /// ring holds the frames that run's did. Whatever this detector found or
+    /// had open on the way there came from warm-up frames and is dropped.
+    fn resume_from(&mut self, state: &DetectorState) -> bool {
+        let warmed_up = self.first_index + self.frames.len() > RING_FRAMES;
+        if !warmed_up || self.ring_hash() != state.ring_hash {
+            return false;
+        }
+        let newest = self.first_index + self.frames.len() - 1;
+        let burst = match state.burst {
+            Some(saved) if saved.end_back > saved.start_back => return false,
+            Some(saved) if saved.start_back + 1 < self.frames.len() => Some(Burst {
+                start: newest - saved.start_back,
+                end: newest - saved.end_back,
+                end_ms: f64::from_bits(saved.end_bits),
+                quiet_before: saved.quiet_before,
+            }),
+            // The frame before its start has left the ring, so it can still
+            // grow and close but can no longer become a change.
+            Some(saved) => Some(Burst {
+                start: newest,
+                end: newest,
+                end_ms: f64::from_bits(saved.end_bits),
+                quiet_before: false,
+            }),
+            None => None,
+        };
+        self.burst = burst;
+        self.last_active_ms = state.last_active_bits.map(f64::from_bits);
+        self.changes = state
+            .changes_bits
+            .iter()
+            .copied()
+            .map(f64::from_bits)
+            .collect();
+        true
+    }
+
     fn finish(mut self) -> Vec<f64> {
         if let Some(burst) = self.burst.take() {
             let last = self.first_index + self.frames.len() - 1;
@@ -588,6 +892,34 @@ impl HoverDetector {
             }
         }
         best < base * SCROLL_RATIO
+    }
+}
+
+/// FNV-1a over 8-byte words, written out so a saved fingerprint means the
+/// same on every platform and toolchain.
+struct RingHash(u64);
+
+impl RingHash {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn word(&mut self, word: u64) {
+        self.0 = (self.0 ^ word).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        let mut words = bytes.chunks_exact(8);
+        for word in &mut words {
+            let mut le = [0u8; 8];
+            le.copy_from_slice(word);
+            self.word(u64::from_le_bytes(le));
+        }
+        let mut le = [0u8; 8];
+        let rest = words.remainder();
+        le[..rest.len()].copy_from_slice(rest);
+        self.word(u64::from_le_bytes(le));
+        self.word(bytes.len() as u64);
     }
 }
 
@@ -770,5 +1102,539 @@ mod tests {
         ]));
         assert!(track.busy(2000.0));
         assert!(!track.busy(3400.0));
+    }
+
+    type Scripted = (f64, Vec<u8>, Option<(usize, usize)>, bool);
+
+    struct Script(u64);
+
+    impl Script {
+        fn below(&mut self, limit: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) % limit
+        }
+    }
+
+    /// A screen with everything the detector tells apart, at uneven frame
+    /// times: quiet stretches and long holds, a control lighting up briefly,
+    /// the same while a button is held, textured content scrolling under a
+    /// still pointer, and a patch that keeps changing like a playing video.
+    fn scripted_screen(seed: u64, count: usize) -> Vec<Scripted> {
+        let mut script = Script(seed | 1);
+        let texture: Vec<u8> = (0..W * H)
+            .map(|i| 150 + (((i % W) * 7 + (i / W) * 13) % 90) as u8)
+            .collect();
+        let mut frames = Vec::with_capacity(count);
+        let mut time = 0.0;
+        let (mut px, mut py) = (60, 40);
+        let (mut lit, mut held, mut scrolling, mut playing) = (0, 0, 0, 0);
+        let mut scrolled = 0;
+        for index in 0..count {
+            time += match script.below(12) {
+                0 => 250.0 + script.below(400) as f64,
+                1..=4 => 33.0,
+                _ => 16.0,
+            };
+            if lit == 0 && held == 0 && scrolling == 0 && playing == 0 {
+                match script.below(30) {
+                    0..=4 => lit = 1 + script.below(9),
+                    5 => {
+                        held = 4 + script.below(10);
+                        lit = held;
+                    }
+                    6 => scrolling = 5 + script.below(12),
+                    7 => playing = 20 + script.below(40),
+                    8..=10 => {
+                        px = 20 + script.below(80) as usize;
+                        py = 15 + script.below(50) as usize;
+                    }
+                    _ => {}
+                }
+            }
+            if scrolling > 0 {
+                scrolled += 3;
+                scrolling -= 1;
+            }
+            let mut luma: Vec<u8> = (0..W * H)
+                .map(|i| texture[(i + scrolled * W) % (W * H)])
+                .collect();
+            if lit > 0 {
+                luma = with_rect(luma, px - 12, py - 6, 24, 12, 40);
+                lit -= 1;
+            }
+            if playing > 0 {
+                luma = with_rect(luma, px - 10, py - 8, 20, 16, (index * 37 % 200) as u8);
+                playing -= 1;
+            }
+            let busy = held > 0;
+            held = held.saturating_sub(1);
+            let pointer = (script.below(60) != 0).then_some((px, py));
+            frames.push((time, luma, pointer, busy));
+        }
+        frames
+    }
+
+    fn feed(detector: &mut HoverDetector, frames: &[Scripted]) {
+        for (time_ms, luma, pointer, busy) in frames {
+            detector.push(*time_ms, luma.clone(), *pointer, *busy);
+        }
+    }
+
+    /// What `FrameFeed` does across two runs: the first stops after frame
+    /// `stop`, the second starts again a warm-up earlier, takes the saved
+    /// state over at that frame and carries on to the end.
+    fn interrupted_then_resumed(frames: &[Scripted], stop: usize) -> Option<Vec<f64>> {
+        let mut first = HoverDetector::new(W, H);
+        feed(&mut first, &frames[..=stop]);
+        let saved = first.state();
+
+        let by_time = frames
+            .partition_point(|frame| frame.0 <= frames[stop].0 - RESUME_WARMUP_MS)
+            .saturating_sub(1);
+        let start = stop.saturating_sub(RESUME_WARMUP_FRAMES).min(by_time);
+        let mut second = HoverDetector::new(W, H);
+        feed(&mut second, &frames[start..=stop]);
+        if !second.resume_from(&saved) {
+            return None;
+        }
+        feed(&mut second, &frames[stop + 1..]);
+        Some(second.finish())
+    }
+
+    /// The same, but the second run sees other frames until the ring's worth
+    /// before the saved position, as after a seek the decoder took a while to
+    /// settle from.
+    fn resumed_after_other_frames(
+        frames: &[Scripted],
+        other: &[Scripted],
+        stop: usize,
+    ) -> Option<Vec<f64>> {
+        let mut first = HoverDetector::new(W, H);
+        feed(&mut first, &frames[..=stop]);
+        let saved = first.state();
+
+        let ring_start = stop.checked_sub(RING_FRAMES)?;
+        let mut second = HoverDetector::new(W, H);
+        for (back, (_, luma, pointer, busy)) in other.iter().rev().enumerate() {
+            let time_ms = frames[ring_start].0 - 16.0 * (back + 1) as f64;
+            second.push(time_ms, luma.clone(), *pointer, *busy);
+        }
+        feed(&mut second, &frames[ring_start..=stop]);
+        if !second.resume_from(&saved) {
+            return None;
+        }
+        feed(&mut second, &frames[stop + 1..]);
+        Some(second.finish())
+    }
+
+    #[test]
+    fn a_resumed_detector_ends_with_the_uninterrupted_result() {
+        let mut found = Vec::new();
+        for seed in [3, 17, 2026] {
+            let frames = scripted_screen(seed, 260);
+            let other = scripted_screen(seed + 100, 24);
+            let mut whole = HoverDetector::new(W, H);
+            feed(&mut whole, &frames);
+            let expected = whole.finish();
+            found.push(expected.len());
+            for stop in 0..frames.len() - 1 {
+                match interrupted_then_resumed(&frames, stop) {
+                    Some(resumed) => {
+                        assert_eq!(resumed, expected, "seed {seed}, stopped after frame {stop}")
+                    }
+                    None => assert!(
+                        stop < RING_FRAMES,
+                        "seed {seed}: nothing to resume after frame {stop}"
+                    ),
+                }
+                match resumed_after_other_frames(&frames, &other, stop) {
+                    Some(resumed) => assert_eq!(
+                        resumed, expected,
+                        "seed {seed}, other frames before the ring, stopped after frame {stop}"
+                    ),
+                    None => assert!(
+                        stop < RING_FRAMES,
+                        "seed {seed}: nothing to resume after frame {stop}"
+                    ),
+                }
+            }
+        }
+        assert!(
+            found.iter().sum::<usize>() >= 6,
+            "the scripted screens had too few changes to find: {found:?}"
+        );
+    }
+
+    #[test]
+    fn a_detector_on_other_frames_refuses_to_resume() {
+        let frames = scripted_screen(5, 120);
+        let mut first = HoverDetector::new(W, H);
+        feed(&mut first, &frames[..=100]);
+        let saved = first.state();
+
+        let mut cold = HoverDetector::new(W, H);
+        feed(&mut cold, &frames[90..=100]);
+        assert!(!cold.resume_from(&saved));
+
+        let mut elsewhere = HoverDetector::new(W, H);
+        feed(&mut elsewhere, &frames[..=99]);
+        assert!(!elsewhere.resume_from(&saved));
+
+        let mut same = HoverDetector::new(W, H);
+        feed(&mut same, &frames[..=100]);
+        let impossible = DetectorState {
+            burst: Some(SavedBurst {
+                start_back: 2,
+                end_back: 3,
+                end_bits: 0,
+                quiet_before: true,
+            }),
+            ..saved.clone()
+        };
+        assert!(!same.resume_from(&impossible));
+        assert!(same.resume_from(&saved));
+    }
+
+    #[test]
+    fn saved_progress_reads_back_exactly() {
+        let progress = HoverProgress {
+            version: DETECTOR_VERSION,
+            display_bytes: u64::MAX,
+            cursor_offset_bits: (0.1f64 + 0.2).to_bits(),
+            ticks: i64::MAX,
+            warmup_ticks: i64::MIN,
+            detector: DetectorState {
+                ring_hash: u64::MAX - 1,
+                changes_bits: [0.1 + 0.2, 1e-7, 123_456.789, f64::MAX]
+                    .map(f64::to_bits)
+                    .to_vec(),
+                last_active_bits: Some(f64::MIN_POSITIVE.to_bits()),
+                burst: Some(SavedBurst {
+                    start_back: 7,
+                    end_back: 2,
+                    end_bits: (33.0f64 * 5.0).to_bits(),
+                    quiet_before: true,
+                }),
+            },
+        };
+        let read: HoverProgress =
+            serde_json::from_slice(&serde_json::to_vec(&progress).unwrap()).unwrap();
+        assert_eq!(read, progress);
+    }
+
+    const RECORDED_FPS: usize = 30;
+    const RECORDED_FRAMES: usize = 400;
+
+    /// A flat screen encoded as recordings are, where a control under a still
+    /// pointer lights up for a moment five times.
+    fn recorded_hovers(dir: &Path) -> (PathBuf, CursorEvents) {
+        use cap_enc_ffmpeg::{h264::H264Encoder, mp4::MP4File};
+
+        ffmpeg::init().ok();
+        let (width, height) = (320u32, 240u32);
+        let info = cap_media_info::VideoInfo::from_raw_ffmpeg(
+            cap_media_info::Pixel::NV12,
+            width,
+            height,
+            RECORDED_FPS as u32,
+        );
+        let mut file = MP4File::init(
+            "hover-analysis-test",
+            dir.join("display.mp4"),
+            false,
+            |output| H264Encoder::builder(info).build(output),
+            |_| None,
+        )
+        .unwrap();
+        let lit = [60..66, 140..143, 200..206, 290..296, 350..353];
+        for index in 0..RECORDED_FRAMES {
+            let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, width, height);
+            let stride = frame.stride(0);
+            let on = lit.iter().any(|span| span.contains(&index));
+            for (y, row) in frame.data_mut(0).chunks_mut(stride).enumerate() {
+                for (x, value) in row.iter_mut().enumerate() {
+                    *value = if on && (100..140).contains(&y) && (120..200).contains(&x) {
+                        60
+                    } else {
+                        200
+                    };
+                }
+            }
+            frame.data_mut(1).fill(128);
+            file.queue_video_frame(
+                frame,
+                std::time::Duration::from_secs_f64(index as f64 / RECORDED_FPS as f64),
+            )
+            .unwrap();
+        }
+        file.finish().unwrap();
+
+        let still = |time_ms| cap_project::CursorMoveEvent {
+            active_modifiers: Vec::new(),
+            cursor_id: "arrow".into(),
+            time_ms,
+            x: 0.5,
+            y: 0.5,
+        };
+        let cursor = CursorEvents {
+            clicks: Vec::new(),
+            moves: vec![still(0.0), still(60_000.0)],
+        };
+        (dir.join("display.mp4"), cursor)
+    }
+
+    /// Runs the analysis, cancelling once `stop_after` frames are analysed.
+    /// Returns its result and how many frames it analysed.
+    fn analysed(
+        display: &Path,
+        cursor: &CursorEvents,
+        stop_after: Option<usize>,
+    ) -> (Option<Vec<f64>>, usize) {
+        let cancel = AtomicBool::new(false);
+        let mut frames = 0;
+        let result = analyze(display, cursor, 0.0, &cancel, &|| false, &mut |_| {
+            frames += 1;
+            if Some(frames) == stop_after {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        })
+        .unwrap();
+        (result, frames)
+    }
+
+    #[test]
+    fn an_interrupted_analysis_ends_with_the_uninterrupted_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (display, cursor) = recorded_hovers(dir.path());
+        let cache = cache_path(&display).unwrap();
+        let progress = progress_path(&display).unwrap();
+
+        let (found, total) = analysed(&display, &cursor, None);
+        let found = found.unwrap();
+        assert!(found.len() >= 3, "changes found: {found:?}");
+        let expected = std::fs::read(&cache).unwrap();
+        assert!(!progress.exists());
+
+        // Just before, on and just after each change, and spread between.
+        let mut stops: Vec<usize> = found
+            .iter()
+            .map(|ms| (ms / 1000.0 * RECORDED_FPS as f64).round() as usize)
+            .flat_map(|frame| {
+                [
+                    frame.saturating_sub(1),
+                    frame,
+                    frame + 1,
+                    frame + 2,
+                    frame + 5,
+                ]
+            })
+            .chain([1, 30, 49, 97, 180, 250, total - 40])
+            .filter(|stop| (1..=total - 40).contains(stop))
+            .collect();
+        stops.sort_unstable();
+        stops.dedup();
+
+        let mut continued = 0;
+        for stop in stops {
+            std::fs::remove_file(&cache).unwrap();
+            let (stopped, _) = analysed(&display, &cursor, Some(stop));
+            assert_eq!(stopped, None, "not cancelled after {stop} frames");
+            assert!(!cache.exists());
+            assert!(progress.exists(), "no progress saved after {stop} frames");
+
+            let (resumed, decoded) = analysed(&display, &cursor, None);
+            assert_eq!(
+                resumed.as_ref(),
+                Some(&found),
+                "stopped after {stop} frames"
+            );
+            assert_eq!(
+                std::fs::read(&cache).unwrap(),
+                expected,
+                "stopped after {stop} frames"
+            );
+            assert!(!progress.exists());
+            continued += usize::from(decoded < total);
+        }
+        assert!(
+            continued > 0,
+            "every resume started again from the first frame"
+        );
+    }
+
+    #[test]
+    fn an_analysis_interrupted_twice_ends_with_the_uninterrupted_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (display, cursor) = recorded_hovers(dir.path());
+        let cache = cache_path(&display).unwrap();
+        let (found, _) = analysed(&display, &cursor, None);
+        let expected = std::fs::read(&cache).unwrap();
+        std::fs::remove_file(&cache).unwrap();
+
+        assert_eq!(analysed(&display, &cursor, Some(150)).0, None);
+        // The second run stops while it is still warming up, then after it
+        // has passed the saved position.
+        assert_eq!(analysed(&display, &cursor, Some(20)).0, None);
+        assert_eq!(analysed(&display, &cursor, Some(230)).0, None);
+        assert_eq!(analysed(&display, &cursor, None).0, found);
+        assert_eq!(std::fs::read(&cache).unwrap(), expected);
+    }
+
+    #[test]
+    fn closing_while_the_analysis_is_paused_keeps_its_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let (display, cursor) = recorded_hovers(dir.path());
+        let cache = cache_path(&display).unwrap();
+        let (found, _) = analysed(&display, &cursor, None);
+        let expected = std::fs::read(&cache).unwrap();
+        std::fs::remove_file(&cache).unwrap();
+
+        // Playback or an export pauses the analysis, and the editor closes
+        // before it is let go again.
+        let cancel = AtomicBool::new(false);
+        let frames = std::cell::Cell::new(0);
+        let paused = || {
+            let pause = frames.get() >= 170;
+            if pause {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            pause
+        };
+        let stopped = analyze(&display, &cursor, 0.0, &cancel, &paused, &mut |_| {
+            frames.set(frames.get() + 1)
+        })
+        .unwrap();
+        assert_eq!(stopped, None);
+        assert!(progress_path(&display).unwrap().exists());
+
+        assert_eq!(analysed(&display, &cursor, None).0, found);
+        assert_eq!(std::fs::read(&cache).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_pause_that_ends_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (display, cursor) = recorded_hovers(dir.path());
+        let cache = cache_path(&display).unwrap();
+        let (found, _) = analysed(&display, &cursor, None);
+        let expected = std::fs::read(&cache).unwrap();
+        std::fs::remove_file(&cache).unwrap();
+
+        // Hover anchors switched off and on again: paused, then let go.
+        let cancel = AtomicBool::new(false);
+        let frames = std::cell::Cell::new(0);
+        let polls = std::cell::Cell::new(0);
+        let paused = || {
+            let pause = frames.get() >= 170 && polls.get() < 2;
+            if pause {
+                polls.set(polls.get() + 1);
+            }
+            pause
+        };
+        let finished = analyze(&display, &cursor, 0.0, &cancel, &paused, &mut |_| {
+            frames.set(frames.get() + 1)
+        })
+        .unwrap();
+        assert_eq!(polls.get(), 2);
+        assert_eq!(finished, found);
+        assert_eq!(std::fs::read(&cache).unwrap(), expected);
+    }
+
+    #[test]
+    fn progress_that_does_not_fit_starts_the_analysis_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (display, cursor) = recorded_hovers(dir.path());
+        let cache = cache_path(&display).unwrap();
+        let progress = progress_path(&display).unwrap();
+        let (found, total) = analysed(&display, &cursor, None);
+        let found = found.unwrap();
+        let expected = std::fs::read(&cache).unwrap();
+        std::fs::remove_file(&cache).unwrap();
+
+        assert_eq!(analysed(&display, &cursor, Some(250)).0, None);
+        let saved = saved_progress(&display, 0.0).unwrap();
+        assert_eq!(saved_progress(&display, 16.0), None);
+
+        let unreadable: [(&str, Vec<u8>); 4] = [
+            ("damaged", b"{\"version\":".to_vec()),
+            (
+                "another detector",
+                serde_json::to_vec(&HoverProgress {
+                    version: DETECTOR_VERSION + 1,
+                    ..saved.clone()
+                })
+                .unwrap(),
+            ),
+            (
+                "another video",
+                serde_json::to_vec(&HoverProgress {
+                    display_bytes: saved.display_bytes + 1,
+                    ..saved.clone()
+                })
+                .unwrap(),
+            ),
+            (
+                "a warm-up after its own position",
+                serde_json::to_vec(&HoverProgress {
+                    warmup_ticks: saved.ticks + 1,
+                    ..saved.clone()
+                })
+                .unwrap(),
+            ),
+        ];
+        for (what, bytes) in unreadable {
+            std::fs::write(&progress, bytes).unwrap();
+            assert_eq!(saved_progress(&display, 0.0), None, "{what}");
+            let (again, decoded) = analysed(&display, &cursor, None);
+            assert_eq!(again.as_ref(), Some(&found), "{what}");
+            assert_eq!(decoded, total, "{what}");
+            assert_eq!(std::fs::read(&cache).unwrap(), expected, "{what}");
+            assert!(!progress.exists(), "{what}");
+            std::fs::remove_file(&cache).unwrap();
+        }
+
+        // Readable, but not a state this video's frames lead to: the run
+        // notices at the saved position and starts again from the first frame.
+        let other_ring = DetectorState {
+            ring_hash: saved.detector.ring_hash ^ 1,
+            ..saved.detector.clone()
+        };
+        let mismatched = [
+            (
+                "another ring",
+                HoverProgress {
+                    detector: other_ring.clone(),
+                    ..saved.clone()
+                },
+            ),
+            (
+                "a position between frames",
+                HoverProgress {
+                    ticks: saved.ticks + 1,
+                    ..saved.clone()
+                },
+            ),
+            (
+                "another ring and changes that were never found",
+                HoverProgress {
+                    detector: DetectorState {
+                        changes_bits: vec![1f64.to_bits(), 2f64.to_bits()],
+                        ..other_ring
+                    },
+                    ..saved.clone()
+                },
+            ),
+        ];
+        for (what, wrong) in mismatched {
+            write_progress(&display, &wrong).unwrap();
+            let (again, decoded) = analysed(&display, &cursor, None);
+            assert_eq!(again.as_ref(), Some(&found), "{what}");
+            assert!(decoded > total, "{what}");
+            assert_eq!(std::fs::read(&cache).unwrap(), expected, "{what}");
+            assert!(!progress.exists(), "{what}");
+            std::fs::remove_file(&cache).unwrap();
+        }
     }
 }
