@@ -84,7 +84,7 @@ const KEY_ZOOM_STEP: f32 = 0.2;
 const LOCKED_HOVER_OPACITY: f32 = 0.2;
 /// How often a locked pin checks where the pointer is: it receives no mouse
 /// events of its own while clicks go through it.
-const LOCK_POLL: Duration = Duration::from_millis(33);
+const LOCK_POLL: Duration = Duration::from_millis(16);
 const NUDGE: f32 = 1.;
 const NUDGE_FAST: f32 = 10.;
 const TOOLTIP_DELAY: Duration = Duration::from_millis(2100);
@@ -100,7 +100,7 @@ mod curves {
     pub const CHROME_IN: Curve = Curve::new(211, CSS_EASE);
     pub const CHROME_OUT: Curve = Curve::new(176, Easing::CubicBezier(0.4, 0.43, 0.29, 0.89));
     pub const LOCKED_FADE: Curve = Curve::new(203, CSS_EASE);
-    pub const LOCKED_RESTORE: Curve = Curve::new(232, CSS_EASE);
+    pub const LOCKED_RESTORE: Curve = Curve::new(205, CSS_EASE);
     pub const CLOSE_TO_SCALE: f32 = 0.4;
     pub const CLOSE_SCALE: Curve = Curve::new(155, Easing::CubicBezier(0.82, 0.1, 0.6, 0.2)).delayed(15);
     pub const CLOSE_ALPHA: Curve = Curve::new(170, Easing::CubicBezier(0.91, 0.06, 0.68, 0.2));
@@ -1094,6 +1094,9 @@ pub struct PinView {
     scale: crate::motion::Tween,
     alpha: crate::motion::Tween,
     closing: bool,
+    /// One more shadow refresh is owed after the last animated frame.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    shadow_stale: bool,
 }
 
 impl PinView {
@@ -1109,19 +1112,6 @@ impl PinView {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.on_release(move |_, cx| forget(id, cx)).detach();
-        // The shadow follows what the window drew when it was computed, which
-        // mid-appear is a small, faint image.
-        #[cfg(target_os = "macos")]
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(curves::APPEAR_SCALE.total() + Duration::from_millis(34))
-                .await;
-            this.update_in(cx, |this, window, _| {
-                mac::refresh_shadow(window, this.settings.shadow && !this.closing)
-            })
-            .ok();
-        })
-        .detach();
         Self {
             id,
             png,
@@ -1145,6 +1135,7 @@ impl PinView {
             scale: appear_tween(curves::APPEAR_FROM_SCALE, curves::APPEAR_SCALE),
             alpha: appear_tween(0., curves::APPEAR_ALPHA),
             closing: false,
+            shadow_stale: true,
         }
     }
 
@@ -1303,8 +1294,6 @@ impl PinView {
             cx.defer(move |cx| forget(id, cx));
             return;
         }
-        #[cfg(target_os = "macos")]
-        mac::refresh_shadow(window, false);
         let now = std::time::Instant::now();
         self.scale
             .set(curves::CLOSE_TO_SCALE, curves::CLOSE_SCALE, now);
@@ -1385,8 +1374,9 @@ impl PinView {
             return;
         }
         self.locked = locked;
+        let pointer_on_pin = pointer_inside(window);
         self.hovered = false;
-        self.locked_hover = false;
+        self.locked_hover = locked && pointer_on_pin;
         let id = self.id;
         if locked {
             // The pointer is on the lock button that was just clicked, so the
@@ -1408,17 +1398,7 @@ impl PinView {
             // gpui reports hover only when it changes, and an unlock from the
             // lock button leaves the pointer on the pin: show the controls
             // without waiting for it to leave and come back.
-            self.hovered = global_pointer(window).is_some_and(|pointer| {
-                let bounds = window.bounds();
-                let local = (
-                    pointer.0 - f32::from(bounds.origin.x),
-                    pointer.1 - f32::from(bounds.origin.y),
-                );
-                local.0 >= 0.
-                    && local.1 >= 0.
-                    && local.0 < f32::from(bounds.size.width)
-                    && local.1 < f32::from(bounds.size.height)
-            });
+            self.hovered = pointer_on_pin;
         }
         self.sync_transitions();
         cx.defer(move |cx| mark_locked(id, locked, cx));
@@ -1539,6 +1519,7 @@ impl PinView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        window.focus(&self.focus, cx);
         self.sync_frame(window);
         let screen = screen_point(event.position, window);
         self.corner_drag = Some(CornerDrag {
@@ -1705,6 +1686,20 @@ fn global_pointer(window: &Window) -> Option<(f32, f32)> {
     }
 }
 
+fn pointer_inside(window: &Window) -> bool {
+    global_pointer(window).is_some_and(|pointer| {
+        let bounds = window.bounds();
+        let local = (
+            pointer.0 - f32::from(bounds.origin.x),
+            pointer.1 - f32::from(bounds.origin.y),
+        );
+        local.0 >= 0.
+            && local.1 >= 0.
+            && local.0 < f32::from(bounds.size.width)
+            && local.1 < f32::from(bounds.size.height)
+    })
+}
+
 fn screen_point(position: Point<Pixels>, window: &Window) -> (f32, f32) {
     let origin = window.bounds().origin;
     (
@@ -1771,6 +1766,20 @@ impl Render for PinView {
         let dim = crate::motion::level(&self.locked_dim, window, cx);
         let scale = crate::motion::level(&self.scale, window, cx);
         let alpha = crate::motion::level(&self.alpha, window, cx);
+        // AppKit keeps a borderless window's shadow from when it was last
+        // computed, so a fading or shrinking pin would keep a full-strength
+        // outline; recompute it on every frame the content changes.
+        #[cfg(target_os = "macos")]
+        {
+            let now = std::time::Instant::now();
+            let moving = [&self.locked_dim, &self.scale, &self.alpha]
+                .iter()
+                .any(|tween| tween.sample(now).1);
+            if moving || self.shadow_stale {
+                self.shadow_stale = moving;
+                mac::refresh_shadow(window, self.settings.shadow);
+            }
+        }
         let locked = self.locked;
         let chrome_visible = chrome > 0.001;
         let show_controls = !locked && chrome_visible;
