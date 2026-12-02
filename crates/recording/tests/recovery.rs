@@ -137,9 +137,12 @@ impl TestRecording {
                         cursor: None,
                         keyboard: None,
                         display_notch: None,
+                        cursor_shape_version: None,
                     }],
                     cursors: Cursors::default(),
                     status: Some(status),
+                    cursor_shape_version: 0,
+                    audio_only: false,
                 },
             })),
         };
@@ -739,10 +742,16 @@ fn test_recovery_error_types() {
         "NoRecoverableSegments error should format correctly"
     );
 
-    let meta_save_error = RecoveryError::MetaSave;
+    let meta_save_error = RecoveryError::MetaSave {
+        path: PathBuf::from("project.cap/recording-meta.json"),
+        source: std::io::Error::from_raw_os_error(32),
+    };
+    let message = format!("{meta_save_error}");
     assert!(
-        format!("{meta_save_error}").contains("Meta save failed"),
-        "MetaSave error should format correctly"
+        message.contains("Meta save failed")
+            && message.contains("recording-meta.json")
+            && message.contains("os error 32"),
+        "MetaSave error should name the path and the OS error: {message}"
     );
 
     let unplayable_error =
@@ -1333,6 +1342,61 @@ fn recover_after_simulated_crash_produces_playable_mp4_with_preserved_duration()
         !display_dir.exists() || std::fs::read_dir(&display_dir).unwrap().next().is_none(),
         "display/ fragment dir should be emptied or removed after successful recovery"
     );
+}
+
+#[test]
+fn recover_after_crash_recovers_segments_the_in_progress_manifest_never_listed() {
+    test_utils::init_tracing();
+
+    let listed = TestRecording::new().unwrap();
+    let display_dir = listed.create_display_dir(0).unwrap();
+    let mut encoder = SegmentedVideoEncoder::init(
+        display_dir.clone(),
+        synthetic_video_info(30),
+        SegmentedVideoEncoderConfig::default(),
+    )
+    .unwrap();
+    let initial_manifest = fs::read(display_dir.join("manifest.json")).unwrap();
+    for i in 0..180u64 {
+        encoder
+            .queue_frame(
+                make_synthetic_video_frame(320, 240),
+                Duration::from_nanos(i * 1_000_000_000 / 30),
+            )
+            .unwrap();
+    }
+    drop(encoder);
+    assert_ne!(
+        fs::read(display_dir.join("manifest.json")).unwrap(),
+        initial_manifest
+    );
+
+    let unlisted = TestRecording::new().unwrap();
+    copy_dir_recursive(listed.path(), unlisted.path()).unwrap();
+    let unlisted_display = unlisted.path().join("content/segments/segment-0/display");
+    fs::write(unlisted_display.join("manifest.json"), &initial_manifest).unwrap();
+
+    let mut recovered = Vec::new();
+    for recording in [&listed, &unlisted] {
+        recording
+            .write_recording_meta(StudioRecordingStatus::InProgress)
+            .unwrap();
+        let incomplete = RecoveryManager::inspect_recording(recording.path())
+            .expect("inspect should find recoverable fragments");
+        RecoveryManager::recover(&incomplete).expect("recovery should succeed");
+        let display_mp4 = recording
+            .path()
+            .join("content/segments/segment-0/display.mp4");
+        assert!(probe_video_can_decode(&display_mp4).unwrap());
+        recovered.push((
+            cap_enc_ffmpeg::remux::get_media_duration(&display_mp4).unwrap(),
+            fs::read(&display_mp4).unwrap(),
+        ));
+    }
+
+    assert!(recovered[0].0 >= Duration::from_secs(4));
+    assert_eq!(recovered[0].0, recovered[1].0);
+    assert!(recovered[0].1 == recovered[1].1);
 }
 
 #[test]
@@ -2331,6 +2395,8 @@ fn recovery_aligns_tracks_with_the_start_times_persisted_while_recording() {
                 segments: Vec::new(),
                 cursors: Cursors::default(),
                 status: Some(StudioRecordingStatus::InProgress),
+                cursor_shape_version: 0,
+                audio_only: false,
             },
         })),
     };
@@ -2385,6 +2451,8 @@ fn recovery_keeps_the_camera_frame_rate_of_an_interrupted_recording() {
                 segments: Vec::new(),
                 cursors: Cursors::default(),
                 status: Some(StudioRecordingStatus::InProgress),
+                cursor_shape_version: 0,
+                audio_only: false,
             },
         })),
     };
