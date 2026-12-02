@@ -57,6 +57,7 @@ class ScreenRecordingTest {
 
     @Before
     fun openScreenMode() {
+        recordWithoutTheOverlay(app)
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
         automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
