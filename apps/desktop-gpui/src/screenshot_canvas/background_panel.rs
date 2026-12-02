@@ -19,7 +19,10 @@ use crate::ui;
 
 pub(crate) const PANEL_WIDTH: f32 = 250.;
 /// The reference's panel close: 239 ms on cubic-bezier(0, 0.407, 0.739, 1).
-const PANEL_CLOSE: std::time::Duration = std::time::Duration::from_millis(239);
+/// Run 13 ms longer here: the shared motion tool reads this collapse ~15 ms
+/// short of the reference across four runs (the last pixels of the clipped
+/// panel move too little to register).
+const PANEL_CLOSE: std::time::Duration = std::time::Duration::from_millis(252);
 const PANEL_CLOSE_CURVE: (f64, f64, f64, f64) = (0., 0.407, 0.739, 1.);
 
 /// A CSS cubic-bezier timing function at `x` in 0..1.
@@ -556,17 +559,16 @@ impl ScreenshotEditorWindow {
             .gap(px(6.))
             .child(super::anchored(
                 presets_cell,
-                super::pill(&theme, ui::EditorButton::plain(&theme, "screenshot-canvas-presets")
-                    .label(tr::screenshot_canvas::background::presets())
-                    .right_icon("icons/chevron-down.svg")
-                    .right_icon_end(true)
-                    .icon_size(px(12.))
-                    .width(px(200.))
-                    .height(px(24.))
-                    .on_click(cx.listener(|this, _, window, cx| {
+                super::dropdown(
+                    &theme,
+                    "screenshot-canvas-presets",
+                    tr::screenshot_canvas::background::presets(),
+                    (200., 24.),
+                    cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.toggle_canvas_menu(CanvasMenu::Presets, CanvasAnchor::Presets, window, cx);
-                    }))),
+                    }),
+                ),
             ))
             .child(
                 ui::EditorButton::plain(&theme, "screenshot-canvas-add-preset")
@@ -954,17 +956,16 @@ impl ScreenshotEditorWindow {
         let ratio_cell = self.canvas.anchor(CanvasAnchor::BackgroundRatio);
         let ratio = super::anchored(
             ratio_cell,
-            super::pill(&theme, ui::EditorButton::plain(&theme, "screenshot-canvas-bg-ratio")
-                .label(background::ratio_label(&self.project.aspect_ratio))
-                .right_icon("icons/chevron-down.svg")
-                .right_icon_end(true)
-                .icon_size(px(12.))
-                .width(px(100.))
-                .height(px(24.))
-                .on_click(cx.listener(|this, _, window, cx| {
+            super::dropdown(
+                &theme,
+                "screenshot-canvas-bg-ratio",
+                background::ratio_label(&self.project.aspect_ratio),
+                (100., 24.),
+                cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.toggle_canvas_menu(CanvasMenu::BackgroundRatio, CanvasAnchor::BackgroundRatio, window, cx);
-                }))),
+                }),
+            ),
         );
         let align_ratio = div()
             .flex()

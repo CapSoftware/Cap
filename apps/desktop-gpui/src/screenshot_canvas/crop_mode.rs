@@ -750,18 +750,16 @@ impl ScreenshotEditorWindow {
             )
             .child(super::anchored(
                 ratio_cell,
-                super::pill(&theme, ui::EditorButton::plain(&theme, "screenshot-canvas-crop-ratio")
-                    .label(ratio_label)
-                    .right_icon("icons/chevron-down.svg")
-                    .right_icon_end(true)
-                    .icon_size(px(12.))
-                    .width(px(114.))
-                    .height(px(26.))
-                    .tooltip(&theme, tr::screenshot_canvas::crop::ratio())
-                    .on_click(cx.listener(|this, _, window, cx| {
+                super::dropdown(
+                    &theme,
+                    "screenshot-canvas-crop-ratio",
+                    ratio_label,
+                    (114., 26.),
+                    cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.toggle_canvas_menu(CanvasMenu::CropRatio, CanvasAnchor::CropRatio, window, cx);
-                    }))),
+                    }),
+                ),
             ))
             .child(field(SizeField::CropWidth))
             .child(

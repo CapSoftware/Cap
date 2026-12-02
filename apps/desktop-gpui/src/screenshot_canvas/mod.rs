@@ -248,6 +248,49 @@ pub(crate) fn pill(theme: &crate::theme::Theme, child: impl gpui::IntoElement) -
         .into_any_element()
 }
 
+/// A filled dropdown trigger: label on the left, chevron on the right.
+pub(crate) fn dropdown(
+    theme: &crate::theme::Theme,
+    id: &'static str,
+    label: impl Into<gpui::SharedString>,
+    size: (f32, f32),
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::AnyElement {
+    use gpui::{
+        InteractiveElement as _, IntoElement as _, ParentElement as _,
+        StatefulInteractiveElement as _, Styled as _, div, px, svg,
+    };
+    let hover = theme.gray_4;
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_between()
+        .gap(px(6.))
+        .w(px(size.0))
+        .h(px(size.1))
+        .px(px(9.))
+        .rounded(px(7.))
+        .bg(theme.gray_3)
+        .hover(move |style| style.bg(hover))
+        .cursor_pointer()
+        .text_size(px(12.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(theme.gray_12)
+        .child(div().truncate().child(label.into()))
+        .child(
+            svg()
+                .path("icons/chevron-down.svg")
+                .size(px(10.))
+                .flex_shrink_0()
+                .text_color(theme.gray_10),
+        )
+        .on_click(on_click)
+        .into_any_element()
+}
+
 impl ScreenshotEditorWindow {
     pub(crate) fn canvas_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.canvas.info = canvas_info(&self.bundle);
