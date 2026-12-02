@@ -874,7 +874,7 @@ impl SettingsWindow {
             .child(div().mt(px(21.)).child(self.render_token_grid(cx)))
             .child(
                 div()
-                    .mt(px(13.))
+                    .mt(px(15.))
                     .flex()
                     .flex_col()
                     .gap(px(10.))
@@ -942,6 +942,7 @@ impl SettingsWindow {
                     children.push(
                         div()
                             .id(SharedString::from(format!("output-field-token-{start}")))
+                            .mx(px(3.))
                             .cursor_grab()
                             .child(chip_body(code.clone(), chip_fill(&theme), theme.settings_text()))
                             .on_click(cx.listener(move |this, _, window, cx| {
