@@ -25,6 +25,11 @@ use global_hotkey::{
 };
 use gpui::{App, Global, PromptButton, PromptLevel};
 
+#[cfg(target_os = "windows")]
+mod print_screen;
+
+type HotkeyEvent = (GlobalHotKeyEvent, std::time::Instant);
+
 use crate::{
     app_windows,
     i18n::tr,
@@ -192,6 +197,8 @@ struct Hotkeys {
     recording_scopes: RecordingScopes,
     #[cfg(target_os = "linux")]
     capture_stop: Option<HotKey>,
+    #[cfg(target_os = "windows")]
+    print_screen: print_screen::Bindings,
 }
 
 impl Global for Hotkeys {}
@@ -226,6 +233,7 @@ impl Hotkeys {
 /// fires on the OS event seam, so it only forwards into a channel; the gpui
 /// task dispatches with a clean borrow -- the tray-channel discipline.
 pub fn init(cx: &mut App) {
+    let (tx, rx) = flume::unbounded::<HotkeyEvent>();
     cx.set_global(Hotkeys {
         manager: None,
         bindings: Vec::new(),
@@ -234,6 +242,8 @@ pub fn init(cx: &mut App) {
         recording_scopes: RecordingScopes::default(),
         #[cfg(target_os = "linux")]
         capture_stop: None,
+        #[cfg(target_os = "windows")]
+        print_screen: print_screen::Bindings::new(tx.clone()),
     });
     store::seed_recording_marker_hotkey();
     store::seed_draw_hotkey();
@@ -241,7 +251,6 @@ pub fn init(cx: &mut App) {
 
     // The press instant is taken on the OS callback, before the hop to the
     // main thread, so a recording marker lands where the key went down.
-    let (tx, rx) = flume::unbounded::<(GlobalHotKeyEvent, std::time::Instant)>();
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         let _ = tx.send((event, std::time::Instant::now()));
     }));
@@ -374,6 +383,8 @@ pub fn unavailable_actions(cx: &App) -> Vec<&'static str> {
 
 fn unregister_all(cx: &mut App) {
     let hotkeys = cx.global_mut::<Hotkeys>();
+    #[cfg(target_os = "windows")]
+    hotkeys.print_screen.clear();
     // Two actions on one combo share one OS registration, so unregister each
     // combo once.
     let mut old: Vec<HotKey> = Vec::new();
@@ -903,9 +914,7 @@ fn register_binding(hotkeys: &mut Hotkeys, action: HotkeyAction, hotkey: HotKey)
         hotkeys.bindings.push((hotkey, action));
         return;
     }
-    let registered = hotkeys
-        .manager()
-        .and_then(|manager| manager.register(hotkey).map_err(|error| error.to_string()));
+    let registered = register_hotkey(hotkeys, hotkey);
     match registered {
         Ok(()) => {
             hotkeys
@@ -920,6 +929,25 @@ fn register_binding(hotkeys: &mut Hotkeys, action: HotkeyAction, hotkey: HotKey)
             }
         }
     }
+}
+
+fn register_hotkey(hotkeys: &mut Hotkeys, hotkey: HotKey) -> Result<(), String> {
+    hotkeys
+        .manager()?
+        .register(hotkey)
+        .map_err(|error| error.to_string())?;
+    #[cfg(target_os = "windows")]
+    if hotkey.key == Code::PrintScreen
+        && let Err(error) = hotkeys.print_screen.register(hotkey.mods)
+    {
+        if let Some(manager) = &hotkeys.manager
+            && let Err(error) = manager.unregister(hotkey)
+        {
+            tracing::warn!("unregistering Print Screen after hook setup failed: {error}");
+        }
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 /// Recording-scoped actions bound to `id` in the store but not registered
@@ -1010,6 +1038,10 @@ fn unregister_scoped(cx: &mut App) {
             .any(|(existing, _)| existing.id() == hotkey.id())
         {
             continue;
+        }
+        #[cfg(target_os = "windows")]
+        if hotkey.key == Code::PrintScreen {
+            hotkeys.print_screen.unregister(hotkey.mods);
         }
         if let Some(manager) = &hotkeys.manager
             && let Err(error) = manager.unregister(hotkey)
@@ -1355,6 +1387,8 @@ mod tests {
             recording_scopes: super::RecordingScopes::default(),
             #[cfg(target_os = "linux")]
             capture_stop: None,
+            #[cfg(target_os = "windows")]
+            print_screen: super::print_screen::Bindings::new(flume::unbounded().0),
         };
         assert!(hotkeys.idle());
         hotkeys.release_idle_manager();
