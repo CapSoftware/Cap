@@ -181,14 +181,26 @@ class ScreenRecordingService : Service() {
         RecordingUploads.markActive(job.id, true)
         uploads.begin(job)
         val capture =
-            ScreenCapture(
-                started,
-                size,
-                resources.configuration.densityDpi,
-                FPS,
-                writer.inputSurface,
-            ) {
-                main.post { stop(ScreenRecordingStop.FAILED) }
+            try {
+                ScreenCapture(
+                    started,
+                    size,
+                    resources.configuration.densityDpi,
+                    FPS,
+                    writer.inputSurface,
+                ) {
+                    main.post { stop(ScreenRecordingStop.FAILED) }
+                }
+            } catch (_: IllegalStateException) {
+                writer.cancel {
+                    main.post {
+                        scope.launch {
+                            concludeScreenRecording(uploads, services.api, job.id, 0.0)
+                            fail(R.string.screen_recording_start_failed)
+                        }
+                    }
+                }
+                return
             }
         val audio =
             if (microphone) MicrophoneCapture(writer::appendAudio)
@@ -277,6 +289,13 @@ class ScreenRecordingService : Service() {
                 reason == ScreenRecordingStop.APP || reason == ScreenRecordingStop.NOTIFICATION
             ) {
                 services.recordingCoordinator.screenRecordingTooShort()
+            } else if (reason == ScreenRecordingStop.FAILED) {
+                notifications.post(
+                    SAVED_NOTIFICATION_ID,
+                    notifications.recordingFailed(
+                        getString(R.string.screen_recording_start_failed)
+                    ),
+                )
             }
             end()
         }

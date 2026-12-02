@@ -50,7 +50,10 @@ class RecordingCoordinatorTest {
             """"${it.value}":{"type":"put","url":"$origin/storage/${it.value}","headers":{}}"""
         }
 
-    private fun coordinator(refusesRecordings: Boolean = false): RecordingCoordinator {
+    private fun coordinator(
+        refusesRecordings: Boolean = false,
+        completes: Boolean = false,
+    ): RecordingCoordinator {
         val started = ApiServer { request ->
             when {
                 request.method == "POST" && request.path == "/api/mobile/recordings" ->
@@ -59,7 +62,8 @@ class RecordingCoordinatorTest {
                 request.path.endsWith("/segments/targets") ->
                     json("""{"uploads":{${targets(request.body)}}}""")
                 request.method == "PUT" -> Reply(200)
-                request.path.endsWith("/complete") -> json("{}", status = 403)
+                request.path.endsWith("/complete") ->
+                    if (completes) json("""{"success":true}""") else json("{}", status = 403)
                 request.method == "DELETE" -> {
                     deleted.complete(request.path)
                     json("{}")
@@ -234,6 +238,28 @@ class RecordingCoordinatorTest {
         val item = coordinator.recent.single()
         assertTrue(item.screen)
         assertTrue(item.linkCopied)
+    }
+
+    @Test
+    fun aScreenRecordingWhoseUploadFinishesBeforeItIsListedShowsAsReady() {
+        val coordinator = coordinator(completes = true)
+        val job = job()
+        coordinator.recordings.begin(job)
+        for (segment in
+            listOf(
+                RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
+                RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 8),
+            )) {
+            File(coordinator.recordings.directory(job.id), segment.fileName)
+                .writeBytes(ByteArray(8))
+            coordinator.recordings.add(segment, job.id)
+        }
+        coordinator.recordings.finish(job.id, 2.0)
+        runBlocking { coordinator.updates().first { it.state.phase == LivePhase.Done } }
+
+        coordinator.screenRecordingStopped(job.id)
+
+        assertEquals(RecentStatus.Ready, coordinator.recent.single().status)
     }
 
     @Test

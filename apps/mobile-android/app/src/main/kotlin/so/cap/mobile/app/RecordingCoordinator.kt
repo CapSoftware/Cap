@@ -47,6 +47,7 @@ class RecordingCoordinator(
             if (value?.credentials?.userId != field?.credentials?.userId) {
                 recent = emptyList()
                 links.clear()
+                completed.clear()
             }
             field = value
         }
@@ -58,6 +59,7 @@ class RecordingCoordinator(
         private set
 
     private val links = mutableMapOf<String, Pair<String, String>>()
+    private val completed = mutableSetOf<String>()
     private var started = false
     private val uploadUpdates = Channel<RecordingUploadUpdate>(Channel.UNLIMITED)
 
@@ -84,7 +86,7 @@ class RecordingCoordinator(
         insert(
             RecentRecording(
                 jobId,
-                RecentStatus.Uploading(0.0),
+                if (completed.remove(jobId)) RecentStatus.Ready else RecentStatus.Uploading(0.0),
                 link?.first,
                 link?.second,
                 screen = screen,
@@ -146,7 +148,11 @@ class RecordingCoordinator(
                 }
             }
             is RecordingUploadEvent.Completed -> {
-                update(event.job.id) { it.copy(status = RecentStatus.Ready) }
+                if (recent.any { it.jobId == event.job.id }) {
+                    update(event.job.id) { it.copy(status = RecentStatus.Ready) }
+                } else {
+                    completed += event.job.id
+                }
                 publish(event.job, LivePhase.Done)
                 session?.refreshLibraries()
             }
