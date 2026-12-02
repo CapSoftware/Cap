@@ -159,8 +159,6 @@ actions!(
     ]
 );
 
-/// The Timeline menu's commands. Only the editor window handles them, so
-/// macOS greys the menu out everywhere else.
 pub mod timeline {
     gpui::actions!(
         cap_timeline,
@@ -180,14 +178,11 @@ pub mod timeline {
     );
 }
 
-/// The editor root's key context. The Timeline menu's one modified shortcut
-/// is scoped to it, so it means nothing in any other window.
 pub const EDITOR_KEY_CONTEXT: &str = "CapEditor";
 
-/// Cut at the playhead: ⌘K (Premiere) and ⌘B (Final Cut, Resolve). Only
-/// shortcuts with a modifier are bound here. A bare letter bound as a key
-/// binding would be matched before a text field ever saw it, so I, O, Q, W
-/// and the rest stay in the editor's own key handler.
+/// Only modified shortcuts are bound here. A bare letter bound as a key
+/// binding is matched before a text field ever sees it, so I, O, Q and W stay
+/// in the editor's own key handler.
 pub(crate) fn timeline_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new(

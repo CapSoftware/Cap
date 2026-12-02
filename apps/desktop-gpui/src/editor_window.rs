@@ -1878,17 +1878,8 @@ enum LoadState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Scrub {
     Ruler,
-    Press {
-        time: f64,
-        x: f32,
-        y: f32,
-    },
-    /// A marquee from `anchor` to the pointer. `anchor_y` is where it began
-    /// over the tracks; a drag along the ruler has none and marks time only.
-    Range {
-        anchor: f64,
-        anchor_y: Option<f32>,
-    },
+    Press { time: f64, x: f32, y: f32 },
+    Range { anchor: f64, anchor_y: Option<f32> },
 }
 
 /// The narrowest an audio fade's double-click target gets, so a short fade
@@ -2553,9 +2544,7 @@ enum ClipMenuTrailing {
     None,
     Hint(&'static str),
     Kbd(&'static str),
-    /// A shortcut of one or more keys, drawn as a row of chips.
     Keys(&'static [&'static str]),
-    /// The row's current setting, in quiet text at its right edge.
     Value(&'static str),
 }
 
@@ -5785,8 +5774,6 @@ impl EditorWindow {
         let time = self.time_at(f32::from(event.position.x), viewport_width);
         self.range.menu = None;
         if ruler && (event.modifiers.platform || event.modifiers.control) {
-            // Cmd-drag along the ruler sweeps out a range without changing
-            // tools.
             self.begin_range_drag(time, None, cx);
             self.invalidate_playhead_layer(cx);
         } else if ruler {
@@ -5818,10 +5805,8 @@ impl EditorWindow {
         let x = f32::from(event.position.x).clamp(left, right);
         match self.scrub {
             Some(Scrub::Ruler) => {}
-            // A press on bare timeline that travels becomes a range drag,
-            // the marquee a click-to-seek never needed. Not when the press
-            // also armed a segment drag: an empty zoom or 3D lane creates a
-            // segment from the same press, and that drag owns it.
+            // An empty zoom or 3D lane arms a create drag from this same
+            // press, which owns it; only a press with no drag is a marquee.
             Some(Scrub::Press {
                 time,
                 x: press_x,
@@ -5873,7 +5858,6 @@ impl EditorWindow {
         }
         if let Some(Scrub::Press { time, .. }) = self.scrub.take() {
             self.clear_marker_selection();
-            // A click on bare timeline lets go of a marked range too.
             if self.range.mark_in.is_some() || self.range.mark_out.is_some() {
                 self.range.mark_in = None;
                 self.range.mark_out = None;
@@ -5951,7 +5935,6 @@ impl EditorWindow {
 
     /// `setEditorState("timeline", "selection", ...)`.
     pub(crate) fn set_selection(&mut self, selection: Option<Selection>, cx: &mut Context<Self>) {
-        // Any other selection replaces a marquee across tracks.
         if !self.range.group.is_empty() {
             self.range.group.clear();
             self.timeline_view.update(cx, |_, cx| cx.notify());
@@ -6071,8 +6054,6 @@ impl EditorWindow {
             return;
         }
         self.focus_root(window, cx);
-        // With the Select tool on, a press anywhere on a track belongs to the
-        // timeline's own press: a drag marks a range, a click seeks.
         if self.range.mode {
             return;
         }
@@ -10852,8 +10833,6 @@ impl EditorWindow {
         );
         cx.stop_propagation();
         self.range.menu = None;
-        // Bare track: the timeline's own menu, with the playhead and range
-        // commands.
         let (Hit::Body { index } | Hit::Handle { index, .. }) = hit else {
             self.open_timeline_menu(event.position, window, cx);
             return;
@@ -11507,8 +11486,6 @@ impl EditorWindow {
                             .child(summary),
                     ),
             )
-            // No section headings: every control names itself, and a thin
-            // line between the groups is all the structure the card needs.
             .child(
                 div()
                     .flex()
@@ -11647,8 +11624,6 @@ impl EditorWindow {
                     })),
                 ),
             )
-            // The transition sits with the cursor toggle: both are about how
-            // this clip plays, not what it sounds like.
             .when(index > 0 && can_transition, |card| {
                 card.child(
                     clip_menu_row(
@@ -13821,8 +13796,6 @@ impl EditorWindow {
                             this.timeline_mouse_up(cx)
                         }),
                     )
-                    // A right-click anywhere the rows did not claim: the
-                    // ruler, the gaps between rows, the space below them.
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {

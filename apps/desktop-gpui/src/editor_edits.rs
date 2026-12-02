@@ -1852,22 +1852,13 @@ pub fn cut_clip_range(
     RangeCut::Applied
 }
 
-/// What a ripple cut over a time range of the whole timeline did. Nothing is
-/// changed unless every clip the range touches can be cut, so a refusal never
-/// leaves half a cut behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputRangeCut {
-    /// This many clip pieces were cut, and the gap closed.
     Applied(usize),
-    /// The range covers no footage.
     Empty,
-    /// One of the clips refused, for this reason, so nothing changed.
     Refused(RangeCut),
 }
 
-/// Cuts `start..end` (output seconds) out of the video and closes the gap,
-/// across every clip it touches. Overlay tracks ripple with it, the way a cut
-/// inside one clip does.
 pub fn cut_output_range(
     timeline: &mut TimelineConfiguration,
     start: f64,
@@ -1913,18 +1904,14 @@ pub fn cut_output_range(
     OutputRangeCut::Applied(applied)
 }
 
-/// Which end of the clip under the playhead a trim-to-playhead removes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrimSide {
-    /// From the clip's start up to the playhead (Premiere's Q).
     Start,
-    /// From the playhead to the clip's end (Premiere's W).
     End,
 }
 
-/// The clip containing `output_time` at least a frame away from both of its
-/// edges, and how far into it that is. A playhead parked on an edge, or at
-/// the very end of the timeline, has nothing to trim.
+/// Needs a frame of room on both sides: a playhead parked at the very end of
+/// the timeline otherwise "trims" a sliver of a few milliseconds.
 pub fn clip_at_output(timeline: &TimelineConfiguration, output_time: f64) -> Option<(usize, f64)> {
     let holds = timeline.hold_windows();
     let time = output_time - held_time_before(&holds, output_time);
@@ -1941,9 +1928,6 @@ pub fn clip_at_output(timeline: &TimelineConfiguration, output_time: f64) -> Opt
         })
 }
 
-/// Ripple-trims the clip under the playhead to the playhead. Returns the cut's
-/// outcome and, for a start trim, where the playhead should land: the clip's
-/// new first frame, which is where the removed part began.
 pub fn trim_clip_to_playhead(
     timeline: &mut TimelineConfiguration,
     output_time: f64,
@@ -3463,7 +3447,6 @@ mod tests {
         );
         assert_eq!(clip_edges(&timeline), vec![(0.0, 5.0), (15.0, 20.0)]);
         assert!((clip_timeline_duration(&timeline) - 10.0).abs() < 1e-9);
-        // The zoom after the range moved left by the ten seconds cut.
         let zoom = &timeline.zoom_segments[0];
         assert!((zoom.start - 5.0).abs() < 1e-9, "{}", zoom.start);
         assert!((zoom.end - 8.0).abs() < 1e-9, "{}", zoom.end);
@@ -3527,7 +3510,6 @@ mod tests {
     #[test]
     fn trim_to_playhead_on_a_clip_edge_does_nothing() {
         let mut timeline = two_clips();
-        // Edges, the end of the timeline, past it, and a hair inside an edge.
         for time in [0.0, 10.0, 20.0, 25.0, 19.998, 10.001] {
             let (outcome, _) = trim_clip_to_playhead(&mut timeline, time, TrimSide::Start);
             assert_eq!(outcome, RangeCut::Empty, "{time}");
