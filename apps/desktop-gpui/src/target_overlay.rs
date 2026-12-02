@@ -3873,7 +3873,11 @@ impl OverlayWindow {
         // The occluder: four `bg-black/45` rectangles around the crop (one
         // full-screen rectangle while nothing is drawn).
         let dim: Hsla = if crate::scrolling_capture::picker_armed() {
-            crate::scrolling_capture::DIM
+            let fade = crate::scrolling_capture::picker_dim_progress();
+            if fade.is_some() {
+                window.request_animation_frame();
+            }
+            crate::scrolling_capture::DIM.opacity(fade.unwrap_or(1.))
         } else {
             gpui::hsla(0., 0., 0., 0.45)
         };

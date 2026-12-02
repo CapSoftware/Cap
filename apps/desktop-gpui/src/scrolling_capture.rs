@@ -37,22 +37,24 @@ const GUIDE_SHOWN: &str = "guideShown";
 const LARGE_LINES: usize = 20_000;
 const MAX_BYTES: usize = 640 * 1024 * 1024;
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
-const PREVIEW_INTERVAL: Duration = Duration::from_millis(100);
+const PREVIEW_INTERVAL: Duration = Duration::from_millis(50);
 const UI_TICK: Duration = Duration::from_millis(50);
 const SLOW_DOWN_HOLD: Duration = Duration::from_millis(900);
 const FIRST_GRAB_DELAY: Duration = Duration::from_millis(200);
 const FAILED_GRABS_SHOWN: u32 = 30;
 
-const PILL_HEIGHT: f32 = 30.;
-const CANCEL_WIDTH: f32 = 102.;
-const DONE_WIDTH: f32 = 80.;
-const BUTTON_GAP: f32 = 10.;
+const PILL_HEIGHT: f32 = 32.;
+const CANCEL_WIDTH: f32 = 91.;
+const DONE_WIDTH: f32 = 82.;
+const BUTTON_GAP: f32 = 20.;
 const BUTTONS_WIDTH: f32 = 260.;
-const CHIP_WIDTH: f32 = 106.;
-const CHIP_WINDOW: (f32, f32) = (180., 22.);
-const CHIP_INSET: f32 = 16.;
-const INDICATOR_SIZE: (f32, f32) = (22., 44.);
-const INDICATOR_INSET: f32 = 16.;
+const CHIP_WIDTH: f32 = 108.;
+const CHIP_WINDOW: (f32, f32) = (180., 25.);
+const CHIP_INSET: f32 = 15.;
+const INDICATOR_SIZE: (f32, f32) = (24., 46.);
+const INDICATOR_INSET: f32 = 15.;
+const OVERLAY_FADE: Duration = Duration::from_millis(155);
+const PREVIEW_FADE: Duration = Duration::from_millis(330);
 const PREVIEW_WIDTH: f32 = 300.;
 const PREVIEW_GAP: f32 = 10.;
 const PREVIEW_MIN_HEIGHT: f32 = 120.;
@@ -71,6 +73,7 @@ const ESCAPE_IS_GLOBAL: bool = cfg!(target_os = "macos");
 const IN_REGION_PANELS: bool = cfg!(target_os = "macos");
 
 static PICKER_ARMED: AtomicBool = AtomicBool::new(false);
+static PICKER_ARMED_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 pub fn supported() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
@@ -100,6 +103,9 @@ fn choose_area(cx: &mut App) {
     tracing::info!("scrolling capture: choose the area");
     app_windows::arm_screenshot_picker(TargetType::Area, cx);
     PICKER_ARMED.store(true, Ordering::Release);
+    if let Ok(mut armed_at) = PICKER_ARMED_AT.lock() {
+        *armed_at = Some(Instant::now());
+    }
 }
 
 pub(crate) fn picker_armed() -> bool {
@@ -122,12 +128,11 @@ pub(crate) fn claim(target: &ScreenCaptureTarget, cx: &mut App) -> bool {
 }
 
 pub fn begin(target: ScreenCaptureTarget, cx: &mut App) {
-    begin_in(target, Phase::Ready, cx);
+    begin_in(target, Phase::Capturing, cx);
 }
 
 fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
     disarm_picker();
-    app_windows::prepare_for_screenshot_capture(cx);
     let region = match &target {
         ScreenCaptureTarget::Area { screen, bounds } if supported() => {
             Region::resolve(screen, bounds)
@@ -136,15 +141,49 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
     };
     if cx.has_global::<SessionWindows>() {
         tracing::info!("a scrolling capture is already running");
+        app_windows::prepare_for_screenshot_capture(cx);
         return;
     }
     match region {
-        Some(region) => open(region, target, phase, cx),
+        // The session's dim opens before the picker's closes, so the screen
+        // never shows a frame without one.
+        Some(region) => {
+            open(region, target, phase, cx);
+            app_windows::prepare_for_screenshot_capture(cx);
+        }
         None => {
+            app_windows::prepare_for_screenshot_capture(cx);
             tracing::error!("scrolling capture needs an area on an available display");
             app_windows::screenshot_finished(None, None, false, cx);
         }
     }
+}
+
+/// The picker's dim for a scrolling capture fades in, where a plain area
+/// capture's appears at once. `None` once the fade is over.
+pub(crate) fn picker_dim_progress() -> Option<f32> {
+    let armed_at = PICKER_ARMED_AT.lock().ok().and_then(|at| *at)?;
+    let t = armed_at.elapsed().as_secs_f32() / OVERLAY_FADE.as_secs_f32();
+    (t < 1.).then(|| ease(t, (0.42, 0., 0.58, 1.)))
+}
+
+/// A CSS-style cubic bezier through (0,0) and (1,1).
+fn ease(t: f32, (x1, y1, x2, y2): (f32, f32, f32, f32)) -> f32 {
+    let t = t.clamp(0., 1.);
+    let curve = |u: f32, a: f32, b: f32| {
+        let v = 1. - u;
+        3. * v * v * u * a + 3. * v * u * u * b + u * u * u
+    };
+    let (mut low, mut high) = (0f32, 1f32);
+    for _ in 0..24 {
+        let mid = (low + high) / 2.;
+        if curve(mid, x1, x2) < t {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    curve((low + high) / 2., y1, y2)
 }
 
 pub(crate) const DIM: gpui::Hsla = gpui::Hsla {
@@ -157,10 +196,10 @@ pub(crate) const DIM: gpui::Hsla = gpui::Hsla {
 const HANDLE_ARM: f32 = 16.;
 const HANDLE_THICKNESS: f32 = 3.;
 const HANDLE_OUTSET: f32 = 2.;
-const START_PILL: (f32, f32) = (130., 30.);
-const HELP_SIZE: f32 = 18.;
+const START_PILL: (f32, f32) = (131., 32.);
+const HELP_SIZE: f32 = 20.;
 const CONTROLS_GAP: f32 = 20.;
-const HELP_INSET: f32 = 16.;
+const HELP_INSET: f32 = 15.;
 
 pub(crate) fn handle_knob(
     corner: bool,
@@ -450,11 +489,11 @@ fn indicator_frame(selection: Rect) -> Option<Rect> {
 fn preview_frame(display: Rect, selection: Rect) -> Option<(Rect, Side)> {
     let width = PREVIEW_WIDTH as f64;
     let gap = PREVIEW_GAP as f64;
-    let tallest = display.height - 8.;
     let height = selection
-        .height
-        .clamp((PREVIEW_MIN_HEIGHT as f64).min(tallest), tallest);
-    let y = (selection.bottom() - height).clamp(4., (display.height - height - 4.).max(4.));
+        .bottom()
+        .max(PREVIEW_MIN_HEIGHT as f64)
+        .min(display.height);
+    let y = (selection.bottom() - height).max(0.);
     let right = selection.right() + gap;
     if right + width <= display.width - 4. {
         return Some((
@@ -1515,6 +1554,7 @@ fn done(cx: &mut App) {
         return;
     };
     let target = session.read(cx).target.clone();
+    close_windows(cx);
     let task = cx.background_executor().spawn(async move {
         let stitcher = worker.join().ok()?;
         let stitched = stitcher.finish()?;
@@ -1528,22 +1568,11 @@ fn done(cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         let image = task.await;
-        cx.update(|cx| {
-            // Cancelled while the image was put together, possibly with a
-            // new capture open since: only the session that asked finishes.
-            let current = cx
-                .try_global::<SessionWindows>()
-                .is_some_and(|windows| windows.session == session);
-            if !current {
-                return;
-            }
-            close_windows(cx);
-            match image {
-                Some(image) => crate::screenshot::save_captured(image, target, cx),
-                None => {
-                    tracing::error!("scrolling capture produced no image");
-                    app_windows::screenshot_finished(None, None, false, cx);
-                }
+        cx.update(|cx| match image {
+            Some(image) => crate::screenshot::save_captured(image, target, cx),
+            None => {
+                tracing::error!("scrolling capture produced no image");
+                app_windows::screenshot_finished(None, None, false, cx);
             }
         });
     })
@@ -1566,7 +1595,7 @@ const LIGHT_PILL: gpui::Hsla = gpui::Hsla {
     h: 0.,
     s: 0.,
     l: 1.,
-    a: 0.75,
+    a: 0.72,
 };
 const LIGHT_PILL_HOVER: gpui::Hsla = gpui::Hsla {
     h: 0.,
@@ -1575,10 +1604,22 @@ const LIGHT_PILL_HOVER: gpui::Hsla = gpui::Hsla {
     a: 0.9,
 };
 const DARK_PILL: gpui::Hsla = gpui::Hsla {
+    h: 0.67,
+    s: 0.02,
+    l: 0.172,
+    a: 0.86,
+};
+const SOFT_FILL: gpui::Hsla = gpui::Hsla {
+    h: 0.667,
+    s: 0.08,
+    l: 0.88,
+    a: 0.95,
+};
+const MARK: gpui::Hsla = gpui::Hsla {
     h: 0.,
     s: 0.,
-    l: 0.165,
-    a: 0.72,
+    l: 0.1,
+    a: 1.,
 };
 const DARK_PILL_HOVER: gpui::Hsla = gpui::Hsla {
     h: 0.,
@@ -1615,15 +1656,26 @@ fn pill(text: &'static str, light: bool) -> gpui::Div {
         .child(text)
 }
 
-fn scroll_mark(size: f32) -> gpui::Div {
+fn scroll_mark(size: f32, pointing_down: bool) -> gpui::Div {
+    let arrow = svg()
+        .path("icons/play.svg")
+        .size(px(size * 0.45))
+        .text_color(LIGHT_TEXT);
+    let arrow = if pointing_down {
+        arrow.with_transformation(gpui::Transformation::rotate(gpui::radians(
+            std::f32::consts::FRAC_PI_2,
+        )))
+    } else {
+        arrow
+    };
     div()
         .size(px(size))
         .rounded_full()
-        .bg(DARK_TEXT)
+        .bg(MARK)
         .flex()
         .items_center()
         .justify_center()
-        .child(div().size(px(size * 0.4)).rounded_full().bg(LIGHT_TEXT))
+        .child(arrow)
 }
 
 struct Backdrop {
@@ -1681,6 +1733,7 @@ impl Render for Backdrop {
 struct Preview {
     session: gpui::Entity<ScrollSession>,
     painted: Option<Arc<RenderImage>>,
+    shown_at: Option<Instant>,
 }
 
 impl Preview {
@@ -1689,6 +1742,7 @@ impl Preview {
         Self {
             session,
             painted: None,
+            shown_at: None,
         }
     }
 }
@@ -1706,6 +1760,16 @@ impl Render for Preview {
             let _ = window.drop_image(previous);
         }
         self.painted = image.clone();
+        if image.is_some() && self.shown_at.is_none() {
+            self.shown_at = Some(Instant::now());
+        }
+        let fade = self.shown_at.map_or(0., |shown| {
+            let t = shown.elapsed().as_secs_f32() / PREVIEW_FADE.as_secs_f32();
+            if t < 1. {
+                window.request_animation_frame();
+            }
+            ease(t, (0.72, 0., 0.38, 0.92))
+        });
         let element = image.map(|image| {
             let size = image.size(0);
             let scale = window.scale_factor().max(1.);
@@ -1720,6 +1784,7 @@ impl Render for Preview {
             img(image)
                 .w(px(natural_w * fit))
                 .h(px(natural_h * fit))
+                .opacity(fade)
                 .shadow_md()
         });
         div()
@@ -1751,16 +1816,11 @@ impl Render for Indicator {
             .flex()
             .items_center()
             .justify_center()
-            .child(scroll_mark(10.))
+            .child(scroll_mark(14., false))
     }
 }
 
-const INDICATOR_FILL: gpui::Hsla = gpui::Hsla {
-    h: 0.,
-    s: 0.,
-    l: 0.95,
-    a: 0.85,
-};
+const INDICATOR_FILL: gpui::Hsla = SOFT_FILL;
 
 struct Chip {
     session: gpui::Entity<ScrollSession>,
@@ -1801,13 +1861,12 @@ impl Render for Chip {
                         .justify_center()
                         .gap(px(5.))
                         .rounded_full()
-                        .bg(LIGHT_PILL)
-                        .hover(|style| style.bg(LIGHT_PILL_HOVER))
+                        .bg(SOFT_FILL)
                         .cursor_pointer()
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(DARK_TEXT)
-                        .child(scroll_mark(10.))
+                        .child(scroll_mark(13., true))
                         .child(if auto {
                             tr::scrolling_capture::auto_scroll_stop()
                         } else {
@@ -1862,8 +1921,8 @@ fn bar_button(
         .bg(bg)
         .hover(move |style| style.bg(hover))
         .cursor_pointer()
-        .text_size(px(13.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(14.))
+        .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
         .font_family(crate::theme::UI_FONT)
         .locale_font()
@@ -2523,6 +2582,8 @@ mod tests {
 
         assert!(preview_frame(DISPLAY, rect(100., 100., 1250., 600.)).is_none());
         let (frame, _) = preview_frame(DISPLAY, rect(500., 400., 400., 40.)).unwrap();
+        assert_eq!((frame.y, frame.height), (0., 440.));
+        let (frame, _) = preview_frame(DISPLAY, rect(500., 10., 400., 40.)).unwrap();
         assert_eq!(frame.height, PREVIEW_MIN_HEIGHT as f64);
     }
 
@@ -2538,7 +2599,7 @@ mod tests {
             selection.right() - INDICATOR_INSET as f64
         );
         assert_eq!(indicator.y + indicator.height / 2., 300.);
-        assert_eq!((indicator.width, indicator.height), (22., 44.));
+        assert_eq!((indicator.width, indicator.height), (24., 46.));
         assert!(chip_frame(rect(0., 0., 100., 30.)).is_none());
         assert!(indicator_frame(rect(0., 0., 40., 200.)).is_none());
     }
@@ -2640,6 +2701,22 @@ mod tests {
         let roomy = rect(300., 100., 600., 500.);
         let below = controls_row(DISPLAY, roomy, BUTTONS_WIDTH as f64);
         assert_eq!(trimmed_height(roomy, below), None);
+    }
+
+    #[test]
+    fn the_fitted_curves_run_from_zero_to_one() {
+        for curve in [(0.42, 0., 0.58, 1.), (0.72, 0., 0.38, 0.92)] {
+            assert!(ease(0., curve).abs() < 1e-3);
+            assert!((ease(1., curve) - 1.).abs() < 1e-3);
+            let mut last = 0.;
+            for step in 1..=20 {
+                let value = ease(step as f32 / 20., curve);
+                assert!(value >= last - 1e-4);
+                last = value;
+            }
+        }
+        assert!((ease(0.5, (0.42, 0., 0.58, 1.)) - 0.5).abs() < 0.01);
+        assert!(ease(0.25, (0.72, 0., 0.38, 0.92)) < 0.1);
     }
 
     #[test]
