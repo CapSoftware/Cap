@@ -1118,7 +1118,7 @@ impl HistoryView {
         let evicted: Vec<PathBuf> = self
             .thumbs
             .keys()
-            .filter(|path| !wanted.contains(path))
+            .filter(|path| !wanted.contains(*path))
             .cloned()
             .collect();
         for path in evicted {
