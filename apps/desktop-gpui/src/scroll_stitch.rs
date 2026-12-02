@@ -496,7 +496,8 @@ pub struct Stitcher {
 }
 
 impl Stitcher {
-    /// `max_bytes` caps the RGB result; past it frames add nothing.
+    /// `max_bytes` caps the RGB result, header and footer included; past it
+    /// frames add nothing.
     pub fn new(axis: Axis, max_bytes: usize) -> Self {
         Self {
             axis,
@@ -640,6 +641,8 @@ impl Stitcher {
             return 0;
         }
         let line_bytes = canvas.line_bytes;
+        // The header and footer come from whole frames on top of the canvas.
+        let reserve = frame.height as usize;
         let mut added = 0;
 
         let first = self.position + start as i64;
@@ -647,7 +650,7 @@ impl Stitcher {
         if last > canvas.bottom() {
             let from = (canvas.bottom() - self.position).max(start as i64) as usize;
             for i in from..end {
-                if (canvas.lines() + 1) * line_bytes > self.max_bytes {
+                if (canvas.lines() + 1 + reserve) * line_bytes > self.max_bytes {
                     self.full = true;
                     break;
                 }
@@ -662,7 +665,7 @@ impl Stitcher {
         if first < canvas.top() {
             let to = (canvas.top() - self.position).min(end as i64) as usize;
             for i in (start..to).rev() {
-                if (canvas.lines() + 1) * line_bytes > self.max_bytes {
+                if (canvas.lines() + 1 + reserve) * line_bytes > self.max_bytes {
                     self.full = true;
                     break;
                 }
@@ -1209,7 +1212,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(stitcher.length(), 500 + 90 * 9);
+        assert_eq!(stitcher.length(), 500 + 90 * 10);
     }
 
     #[test]

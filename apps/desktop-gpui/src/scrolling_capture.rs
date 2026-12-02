@@ -1667,6 +1667,31 @@ mod tests {
     }
 
     #[test]
+    fn english_strings() {
+        assert_eq!(tr::scrolling_capture::menu(), "Scrolling Capture");
+        assert_eq!(
+            tr::scrolling_capture::drag_prompt(),
+            "Drag to capture the scrolling part of the screen."
+        );
+        assert_eq!(tr::scrolling_capture::slow_down(), "Please slow down...");
+        assert_eq!(
+            tr::scrolling_capture::very_large(),
+            "Screenshot is very large"
+        );
+        assert_eq!(
+            tr::scrolling_capture::move_cursor_here(),
+            "Move cursor here to start scrolling"
+        );
+        assert_eq!(
+            tr::scrolling_capture::scroll_slowly(),
+            "Slowly scroll down the content"
+        );
+        assert_eq!(tr::scrolling_capture::cancel(), "Cancel");
+        assert_eq!(tr::scrolling_capture::done(), "Done");
+        assert_eq!(tr::scrolling_capture::auto_scroll(), "Auto-Scroll");
+    }
+
+    #[test]
     fn a_region_contains_its_own_points_only() {
         let r = rect(10., 20., 30., 40.);
         assert!(r.contains(10., 20.));
