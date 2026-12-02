@@ -123,10 +123,10 @@ impl AfterCapture {
                 open_editor: true,
                 ..Self::NONE
             },
-            PostScreenshotBehaviour::Save => Self {
-                save: true,
-                ..Self::NONE
-            },
+            // Labelled "Do nothing": the capture only went to the library.
+            // Writing a file somewhere new would be a surprise; the card is
+            // the smallest visible change.
+            PostScreenshotBehaviour::Save => Self::NEW_INSTALL,
         }
     }
 
@@ -176,20 +176,6 @@ impl AfterCapture {
             (false, true) => PostScreenshotBehaviour::OpenEditor,
             (false, false) => PostScreenshotBehaviour::Save,
         }
-    }
-
-    /// The older Copy / Edit / Both / Save picker in Settings › Shortcuts,
-    /// applied on top of the rest of the choice.
-    pub fn with_legacy(self, legacy: PostScreenshotBehaviour) -> Self {
-        let mut next = Self {
-            copy: legacy.copies(),
-            open_editor: legacy.opens_editor(),
-            ..self
-        };
-        if !next.any() {
-            next.show_card = true;
-        }
-        next
     }
 
     fn parse(section: &Map<String, Value>) -> Option<Self> {
@@ -496,22 +482,24 @@ mod tests {
     }
 
     #[test]
-    fn every_older_choice_carries_over_without_the_card() {
-        for (stored, copy, open_editor, save) in [
-            ("copy", true, false, false),
-            ("openEditor", false, true, false),
-            ("copyAndOpenEditor", true, true, false),
-            ("save", false, false, true),
+    fn every_older_choice_carries_over_and_do_nothing_gets_the_card() {
+        for (stored, card, copy, open_editor) in [
+            ("copy", false, true, false),
+            ("openEditor", false, false, true),
+            ("copyAndOpenEditor", false, true, true),
+            // "Do nothing" never wrote a file anywhere, so it gets the card
+            // rather than a Save that would start dropping PNGs on the Desktop.
+            ("save", true, false, false),
         ] {
             let general = map(json!({ "postScreenshotBehaviour": stored, "theme": "system" }));
             let section = migrated_section(&Map::new(), &general).expect("written");
             let after = Settings::parse(&section, None, false).after;
             assert_eq!(
-                (after.show_card, after.copy, after.open_editor, after.save),
-                (false, copy, open_editor, save),
+                (after.show_card, after.copy, after.open_editor),
+                (card, copy, open_editor),
                 "{stored}"
             );
-            assert!(!after.upload && !after.pin, "{stored}");
+            assert!(!after.save && !after.upload && !after.pin, "{stored}");
         }
     }
 
@@ -595,26 +583,6 @@ mod tests {
             ..AfterCapture::NONE
         };
         assert_eq!(pin_only.any(), PIN_AVAILABLE);
-    }
-
-    #[test]
-    fn the_older_picker_maps_onto_copy_and_editor_and_keeps_the_rest() {
-        let start = AfterCapture {
-            show_card: true,
-            upload: true,
-            ..AfterCapture::NONE
-        };
-        for legacy in PostScreenshotBehaviour::ALL.iter().copied() {
-            let next = start.with_legacy(legacy);
-            assert_eq!(next.legacy(), legacy);
-            assert!(next.show_card && next.upload);
-        }
-        let nothing_else = AfterCapture {
-            copy: true,
-            ..AfterCapture::NONE
-        }
-        .with_legacy(PostScreenshotBehaviour::Save);
-        assert!(nothing_else.any(), "the card comes on rather than nothing");
     }
 
     #[test]

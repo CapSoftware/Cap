@@ -1995,6 +1995,8 @@ impl Render for SettingsWindow {
             window.request_animation_frame();
         }
 
+        self.scroll_to_after_capture(window, cx);
+
         let shell = div()
             .track_focus(&self.focus)
             .child(ui::keyboard_nav::pointer_watcher())

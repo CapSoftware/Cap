@@ -4,7 +4,8 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     Bounds, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    StatefulInteractiveElement as _, Styled, Window, div, px,
+    ScrollAnchor, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use super::settings::{
@@ -12,7 +13,7 @@ use super::settings::{
 };
 use crate::{
     i18n::tr,
-    settings_window::{MenuKind, SettingsWindow},
+    settings_window::{MenuKind, Page, SettingsWindow},
     ui,
 };
 
@@ -23,6 +24,10 @@ pub(crate) struct PageState {
     size_track: Rc<Cell<Option<Bounds<Pixels>>>>,
     size_dragging: bool,
     refused: bool,
+    /// Where "After capture" sits on the General page, for the Shortcuts
+    /// page's link to scroll to.
+    anchor: Option<ScrollAnchor>,
+    scroll_request: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +101,43 @@ fn size_at(fraction: f32) -> usize {
 }
 
 impl SettingsWindow {
+    /// The one place After capture is set: Settings › Shortcuts links here.
+    pub(crate) fn open_after_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_page(Page::General, window, cx);
+        self.screenshot_card.anchor = Some(ScrollAnchor::for_handle(self.page_scroll.clone()));
+        self.screenshot_card.scroll_request = true;
+        cx.notify();
+    }
+
+    /// Run from the window's render, where scrolling can happen.
+    pub(crate) fn scroll_to_after_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::General || !self.screenshot_card.scroll_request {
+            return;
+        }
+        self.screenshot_card.scroll_request = false;
+        if let Some(anchor) = &self.screenshot_card.anchor {
+            anchor.scroll_to(window, cx);
+        }
+        window.request_animation_frame();
+    }
+
+    /// Settings › Shortcuts: where After capture lives now.
+    pub(crate) fn render_after_capture_link(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.setting_row(
+            tr::settings::shortcuts::after_screenshot::title(),
+            Some(tr::settings::shortcuts::after_screenshot::hint()),
+            ui::Button::settings(
+                &self.theme,
+                "after-capture-open",
+                ui::ButtonVariant::Gray,
+                ui::ButtonSize::Sm,
+            )
+            .label(tr::screenshot_card::after_capture::open())
+            .on_click(cx.listener(|this, _, window, cx| this.open_after_capture(window, cx)))
+            .into_any_element(),
+        )
+    }
+
     pub(crate) fn render_after_capture(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let after = Settings::load().after;
         let mut rows: Vec<gpui::AnyElement> = Action::ALL
@@ -129,13 +171,19 @@ impl SettingsWindow {
                     .into_any_element(),
             );
         }
-        self.section(
+        let section = self.section(
             tr::screenshot_card::after_capture::title(),
             Some(tr::screenshot_card::after_capture::description()),
             None,
             vec![self.rows(rows).into_any_element()],
-        )
-        .into_any_element()
+        );
+        div()
+            .id("settings-after-capture")
+            .when_some(self.screenshot_card.anchor.clone(), |this, anchor| {
+                this.anchor_scroll(Some(anchor))
+            })
+            .child(section)
+            .into_any_element()
     }
 
     fn set_after_capture(&mut self, action: Action, on: bool, cx: &mut Context<Self>) {
