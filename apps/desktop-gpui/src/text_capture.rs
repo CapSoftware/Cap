@@ -2,6 +2,8 @@
 //! that `screenshot::take_screenshot` hands back to [`capture`] in place of a
 //! screenshot; dismissing or re-arming the picker drops it.
 
+#[cfg(debug_assertions)]
+pub mod demo;
 mod format;
 mod settings_section;
 mod sound;
@@ -289,6 +291,10 @@ fn ask_to_open(link: &str) -> (bool, bool) {
         let suppression: *mut AnyObject = msg_send![&*alert, suppressionButton];
         if !suppression.is_null() {
             let _: () = msg_send![suppression, setTitle: &*never];
+        }
+        #[cfg(debug_assertions)]
+        if demo::active() {
+            demo::press_copy_later(&alert);
         }
         let response: isize = msg_send![&*alert, runModal];
         let ticked = !suppression.is_null() && {
