@@ -2119,7 +2119,7 @@ impl SettingsWindow {
             .justify_end()
             .child(
                 div()
-                    .w(px(240.))
+                    .w(px(327.))
                     .child(self.pages_input("shortcut-search", &self.pages.shortcut_search)),
             )
             .into_any_element()

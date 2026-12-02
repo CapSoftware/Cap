@@ -106,7 +106,7 @@ pub fn open(page: Page, assigns: bool, cx: &mut App) -> Task<()> {
             focus: true,
             show: true,
             is_resizable: false,
-            is_minimizable: false,
+            is_minimizable: true,
             ..Default::default()
         },
         move |window, cx| {
@@ -339,7 +339,7 @@ impl ScreenshotToolWindow {
             )
             .child(
                 div()
-                    .mt(px(12.))
+                    .mt(px(17.))
                     .w(px(300.))
                     .text_center()
                     .text_size(px(13.))
