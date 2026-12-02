@@ -304,10 +304,14 @@ describe("notifications during recording deletion", () => {
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
 		});
-		const beforeInsert = vi.fn(() => gate);
+		const entered = Promise.withResolvers<void>();
+		const beforeInsert = () => {
+			entered.resolve();
+			return gate;
+		};
 		database.beforeInsert(beforeInsert);
 		const notification = notify("view");
-		await vi.waitFor(() => expect(beforeInsert).toHaveBeenCalledOnce());
+		await entered.promise;
 		const deletion = deleteRecording();
 		await vi.waitFor(() =>
 			expect(
@@ -332,10 +336,14 @@ describe("notifications during organization deletion", () => {
 		async (type) => {
 			const database = fixture();
 			const { promise: gate, resolve: release } = Promise.withResolvers<void>();
-			const beforeInsert = vi.fn(() => gate);
+			const entered = Promise.withResolvers<void>();
+			const beforeInsert = () => {
+				entered.resolve();
+				return gate;
+			};
 			database.beforeInsert(beforeInsert);
 			const notification = notify(type);
-			await vi.waitFor(() => expect(beforeInsert).toHaveBeenCalledOnce());
+			await entered.promise;
 			const deletion = deleteOrganisation();
 			try {
 				await vi.waitFor(() =>
@@ -398,13 +406,17 @@ describe("agent recording deletion", () => {
 		async (first) => {
 			const database = fixture();
 			const { promise: gate, resolve: release } = Promise.withResolvers<void>();
-			const afterVideoLock = vi.fn(() => gate);
+			const entered = Promise.withResolvers<void>();
+			const afterVideoLock = () => {
+				entered.resolve();
+				return gate;
+			};
 			database.afterVideoLock(afterVideoLock);
 			const deletion =
 				first === "organization" ? deleteOrganisation() : deleteByAgent();
 			let concurrentDeletion: Promise<unknown> | undefined;
 			try {
-				await vi.waitFor(() => expect(afterVideoLock).toHaveBeenCalledOnce());
+				await entered.promise;
 				concurrentDeletion =
 					first === "organization" ? deleteByAgent() : deleteOrganisation();
 				await vi.waitFor(() =>
@@ -437,10 +449,14 @@ describe("agent recording deletion", () => {
 	it("waits for an in-flight notification before deleting feedback", async () => {
 		const database = fixture();
 		const { promise: gate, resolve: release } = Promise.withResolvers<void>();
-		const beforeInsert = vi.fn(() => gate);
+		const entered = Promise.withResolvers<void>();
+		const beforeInsert = () => {
+			entered.resolve();
+			return gate;
+		};
 		database.beforeInsert(beforeInsert);
 		const notification = notify("view");
-		await vi.waitFor(() => expect(beforeInsert).toHaveBeenCalledOnce());
+		await entered.promise;
 		const deletion = deleteByAgent();
 		try {
 			await vi.waitFor(() =>

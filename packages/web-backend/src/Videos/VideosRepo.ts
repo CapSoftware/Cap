@@ -59,6 +59,28 @@ export class VideosRepo extends Effect.Service<VideosRepo>()("VideosRepo", {
 						)
 						.pipe(Effect.map((rows) => rows.map(decodeRow)));
 
+		const isLinkOpenToAnyone = (id: Video.VideoId) =>
+			db.use(async (database) => {
+				const [row] = await database
+					.select({
+						videoSettings: Db.videos.settings,
+						organizationSettings: Db.organizations.settings,
+					})
+					.from(Db.videos)
+					.innerJoin(
+						Db.organizations,
+						Dz.eq(Db.videos.orgId, Db.organizations.id),
+					)
+					.where(Dz.eq(Db.videos.id, id))
+					.limit(1);
+				return row
+					? Video.isLinkOpenToAnyone(
+							row.videoSettings,
+							row.organizationSettings,
+						)
+					: false;
+			});
+
 		const hasViewerGrant = (id: Video.VideoId, email: string) =>
 			db.use(async (database) => {
 				const [grant] = await database
@@ -125,6 +147,9 @@ export class VideosRepo extends Effect.Service<VideosRepo>()("VideosRepo", {
 							.delete(Db.sharedVideos)
 							.where(Dz.eq(Db.sharedVideos.videoId, id)),
 						db.delete(Db.spaceVideos).where(Dz.eq(Db.spaceVideos.videoId, id)),
+						db
+							.delete(Db.notifications)
+							.where(Dz.eq(Db.notifications.videoId, id)),
 						db.delete(Db.importedVideos).where(Dz.eq(Db.importedVideos.id, id)),
 						db.delete(Db.comments).where(Dz.eq(Db.comments.videoId, id)),
 						db
@@ -205,6 +230,7 @@ export class VideosRepo extends Effect.Service<VideosRepo>()("VideosRepo", {
 			getById,
 			getByIds,
 			hasViewerGrant,
+			isLinkOpenToAnyone,
 			prepareDelete,
 			delete: delete_,
 			create,
