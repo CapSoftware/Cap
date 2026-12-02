@@ -56,7 +56,6 @@ pub enum Action {
 }
 
 impl Action {
-    /// Settings order.
     pub const ALL: [Self; 6] = [
         Self::ShowCard,
         Self::Copy,
@@ -102,7 +101,6 @@ impl AfterCapture {
         pin: false,
     };
 
-    /// A fresh install: the card and nothing else.
     pub const NEW_INSTALL: Self = Self {
         show_card: true,
         ..Self::NONE
@@ -315,7 +313,6 @@ impl CardPrefs {
     }
 }
 
-/// One change from the settings page.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     Side(Side),

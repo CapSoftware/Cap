@@ -117,6 +117,8 @@ pub(crate) struct Card {
     pub swipe_dx: f32,
     pub swipe_dy: f32,
     pub swiping: bool,
+    /// A save panel is open for it: auto-close and the stack limit leave it.
+    choosing: bool,
     job: Option<Task<()>>,
     settle: Option<Task<()>>,
     auto_close: Option<Task<()>>,
@@ -227,7 +229,7 @@ pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
         }
         let id = stack.add(png.to_path_buf(), after.show_card, cx);
         if after.save {
-            stack.save_to_export_location(id, Then::Stay, cx);
+            stack.save_after_capture(id, cx);
         }
         if after.upload {
             stack.upload(id, cx);
@@ -770,7 +772,7 @@ impl Stack {
         let busy: Vec<bool> = self
             .cards
             .iter()
-            .map(|card| card.state.is_busy() || !card.visible)
+            .map(|card| card.state.is_busy() || card.choosing || !card.visible)
             .collect();
         let mut dropped = layout::overflow(&busy, limit);
         dropped.sort_unstable_by(|a, b| b.cmp(a));
@@ -831,6 +833,7 @@ impl Stack {
                 swipe_dx: 0.,
                 swipe_dy: 0.,
                 swiping: false,
+                choosing: false,
                 job: None,
                 settle: None,
                 auto_close: None,
@@ -910,7 +913,9 @@ impl Stack {
         let Some(card) = self.card(id) else {
             return;
         };
-        if card.state.is_busy() {
+        if card.state.is_busy() || card.choosing {
+            // Tries again once the interval has passed again.
+            self.schedule_auto_close(id, cx);
             return;
         }
         match self.prefs.auto_close_action {
@@ -1073,6 +1078,62 @@ impl Stack {
         self.save_into(id, SaveTarget::File(file), Then::Close, cx);
     }
 
+    /// After Capture's Save: written beside whatever else the card does, so
+    /// an Upload asked for at the same time still runs. Only a failure shows
+    /// on the card.
+    fn save_after_capture(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some((png, stem)) = self
+            .card(id)
+            .map(|card| (card.png.clone(), card.stem.clone()))
+        else {
+            return;
+        };
+        let dir = settings::export_dir(&self.prefs);
+        let write = cx
+            .background_executor()
+            .spawn(async move { write_into_folder(&png, &dir, &stem) });
+        cx.spawn(async move |this, cx| {
+            let result = write.await;
+            this.update(cx, |stack, cx| match result {
+                Ok(destination) => {
+                    tracing::info!(path = %destination.display(), "screenshot saved after capture");
+                    if let Some(card) = stack.card_mut(id) {
+                        card.saved_to = Some(destination);
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(error, "saving the screenshot after capture failed");
+                    if stack.card(id).is_some_and(|card| !card.state.is_busy()) {
+                        stack.set_state(
+                            id,
+                            CardState::Failed(
+                                Job::Save,
+                                crate::recordings_overlay::failure_message(
+                                    crate::recordings_overlay::ActionKind::Save,
+                                    error,
+                                ),
+                            ),
+                            Then::Stay,
+                            cx,
+                        );
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// While a save panel is open the card stays, whatever auto-close says.
+    pub fn set_choosing(&mut self, id: u64, choosing: bool, cx: &mut Context<Self>) {
+        if let Some(card) = self.card_mut(id) {
+            card.choosing = choosing;
+        }
+        if !choosing {
+            self.schedule_auto_close(id, cx);
+        }
+    }
+
     fn save_into(&mut self, id: u64, target: SaveTarget, then: Then, cx: &mut Context<Self>) {
         if let SaveTarget::Folder(_) = target
             && self
@@ -1096,17 +1157,12 @@ impl Stack {
             return;
         };
         let write = cx.background_executor().spawn(async move {
-            let destination = match target {
-                SaveTarget::File(file) => file,
-                SaveTarget::Folder(dir) => {
-                    std::fs::create_dir_all(&dir)
-                        .map_err(|error| format!("Could not create the folder: {error}"))?;
-                    layout::unique_path(&dir, &stem, "png", Path::exists)
-                }
-            };
-            std::fs::copy(&png, &destination)
-                .map(|_| destination)
-                .map_err(|error| error.to_string())
+            match target {
+                SaveTarget::File(file) => std::fs::copy(&png, &file)
+                    .map(|_| file)
+                    .map_err(|error| error.to_string()),
+                SaveTarget::Folder(dir) => write_into_folder(&png, &dir, &stem),
+            }
         });
         let task = cx.spawn(async move |this, cx| {
             let result = write.await;
@@ -1393,6 +1449,15 @@ enum SaveTarget {
     File(PathBuf),
 }
 
+/// `stem.png` in `dir`, numbered when that name is taken.
+fn write_into_folder(png: &Path, dir: &Path, stem: &str) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|error| format!("Could not create the folder: {error}"))?;
+    let destination = layout::unique_path(dir, stem, "png", Path::exists);
+    std::fs::copy(png, &destination)
+        .map(|_| destination)
+        .map_err(|error| error.to_string())
+}
+
 struct Thumbnails {
     sharp: PathBuf,
     blurred: PathBuf,
@@ -1419,7 +1484,9 @@ fn write_thumbnails(png: &Path, dir: &Path, stem: &str, width: u32) -> Result<Th
     let drag_dir = dir.join("file");
     std::fs::create_dir_all(&drag_dir).map_err(|error| error.to_string())?;
     let drag_file = drag_dir.join(format!("{stem}.png"));
-    if !drag_file.exists() && std::fs::hard_link(png, &drag_file).is_err() {
+    // A copy, not a link: an app that edits the dropped file in place must
+    // not change the capture Cap keeps. On APFS the copy is a clone.
+    if !drag_file.exists() {
         std::fs::copy(png, &drag_file).map_err(|error| error.to_string())?;
     }
     Ok(Thumbnails {

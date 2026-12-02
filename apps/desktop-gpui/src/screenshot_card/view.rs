@@ -128,22 +128,40 @@ impl CardView {
     }
 
     fn save_as(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self
+        let Some((name, png)) = self
             .model
             .read(cx)
             .card(id)
-            .map(|card| format!("{}.png", card.stem))
+            .map(|card| (format!("{}.png", card.stem), card.png.clone()))
         else {
             return;
         };
+        self.update_stack(cx, |stack, cx| stack.set_choosing(id, true, cx));
         let model = self.model.clone();
         cx.spawn_in(window, async move |_, cx| {
             let chosen = crate::recordings_overlay::choose_save_path(&name, "png", cx).await;
-            model.update(cx, |stack, cx| match chosen {
-                Ok(Some(file)) => stack.save_to_file(id, file, cx),
+            let card_open = model.update(cx, |stack, cx| {
+                stack.set_choosing(id, false, cx);
+                stack.card(id).is_some()
+            });
+            match chosen {
+                Ok(Some(file)) if card_open => {
+                    model.update(cx, |stack, cx| stack.save_to_file(id, file, cx));
+                }
+                // Closed while the panel was up: the save was still asked for.
+                Ok(Some(file)) => {
+                    let copied = cx
+                        .background_executor()
+                        .spawn(async move { std::fs::copy(&png, &file).map(|_| file) })
+                        .await;
+                    match copied {
+                        Ok(file) => tracing::info!(path = %file.display(), "screenshot saved"),
+                        Err(error) => tracing::error!("saving the screenshot failed: {error}"),
+                    }
+                }
                 Ok(None) => {}
                 Err(error) => tracing::warn!("save panel failed: {error}"),
-            });
+            }
         })
         .detach();
     }
