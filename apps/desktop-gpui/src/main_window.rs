@@ -2560,6 +2560,7 @@ impl MainWindow {
     /// Called when the overlays are dismissed (Escape, their close button) so
     /// the armed tile stops looking armed.
     pub fn clear_target(&mut self, cx: &mut Context<Self>) {
+        crate::screenshot_entry::picker_closed();
         self.end_capture_mode(cx);
         if self.target.take().is_some() {
             cx.notify();

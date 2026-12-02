@@ -298,6 +298,9 @@ pub(crate) struct PagesState {
     shortcut_saved: Option<SavedShortcut>,
     shortcut_saved_reset: Option<gpui::Task<()>>,
     shortcut_blocked: Option<&'static str>,
+    shortcut_search: Entity<ui::TextInputState>,
+    shortcut_query: String,
+    system_defaults_running: bool,
 
     // CLI (cli.tsx). `None` while the status fetch is in flight.
     cli_status: Option<Result<cli_install::CliInstallStatus, String>>,
@@ -368,6 +371,11 @@ impl PagesState {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<SettingsWindow>) -> Self {
         let feedback_input = cx.new(|cx| ui::TextInputState::multi_line(window, cx));
         let license_input = cx.new(|cx| ui::TextInputState::single_line(window, cx));
+        let shortcut_search = cx.new(|cx| {
+            let mut input = ui::TextInputState::single_line(window, cx);
+            input.set_placeholder(tr::shot_entry::shortcuts::search());
+            input
+        });
         let s3_inputs = std::array::from_fn(|index| {
             cx.new(|cx| {
                 let mut input = ui::TextInputState::single_line(window, cx);
@@ -390,11 +398,21 @@ impl PagesState {
                 this.page_field_event(PageField::S3(index), input, event, cx)
             }));
         }
+        subscriptions.push(cx.subscribe(&shortcut_search, |this, input, event, cx| {
+            if *event == ui::TextInputEvent::Changed {
+                this.pages.shortcut_query = input.read(cx).text().trim().to_lowercase();
+                cx.notify();
+            }
+        }));
         // Keys stop arriving once the window loses focus, so a recording row
         // would otherwise keep every global shortcut paused.
         subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.shortcuts_cancel(cx);
+            } else if this.page == Page::Shortcuts {
+                // Back from System Settings: the macOS screenshot keys may
+                // have just been turned off.
+                crate::screenshot_shortcuts::refresh_macos_owned(cx).detach();
             }
         }));
 
@@ -404,6 +422,9 @@ impl PagesState {
             shortcut_saved: None,
             shortcut_saved_reset: None,
             shortcut_blocked: None,
+            shortcut_search,
+            shortcut_query: String::new(),
+            system_defaults_running: false,
             cli_status: None,
             cli_installing: false,
             cli_uninstalling: false,
@@ -480,6 +501,7 @@ impl SettingsWindow {
                 self.pages.shortcut_saved = None;
                 self.pages.shortcut_saved_reset = None;
                 self.pages.shortcut_blocked = None;
+                crate::screenshot_shortcuts::refresh_macos_owned(cx).detach();
             }
             Page::Cli => self.cli_refresh(window, cx),
             Page::Transcription => {
@@ -956,6 +978,24 @@ fn page_shortcuts() -> impl Iterator<Item = &'static str> {
         .chain(WHILE_RECORDING_SHORTCUTS.iter())
         .chain(MEETING_SHORTCUTS.iter())
         .copied()
+        .chain(new_screenshot_shortcuts())
+}
+
+/// The screenshot slots after the first three, for this platform.
+fn new_screenshot_shortcuts() -> impl Iterator<Item = &'static str> {
+    crate::screenshot_entry::ALL
+        .into_iter()
+        .filter(|action| !action.is_legacy() && action.supported())
+        .map(|action| action.store_key())
+}
+
+/// Every screenshot row, in the order the Screenshots group lists them.
+fn screenshot_group_shortcuts() -> Vec<&'static str> {
+    crate::screenshot_entry::ALL
+        .into_iter()
+        .filter(|action| action.supported())
+        .map(|action| action.store_key())
+        .collect()
 }
 
 fn shortcut_owners(
@@ -1145,7 +1185,10 @@ fn shortcut_label(action: &str) -> &'static str {
         crate::hotkeys::MEETING_TOGGLE_HOTKEY => tr::meeting::shortcuts::toggle(),
         crate::hotkeys::MEETING_OPEN_HOTKEY => tr::meeting::shortcuts::open(),
         crate::hotkeys::NEW_NOTE_HOTKEY => tr::meeting::shortcuts::new_note(),
-        _ => tr::settings::shortcuts::label::fallback(),
+        other => crate::screenshot_entry::ShotAction::from_store_key(other).map_or_else(
+            tr::settings::shortcuts::label::fallback,
+            |action| action.settings_label(),
+        ),
     }
 }
 
@@ -1306,7 +1349,11 @@ fn shortcut_effect(
             phrase: tr::meeting::shortcuts::new_note_effect,
             sentence: tr::meeting::shortcuts::new_note_sentence,
         },
-        _ => return None,
+        other => {
+            let (phrase, sentence) =
+                crate::screenshot_entry::ShotAction::from_store_key(other)?.effect()?;
+            ShortcutEffect { phrase, sentence }
+        }
     };
     Some(effect)
 }
@@ -1678,6 +1725,12 @@ impl SettingsWindow {
             cx.notify();
             return true;
         }
+        if crate::screenshot_shortcuts::reserved_by_macos(&hotkey) {
+            listening.error = Some(tr::shot_entry::shortcuts::reserved);
+            listening.conflict = None;
+            cx.notify();
+            return true;
+        }
 
         if let Some(owner) = shortcut_owners(&self.pages.hotkeys, &hotkey, action)
             .first()
@@ -1745,16 +1798,39 @@ impl SettingsWindow {
     pub(crate) fn render_shortcuts(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let unavailable = crate::hotkeys::unavailable_actions(cx);
         let mode = crate::main_window::Mode::from_store();
+        let query = self.pages.shortcut_query.as_str();
+        let searching = !query.is_empty();
         let rows_for = |actions: &[&'static str], cx: &mut Context<Self>| {
             actions
                 .iter()
+                .filter(|action| {
+                    !searching || shortcut_label(action).to_lowercase().contains(query)
+                })
                 .map(|action| {
                     self.render_shortcut_row(action, mode, unavailable.contains(action), cx)
                 })
                 .collect::<Vec<_>>()
         };
 
-        let mut screenshots = rows_for(&SCREENSHOT_SHORTCUTS, cx);
+        let mut screenshots = Vec::new();
+        if !searching
+            && crate::screenshot_shortcuts::any_binding_owned_by_macos(&self.pages.hotkeys)
+        {
+            screenshots.push(self.render_macos_shortcuts_notice(cx));
+        }
+        screenshots.extend(rows_for(screenshot_group_shortcuts().as_slice(), cx));
+        if searching {
+            let mut rows = screenshots;
+            rows.extend(rows_for(&RECORDING_SHORTCUTS, cx));
+            rows.extend(rows_for(WHILE_RECORDING_SHORTCUTS, cx));
+            if crate::meetings_ui::live::settings(cx).is_some_and(|settings| settings.enabled) {
+                rows.extend(rows_for(&MEETING_SHORTCUTS, cx));
+            }
+            return self.render_shortcut_search_results(rows, cx);
+        }
+        if crate::screenshot_shortcuts::SUPPORTED {
+            screenshots.push(self.render_system_defaults_row(cx));
+        }
         screenshots.push(
             self.render_outcome_panel(
                 "outcome-screenshot",
@@ -1889,6 +1965,7 @@ impl SettingsWindow {
         };
 
         let mut sections = vec![
+            self.render_shortcut_search(),
             self.section(
                 tr::settings::shortcuts::screenshots_title(),
                 Some(tr::settings::shortcuts::screenshots_description()),
@@ -1948,6 +2025,164 @@ impl SettingsWindow {
             );
         }
         sections
+    }
+
+    /// The search field above the groups. It filters every group by label.
+    fn render_shortcut_search(&self) -> gpui::AnyElement {
+        div()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .child(
+                div()
+                    .w(px(240.))
+                    .child(self.pages_input("shortcut-search", &self.pages.shortcut_search)),
+            )
+            .into_any_element()
+    }
+
+    /// While searching, one card of the matching rows from every group.
+    fn render_shortcut_search_results(
+        &self,
+        rows: Vec<gpui::AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let mut sections = vec![self.render_shortcut_search()];
+        if rows.is_empty() {
+            sections.push(
+                div()
+                    .py(px(24.))
+                    .flex()
+                    .justify_center()
+                    .text_size(px(13.))
+                    .text_color(self.theme.settings_muted())
+                    .child(tr::shot_entry::shortcuts::no_results())
+                    .into_any_element(),
+            );
+            return sections;
+        }
+        let listening_any = self.pages.listening.is_some();
+        sections.push(
+            self.rows(rows)
+                .id("shortcuts-search-results")
+                .when(listening_any, |this| {
+                    this.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _window, cx| this.shortcuts_cancel(cx)),
+                    )
+                })
+                .into_any_element(),
+        );
+        sections
+    }
+
+    /// Shown while one of Cap's shortcuts sits on keys macOS still answers.
+    fn render_macos_shortcuts_notice(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let amber: Hsla = self.theme.amber_11.into();
+        div()
+            .id("shortcuts-macos-notice")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .p(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(6.))
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(amber)
+                    .child(
+                        svg()
+                            .path("icons/triangle-alert.svg")
+                            .flex_shrink_0()
+                            .mt(px(2.))
+                            .size(px(12.))
+                            .text_color(amber),
+                    )
+                    .child(div().min_w_0().child(tr::shot_entry::shortcuts::not_disabled())),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(self.button(
+                        "shortcuts-macos-steps",
+                        (ui::ButtonVariant::Gray, None),
+                        tr::shot_entry::shortcuts::show_how(),
+                        false,
+                        cx,
+                        |this, _window, cx| {
+                            this.shortcuts_cancel(cx);
+                            crate::screenshot_shortcuts::show_steps_from(cx);
+                        },
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// "Use System Default Shortcuts...": ⇧⌘4 and ⇧⌘3 for Cap, then the
+    /// questions and steps in `screenshot_shortcuts::run`.
+    fn render_system_defaults_row(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        div()
+            .id("shortcuts-system-defaults")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .p(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(self.theme.settings_muted())
+                    .child(tr::shot_entry::shortcuts::system_defaults_hint()),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(self.button(
+                        "shortcuts-use-system-defaults",
+                        (ui::ButtonVariant::Gray, None),
+                        tr::shot_entry::shortcuts::use_system_defaults(),
+                        self.pages.system_defaults_running,
+                        cx,
+                        |this, _window, cx| this.use_system_default_shortcuts(cx),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn use_system_default_shortcuts(&mut self, cx: &mut Context<Self>) {
+        if self.pages.system_defaults_running {
+            return;
+        }
+        self.shortcuts_cancel(cx);
+        self.pages.system_defaults_running = true;
+        self.pages.shortcut_saved = None;
+        let flow = crate::screenshot_shortcuts::run(cx);
+        self.pages.hotkeys = store::hotkeys_raw();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            flow.await;
+            this.update(cx, |this, cx| {
+                this.pages.system_defaults_running = false;
+                this.pages.hotkeys = store::hotkeys_raw();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn render_outcome_panel(
@@ -2115,6 +2350,15 @@ impl SettingsWindow {
             }
         } else if unavailable && binding.is_some() {
             (tr::settings::shortcuts::unavailable().into(), amber, None)
+        } else if binding
+            .as_ref()
+            .is_some_and(crate::screenshot_shortcuts::owned_by_macos)
+        {
+            (
+                tr::shot_entry::shortcuts::not_disabled().into(),
+                amber,
+                None,
+            )
         } else if let Some(shared) =
             binding
                 .as_ref()
@@ -8502,6 +8746,69 @@ mod tests {
                 "{action}"
             );
         }
+    }
+
+    /// The Screenshots group lists every slot once, in menu order, and every
+    /// shortcut on the page, old or new, has its own label and effect.
+    #[test]
+    fn every_screenshot_slot_is_listed_once_with_a_label_and_effect() {
+        let group = screenshot_group_shortcuts();
+        assert_eq!(
+            &group[..4],
+            &[
+                "screenshotAllInOne",
+                "screenshotArea",
+                "screenshotPreviousArea",
+                "screenshotDisplay",
+            ]
+        );
+        for slot in [
+            "screenshotAreaCopy",
+            "screenshotAreaSave",
+            "screenshotAreaAnnotate",
+            "screenshotAreaPin",
+        ] {
+            assert!(group.contains(&slot), "{slot}");
+        }
+        let all: Vec<&str> = page_shortcuts().collect();
+        let settings = store::GeneralSettings::default();
+        for action in &all {
+            assert_eq!(
+                all.iter().filter(|other| *other == action).count(),
+                1,
+                "{action}"
+            );
+            assert_ne!(shortcut_label(action), "Shortcut", "{action}");
+            assert!(
+                shortcut_effect(action, &settings, crate::main_window::Mode::Studio).is_some(),
+                "{action}"
+            );
+        }
+        for action in &group {
+            assert!(all.contains(action), "{action}");
+        }
+    }
+
+    /// A combo "Use System Default Shortcuts..." gives one slot comes off
+    /// every other shortcut on the page, the same move Replace makes.
+    #[test]
+    fn system_defaults_move_keys_like_replace_does() {
+        let keys = hotkey("Digit4", true, false, false, true);
+        let mut bindings = Map::new();
+        bindings.insert(
+            "screenshotAreaCopy".into(),
+            serde_json::to_value(&keys).unwrap(),
+        );
+        assert_eq!(
+            shortcut_owners(&bindings, &keys, "screenshotArea"),
+            vec!["screenshotAreaCopy"]
+        );
+        crate::screenshot_shortcuts::assign(
+            &mut bindings,
+            crate::screenshot_entry::ShotAction::Area,
+            &keys,
+        );
+        assert!(shortcut_owners(&bindings, &keys, "screenshotArea").is_empty());
     }
 
     /// The reserved two lines only hold if no outcome-dependent description

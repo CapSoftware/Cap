@@ -89,6 +89,7 @@ pub enum TrayItem {
     MeetingOpenNotes,
     MeetingNewNote,
     MeetingEvent(String),
+    Shot(crate::screenshot_entry::ShotAction),
 }
 
 /// A global hotkey as the menu renders it: the NSMenuItem key equivalent on
@@ -245,6 +246,7 @@ fn row_symbol(item: &TrayItem) -> Option<&'static str> {
         TrayItem::TakeScreenshot => Some("camera.on.rectangle"),
         TrayItem::ImportMedia => Some("square.and.arrow.down"),
         TrayItem::OpenSettings => Some("gear"),
+        TrayItem::Shot(action) => Some(screenshots::symbol(*action, false)),
         _ => None,
     }
 }
@@ -684,6 +686,7 @@ fn hotkey_action(item: &TrayItem) -> Option<HotkeyAction> {
         TrayItem::MeetingToggle => Some(HotkeyAction::ToggleMeetingNotes),
         TrayItem::MeetingOpenNotes => Some(HotkeyAction::OpenMeetingNotes),
         TrayItem::MeetingNewNote => Some(HotkeyAction::NewNote),
+        TrayItem::Shot(action) => Some(HotkeyAction::for_shot(*action)),
         _ => None,
     }
 }
@@ -714,6 +717,7 @@ fn current_menu_entries(cx: &App, mode: Mode, previous: &[PreviousItem]) -> Vec<
     if LOGS_UPLOADING.load(Ordering::Acquire) {
         mark_logs_uploading(&mut entries);
     }
+    screenshots::insert(&mut entries, screenshots::entries(&screenshots::state(cx)));
     let meeting = meetings::state(cx);
     meetings::remember_started(&meeting);
     meetings::insert(&mut entries, meetings::entries(&meeting));
@@ -850,6 +854,7 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
         TrayItem::MeetingEvent(id) => {
             crate::meetings_ui::live::start_or_set_up(crate::meetings::StartSource::Event(id), cx)
         }
+        TrayItem::Shot(action) => crate::screenshot_entry::run(action, cx),
     }
 }
 
@@ -1100,6 +1105,9 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
             .and_then(|next| next.event_id)
             .map(TrayItem::MeetingEvent);
     }
+    if let Some(key) = spec.strip_prefix("shot:") {
+        return crate::screenshot_entry::ShotAction::from_store_key(key).map(TrayItem::Shot);
+    }
     if let Some(index) = spec.strip_prefix("previous:") {
         let index: usize = index.parse().ok()?;
         let item = previous_items(cx).into_iter().nth(index)?;
@@ -1132,6 +1140,7 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
 // ---------------------------------------------------------------------------
 
 pub mod meetings;
+pub mod screenshots;
 
 #[cfg(target_os = "macos")]
 pub use mac::*;

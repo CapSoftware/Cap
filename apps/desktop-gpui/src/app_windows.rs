@@ -8094,6 +8094,7 @@ pub fn screenshot_finished(
     rule_deletes: bool,
     cx: &mut App,
 ) {
+    let after_capture = crate::screenshot_entry::take_after_capture();
     let Some(png) = captured else {
         crate::recordings_overlay::screenshot_captured(None, cx);
         let hidden = std::mem::take(&mut cx.global_mut::<AppWindows>().main_hidden_for_picker);
@@ -8114,7 +8115,14 @@ pub fn screenshot_finished(
     main.update(cx, |view, window, cx| view.refresh_open_library(window, cx))
         .ok();
 
-    let behaviour = crate::store::GeneralSettings::load().post_screenshot_behaviour;
+    let behaviour = after_capture.map_or_else(
+        || crate::store::GeneralSettings::load().post_screenshot_behaviour,
+        |after| after.behaviour(),
+    );
+    let editor_choice = editor_choice.filter(|_| after_capture.is_none());
+    if let Some(after) = after_capture {
+        crate::screenshot_entry::after_capture_extras(after, &png, cx);
+    }
     if behaviour.copies() {
         let copied = platform::copy_image_to_clipboard(png.clone(), cx);
         cx.spawn(async move |_| {

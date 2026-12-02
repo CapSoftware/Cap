@@ -30,6 +30,7 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
         return;
     }
     tracing::info!(kind = target.kind_str(), "taking a screenshot");
+    crate::screenshot_entry::capture_started();
 
     #[cfg(target_os = "linux")]
     if cap_recording::screenshot::uses_wayland_portal()

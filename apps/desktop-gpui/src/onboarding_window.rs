@@ -1593,7 +1593,7 @@ impl OnboardingWindow {
             .into_any_element()
     }
 
-    fn render_shortcuts(&self) -> AnyElement {
+    fn render_shortcuts(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         div()
             .flex()
@@ -1649,7 +1649,63 @@ impl OnboardingWindow {
                         }),
                     ),
             )
+            .when(crate::screenshot_shortcuts::SUPPORTED, |el| {
+                el.child(self.render_screenshot_tool_card(cx))
+            })
             .child(copy(tr::onboarding::customize::footer(), 12., theme.gray_9))
+            .into_any_element()
+    }
+
+    /// "Set Cap as your screenshot tool?": the same flow as Settings ›
+    /// Shortcuts › Use System Default Shortcuts...
+    fn render_screenshot_tool_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let paper = stage::Paper::new(&theme);
+        let (ink, track) = (paper.ink, paper.track);
+        self.paper_card()
+            .w_full()
+            .max_w(px(420.))
+            .rounded(px(16.))
+            .px(px(18.))
+            .py(px(13.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .child(
+                        copy(tr::shot_entry::onboarding::title(), 13., theme.gray_12)
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(
+                        copy(tr::shot_entry::onboarding::description(), 11., theme.gray_10)
+                            .line_height(px(15.)),
+                    ),
+            )
+            .child(
+                div()
+                    .id("onboarding-screenshot-tool")
+                    .flex_shrink_0()
+                    .h(px(30.))
+                    .px(px(14.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .border(px(1.5))
+                    .border_color(ink)
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(track))
+                    .child(copy(tr::shot_entry::onboarding::set_up(), 12., ink))
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        crate::screenshot_shortcuts::run(cx).detach();
+                    })),
+            )
             .into_any_element()
     }
 
@@ -2781,7 +2837,7 @@ impl Render for OnboardingWindow {
             Step::Studio => self.render_detail(1),
             Step::Screenshot => self.render_detail(2),
             Step::Toggle => self.render_toggle(cx),
-            Step::Shortcuts => self.render_shortcuts(),
+            Step::Shortcuts => self.render_shortcuts(cx),
             Step::Faq => self.render_faq(cx),
         };
         let content = div().relative().min_h_full().w_full().child(content);

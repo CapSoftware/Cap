@@ -56,6 +56,9 @@ pub enum HotkeyAction {
     ToggleMeetingNotes,
     OpenMeetingNotes,
     NewNote,
+    /// The screenshot slots added after the three above, keyed by
+    /// `screenshot_entry::ShotAction::store_key`.
+    Shot(crate::screenshot_entry::ShotAction),
 }
 
 pub const MEETING_TOGGLE_HOTKEY: &str = "toggleMeetingNotes";
@@ -104,9 +107,19 @@ impl HotkeyAction {
             .iter()
             .find(|(stored, _)| *stored == key)
             .map(|(_, action)| *action)
+            .or_else(|| crate::screenshot_entry::ShotAction::from_store_key(key).map(Self::Shot))
+    }
+
+    /// The shortcut behind a screenshot slot: the older three keep their
+    /// own variants.
+    pub(crate) fn for_shot(action: crate::screenshot_entry::ShotAction) -> Self {
+        Self::from_store_key(action.store_key()).unwrap_or(Self::Shot(action))
     }
 
     fn store_key(self) -> &'static str {
+        if let Self::Shot(action) = self {
+            return action.store_key();
+        }
         ACTION_KEYS
             .iter()
             .find(|(_, action)| *action == self)
@@ -150,7 +163,9 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
             ModePlan::Picker(TargetType::Area, selected.for_recording())
         }
         HotkeyAction::ScreenshotArea => ModePlan::Picker(TargetType::Area, Mode::Screenshot),
-        HotkeyAction::ScreenshotDisplay | HotkeyAction::ScreenshotWindow => ModePlan::Capture,
+        HotkeyAction::ScreenshotDisplay
+        | HotkeyAction::ScreenshotWindow
+        | HotkeyAction::Shot(_) => ModePlan::Capture,
         HotkeyAction::CycleRecordingMode => ModePlan::Select(match selected {
             Mode::Studio => Mode::Instant,
             Mode::Instant => Mode::Screenshot,
@@ -1152,6 +1167,7 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
             crate::meetings_ui::documents::new_note(cx);
             cx.activate(true);
         }
+        HotkeyAction::Shot(action) => crate::screenshot_entry::run(action, cx),
     }
 }
 
@@ -1544,9 +1560,9 @@ mod tests {
                     HotkeyAction::ScreenshotArea => {
                         ModePlan::Picker(TargetType::Area, Mode::Screenshot)
                     }
-                    HotkeyAction::ScreenshotWindow | HotkeyAction::ScreenshotDisplay => {
-                        ModePlan::Capture
-                    }
+                    HotkeyAction::ScreenshotWindow
+                    | HotkeyAction::ScreenshotDisplay
+                    | HotkeyAction::Shot(_) => ModePlan::Capture,
                     HotkeyAction::CycleRecordingMode => ModePlan::Select(match selected {
                         Mode::Studio => Mode::Instant,
                         Mode::Instant => Mode::Screenshot,
@@ -1640,6 +1656,35 @@ mod tests {
         for (key, action) in ACTION_KEYS {
             assert_eq!(action.store_key(), key);
         }
+    }
+
+    /// The newer screenshot slots parse from their own keys and never run
+    /// a picker in a mode; the older three keep their variants.
+    #[test]
+    fn screenshot_slots_parse_and_capture_without_a_mode() {
+        use crate::screenshot_entry::{ALL, ShotAction};
+        for action in ALL {
+            let hotkey = HotkeyAction::for_shot(action);
+            assert_eq!(
+                HotkeyAction::from_store_key(action.store_key()),
+                Some(hotkey)
+            );
+            assert_eq!(hotkey.store_key(), action.store_key());
+            assert_eq!(
+                matches!(hotkey, HotkeyAction::Shot(_)),
+                !action.is_legacy(),
+                "{action:?}"
+            );
+            if !action.is_legacy() {
+                for selected in MODES {
+                    assert_eq!(mode_plan(hotkey, selected), ModePlan::Capture);
+                }
+            }
+        }
+        assert_eq!(
+            HotkeyAction::for_shot(ShotAction::Area),
+            HotkeyAction::ScreenshotArea
+        );
     }
 
     fn window(id: &str) -> ScreenCaptureTarget {
