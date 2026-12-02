@@ -679,13 +679,20 @@ impl HistoryView {
 
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        if self.press_key(key, event.keystroke.modifiers.shift, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Returns whether the band used the key.
+    fn press_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
         let len = self.shown().len();
         if self.preview {
             if matches!(key, "space" | "escape") {
                 self.preview = false;
                 cx.notify();
             }
-            return;
+            return true;
         }
         match key {
             "left" => self.select(step(self.selected, len, -1), cx),
@@ -710,16 +717,16 @@ impl HistoryView {
                     .iter()
                     .position(|filter| *filter == self.filter)
                     .unwrap_or(0);
-                let next = if event.keystroke.modifiers.shift {
+                let next = if shift {
                     index + Filter::ALL.len() - 1
                 } else {
                     index + 1
                 } % Filter::ALL.len();
                 self.set_filter(Filter::ALL[next], cx);
             }
-            _ => return,
+            _ => return false,
         }
-        cx.stop_propagation();
+        true
     }
 
     fn decode_around(&mut self, shown: &[usize], cx: &mut Context<Self>) {
@@ -1219,6 +1226,60 @@ impl Render for HistoryView {
             .child(band)
             .children(self.render_preview(width, height))
     }
+}
+
+/// `CAP_GPUI_AUTO_HISTORY=open,right,space,space,filter:screenshots,enter`:
+/// drive the band from the real-app harness, one step every
+/// `CAP_GPUI_AUTO_HISTORY_STEP_MS` (default 1200), since synthetic clicks do
+/// not reach unprivileged sessions. Keys are the names the band handles;
+/// `filter:<all|screenshots|recordings>`, `clear` and `wait` are extra.
+#[cfg(debug_assertions)]
+pub fn drive_from_env(cx: &mut App) {
+    let Some(spec) = std::env::var("CAP_GPUI_AUTO_HISTORY")
+        .ok()
+        .filter(|spec| !spec.is_empty())
+    else {
+        return;
+    };
+    let step = std::env::var("CAP_GPUI_AUTO_HISTORY_STEP_MS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1200);
+    let steps: Vec<String> = spec.split(',').map(|step| step.trim().to_string()).collect();
+    cx.spawn(async move |cx| {
+        for step_name in steps {
+            cx.background_executor()
+                .timer(Duration::from_millis(step))
+                .await;
+            tracing::info!(step = %step_name, "capture history auto step");
+            cx.update(|cx| {
+                match step_name.as_str() {
+                    "open" => return open(cx),
+                    "close" => return close(cx),
+                    "wait" => return,
+                    _ => {}
+                }
+                let Some(handle) = current(cx) else {
+                    tracing::warn!(step = %step_name, "capture history is not open");
+                    return;
+                };
+                handle
+                    .update(cx, |view, _, cx| match step_name.as_str() {
+                        "clear" => view.clear(cx),
+                        name => match name.strip_prefix("filter:") {
+                            Some("all") => view.set_filter(Filter::All, cx),
+                            Some("screenshots") => view.set_filter(Filter::Screenshots, cx),
+                            Some("recordings") => view.set_filter(Filter::Recordings, cx),
+                            _ => {
+                                view.press_key(name, false, cx);
+                            }
+                        },
+                    })
+                    .ok();
+            });
+        }
+    })
+    .detach();
 }
 
 /// A thumbnail sharp enough for the band's large cards and the preview.
