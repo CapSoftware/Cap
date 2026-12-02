@@ -282,11 +282,16 @@ async fn alongside<T>(main: impl Future<Output = T>, side: impl Future<Output = 
     }
 }
 
+pub struct PreparedInstantUpload {
+    pub video: VideoUploadInfo,
+    pub recording_limit: Option<std::time::Duration>,
+}
+
 pub async fn prepare_instant_upload(
     camera_only: bool,
     project_name: String,
     organization_id: Option<String>,
-) -> Result<VideoUploadInfo, String> {
+) -> Result<PreparedInstantUpload, String> {
     if store_auth_missing() {
         return Err("Please sign in to use instant recording".to_string());
     }
@@ -303,6 +308,7 @@ pub async fn prepare_instant_upload(
         None,
         organization_id,
         recording_mode,
+        false,
     )
     .await
     .map_err(|error| match error {
@@ -314,11 +320,15 @@ pub async fn prepare_instant_upload(
     })?;
 
     let link = created.link();
+    let recording_limit = created.recording_limit;
     let config = created.config;
-    Ok(VideoUploadInfo {
-        id: config.id.clone(),
-        link,
-        config,
+    Ok(PreparedInstantUpload {
+        video: VideoUploadInfo {
+            id: config.id.clone(),
+            link,
+            config,
+        },
+        recording_limit,
     })
 }
 
@@ -1384,6 +1394,8 @@ pub async fn upload_exported_video(
             progress,
             cancel,
             false,
+            true,
+            None,
         ))
         .await
         .map(|(result, _)| result);
@@ -1399,6 +1411,11 @@ async fn upload_exported_video_inner(
     progress: impl Fn(f64),
     cancel: Arc<AtomicBool>,
     defer_completion: bool,
+    replace_shared_video: bool,
+    // The queue's Instant upload passes the id of the cap created when the
+    // recording started, so the server refuses to create it again if the
+    // owner deleted it. A recovered recording can have no `sharing` yet.
+    existing_video_id: Option<String>,
 ) -> Result<(UploadResult, Option<String>), String> {
     check_export_cancelled(&cancel).map_err(|error| error.to_string())?;
     if store_auth_missing() {
@@ -1461,13 +1478,16 @@ async fn upload_exported_video_inner(
         }
     };
 
+    let require_existing = existing_video_id.as_deref() == Some(video_id.as_str());
     let s3_config = match checked_upload_step(&cancel, || {
-        create_or_get_video(
+        create_or_get_video_with_mode(
             false,
             Some(video_id.clone()),
             Some(meta.pretty_name.clone()),
             Some(&metadata),
             organization_id,
+            "desktopMP4",
+            require_existing,
         )
     })
     .await
@@ -1477,6 +1497,9 @@ async fn upload_exported_video_inner(
             return Ok((UploadResult::NotAuthenticated, None));
         }
         Err(AuthApiError::UpgradeRequired) => return Ok((UploadResult::UpgradeRequired, None)),
+        Err(AuthApiError::Status(StatusCode::NOT_FOUND, _)) if require_existing => {
+            return Err(queue::RECORDING_DELETED_ON_WEB.into());
+        }
         Err(error) => return Err(error.to_string()),
     };
     let created_link = s3_config.share_url;
@@ -1501,7 +1524,7 @@ async fn upload_exported_video_inner(
             &metadata,
             progress,
             &cancel,
-            meta.sharing.is_some(),
+            replace_shared_video && meta.sharing.is_some(),
         )
     })
     .await
@@ -1600,10 +1623,12 @@ async fn create_or_get_video(
         meta,
         organization_id,
         "desktopMP4",
+        false,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn create_or_get_video_with_mode(
     is_screenshot: bool,
     video_id: Option<String>,
@@ -1611,6 +1636,7 @@ async fn create_or_get_video_with_mode(
     meta: Option<&VideoMeta>,
     organization_id: Option<String>,
     recording_mode: &str,
+    require_existing: bool,
 ) -> Result<CreatedVideo, AuthApiError> {
     let mut path = format!(
         "/api/desktop/video/create?recordingMode={}",
@@ -1619,6 +1645,9 @@ async fn create_or_get_video_with_mode(
     if let Some(id) = video_id {
         path.push_str(&format!("&videoId={id}"));
         path.push_str("&createWithId=true");
+        if require_existing {
+            path.push_str("&requireExisting=true");
+        }
     }
     if is_screenshot {
         path.push_str("&isScreenshot=true");
@@ -1645,6 +1674,9 @@ async fn create_or_get_video_with_mode(
         if status == StatusCode::FORBIDDEN && body.contains("upgrade_required") {
             return Err(AuthApiError::UpgradeRequired);
         }
+        if require_existing && status == StatusCode::NOT_FOUND && body.contains("Video not found") {
+            return Err(AuthApiError::Status(status, body));
+        }
         return Err(AuthApiError::Other(format!(
             "create_or_get_video/error/{status}"
         )));
@@ -1660,6 +1692,7 @@ async fn create_or_get_video_with_mode(
 struct CreatedVideo {
     config: S3UploadMeta,
     share_url: Option<String>,
+    recording_limit: Option<std::time::Duration>,
 }
 
 impl CreatedVideo {
@@ -1676,15 +1709,24 @@ fn parse_created_video(body: &str) -> Result<CreatedVideo, serde_json::Error> {
         id: String,
         #[serde(default)]
         share_url: Option<String>,
+        #[serde(default)]
+        recording_limit_secs: Option<serde_json::Value>,
     }
 
     let response = serde_json::from_str::<CreateVideoResponse>(body)?;
+    let recording_limit = response
+        .recording_limit_secs
+        .as_ref()
+        .and_then(serde_json::Value::as_u64)
+        .filter(|secs| *secs > 0)
+        .map(std::time::Duration::from_secs);
     let share_url = response
         .share_url
         .filter(|share_url| is_share_url_for(share_url, &response.id));
     Ok(CreatedVideo {
         config: S3UploadMeta { id: response.id },
         share_url,
+        recording_limit,
     })
 }
 
@@ -2144,6 +2186,14 @@ struct PresignedPart {
 }
 
 trait PartTransport: Sync {
+    fn prefetch_presign(
+        &self,
+        _part_number: u32,
+        _cancel: &AtomicBool,
+    ) -> impl Future<Output = Option<Result<PresignedPart, AuthApiError>>> + Send {
+        std::future::ready(None)
+    }
+
     fn presign(
         &self,
         chunk: &PartChunk,
@@ -2172,6 +2222,25 @@ struct LivePartTransport<'a> {
 }
 
 impl PartTransport for LivePartTransport<'_> {
+    async fn prefetch_presign(
+        &self,
+        part_number: u32,
+        cancel: &AtomicBool,
+    ) -> Option<Result<PresignedPart, AuthApiError>> {
+        if self.is_drive || self.use_md5 {
+            return None;
+        }
+        Some(
+            checked_upload_step(cancel, || async {
+                let url =
+                    multipart_presign(&self.api, self.video_id, self.upload_id, part_number, None)
+                        .await?;
+                Ok(PresignedPart { url, md5: None })
+            })
+            .await,
+        )
+    }
+
     async fn presign(
         &self,
         chunk: &PartChunk,
@@ -2219,12 +2288,56 @@ async fn upload_part_chunk(
     total_size: u64,
     cancel: &AtomicBool,
 ) -> Result<UploadedPart, AuthApiError> {
+    upload_part_with_prefetch(transport, chunk, total_size, cancel, None, None, || {})
+        .await
+        .0
+}
+
+async fn upload_part_with_prefetch(
+    transport: &impl PartTransport,
+    chunk: &PartChunk,
+    total_size: u64,
+    cancel: &AtomicBool,
+    prefetched: Option<Result<PresignedPart, AuthApiError>>,
+    next_part: Option<u32>,
+    on_uploaded: impl FnOnce(),
+) -> (
+    Result<UploadedPart, AuthApiError>,
+    Option<Result<PresignedPart, AuthApiError>>,
+) {
     tokio::select! {
         biased;
-        () = wait_for_export_cancel(cancel) => Err(AuthApiError::Other("Export cancelled".into())),
+        () = wait_for_export_cancel(cancel) => (
+            Err(AuthApiError::Other("Export cancelled".into())),
+            None,
+        ),
         result = async {
-            let presigned = transport.presign(chunk, cancel).await?;
-            transport.put(&presigned, chunk, total_size, cancel).await
+            let presigned = match prefetched {
+                Some(result) => result,
+                None => transport.presign(chunk, cancel).await,
+            };
+            let presigned = match presigned {
+                Ok(presigned) => presigned,
+                Err(error) => return (Err(error), None),
+            };
+            let upload = async {
+                let result = transport.put(&presigned, chunk, total_size, cancel).await;
+                if result.is_ok() {
+                    on_uploaded();
+                }
+                result
+            };
+            let prefetch = async {
+                if let Some(next_part) = next_part
+                    && presigned.md5.is_none()
+                    && !is_google_drive_resumable_url(&presigned.url)
+                {
+                    transport.prefetch_presign(next_part, cancel).await
+                } else {
+                    None
+                }
+            };
+            tokio::join!(upload, prefetch)
         } => result,
     }
 }
@@ -2251,6 +2364,7 @@ async fn upload_file_parts(
     let mut offset = 0u64;
     let mut uploaded_bytes = 0u64;
     let mut part_number = 1u32;
+    let mut prefetched = None;
 
     while offset < file_size {
         if cancel.load(Ordering::Relaxed) {
@@ -2266,12 +2380,23 @@ async fn upload_file_parts(
             offset,
             bytes: chunk.into(),
         };
-        match upload_part_chunk(transport, &chunk, file_size, cancel).await {
-            Ok(part) => {
+        let next_part = (offset + (size as u64) < file_size).then_some(part_number + 1);
+        let (result, next_presign) = upload_part_with_prefetch(
+            transport,
+            &chunk,
+            file_size,
+            cancel,
+            prefetched.take(),
+            next_part,
+            || {
                 uploaded_bytes += size as u64;
                 progress((uploaded_bytes as f64 / file_size as f64).min(0.99));
-                parts.push(part);
-            }
+            },
+        )
+        .await;
+        prefetched = next_presign;
+        match result {
+            Ok(part) => parts.push(part),
             Err(error) => {
                 check_export_cancelled(cancel)?;
                 tracing::warn!(part_number, error = %error, "chunk upload failed; will retry");
@@ -2796,6 +2921,30 @@ mod tests {
 
         let created = parse_created_video(r#"{"id":"abc123","share_url":null}"#).unwrap();
         assert_eq!(created.share_url, None);
+    }
+
+    #[test]
+    fn created_video_reads_the_recording_limit() {
+        let created = parse_created_video(r#"{"id":"abc123","recording_limit_secs":300}"#).unwrap();
+        assert_eq!(
+            created.recording_limit,
+            Some(std::time::Duration::from_secs(300))
+        );
+
+        for body in [
+            r#"{"id":"abc123"}"#,
+            r#"{"id":"abc123","recording_limit_secs":null}"#,
+            r#"{"id":"abc123","recording_limit_secs":0}"#,
+            r#"{"id":"abc123","recording_limit_secs":-5}"#,
+            r#"{"id":"abc123","recording_limit_secs":"300"}"#,
+            r#"{"id":"abc123","recording_limit_secs":12.5}"#,
+        ] {
+            assert_eq!(
+                parse_created_video(body).unwrap().recording_limit,
+                None,
+                "{body}"
+            );
+        }
     }
 
     #[test]
