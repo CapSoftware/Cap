@@ -32,6 +32,7 @@ import so.cap.mobile.R
 import so.cap.mobile.features.cap.PlaybackService
 import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.ScreenRecordingService
+import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.UploadWorker
 
@@ -142,6 +143,7 @@ class AppServices(
     suspend fun removeLocalData() {
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenRecordingService.discard(context) }
         withTimeoutOrNull(DISCARD_TIMEOUT) { StudioRecordingService.discard(context) }
+        withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenshotService.discard(context) }
         cache.removeAll()
         workManager.cancelAllWorkByTag(UploadWorker.TAG)
         withContext(Dispatchers.IO) {

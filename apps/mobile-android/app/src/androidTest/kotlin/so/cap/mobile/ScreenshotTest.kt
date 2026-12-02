@@ -1,6 +1,7 @@
 package so.cap.mobile
 
 import android.Manifest
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -8,6 +9,7 @@ import android.graphics.Color
 import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import android.view.Display
 import android.view.Surface
 import androidx.compose.ui.test.hasContentDescription
@@ -16,6 +18,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.core.content.FileProvider
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.get
 import androidx.core.graphics.set
@@ -27,15 +30,18 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.io.File
+import java.io.FileNotFoundException
 import java.util.regex.Pattern
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -229,6 +235,84 @@ class ScreenshotTest {
         assertNotEquals(null, app.services.screenshotProjects.load(id))
         file.delete()
     }
+
+    @Test
+    fun signingOutDuringTheCountdownStopsTheCaptureAndKeepsNothing() {
+        compose.onNode(hasContentDescription("Wait 10 seconds")).performClick()
+        compose.onNode(hasContentDescription("Take screenshot")).performClick()
+        acceptCaptureConsent()
+        runBlocking { ScreenshotService.current.first { it is ScreenshotState.Counting } }
+
+        runBlocking { app.services.removeLocalData() }
+
+        assertEquals(ScreenshotState.Idle, ScreenshotService.current.value)
+        assertEquals(emptyList<File>(), shots.listFiles().orEmpty().toList())
+    }
+
+    @Test
+    fun signingOutDeletesTheScreenshotItsExportAndWhatWasCopiedFromIt() {
+        val published = publicImages()
+        val external = externalFiles()
+        compose.onNode(hasContentDescription("Take screenshot")).performClick()
+        acceptCaptureConsent()
+        awaitCapture()
+        returnToCap()
+        awaitEditor()
+        compose.onNode(hasTestTag("screenshot-done")).performClick()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasText("Copy")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasText("Copy")).performClick()
+        val exports = File(app.cacheDir, "exports/screenshots")
+        val export = exports.walk().single { it.isFile }
+        val shared = FileProvider.getUriForFile(app, app.packageName + ".files", export)
+        val copied =
+            app.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.uri
+        assertEquals(shared, copied)
+        assertNotNull(app.contentResolver.openInputStream(shared)?.use { it.read() })
+        assertEquals(published, publicImages())
+        assertEquals(external, externalFiles())
+
+        runBlocking { app.services.removeLocalData() }
+
+        assertFalse(shots.exists())
+        assertFalse(exports.exists())
+        assertThrows(FileNotFoundException::class.java) {
+            app.contentResolver.openInputStream(shared)?.close()
+        }
+        assertEquals(published, publicImages())
+    }
+
+    private fun returnToCap() {
+        app.startActivity(
+            checkNotNull(app.packageManager.getLaunchIntentForPackage(app.packageName))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
+    private fun awaitEditor() {
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasTestTag("screenshot-editor")).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun publicImages(): Int =
+        checkNotNull(
+                app.contentResolver.query(
+                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),
+                    arrayOf(MediaStore.MediaColumns._ID),
+                    "${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?",
+                    arrayOf(app.packageName),
+                    null,
+                )
+            )
+            .use { it.count }
+
+    private fun externalFiles(): Set<File> =
+        (app.getExternalFilesDirs(null) + app.externalCacheDirs)
+            .filterNotNull()
+            .flatMap { root -> root.walk().filter { it.isFile }.toList() }
+            .toSet()
 
     private fun screenSize(): Pair<Int, Int> {
         val display =

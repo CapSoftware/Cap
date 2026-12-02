@@ -22,11 +22,14 @@ import androidx.core.content.IntentCompat
 import androidx.core.graphics.createBitmap
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.mobile.CapApplication
@@ -51,6 +54,7 @@ class ScreenshotService : Service() {
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
+    private var saving: Job? = null
 
     private val projectionStopped =
         object : MediaProjection.Callback() {
@@ -65,7 +69,10 @@ class ScreenshotService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_START) start(intent)
+        when (intent?.action) {
+            ACTION_START -> start(intent)
+            ACTION_DISCARD -> discard()
+        }
         return START_NOT_STICKY
     }
 
@@ -131,7 +138,7 @@ class ScreenshotService : Service() {
     }
 
     private fun save(bitmap: Bitmap) {
-        scope.launch {
+        saving = scope.launch {
             val project =
                 withContext(Dispatchers.IO) {
                     try {
@@ -150,6 +157,17 @@ class ScreenshotService : Service() {
                 services.notifications.screenshotReady(),
             )
             state.value = ScreenshotState.Captured(project.id)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun discard() {
+        release()
+        val pending = saving
+        scope.launch {
+            pending?.cancelAndJoin()
+            state.value = ScreenshotState.Idle
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -194,6 +212,7 @@ class ScreenshotService : Service() {
 
     companion object {
         private const val ACTION_START = "so.cap.mobile.screenshot.start"
+        private const val ACTION_DISCARD = "so.cap.mobile.screenshot.discard"
         private const val EXTRA_CONSENT = "consent"
         private const val EXTRA_DELAY = "delay"
         private const val NOTIFICATION_ID = 7
@@ -211,6 +230,19 @@ class ScreenshotService : Service() {
                     .putExtra(EXTRA_DELAY, delaySeconds)
             )
         }
+
+        suspend fun discard(context: Context) {
+            if (state.value.isBusy()) {
+                context.startService(
+                    Intent(context, ScreenshotService::class.java).setAction(ACTION_DISCARD)
+                )
+                state.first { !it.isBusy() }
+            }
+            state.value = ScreenshotState.Idle
+        }
+
+        private fun ScreenshotState.isBusy(): Boolean =
+            this is ScreenshotState.Counting || this is ScreenshotState.Capturing
 
         fun opened(id: String) {
             state.compareAndSet(ScreenshotState.Captured(id), ScreenshotState.Idle)
