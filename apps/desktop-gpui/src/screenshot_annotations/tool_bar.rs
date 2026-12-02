@@ -1662,7 +1662,7 @@ impl ScreenshotEditorWindow {
                     1.,
                 )
             };
-            let look = tools::text_look(style, ink, 16.);
+            let look = tools::text_look(style, ink, 16., 1.);
             let weight = if look.bold {
                 FontWeight::BOLD
             } else {

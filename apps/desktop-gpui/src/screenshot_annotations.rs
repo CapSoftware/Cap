@@ -23,7 +23,7 @@
 // next person would go back to `layout.ts` and re-derive it.
 #![allow(dead_code)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -575,6 +575,8 @@ pub(crate) const TEXT_FONT: &str = "Helvetica";
 /// A `getBoundingClientRect` stand-in: an element's window-space rect, written
 /// at prepaint. The same shape `screenshot_editor`'s anchors use.
 type BoundsCell = Rc<Cell<Option<Bounds<Pixels>>>>;
+/// The last spotlight dim rendered, keyed by the geometry it was drawn for.
+type SpotlightCache = Rc<RefCell<Option<(Vec<u64>, Arc<RenderImage>)>>>;
 
 /// `clampValue` (`AnnotationLayer.tsx:68-69`) -- `Math.min(Math.max(v, min),
 /// max)`, so a window narrower than the value collapses to `max`.
@@ -1188,6 +1190,9 @@ struct Dragging {
     /// canvas's `state.moved` (`editor_canvas.rs`), which the source layer
     /// does not have. Sticky: once a drag, always a drag.
     moved: bool,
+    /// Option-drag: the copy is made once the drag crosses the threshold, so
+    /// an Option-click with no movement leaves nothing behind.
+    duplicate: bool,
 }
 
 /// The inline text editor's bracket: which annotation, and what it said when
@@ -1358,6 +1363,7 @@ pub struct AnnotationState {
     emoji_button: BoundsCell,
     /// The tool group's window-space rect, for the held-key hint.
     tool_group: BoundsCell,
+    spotlight_cache: SpotlightCache,
     /// The colour panel's custom section is open.
     custom_open: bool,
 }
@@ -1378,6 +1384,7 @@ struct LayerPaint {
     select_tool: bool,
     scale: f32,
     handle_size: f64,
+    spotlight_cache: SpotlightCache,
 }
 
 // ---------------------------------------------------------------------------
@@ -1463,6 +1470,7 @@ impl ScreenshotEditorWindow {
                     style,
                     ([0, 0, 0], 1.),
                     annotation.height,
+                    1.,
                 );
                 styled_font(look.family, look.bold)
             }
@@ -1739,6 +1747,7 @@ impl ScreenshotEditorWindow {
                     start: point,
                     original,
                     moved: false,
+                    duplicate: false,
                 }));
                 cx.notify();
                 return true;
@@ -1747,22 +1756,13 @@ impl ScreenshotEditorWindow {
                 continue;
             }
 
-            let mut annotation = annotation.clone();
+            let annotation = annotation.clone();
             if click_count >= 2 && annotation.annotation_type == AnnotationType::Text {
                 self.selected_annotation = Some(annotation.id.clone());
                 self.begin_text_edit(annotation.id, window, cx);
                 return true;
             }
-            // Option-drag leaves the original where it was and drags a copy.
-            if window.modifiers().alt {
-                let copy = crate::screenshot_tools::duplicate(
-                    &annotation,
-                    crate::store::new_uuid_v4(),
-                    (0., 0.),
-                );
-                self.project.annotations.insert(index + 1, copy.clone());
-                annotation = copy;
-            }
+            let duplicate = window.modifiers().alt;
             self.selected_annotation = Some(annotation.id.clone());
             // Selection and the move arm in one press -- `startDrag` (`:568`):
             // a not-yet-selected shape drags in the same motion, no
@@ -1773,6 +1773,7 @@ impl ScreenshotEditorWindow {
                 start: point,
                 original: annotation,
                 moved: false,
+                duplicate,
             }));
             cx.notify();
             return true;
@@ -1960,6 +1961,22 @@ impl ScreenshotEditorWindow {
                 return;
             }
             dragging.moved = true;
+            if dragging.duplicate
+                && let Some(index) = self
+                    .project
+                    .annotations
+                    .iter()
+                    .position(|annotation| annotation.id == dragging.id)
+            {
+                let copy = crate::screenshot_tools::duplicate(
+                    &dragging.original,
+                    crate::store::new_uuid_v4(),
+                    (0., 0.),
+                );
+                dragging.id = copy.id.clone();
+                self.selected_annotation = Some(copy.id.clone());
+                self.project.annotations.insert(index + 1, copy);
+            }
         }
         let rect = self.annotation_image_rect();
         let Some(annotation) = self.annotation_mut(&dragging.id) else {
@@ -2336,10 +2353,11 @@ impl ScreenshotEditorWindow {
             }
         }
 
+        let copied = dragging.duplicate && dragging.id != dragging.original.id;
         let moved = self
             .annotation(&dragging.id)
             .is_some_and(|annotation| geometry_changed(&dragging.original, annotation));
-        if moved {
+        if moved || copied {
             self.commit_annotations(window, cx);
         } else {
             cx.notify();
@@ -2767,6 +2785,7 @@ impl ScreenshotEditorWindow {
             select_tool: self.tool == Tool::Select,
             scale,
             handle_size: HANDLE_SCREEN_SIZE / scale.max(0.001) as f64,
+            spotlight_cache: self.annotation_state.spotlight_cache.clone(),
         };
         let cell = self.annotation_state.layer.clone();
         let drawing = self.tool != Tool::Select;
@@ -2829,7 +2848,7 @@ impl ScreenshotEditorWindow {
         // on the same baseline the paint uses.
         let rgba = parse_css_rgba(&annotation.stroke_color, annotation.opacity)
             .unwrap_or(([0, 0, 0], 1.));
-        let look = crate::screenshot_tools::text_look(style, rgba, annotation.height);
+        let look = crate::screenshot_tools::text_look(style, rgba, annotation.height, 1.);
         let glyphs = op_color(look.color);
         let baseline = (annotation.y + annotation.height) as f32 * scale;
         let left = annotation.x as f32 * scale;
@@ -4052,12 +4071,6 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
         all.push(temp.clone());
     }
     let labels = crate::screenshot_tools::counter_labels(&all);
-    let canvas = Rect {
-        x: 0.,
-        y: 0.,
-        width: f64::from(f32::from(bounds.size.width) / scale.max(0.001)),
-        height: f64::from(f32::from(bounds.size.height) / scale.max(0.001)),
-    };
     let mut dimmed = false;
     for layer in crate::screenshot_tools::paint_layers(&paint.annotations) {
         match layer {
@@ -4080,9 +4093,7 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
             }
             crate::screenshot_tools::Layer::Spotlight => {
                 dimmed = true;
-                if let Some(op) = crate::screenshot_tools::spotlight_op(&all, canvas) {
-                    paint_op(&op, origin, scale, window);
-                }
+                paint_spotlights(&all, bounds, scale, &paint.spotlight_cache, window);
             }
         }
     }
@@ -4091,9 +4102,8 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
             .temp
             .as_ref()
             .is_some_and(|temp| crate::screenshot_tools::is_kind(temp, AnnotationKind::Spotlight))
-        && let Some(op) = crate::screenshot_tools::spotlight_op(&all, canvas)
     {
-        paint_op(&op, origin, scale, window);
+        paint_spotlights(&all, bounds, scale, &paint.spotlight_cache, window);
     }
 
     if paint.select_tool && paint.editing.is_none() {
@@ -4470,6 +4480,60 @@ fn paint_op(
     }
 }
 
+/// The spotlight dim, rendered by the export's own rasterizer at screen
+/// resolution so the preview and the export clear overlapping holes the
+/// same way. Rebuilt only when the geometry changes.
+fn paint_spotlights(
+    all: &[Annotation],
+    bounds: Bounds<Pixels>,
+    scale: f32,
+    cache: &SpotlightCache,
+    window: &mut Window,
+) {
+    let (spotlights, dim) = crate::screenshot_tools::spotlights(all);
+    if spotlights.is_empty() {
+        return;
+    }
+    let factor = window.scale_factor();
+    let unit = f64::from(scale * factor);
+    let width = (f32::from(bounds.size.width) * factor).round().max(1.) as u32;
+    let height = (f32::from(bounds.size.height) * factor).round().max(1.) as u32;
+    let mut key = vec![u64::from(width), u64::from(height), unit.to_bits(), dim.to_bits()];
+    for spotlight in &spotlights {
+        key.extend([spotlight.x, spotlight.y, spotlight.width, spotlight.height].map(f64::to_bits));
+        key.push(crate::screenshot_tools::spotlight_shape_of(spotlight) as u64);
+    }
+    let cached = cache
+        .borrow()
+        .as_ref()
+        .filter(|(cached, _)| *cached == key)
+        .map(|(_, image)| image.clone());
+    let image = match cached {
+        Some(image) => image,
+        None => {
+            let owned: Vec<Annotation> = spotlights.iter().map(|spotlight| (*spotlight).clone()).collect();
+            let scaled = crate::screenshot_export::scale_annotations(&owned, unit, unit);
+            let Some(layer) = crate::screenshot_export::spotlight_layer(&scaled, width, height, unit)
+            else {
+                return;
+            };
+            let mut pixels = layer.data().to_vec();
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+            let Some(frame) = image::RgbaImage::from_raw(width, height, pixels) else {
+                return;
+            };
+            let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(frame)]));
+            if let Some((_, previous)) = cache.borrow_mut().replace((key, image.clone())) {
+                let _ = window.drop_image(previous);
+            }
+            image
+        }
+    };
+    let _ = window.paint_image(bounds, Corners::default(), image, 0, false);
+}
+
 /// An annotation drawn by one of the toolbar's tools.
 fn paint_styled(
     annotation: &Annotation,
@@ -4484,8 +4548,8 @@ fn paint_styled(
         paint_styled_text(annotation, editing, origin, scale, window, cx);
         return;
     }
-    let ops = crate::screenshot_tools::shape_ops(annotation);
-    for op in crate::screenshot_tools::shadow_ops(annotation, &ops) {
+    let ops = crate::screenshot_tools::shape_ops(annotation, 1.);
+    for op in crate::screenshot_tools::shadow_ops(annotation, &ops, 1.) {
         paint_op(&op, origin, scale, window);
     }
     for op in &ops {
@@ -4563,11 +4627,11 @@ fn paint_styled_text(
         return;
     };
     let style = tools::text_style_of(annotation).unwrap_or(cap_project::TextStyle::Standard);
-    let look = tools::text_look(style, color, annotation.height);
+    let look = tools::text_look(style, color, annotation.height, 1.);
     let size = (annotation.height as f32 * scale).max(1.);
     let baseline_frame = annotation.y + annotation.height;
     let shadow = annotation.style.as_ref().and_then(|style| style.shadow) == Some(true);
-    let offset = tools::shadow_offset(annotation);
+    let offset = tools::shadow_offset(annotation, 1.);
 
     let measured = if text.is_empty() {
         0.
@@ -4582,7 +4646,7 @@ fn paint_styled_text(
         let path = tools::rounded_rect_path(rect, radius);
         let fill_op = tools::Op::Fill { path, color: fill };
         if shadow {
-            for op in tools::shadow_ops(annotation, std::slice::from_ref(&fill_op)) {
+            for op in tools::shadow_ops(annotation, std::slice::from_ref(&fill_op), 1.) {
                 paint_op(&op, origin, scale, window);
             }
         }
@@ -5830,6 +5894,7 @@ mod tests {
                 start: (100., 100.),
                 original: editor.project.annotations[0].clone(),
                 moved: false,
+                duplicate: false,
             };
             if resize {
                 editor.drag_resize(&drag, (100. + offset, 100.), false);

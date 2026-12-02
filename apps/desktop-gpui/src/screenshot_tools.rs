@@ -7,6 +7,8 @@
 //! through their original code; only annotations with a `style` come here.
 
 use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cap_project::{
     Annotation, AnnotationKind, AnnotationStyle, AnnotationType, ArrowStyle, CounterStyle,
@@ -332,6 +334,9 @@ pub mod keys {
     pub const SHOW_COLOR_NAMES: &str = "showColorNames";
 }
 
+static SAVE_GENERATION: AtomicU64 = AtomicU64::new(0);
+static SAVE_WRITER: Mutex<()> = Mutex::new(());
+
 /// The keys the Settings window owns.
 pub const SETTINGS_KEYS: [&str; 4] = [
     keys::INVERSE_ARROW,
@@ -463,7 +468,14 @@ impl ToolSettings {
         for key in SETTINGS_KEYS {
             map.remove(key);
         }
+        let generation = SAVE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         std::thread::spawn(move || {
+            let _writer = SAVE_WRITER.lock();
+            // Saves race on separate threads; a snapshot that is no longer the
+            // newest must not overwrite the one that is.
+            if SAVE_GENERATION.load(Ordering::SeqCst) != generation {
+                return;
+            }
             crate::store::update_store_section(SECTION, |section| {
                 for (key, value) in map {
                     section.insert(key, value);
@@ -1027,7 +1039,7 @@ pub const FILLED_RECT_RADIUS: f64 = 4.;
 /// What a styled annotation paints, minus text and the spotlight dim (which
 /// the painters draw themselves). Empty for anything the original painter
 /// still owns.
-pub fn shape_ops(annotation: &Annotation) -> Vec<Op> {
+pub fn shape_ops(annotation: &Annotation, unit: f64) -> Vec<Op> {
     let opacity = annotation.opacity;
     let stroke = parse_css_rgba(&annotation.stroke_color, opacity).filter(|(_, a)| *a > 0.);
     let fill = parse_css_rgba(&annotation.fill_color, opacity).filter(|(_, a)| *a > 0.);
@@ -1042,7 +1054,7 @@ pub fn shape_ops(annotation: &Annotation) -> Vec<Op> {
             Some(AnnotationKind::FilledRectangle) => {
                 if let Some(color) = fill {
                     ops.push(Op::Fill {
-                        path: rounded_rect_path(rect, FILLED_RECT_RADIUS),
+                        path: rounded_rect_path(rect, FILLED_RECT_RADIUS * unit),
                         color,
                     });
                 }
@@ -1092,7 +1104,7 @@ pub fn shape_ops(annotation: &Annotation) -> Vec<Op> {
             let Some(color) = stroke else {
                 return ops;
             };
-            ops.extend(arrow_ops(annotation, color));
+            ops.extend(arrow_ops(annotation, color, unit));
         }
         AnnotationType::Draw => {
             let Some(color) = stroke else {
@@ -1139,11 +1151,11 @@ fn smooth_cmds(points: &[[f64; 2]]) -> Vec<Cmd> {
 
 /// The soft shadow under an annotation: the same shapes, nudged down twice
 /// at falling strength. Empty unless the annotation asked for one.
-pub fn shadow_ops(annotation: &Annotation, ops: &[Op]) -> Vec<Op> {
+pub fn shadow_ops(annotation: &Annotation, ops: &[Op], unit: f64) -> Vec<Op> {
     if annotation.style.as_ref().and_then(|style| style.shadow) != Some(true) {
         return Vec::new();
     }
-    let offset = shadow_offset(annotation);
+    let offset = shadow_offset(annotation, unit);
     let alpha = annotation.opacity.clamp(0., 1.) as f32;
     let mut out = Vec::with_capacity(ops.len() * 2);
     for (factor, strength) in [(2., 0.10_f32), (1., 0.18_f32)] {
@@ -1155,11 +1167,11 @@ pub fn shadow_ops(annotation: &Annotation, ops: &[Op]) -> Vec<Op> {
 }
 
 /// How far an annotation's shadow drops, in frame units.
-pub fn shadow_offset(annotation: &Annotation) -> f64 {
+pub fn shadow_offset(annotation: &Annotation, unit: f64) -> f64 {
     match tool_for_annotation(annotation) {
-        Tool::Text => (annotation.height * 0.04).clamp(1., 4.),
-        Tool::Counter | Tool::FilledRectangle => 2.,
-        _ => (annotation.stroke_width * 0.3).clamp(1., 4.),
+        Tool::Text => (annotation.height * 0.04).clamp(unit, 4. * unit),
+        Tool::Counter | Tool::FilledRectangle => 2. * unit,
+        _ => (annotation.stroke_width * 0.3).clamp(unit, 4. * unit),
     }
 }
 
@@ -1240,6 +1252,7 @@ pub fn arrow_polygon(
     end: (f64, f64),
     stroke: f64,
     tapered: bool,
+    unit: f64,
 ) -> Vec<(f64, f64)> {
     let (dx, dy) = (end.0 - start.0, end.1 - start.1);
     let length = dx.hypot(dy);
@@ -1248,14 +1261,14 @@ pub fn arrow_polygon(
     }
     let (ux, uy) = (dx / length, dy / length);
     let (px, py) = (-uy, ux);
-    let stroke = stroke.max(1.);
-    let head = (stroke * 5.7).max(18.).min(length * 0.7);
-    let half = (stroke * 2.6).max(8.);
+    let stroke = stroke.max(unit);
+    let head = (stroke * 5.7).max(18. * unit).min(length * 0.7);
+    let half = (stroke * 2.6).max(8. * unit);
     let notch = head * 0.3;
     let (tail_half, neck_half) = if tapered {
-        ((stroke * 0.2).max(0.75), (stroke * 0.65).max(2.))
+        ((stroke * 0.2).max(0.75 * unit), (stroke * 0.65).max(2. * unit))
     } else {
-        ((stroke * 0.5).max(1.), (stroke * 0.5).max(1.))
+        ((stroke * 0.5).max(unit), (stroke * 0.5).max(unit))
     };
     let along = |distance: f64| (end.0 - ux * distance, end.1 - uy * distance);
     let at = |point: (f64, f64), offset: f64| (point.0 + px * offset, point.1 + py * offset);
@@ -1274,8 +1287,8 @@ pub fn arrow_polygon(
 
 /// An open chevron at `end`, pointing along `angle`: the curved styles'
 /// head.
-pub fn chevron(end: (f64, f64), angle: f64, stroke: f64) -> Vec<Cmd> {
-    let reach = (stroke * 3.2).max(12.);
+pub fn chevron(end: (f64, f64), angle: f64, stroke: f64, unit: f64) -> Vec<Cmd> {
+    let reach = (stroke * 3.2).max(12. * unit);
     let spread = 0.55_f64;
     let wing = |turn: f64| {
         let a = angle + std::f64::consts::PI + turn;
@@ -1289,7 +1302,7 @@ pub fn chevron(end: (f64, f64), angle: f64, stroke: f64) -> Vec<Cmd> {
     ]
 }
 
-fn arrow_ops(annotation: &Annotation, color: Rgba) -> Vec<Op> {
+fn arrow_ops(annotation: &Annotation, color: Rgba, unit: f64) -> Vec<Op> {
     let (start, end) = arrow_ends(annotation);
     let width = annotation.stroke_width.max(0.);
     if is_kind(annotation, AnnotationKind::Line) {
@@ -1306,7 +1319,7 @@ fn arrow_ops(annotation: &Annotation, color: Rgba) -> Vec<Op> {
     let mut ops = Vec::new();
     match arrow_style_of(annotation) {
         style @ (ArrowStyle::Standard | ArrowStyle::Fancy) => {
-            let polygon = arrow_polygon(start, end, width, style == ArrowStyle::Standard);
+            let polygon = arrow_polygon(start, end, width, style == ArrowStyle::Standard, unit);
             if !polygon.is_empty() {
                 ops.push(Op::Fill {
                     path: polygon_path(&polygon),
@@ -1329,7 +1342,7 @@ fn arrow_ops(annotation: &Annotation, color: Rgba) -> Vec<Op> {
             }
             let end_angle = (end.1 - control.1).atan2(end.0 - control.0);
             ops.push(Op::Stroke {
-                path: chevron(end, end_angle, width),
+                path: chevron(end, end_angle, width, unit),
                 color,
                 width,
                 round: true,
@@ -1337,7 +1350,7 @@ fn arrow_ops(annotation: &Annotation, color: Rgba) -> Vec<Op> {
             if style == ArrowStyle::Double {
                 let start_angle = (start.1 - control.1).atan2(start.0 - control.0);
                 ops.push(Op::Stroke {
-                    path: chevron(start, start_angle, width),
+                    path: chevron(start, start_angle, width, unit),
                     color,
                     width,
                     round: true,
@@ -1382,7 +1395,7 @@ pub fn hit_styled(annotation: &Annotation, point: (f64, f64), tolerance: f64) ->
     match arrow_style_of(annotation) {
         style @ (ArrowStyle::Standard | ArrowStyle::Fancy) => {
             let polygon =
-                arrow_polygon(start, end, annotation.stroke_width, style == ArrowStyle::Standard);
+                arrow_polygon(start, end, annotation.stroke_width, style == ArrowStyle::Standard, 1.);
             Some(
                 point_in_polygon(point, &polygon)
                     || distance_to_segment(point, start, end) <= tolerance,
@@ -1474,43 +1487,33 @@ pub fn spotlight_shape_of(annotation: &Annotation) -> SpotlightShape {
         .unwrap_or(SpotlightShape::RoundedRectangle)
 }
 
-pub fn spotlight_hole(annotation: &Annotation) -> Vec<Cmd> {
+pub fn spotlight_hole(annotation: &Annotation, unit: f64) -> Vec<Cmd> {
     let rect = normalized_rect(annotation);
     match spotlight_shape_of(annotation) {
         SpotlightShape::Rectangle => rect_path(rect),
         SpotlightShape::RoundedRectangle => {
-            rounded_rect_path(rect, (rect.width.min(rect.height) * 0.12).clamp(4., 24.))
+            rounded_rect_path(rect, (rect.width.min(rect.height) * 0.12).clamp(4. * unit, 24. * unit))
         }
         SpotlightShape::Ellipse => ellipse_path(rect),
     }
 }
 
-/// The dim every spotlight cuts its hole in, over `canvas`. The strongest
-/// spotlight's dim wins.
-pub fn spotlight_op(annotations: &[Annotation], canvas: Rect) -> Option<Op> {
+/// The spotlights in `annotations`, and the strongest dim among them.
+pub fn spotlights(annotations: &[Annotation]) -> (Vec<&Annotation>, f64) {
     let spotlights: Vec<&Annotation> = annotations
         .iter()
         .filter(|annotation| is_kind(annotation, AnnotationKind::Spotlight))
+        .filter(|annotation| {
+            let rect = normalized_rect(annotation);
+            rect.width > 0. && rect.height > 0.
+        })
         .collect();
-    if spotlights.is_empty() {
-        return None;
-    }
     let dim = spotlights
         .iter()
         .map(|annotation| annotation.opacity)
         .fold(0., f64::max)
         .clamp(0., 1.);
-    let mut path = rect_path(canvas);
-    for spotlight in spotlights {
-        let rect = normalized_rect(spotlight);
-        if rect.width > 0. && rect.height > 0. {
-            path.extend(spotlight_hole(spotlight));
-        }
-    }
-    Some(Op::Fill {
-        path,
-        color: ([0, 0, 0], dim as f32),
-    })
+    (spotlights, dim)
 }
 
 // ---------------------------------------------------------------------------
@@ -1543,7 +1546,7 @@ pub struct TextLook {
     pub boxed: Option<(Rgba, f64)>,
 }
 
-pub fn text_look(style: TextStyle, color: Rgba, size: f64) -> TextLook {
+pub fn text_look(style: TextStyle, color: Rgba, size: f64, unit: f64) -> TextLook {
     let (rgb, alpha) = color;
     let inverse = (contrast(rgb), alpha);
     let family = match style {
@@ -1564,7 +1567,7 @@ pub fn text_look(style: TextStyle, color: Rgba, size: f64) -> TextLook {
             family,
             bold,
             color,
-            outline: Some((inverse, (size * 0.08).clamp(1.5, 12.))),
+            outline: Some((inverse, (size * 0.08).clamp(1.5 * unit, 12. * unit))),
             boxed: None,
         },
         TextStyle::Box | TextStyle::MonoBox | TextStyle::RoundedBox => TextLook {

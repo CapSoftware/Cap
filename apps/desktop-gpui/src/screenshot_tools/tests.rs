@@ -214,14 +214,14 @@ fn inverting_an_arrow_swaps_its_ends_and_keeps_the_bow_on_its_side() {
 
 #[test]
 fn a_fancy_arrow_tapers_from_tail_to_head() {
-    let polygon = arrow_polygon((0., 0.), (200., 0.), 6., true);
+    let polygon = arrow_polygon((0., 0.), (200., 0.), 6., true, 1.);
     assert_eq!(polygon.len(), 7);
     assert_eq!(polygon[3], (200., 0.));
     let tail = polygon[0].1 - polygon[6].1;
     let neck = polygon[1].1 - polygon[5].1;
     let head = polygon[2].1 - polygon[4].1;
     assert!(tail < neck && neck < head, "{tail} {neck} {head}");
-    assert!(arrow_polygon((5., 5.), (5., 5.), 4., true).is_empty());
+    assert!(arrow_polygon((5., 5.), (5., 5.), 4., true, 1.).is_empty());
 }
 
 #[test]
@@ -232,7 +232,7 @@ fn every_arrow_style_paints_and_hits_along_its_own_line() {
         let mut arrow =
             new_annotation(Tool::Arrow, &settings, (0., 0.), "a".into(), "").unwrap();
         arrow.width = 200.;
-        let ops = shape_ops(&arrow);
+        let ops = shape_ops(&arrow, 1.);
         let fills = ops.iter().filter(|op| matches!(op, Op::Fill { .. })).count();
         let strokes = ops.iter().filter(|op| matches!(op, Op::Stroke { .. })).count();
         // Straight styles are one filled outline; curved ones are the arc and
@@ -250,8 +250,8 @@ fn every_arrow_style_paints_and_hits_along_its_own_line() {
 
 #[test]
 fn the_standard_head_sweeps_back_past_its_base() {
-    let standard = arrow_polygon((0., 0.), (200., 0.), 7., true);
-    let fancy = arrow_polygon((0., 0.), (200., 0.), 7., false);
+    let standard = arrow_polygon((0., 0.), (200., 0.), 7., true, 1.);
+    let fancy = arrow_polygon((0., 0.), (200., 0.), 7., false, 1.);
     // Tail, neck, barb, tip, barb, neck, tail.
     assert_eq!(standard.len(), 7);
     assert_eq!(standard[3], (200., 0.));
@@ -263,7 +263,7 @@ fn the_standard_head_sweeps_back_past_its_base() {
     // Standard tapers to a point at the tail; fancy keeps the stroke width.
     assert!(standard[0].1 - standard[6].1 < fancy[0].1 - fancy[6].1);
     assert_eq!(fancy[0].1 - fancy[6].1, 7.);
-    let chevron = chevron((100., 0.), 0., 7.);
+    let chevron = chevron((100., 0.), 0., 7., 1.);
     assert_eq!(chevron.len(), 3);
     assert_eq!(chevron[1], Cmd::Line(100., 0.));
 }
@@ -273,7 +273,7 @@ fn a_line_has_no_head() {
     let mut line = create(Tool::Line, (0., 0.));
     line.width = 50.;
     line.height = 50.;
-    let ops = shape_ops(&line);
+    let ops = shape_ops(&line, 1.);
     assert_eq!(ops.len(), 1);
     assert!(matches!(ops[0], Op::Stroke { round: true, .. }));
     assert_eq!(hit_styled(&line, (25., 25.), 2.), Some(true));
@@ -328,7 +328,7 @@ fn a_snapped_band_becomes_a_straight_stroke_as_tall_as_the_band() {
     assert_eq!((highlight.x, highlight.y, highlight.width, highlight.height), (8., 18., 75., 16.));
     assert_eq!(highlight.stroke_width, 16.);
     assert_eq!(draw_points(&highlight), vec![[8., 26.], [83., 26.]]);
-    let ops = shape_ops(&highlight);
+    let ops = shape_ops(&highlight, 1.);
     assert!(matches!(ops[0], Op::Stroke { round: false, .. }));
 }
 
@@ -375,7 +375,7 @@ fn each_redaction_style_maps_to_its_filter_and_a_safe_fallback() {
     black.width = 30.;
     black.height = 10.;
     assert_eq!(
-        shape_ops(&black),
+        shape_ops(&black, 1.),
         vec![Op::Fill {
             path: rect_path(Rect { x: 0., y: 0., width: 30., height: 10. }),
             color: ([0, 0, 0], 1.),
@@ -393,19 +393,32 @@ fn each_redaction_style_maps_to_its_filter_and_a_safe_fallback() {
 // -- Spotlight and shadows ------------------------------------------------------
 
 #[test]
-fn spotlights_cut_holes_in_one_dim() {
+fn spotlights_share_one_dim_and_skip_empty_shapes() {
     let mut light = create(Tool::Spotlight, (10., 10.));
     light.width = 40.;
     light.height = 20.;
-    let canvas = Rect { x: 0., y: 0., width: 100., height: 100. };
-    let Some(Op::Fill { path, color }) = spotlight_op(&[light.clone()], canvas) else {
-        panic!("no dim");
-    };
-    assert_eq!(color, ([0, 0, 0], DEFAULT_SPOTLIGHT_DIM as f32));
-    let moves = path.iter().filter(|cmd| matches!(cmd, Cmd::Move(..))).count();
-    assert_eq!(moves, 2);
-    assert!(shape_ops(&light).is_empty());
-    assert_eq!(spotlight_op(&[legacy_arrow("a")], canvas), None);
+    let mut empty = create(Tool::Spotlight, (50., 50.));
+    empty.opacity = 0.9;
+    let list = vec![light.clone(), empty, legacy_arrow("a")];
+    let (found, dim) = spotlights(&list);
+    assert_eq!(found.len(), 1);
+    assert_eq!(dim, DEFAULT_SPOTLIGHT_DIM);
+    assert!(shape_ops(&light, 1.).is_empty());
+    assert!(spotlights(&[legacy_arrow("a")]).0.is_empty());
+}
+
+#[test]
+fn fixed_distances_follow_the_export_scale() {
+    let mut filled = create(Tool::FilledRectangle, (0., 0.));
+    filled.width = 40.;
+    filled.height = 30.;
+    assert_eq!(shadow_offset(&filled, 1.), 2.);
+    assert_eq!(shadow_offset(&filled, 2.), 4.);
+    let at_one = arrow_polygon((0., 0.), (200., 0.), 1., true, 1.);
+    let at_two = arrow_polygon((0., 0.), (400., 0.), 2., true, 2.);
+    for (a, b) in at_one.iter().zip(&at_two) {
+        assert!((a.0 * 2. - b.0).abs() < 1e-9 && (a.1 * 2. - b.1).abs() < 1e-9);
+    }
 }
 
 #[test]
@@ -413,16 +426,16 @@ fn a_shadow_follows_the_setting_and_never_reaches_old_annotations() {
     let mut rect = create(Tool::Rectangle, (0., 0.));
     rect.width = 20.;
     rect.height = 20.;
-    let ops = shape_ops(&rect);
-    assert_eq!(shadow_ops(&rect, &ops).len(), ops.len() * 2);
+    let ops = shape_ops(&rect, 1.);
+    assert_eq!(shadow_ops(&rect, &ops, 1.).len(), ops.len() * 2);
 
     let mut off = settings();
     off.draw_shadow = false;
     let plain = new_annotation(Tool::Rectangle, &off, (0., 0.), "p".into(), "").unwrap();
-    assert!(shadow_ops(&plain, &ops).is_empty());
-    assert!(shadow_ops(&legacy_arrow("a"), &ops).is_empty());
+    assert!(shadow_ops(&plain, &ops, 1.).is_empty());
+    assert!(shadow_ops(&legacy_arrow("a"), &ops, 1.).is_empty());
     let highlight = create(Tool::Highlighter, (0., 0.));
-    assert!(shadow_ops(&highlight, &ops).is_empty());
+    assert!(shadow_ops(&highlight, &ops, 1.).is_empty());
 }
 
 // -- Sizes and colours ------------------------------------------------------------
@@ -566,7 +579,7 @@ fn annotations_saved_before_the_new_tools_load_and_save_unchanged() {
     // Nothing in the new paint path claims them.
     for annotation in &list {
         assert_eq!(tool_for_annotation(annotation).kind(), None);
-        assert!(shadow_ops(annotation, &shape_ops(annotation)).is_empty());
+        assert!(shadow_ops(annotation, &shape_ops(annotation, 1.), 1.).is_empty());
     }
     assert_eq!(kernel_redaction(&list[3]), Some(cap_gpui_kernels::screenshot::Redaction::Legacy));
 }

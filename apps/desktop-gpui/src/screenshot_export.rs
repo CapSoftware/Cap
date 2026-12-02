@@ -92,6 +92,10 @@ pub fn scale_annotations(list: &[Annotation], scale_x: f64, scale_y: f64) -> Vec
 /// Include stroke and glyph overhang, rounding outward to keep the frame on
 /// whole pixels when annotations extend past its edges.
 pub fn export_bounds(scaled: &[Annotation], canvas: (u32, u32)) -> ExportBounds {
+    export_bounds_at(scaled, canvas, 1.)
+}
+
+fn export_bounds_at(scaled: &[Annotation], canvas: (u32, u32), unit: f64) -> ExportBounds {
     let mut min_x = 0f64;
     let mut min_y = 0f64;
     let mut max_x = f64::from(canvas.0);
@@ -110,13 +114,16 @@ pub fn export_bounds(scaled: &[Annotation], canvas: (u32, u32)) -> ExportBounds 
         // The toolbar's tools: whatever their ops, shadow, text box or
         // glyphs reach.
         if annotation.style.is_some() {
-            let ops = tools::shape_ops(annotation);
-            let shadow = tools::shadow_ops(annotation, &ops);
+            let ops = tools::shape_ops(annotation, unit);
+            let shadow = tools::shadow_ops(annotation, &ops, unit);
             if let Some(rect) = tools::ops_bounds(&[ops, shadow].concat()) {
                 include(rect.x, rect.y, rect.width, rect.height);
             }
             if annotation.annotation_type == AnnotationType::Text {
-                let boxed = styled_text(annotation, |at, size, color| {
+                if let Some(rect) = tools::ops_bounds(&styled_text_box_ops(annotation, unit)) {
+                    include(rect.x, rect.y, rect.width, rect.height);
+                }
+                let boxed = styled_text(annotation, unit, |at, size, color| {
                     if color[3] > 0 {
                         include(at.0.round(), at.1.round(), f64::from(size.0), f64::from(size.1));
                     }
@@ -237,7 +244,8 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
         }
     }
 
-    let bounds = export_bounds(&scaled, (width, height));
+    let unit = (scale_x + scale_y) / 2.;
+    let bounds = export_bounds_at(&scaled, (width, height), unit);
     // Nothing paints past the frame, so draw in the frame's own pixels first,
     // keeping the output byte-identical to the frame-sized pass.
     let fits_frame = bounds.min_x == 0.
@@ -245,7 +253,7 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
         && bounds.width == width
         && bounds.height == height;
     if fits_frame {
-        draw_annotations_onto(&mut canvas, width, height, &scaled);
+        draw_annotations_at(&mut canvas, width, height, &scaled, unit);
     }
     let mut out = vec![0u8; bounds.width as usize * bounds.height as usize * 4];
     if !has_no_visible_background(&config.background.source) {
@@ -267,7 +275,7 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
             annotation.x += offset.0 as f64;
             annotation.y += offset.1 as f64;
         }
-        draw_annotations_onto(&mut out, bounds.width, bounds.height, &scaled);
+        draw_annotations_at(&mut out, bounds.width, bounds.height, &scaled, unit);
     }
 
     Composited {
@@ -461,6 +469,16 @@ fn skia_stroke(width: f64, round: bool) -> tiny_skia::Stroke {
 /// cosmic-text, each under its own `globalAlpha`. A list without the
 /// toolbar's newer tools paints in plain list order, as it always has.
 fn draw_annotations_onto(canvas: &mut [u8], width: u32, height: u32, scaled: &[Annotation]) {
+    draw_annotations_at(canvas, width, height, scaled, 1.);
+}
+
+fn draw_annotations_at(
+    canvas: &mut [u8],
+    width: u32,
+    height: u32,
+    scaled: &[Annotation],
+    unit: f64,
+) {
     let painted = |annotation: &Annotation| {
         annotation.annotation_type != AnnotationType::Mask
             || tools::redact_style_of(annotation) == Some(cap_project::RedactStyle::BlackOut)
@@ -483,20 +501,22 @@ fn draw_annotations_onto(canvas: &mut [u8], width: u32, height: u32, scaled: &[A
                             &mut pixmap,
                             annotation,
                             labels.get(&annotation.id).map(String::as_str),
+                            unit,
                         );
                     } else {
                         draw_one(&mut pixmap, annotation);
                     }
                 }
                 tools::Layer::Spotlight => {
-                    let canvas = Rect {
-                        x: 0.,
-                        y: 0.,
-                        width: f64::from(width),
-                        height: f64::from(height),
-                    };
-                    if let Some(op) = tools::spotlight_op(scaled, canvas) {
-                        draw_op(&mut pixmap, &op);
+                    if let Some(layer) = spotlight_layer(scaled, width, height, unit) {
+                        pixmap.draw_pixmap(
+                            0,
+                            0,
+                            layer.as_ref(),
+                            &tiny_skia::PixmapPaint::default(),
+                            tiny_skia::Transform::identity(),
+                            None,
+                        );
                     }
                 }
             }
@@ -562,14 +582,51 @@ fn draw_op(pixmap: &mut tiny_skia::PixmapMut<'_>, op: &tools::Op) {
     }
 }
 
-fn draw_styled(pixmap: &mut tiny_skia::PixmapMut<'_>, annotation: &Annotation, label: Option<&str>) {
+/// Overlapping spotlights reveal the union of their holes: the dim is drawn
+/// once on its own layer and every hole is cleared from it, which a single
+/// even-odd path cannot do.
+pub(crate) fn spotlight_layer(
+    annotations: &[Annotation],
+    width: u32,
+    height: u32,
+    unit: f64,
+) -> Option<tiny_skia::Pixmap> {
+    let (spotlights, dim) = tools::spotlights(annotations);
+    if spotlights.is_empty() {
+        return None;
+    }
+    let mut layer = tiny_skia::Pixmap::new(width.max(1), height.max(1))?;
+    layer.fill(tiny_skia::Color::from_rgba(0., 0., 0., dim as f32)?);
+    let mut clear = tiny_skia::Paint::default();
+    clear.anti_alias = true;
+    clear.blend_mode = tiny_skia::BlendMode::Clear;
+    for spotlight in spotlights {
+        if let Some(path) = skia_path(&tools::spotlight_hole(spotlight, unit)) {
+            layer.fill_path(
+                &path,
+                &clear,
+                tiny_skia::FillRule::Winding,
+                tiny_skia::Transform::identity(),
+                None,
+            );
+        }
+    }
+    Some(layer)
+}
+
+fn draw_styled(
+    pixmap: &mut tiny_skia::PixmapMut<'_>,
+    annotation: &Annotation,
+    label: Option<&str>,
+    unit: f64,
+) {
     let canvas_size = (pixmap.width(), pixmap.height());
     if annotation.annotation_type == AnnotationType::Text {
         let mut glyphs: Vec<((f64, f64), (u32, u32), [u8; 4])> = Vec::new();
-        styled_text(annotation, |at, size, color| {
+        styled_text(annotation, unit, |at, size, color| {
             glyphs.push((at, size, color));
         });
-        for op in styled_text_box_ops(annotation) {
+        for op in styled_text_box_ops(annotation, unit) {
             draw_op(pixmap, &op);
         }
         for (at, size, color) in glyphs {
@@ -577,8 +634,8 @@ fn draw_styled(pixmap: &mut tiny_skia::PixmapMut<'_>, annotation: &Annotation, l
         }
         return;
     }
-    let ops = tools::shape_ops(annotation);
-    for op in tools::shadow_ops(annotation, &ops) {
+    let ops = tools::shape_ops(annotation, unit);
+    for op in tools::shadow_ops(annotation, &ops, unit) {
         draw_op(pixmap, &op);
     }
     for op in &ops {
@@ -610,7 +667,7 @@ fn draw_styled(pixmap: &mut tiny_skia::PixmapMut<'_>, annotation: &Annotation, l
 }
 
 /// A styled text's box and its shadow, as ops.
-fn styled_text_box_ops(annotation: &Annotation) -> Vec<tools::Op> {
+fn styled_text_box_ops(annotation: &Annotation, unit: f64) -> Vec<tools::Op> {
     let Some(text) = annotation.text.as_deref() else {
         return Vec::new();
     };
@@ -619,7 +676,7 @@ fn styled_text_box_ops(annotation: &Annotation) -> Vec<tools::Op> {
         return Vec::new();
     };
     let style = tools::text_style_of(annotation).unwrap_or(cap_project::TextStyle::Standard);
-    let look = tools::text_look(style, color, annotation.height);
+    let look = tools::text_look(style, color, annotation.height, unit);
     let Some((fill, radius)) = look.boxed else {
         return Vec::new();
     };
@@ -638,7 +695,7 @@ fn styled_text_box_ops(annotation: &Annotation) -> Vec<tools::Op> {
         path: tools::rounded_rect_path(rect, radius),
         color: fill,
     };
-    let mut ops = tools::shadow_ops(annotation, std::slice::from_ref(&fill));
+    let mut ops = tools::shadow_ops(annotation, std::slice::from_ref(&fill), unit);
     ops.push(fill);
     ops
 }
@@ -647,12 +704,13 @@ fn styled_text_box_ops(annotation: &Annotation) -> Vec<tools::Op> {
 /// itself, in paint order -- and the rect of its box when the style has one.
 fn styled_text(
     annotation: &Annotation,
+    unit: f64,
     mut pixel: impl FnMut((f64, f64), (u32, u32), [u8; 4]),
 ) -> Option<Rect> {
     let text = annotation.text.as_deref().filter(|text| !text.is_empty())?;
     let color = annotations::parse_css_rgba(&annotation.stroke_color, annotation.opacity)?;
     let style = tools::text_style_of(annotation).unwrap_or(cap_project::TextStyle::Standard);
-    let look = tools::text_look(style, color, annotation.height);
+    let look = tools::text_look(style, color, annotation.height, unit);
     let size = (annotation.height as f32).max(1.);
     let baseline = annotation.y + annotation.height;
     let boxed = look.boxed.map(|_| {
@@ -666,7 +724,7 @@ fn styled_text(
     });
     let shadow = annotation.style.as_ref().and_then(|style| style.shadow) == Some(true);
     if shadow && look.boxed.is_none() {
-        let offset = tools::shadow_offset(annotation);
+        let offset = tools::shadow_offset(annotation, unit);
         let alpha = 0.22 * annotation.opacity.clamp(0., 1.) as f32;
         rasterize_run(
             text,
@@ -1020,6 +1078,45 @@ mod tests {
     use super::*;
     use cap_project::BackgroundSource;
     use serde_json::json;
+
+    fn spotlight(x: f64, y: f64, w: f64, h: f64) -> Annotation {
+        let mut light = annotation(AnnotationType::Rectangle, x, y, w, h);
+        light.stroke_color = "transparent".into();
+        light.opacity = 0.5;
+        light.style = Some(cap_project::AnnotationStyle {
+            kind: Some(cap_project::AnnotationKind::Spotlight),
+            spotlight_shape: Some(cap_project::SpotlightShape::Rectangle),
+            ..Default::default()
+        });
+        light
+    }
+
+    #[test]
+    fn overlapping_spotlights_reveal_both_areas() {
+        let list = [spotlight(10., 10., 40., 40.), spotlight(30., 30., 40., 40.)];
+        let layer = spotlight_layer(&list, 100, 100, 1.).unwrap();
+        let alpha = |x: u32, y: u32| layer.pixel(x, y).unwrap().alpha();
+        assert_eq!(alpha(40, 40), 0, "the overlap stays clear");
+        assert_eq!(alpha(20, 20), 0);
+        assert_eq!(alpha(60, 60), 0);
+        assert!((127..=128).contains(&alpha(90, 5)));
+        assert!((127..=128).contains(&alpha(60, 20)));
+    }
+
+    #[test]
+    fn boxed_text_shadows_stay_inside_the_export() {
+        let mut text = annotation(AnnotationType::Text, 0., 0., 80., 30.);
+        text.text = Some("Hi".into());
+        text.style = Some(cap_project::AnnotationStyle {
+            text_style: Some(cap_project::TextStyle::Box),
+            shadow: Some(true),
+            ..Default::default()
+        });
+        let bounds = export_bounds(&[text.clone()], (100, 50));
+        let boxes = tools::ops_bounds(&styled_text_box_ops(&text, 1.)).unwrap();
+        assert!(bounds.min_y <= boxes.y.floor());
+        assert!(f64::from(bounds.height) + bounds.min_y >= (boxes.y + boxes.height).ceil());
+    }
 
     fn annotation(kind: AnnotationType, x: f64, y: f64, w: f64, h: f64) -> Annotation {
         Annotation {
