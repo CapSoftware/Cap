@@ -56,13 +56,15 @@ pub enum HotkeyAction {
     ToggleMeetingNotes,
     OpenMeetingNotes,
     NewNote,
+    RestoreLastCapture,
 }
 
 pub const MEETING_TOGGLE_HOTKEY: &str = "toggleMeetingNotes";
 pub const MEETING_OPEN_HOTKEY: &str = "openMeetingNotes";
 pub const NEW_NOTE_HOTKEY: &str = "newNote";
+pub const RESTORE_LAST_CAPTURE_HOTKEY: &str = "restoreLastCapture";
 
-const ACTION_KEYS: [(&str, HotkeyAction); 19] = [
+const ACTION_KEYS: [(&str, HotkeyAction); 20] = [
     ("startRecording", HotkeyAction::StartRecording),
     ("startStudioRecording", HotkeyAction::StartStudioRecording),
     ("startInstantRecording", HotkeyAction::StartInstantRecording),
@@ -94,6 +96,10 @@ const ACTION_KEYS: [(&str, HotkeyAction); 19] = [
     (MEETING_TOGGLE_HOTKEY, HotkeyAction::ToggleMeetingNotes),
     (MEETING_OPEN_HOTKEY, HotkeyAction::OpenMeetingNotes),
     (NEW_NOTE_HOTKEY, HotkeyAction::NewNote),
+    (
+        RESTORE_LAST_CAPTURE_HOTKEY,
+        HotkeyAction::RestoreLastCapture,
+    ),
 ];
 
 impl HotkeyAction {
@@ -164,7 +170,8 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
         | HotkeyAction::ToggleDrawing
         | HotkeyAction::ToggleMeetingNotes
         | HotkeyAction::OpenMeetingNotes
-        | HotkeyAction::NewNote => ModePlan::Unrelated,
+        | HotkeyAction::NewNote
+        | HotkeyAction::RestoreLastCapture => ModePlan::Unrelated,
     }
 }
 
@@ -260,6 +267,12 @@ pub fn init(cx: &mut App) {
                     false
                 }
             }) {
+                continue;
+            }
+            // The screenshot card's keys, held only while the pointer is
+            // over a card.
+            let pressed = event.state == HotKeyState::Pressed;
+            if cx.update(|cx| crate::screenshot_card::hotkey_event(event.id(), pressed, cx)) {
                 continue;
             }
             // Pressed only, like the Tauri handler (`hotkeys.rs:183-185`).
@@ -1152,6 +1165,7 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
             crate::meetings_ui::documents::new_note(cx);
             cx.activate(true);
         }
+        HotkeyAction::RestoreLastCapture => crate::screenshot_card::restore_last(cx),
     }
 }
 
@@ -1560,7 +1574,8 @@ mod tests {
                     | HotkeyAction::ToggleDrawing
                     | HotkeyAction::ToggleMeetingNotes
                     | HotkeyAction::OpenMeetingNotes
-                    | HotkeyAction::NewNote => ModePlan::Unrelated,
+                    | HotkeyAction::NewNote
+                    | HotkeyAction::RestoreLastCapture => ModePlan::Unrelated,
                 };
                 assert_eq!(
                     mode_plan(action, selected),

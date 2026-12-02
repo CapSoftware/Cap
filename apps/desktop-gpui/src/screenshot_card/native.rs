@@ -1,0 +1,406 @@
+//! What the card needs from the OS that gpui does not offer: a native
+//! right-click menu (the card window is too small to hold an in-window one),
+//! a file drag into other apps that reports how it ended, and Quick Look.
+
+use std::path::Path;
+
+/// One row of the right-click menu. `None` is a separator.
+pub type MenuRow = Option<String>;
+
+/// Shows `rows` at the pointer and returns the picked row's index. Blocks
+/// in the menu's own event loop, so call it with no app state borrowed.
+#[cfg(target_os = "macos")]
+pub fn context_menu(rows: &[MenuRow]) -> Option<usize> {
+    mac::context_menu(rows)
+}
+
+#[cfg(windows)]
+pub fn context_menu_for(hwnd: isize, rows: &[MenuRow]) -> Option<usize> {
+    win::context_menu(hwnd, rows)
+}
+
+#[cfg(windows)]
+pub fn hwnd(window: &gpui::Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if cfg!(test) {
+        return None;
+    }
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return None;
+    };
+    Some(handle.hwnd.get())
+}
+
+/// How a file drag out of a card ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DragEnded {
+    pub card: u64,
+    /// Another app took the file.
+    pub dropped: bool,
+    /// ⌥ was held as it ended: keep the card.
+    pub keep: bool,
+}
+
+/// Where finished drags are reported. Set up once by the stack.
+pub fn drag_events() -> flume::Receiver<DragEnded> {
+    drag_channel().1.clone()
+}
+
+fn drag_channel() -> &'static (flume::Sender<DragEnded>, flume::Receiver<DragEnded>) {
+    static CHANNEL: std::sync::OnceLock<(flume::Sender<DragEnded>, flume::Receiver<DragEnded>)> =
+        std::sync::OnceLock::new();
+    CHANNEL.get_or_init(flume::unbounded)
+}
+
+/// Starts dragging `file` out of the card from the mouse event being handled
+/// now, with `image` as what follows the pointer. False where the platform
+/// has no file drag.
+#[cfg(target_os = "macos")]
+pub fn begin_file_drag(
+    window: &gpui::Window,
+    card: u64,
+    file: &Path,
+    image: &Path,
+    size: (f64, f64),
+) -> bool {
+    mac::begin_file_drag(window, card, file, image, size)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn begin_file_drag(
+    _window: &gpui::Window,
+    _card: u64,
+    _file: &Path,
+    _image: &Path,
+    _size: (f64, f64),
+) -> bool {
+    false
+}
+
+pub fn drag_supported() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// Toggles a Quick Look preview of `file`. False when Quick Look is not
+/// there, so the caller can open its own preview instead.
+pub fn quick_look(file: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::sync::Mutex;
+        static PREVIEW: Mutex<Option<std::process::Child>> = Mutex::new(None);
+        let mut preview = PREVIEW
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(mut child) = preview.take() {
+            let running = matches!(child.try_wait(), Ok(None));
+            if running {
+                let _ = child.kill();
+                let _ = child.wait();
+                return true;
+            }
+        }
+        match std::process::Command::new("/usr/bin/qlmanage")
+            .arg("-p")
+            .arg(file)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(child) => {
+                *preview = Some(child);
+                true
+            }
+            Err(error) => {
+                tracing::warn!("Quick Look unavailable: {error}");
+                false
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = file;
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::{
+        path::Path,
+        sync::atomic::{AtomicIsize, AtomicU64, Ordering},
+    };
+
+    use objc2::{
+        ClassType, class, msg_send,
+        runtime::{AnyClass, AnyObject, AnyProtocol, ClassBuilder, NSObject, Sel},
+        sel,
+    };
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+
+    use super::{DragEnded, MenuRow, drag_channel};
+
+    static PICKED: AtomicIsize = AtomicIsize::new(-1);
+    static DRAGGED: AtomicU64 = AtomicU64::new(0);
+
+    const OPTION_KEY_MASK: usize = 1 << 19;
+
+    unsafe extern "C" fn menu_picked(_this: *mut AnyObject, _sel: Sel, item: *mut AnyObject) {
+        if item.is_null() {
+            return;
+        }
+        let tag: isize = unsafe { msg_send![item, tag] };
+        PICKED.store(tag, Ordering::Release);
+    }
+
+    fn menu_target() -> *mut AnyObject {
+        static TARGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *TARGET.get_or_init(|| {
+            let Some(mut builder) = ClassBuilder::new(c"CapCardMenuTarget", NSObject::class())
+            else {
+                return AnyClass::get(c"CapCardMenuTarget")
+                    .map(|class| {
+                        let instance: *mut AnyObject = unsafe { msg_send![class, new] };
+                        instance as usize
+                    })
+                    .unwrap_or(0);
+            };
+            unsafe {
+                builder.add_method(
+                    sel!(capCardMenuPicked:),
+                    menu_picked as unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject),
+                );
+            }
+            let class = builder.register();
+            let instance: *mut AnyObject = unsafe { msg_send![class, new] };
+            instance as usize
+        }) as *mut AnyObject
+    }
+
+    pub fn context_menu(rows: &[MenuRow]) -> Option<usize> {
+        let target = menu_target();
+        if target.is_null() {
+            return None;
+        }
+        PICKED.store(-1, Ordering::Release);
+        unsafe {
+            let menu: *mut AnyObject = msg_send![class!(NSMenu), new];
+            if menu.is_null() {
+                return None;
+            }
+            let _: () = msg_send![menu, setAutoenablesItems: false];
+            let empty = NSString::from_str("");
+            for (index, row) in rows.iter().enumerate() {
+                let item: *mut AnyObject = match row {
+                    None => msg_send![class!(NSMenuItem), separatorItem],
+                    Some(title) => {
+                        let title = NSString::from_str(title);
+                        let item: *mut AnyObject = msg_send![class!(NSMenuItem), alloc];
+                        let item: *mut AnyObject = msg_send![
+                            item,
+                            initWithTitle: &*title,
+                            action: sel!(capCardMenuPicked:),
+                            keyEquivalent: &*empty
+                        ];
+                        let _: () = msg_send![item, setTarget: target];
+                        let _: () = msg_send![item, setTag: index as isize];
+                        let _: () = msg_send![item, setEnabled: true];
+                        let _: *mut AnyObject = msg_send![item, autorelease];
+                        item
+                    }
+                };
+                if !item.is_null() {
+                    let _: () = msg_send![menu, addItem: item];
+                }
+            }
+            let location: NSPoint = msg_send![class!(NSEvent), mouseLocation];
+            let _: bool = msg_send![
+                menu,
+                popUpMenuPositioningItem: std::ptr::null_mut::<AnyObject>(),
+                atLocation: location,
+                inView: std::ptr::null_mut::<AnyObject>()
+            ];
+            let _: () = msg_send![menu, release];
+        }
+        usize::try_from(PICKED.swap(-1, Ordering::AcqRel)).ok()
+    }
+
+    unsafe extern "C" fn operation_mask(
+        _receiver: *mut AnyObject,
+        _selector: Sel,
+        _session: *mut AnyObject,
+        context: isize,
+    ) -> usize {
+        const OUTSIDE_APPLICATION: isize = 0;
+        const COPY_GENERIC: usize = 1 | 4;
+        if context == OUTSIDE_APPLICATION {
+            COPY_GENERIC
+        } else {
+            0
+        }
+    }
+
+    unsafe extern "C" fn drag_ended(
+        _receiver: *mut AnyObject,
+        _selector: Sel,
+        _session: *mut AnyObject,
+        _point: NSPoint,
+        operation: usize,
+    ) {
+        let flags: usize = unsafe { msg_send![class!(NSEvent), modifierFlags] };
+        let _ = drag_channel().0.send(DragEnded {
+            card: DRAGGED.load(Ordering::Acquire),
+            dropped: operation != 0,
+            keep: flags & OPTION_KEY_MASK != 0,
+        });
+    }
+
+    fn drag_source() -> *mut AnyObject {
+        static SOURCE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *SOURCE.get_or_init(|| {
+            let Some(mut builder) = ClassBuilder::new(c"CapCardDragSource", NSObject::class())
+            else {
+                return 0;
+            };
+            unsafe {
+                builder.add_method(
+                    sel!(draggingSession:sourceOperationMaskForDraggingContext:),
+                    operation_mask
+                        as unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject, isize) -> usize,
+                );
+                builder.add_method(
+                    sel!(draggingSession:endedAtPoint:operation:),
+                    drag_ended
+                        as unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject, NSPoint, usize),
+                );
+            }
+            if let Some(protocol) = AnyProtocol::get(c"NSDraggingSource") {
+                builder.add_protocol(protocol);
+            }
+            let class = builder.register();
+            let instance: *mut AnyObject = unsafe { msg_send![class, new] };
+            instance as usize
+        }) as *mut AnyObject
+    }
+
+    pub fn begin_file_drag(
+        window: &gpui::Window,
+        card: u64,
+        file: &Path,
+        image: &Path,
+        size: (f64, f64),
+    ) -> bool {
+        let Some(ns) = crate::platform::ns_window(window) else {
+            return false;
+        };
+        let source = drag_source();
+        if source.is_null() {
+            return false;
+        }
+        DRAGGED.store(card, Ordering::Release);
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let event: *mut AnyObject = msg_send![app, currentEvent];
+            let view: *mut AnyObject = msg_send![&*ns, contentView];
+            if event.is_null() || view.is_null() {
+                return false;
+            }
+            let path = NSString::from_str(&file.to_string_lossy());
+            let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: &*path];
+            if url.is_null() {
+                return false;
+            }
+            let item: *mut AnyObject = msg_send![class!(NSDraggingItem), alloc];
+            let item: *mut AnyObject = msg_send![item, initWithPasteboardWriter: url];
+            if item.is_null() {
+                return false;
+            }
+            let image_path = NSString::from_str(&image.to_string_lossy());
+            let picture: *mut AnyObject = msg_send![class!(NSImage), alloc];
+            let picture: *mut AnyObject = msg_send![picture, initWithContentsOfFile: &*image_path];
+            let picture: *mut AnyObject = if picture.is_null() {
+                let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+                msg_send![workspace, iconForFile: &*path]
+            } else {
+                let _: *mut AnyObject = msg_send![picture, autorelease];
+                picture
+            };
+            let (width, height) = size;
+            let _: () = msg_send![picture, setSize: NSSize::new(width, height)];
+            let location: NSPoint = msg_send![event, locationInWindow];
+            let point: NSPoint = msg_send![
+                view,
+                convertPoint: location,
+                fromView: std::ptr::null_mut::<AnyObject>()
+            ];
+            let frame = NSRect::new(
+                NSPoint::new(point.x - width / 2., point.y - height / 2.),
+                NSSize::new(width, height),
+            );
+            let _: () = msg_send![item, setDraggingFrame: frame, contents: picture];
+            let items: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: item];
+            let _: () = msg_send![item, release];
+            let session: *mut AnyObject = msg_send![
+                view,
+                beginDraggingSessionWithItems: items,
+                event: event,
+                source: source
+            ];
+            if session.is_null() {
+                return false;
+            }
+            let _: () = msg_send![session, setAnimatesToStartingPositionsOnCancelOrFail: true];
+            true
+        }
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use windows_sys::Win32::{
+        Foundation::{HWND, POINT},
+        UI::WindowsAndMessaging::{
+            AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_SEPARATOR, MF_STRING,
+            SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
+        },
+    };
+
+    use super::MenuRow;
+
+    pub fn context_menu(hwnd: isize, rows: &[MenuRow]) -> Option<usize> {
+        let hwnd = hwnd as HWND;
+        unsafe {
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                return None;
+            }
+            for (index, row) in rows.iter().enumerate() {
+                match row {
+                    None => {
+                        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+                    }
+                    Some(title) => {
+                        let wide: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+                        AppendMenuW(menu, MF_STRING, index + 1, wide.as_ptr());
+                    }
+                }
+            }
+            let mut point = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut point);
+            // A popup menu only closes on an outside click once its owner is
+            // the foreground window.
+            SetForegroundWindow(hwnd);
+            let picked = TrackPopupMenuEx(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                point.x,
+                point.y,
+                hwnd,
+                std::ptr::null(),
+            );
+            DestroyMenu(menu);
+            usize::try_from(picked).ok().filter(|picked| *picked > 0).map(|picked| picked - 1)
+        }
+    }
+}
