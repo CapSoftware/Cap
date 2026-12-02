@@ -85,14 +85,15 @@ const SPEED_CHANGE_CATCH_UP_SECS: f64 = 0.5;
 /// device can't. Seeking would skip or repeat speech, so the stage records
 /// the difference as `pending_shift` and plays it out by rendering slightly
 /// slower or faster than the new speed for a moment. The drift check ignores
-/// the part of the error still being played out.
+/// the part of the error still being played out. A source is installed with
+/// the 1x lead, so starting at another speed is a change from 1x too.
 struct PreviewSpeedStage {
     speed: PreviewSpeedHandle,
     stretcher: Box<PreviewStretcher>,
     scratch: Box<[f32]>,
     channels: usize,
     sample_rate: f64,
-    last_speed: Option<f64>,
+    last_speed: f64,
     pending_shift: f64,
 }
 
@@ -105,18 +106,16 @@ impl PreviewSpeedStage {
             scratch: vec![0.0; STRETCH_SCRATCH_FRAMES * channels].into_boxed_slice(),
             channels,
             sample_rate: f64::from(output_info.sample_rate.max(1)),
-            last_speed: None,
+            last_speed: 1.0,
             pending_shift: 0.0,
         }
     }
 
     fn note_speed(&mut self, speed: f64, latency_secs: f64) {
-        if let Some(previous) = self.last_speed
-            && previous != speed
-        {
-            self.pending_shift += latency_secs.max(0.0) * (previous - speed);
+        if self.last_speed != speed {
+            self.pending_shift += latency_secs.max(0.0) * (self.last_speed - speed);
+            self.last_speed = speed;
         }
-        self.last_speed = Some(speed);
     }
 
     fn engaged(&self, speed: f64) -> bool {
@@ -511,11 +510,18 @@ impl AudioOutput {
     /// so sync harnesses can observe what a device would have played without
     /// needing audio hardware.
     pub fn new_headless(tap: HeadlessAudioTap) -> Self {
+        Self::new_headless_with_channels(HEADLESS_CHANNELS, tap)
+    }
+
+    /// `channels` is clamped to what the playback source can produce, so the
+    /// pump always pulls whole frames at the real-time rate.
+    pub fn new_headless_with_channels(channels: u16, tap: HeadlessAudioTap) -> Self {
+        let channels = channels.clamp(1, AudioInfo::MAX_AUDIO_CHANNELS);
         let (control_tx, control_rx) = std_mpsc::channel();
 
         if let Err(e) = std::thread::Builder::new()
             .name("cap-audio-headless".into())
-            .spawn(move || control_thread_headless(control_rx, tap))
+            .spawn(move || control_thread_headless(control_rx, tap, channels))
         {
             error!("Failed to spawn headless audio output thread: {e}");
         }
@@ -1280,12 +1286,12 @@ fn install_progressive_source<T: FromSampleBytes + cpal::FromSample<f32>>(
 
 /// Control loop for the headless sink: a pump thread pulls blocks on a
 /// real-time schedule (as a device would) and hands every block to `tap`.
-fn control_thread_headless(control_rx: std_mpsc::Receiver<ControlMsg>, mut tap: HeadlessAudioTap) {
-    let output_info = AudioInfo::new_raw(
-        AudioData::SAMPLE_FORMAT,
-        HEADLESS_SAMPLE_RATE,
-        HEADLESS_CHANNELS,
-    );
+fn control_thread_headless(
+    control_rx: std_mpsc::Receiver<ControlMsg>,
+    mut tap: HeadlessAudioTap,
+    channels: u16,
+) {
+    let output_info = AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, HEADLESS_SAMPLE_RATE, channels);
 
     let (source_tx, source_rx) = std_mpsc::channel::<SourceCommand<f32>>();
     let stop = Arc::new(AtomicBool::new(false));
@@ -1293,7 +1299,7 @@ fn control_thread_headless(control_rx: std_mpsc::Receiver<ControlMsg>, mut tap: 
 
     let pump = {
         let stop = stop.clone();
-        let channels = usize::from(HEADLESS_CHANNELS);
+        let channels = usize::from(channels);
         std::thread::Builder::new()
             .name("cap-audio-headless-pump".into())
             .spawn(move || {
@@ -1594,16 +1600,35 @@ fn handle_play(state: &mut Option<StreamState>, spec: Box<PlaySpec>, generation:
     }
 }
 
+/// Linux: names the ALSA output to play through when ALSA "default" is the
+/// bare sound card, which playing would take from the sound server and every
+/// other app. The app supplies the check it shares with recording.
+#[cfg(target_os = "linux")]
+static LINUX_OUTPUT: OnceLock<fn() -> Option<&'static str>> = OnceLock::new();
+
+#[cfg(target_os = "linux")]
+pub fn set_linux_output(output: fn() -> Option<&'static str>) {
+    let _ = LINUX_OUTPUT.set(output);
+}
+
+fn output_device(host: &cpal::Host) -> Option<cpal::Device> {
+    #[cfg(target_os = "linux")]
+    if let Some(name) = LINUX_OUTPUT.get().and_then(|output| output()) {
+        return Some(cpal::platform::AlsaDevice::from_pcm_id(name).into());
+    }
+    host.default_output_device()
+}
+
 /// Returns true when a healthy stream for the current default device exists
 /// (building one if needed).
 fn ensure_stream(state: &mut Option<StreamState>) -> bool {
     let host = cpal::default_host();
-    let Some(device) = host.default_output_device() else {
+    let Some(mut device) = output_device(&host) else {
         error!("No default output device found");
         *state = None;
         return false;
     };
-    let device_name = device.name().ok();
+    let mut device_name = device.name().ok();
 
     if let Some(s) = state.as_mut() {
         if !s.failed.load(Ordering::Acquire) && s.device_name == device_name {
@@ -1624,6 +1649,21 @@ fn ensure_stream(state: &mut Option<StreamState>) -> bool {
 
     let supported_config = match device.default_output_config() {
         Ok(config) => config,
+        Err(e) if device_name.as_deref() != Some("default") => {
+            error!(device = ?device_name, "Failed to get output config, using the default: {e}");
+            let Some(default) = host.default_output_device() else {
+                return false;
+            };
+            device = default;
+            device_name = device.name().ok();
+            match device.default_output_config() {
+                Ok(config) => config,
+                Err(e) => {
+                    error!("Failed to get default output config: {e}");
+                    return false;
+                }
+            }
+        }
         Err(e) => {
             error!("Failed to get default output config: {e}");
             return false;
@@ -1826,7 +1866,9 @@ mod tests {
 
     /// Plays a silent timeline through a source on a device that holds
     /// `latency` seconds of audio, with the video clock switching from one
-    /// preview speed to another, and follows what the device plays.
+    /// preview speed to another, and follows what the device plays. The
+    /// source starts one device delay ahead of the video, as `install_source`
+    /// places it on a real output.
     fn run_speed_switch(latency: f64, from: f64, to: f64) -> SpeedSwitchRun {
         ffmpeg::init().unwrap();
         const RATE: u32 = 48_000;
@@ -1842,7 +1884,7 @@ mod tests {
                 music: MusicTracks::new(),
                 project: ProjectConfiguration::default(),
                 duration_secs: 60.0,
-                start_playhead_secs: 0.0,
+                start_playhead_secs: latency,
                 playhead_rx,
                 preview_speed: speed.clone(),
             }),
@@ -1888,13 +1930,11 @@ mod tests {
             let before = render_position(&source);
             render_source_block(&mut source, &mut buffer, latency);
             let after = render_position(&source);
-            if block > 10 {
-                if after < before - 1e-6 {
-                    run.backward_seeks += 1;
-                }
-                if after - before > tick * 4.0 + 1e-6 {
-                    run.forward_skips += 1;
-                }
+            if after < before - 1e-6 {
+                run.backward_seeks += 1;
+            }
+            if after - before > tick * 4.0 + 1e-6 {
+                run.forward_skips += 1;
             }
             device.push_back(before);
             if device.len() > queued_blocks {
@@ -1942,10 +1982,10 @@ mod tests {
 
     #[test]
     fn a_steady_speed_on_a_slow_output_stays_in_sync() {
-        for speed in [1.0, 2.0] {
+        for speed in [0.5, 1.0, 2.0, 3.0] {
             let run = run_speed_switch(0.2, speed, speed);
-            assert_eq!(run.backward_seeks, 0);
-            assert_eq!(run.forward_skips, 0);
+            assert_eq!(run.backward_seeks, 0, "{speed}x repeated audio");
+            assert_eq!(run.forward_skips, 0, "{speed}x skipped audio");
             assert!(run.settled_offset.abs() < 0.02 * speed);
         }
     }
