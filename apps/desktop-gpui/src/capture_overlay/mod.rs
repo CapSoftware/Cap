@@ -1088,7 +1088,7 @@ const HAIRLINE: Hsla = Hsla {
     h: 0.,
     s: 0.,
     l: 0.,
-    a: 0.28,
+    a: 0.255,
 };
 
 /// The magnifier's centre lines: 243 -> 207 in the reference.
@@ -1250,14 +1250,33 @@ pub fn loupe(
                     .relative()
                     .size(px(LOUPE_INNER))
                     .child(grid)
+                    // The vertical line stops at the horizontal one: where they
+                    // cross the reference is only a shade darker than either.
                     .child(
                         div()
                             .absolute()
                             .left(px(centre))
                             .top_0()
                             .w(px(1.))
-                            .h_full()
+                            .h(px(centre))
                             .bg(line),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(centre))
+                            .top(px(centre + 1.))
+                            .w(px(1.))
+                            .h(px(LOUPE_INNER - centre - 1.))
+                            .bg(line),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(centre))
+                            .top(px(centre))
+                            .size(px(1.))
+                            .bg(gpui::hsla(0., 0., 0., 0.06)),
                     )
                     .child(
                         div()
@@ -1293,7 +1312,7 @@ pub fn countdown_dim() -> Hsla {
 
 pub const CAPSULE_SIZE: (f32, f32) = (112., 64.);
 const CAPSULE_GAP: f32 = 24.;
-const CAPSULE_STROKE: f32 = 2.;
+const CAPSULE_STROKE: f32 = 2.5;
 /// From the capsule's edge to the middle of the ring.
 const RING_INSET: f32 = 5.;
 
