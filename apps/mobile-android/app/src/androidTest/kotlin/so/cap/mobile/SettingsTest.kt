@@ -6,6 +6,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasClickAction
@@ -253,6 +254,7 @@ class SettingsTest {
         compose.onNode(hasText("You'll be signed out on this device.")).assertIsDisplayed()
         compose.onNode(hasText("Cancel")).performClick()
         compose.onNode(hasText("Delete your Cap account?")).assertDoesNotExist()
+        field.assertIsNotFocused()
         assertFalse(relay.requests.any { "account-deletion" in it })
     }
 }

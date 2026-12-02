@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -36,6 +37,7 @@ fun DeleteAccountScreen(session: SessionModel, onSignOut: () -> Unit, onBack: ()
     val confirmation = rememberTextFieldState()
     val model = remember(session) { AccountDeletionModel(session) }
     var confirming by rememberSaveable { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
 
     SettingsPage(title = stringResource(R.string.delete_account_title), onBack = onBack) {
         SettingsSection {
@@ -78,7 +80,10 @@ fun DeleteAccountScreen(session: SessionModel, onSignOut: () -> Unit, onBack: ()
                 icon = R.drawable.ic_delete,
                 label = stringResource(R.string.delete_account_request),
                 color = MaterialTheme.colorScheme.error,
-                onClick = { confirming = true },
+                onClick = {
+                    focus.clearFocus()
+                    confirming = true
+                },
                 enabled = confirmation.text.toString() == CONFIRMATION && !model.isDeleting,
             ) {
                 if (model.isDeleting) SettingsSpinner()
