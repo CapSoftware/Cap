@@ -729,14 +729,14 @@ impl Render for CardView {
         }
         let now = std::time::Instant::now();
         let reduce = cx.reduce_motion();
-        let (cards, fold_anim, leave_distance, distance, extend): (Vec<CardSnapshot>, _, _, _, _) = {
+        let (cards, fold_anim, leave_distance, distance, top_anchor): (Vec<CardSnapshot>, _, _, _, _) = {
             let stack = self.model.read(cx);
             (
                 stack.visible_cards().map(CardSnapshot::from).collect(),
                 stack.fold_anim,
                 stack.leave_distance(),
                 stack.fold_distance,
-                stack.extend,
+                stack.top_anchor,
             )
         };
         // Sliding into the tab, or back out of it.
@@ -815,8 +815,10 @@ impl Render for CardView {
                 this.update_stack(cx, |stack, cx| stack.swipe(id, phase, dx, dy, cx));
             }))
             .pt(px(layout::PADDING))
-            // The window may have grown below the stack for a fold slide.
-            .pb(px(layout::PADDING + extend))
+            .pb(px(layout::PADDING))
+            // While a fold has the window grown below the stack, the cards
+            // hang from the top so the resize moves nothing.
+            .when(top_anchor, |this| this.justify_start())
             .pl(px(inset_left))
             .pr(px(inset_right))
             .font_family(crate::theme::UI_FONT)

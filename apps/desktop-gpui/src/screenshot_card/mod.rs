@@ -178,12 +178,18 @@ pub(crate) struct Stack {
     /// How far the window has grown below the stack so the slide is not cut
     /// off at its edge.
     pub extend: f32,
+    /// Lay the cards out from the window's top while it grows or shrinks
+    /// below them for a fold, so the resize itself moves nothing.
+    pub top_anchor: bool,
     /// Where the pointer last was over the stack, in screen points.
     pointer: Option<gpui::Point<gpui::Pixels>>,
     /// The control the pointer rests on, waiting for its tooltip.
     tip_owner: Option<gpui::SharedString>,
     tip_pending: Option<Task<()>>,
     tip_window: Option<WindowHandle<tooltip::TipView>>,
+    /// Tooltips still fading out, kept until they close so a capture can
+    /// close them first.
+    tip_fading: Vec<WindowHandle<tooltip::TipView>>,
     /// Where the open window sits, for placing the preview beside a card.
     placed: Option<Placed>,
     preview: Option<(u64, WindowHandle<preview::PreviewView>)>,
@@ -490,11 +496,25 @@ pub fn empty_for_screenshot(cx: &mut App) -> Vec<tokio::sync::oneshot::Receiver<
     let Some(model) = existing_model(cx) else {
         return Vec::new();
     };
-    let (window, preview) = {
-        let stack = model.read(cx);
-        (stack.window, stack.preview)
-    };
     let mut shown = Vec::new();
+    let (window, preview, tips) = {
+        let stack = model.read(cx);
+        let tips: Vec<_> = stack
+            .tip_window
+            .into_iter()
+            .chain(stack.tip_fading.iter().copied())
+            .collect();
+        (stack.window, stack.preview, tips)
+    };
+    for handle in tips {
+        if let Ok(receiver) = handle.update(cx, |view, window, cx| {
+            view.empty = true;
+            cx.notify();
+            next_frames(window)
+        }) {
+            shown.push(receiver);
+        }
+    }
     if let Some(handle) = window {
         model.update(cx, |stack, cx| {
             stack.emptied_for_screenshot = true;
@@ -748,9 +768,16 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
 }
 
 /// Grows the window downward by `extra` points (shrinks it for a negative
-/// value), keeping its top where it is. False where the platform cannot
-/// move a window's frame directly.
-fn grow_window(handle: WindowHandle<CardView>, extra: f32, cx: &mut App) -> bool {
+/// value), keeping its top where it is, then runs `done`. The frame change
+/// runs in a task: AppKit calls straight back into gpui while it resizes,
+/// which a change made inside an update would lose. False where the
+/// platform cannot move a window's frame directly.
+fn grow_window(
+    handle: WindowHandle<CardView>,
+    extra: f32,
+    cx: &mut App,
+    done: impl FnOnce(&mut App) + 'static,
+) -> bool {
     #[cfg(any(target_os = "macos", windows))]
     {
         let Ok((Some(native), scale)) = handle.update(cx, |_, window, _| {
@@ -758,26 +785,35 @@ fn grow_window(handle: WindowHandle<CardView>, extra: f32, cx: &mut App) -> bool
         }) else {
             return false;
         };
-        let (x, y, width, height) = platform::window_frame(&native);
-        if width <= 0. {
-            return false;
-        }
-        let extra = f64::from(extra);
-        #[cfg(target_os = "macos")]
-        {
-            // AppKit frames grow up from the bottom-left corner.
-            let _ = scale;
-            platform::set_window_frame(&native, x, y - extra, width, height + extra);
-        }
-        #[cfg(windows)]
-        {
-            platform::set_window_frame(&native, x, y, width, height + extra * f64::from(scale));
-        }
+        cx.spawn(async move |cx| {
+            let (x, y, width, height) = platform::window_frame(&native);
+            if width > 0. {
+                let extra = f64::from(extra);
+                #[cfg(target_os = "macos")]
+                {
+                    // AppKit frames grow up from the bottom-left corner.
+                    let _ = scale;
+                    platform::set_window_frame(&native, x, y - extra, width, height + extra);
+                }
+                #[cfg(windows)]
+                {
+                    platform::set_window_frame(
+                        &native,
+                        x,
+                        y,
+                        width,
+                        height + extra * f64::from(scale),
+                    );
+                }
+            }
+            cx.update(done);
+        })
+        .detach();
         true
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        let _ = (handle, extra, cx);
+        let _ = (handle, extra, cx, done);
         false
     }
 }
@@ -918,9 +954,17 @@ impl Stack {
         handle
             .update(cx, |view, _, cx| view.fade_out(now, cx))
             .ok();
-        cx.spawn(async move |_, cx| {
+        self.tip_fading.push(handle);
+        cx.spawn(async move |this, cx| {
             cx.background_executor().timer(tooltip::OUT).await;
-            cx.update(|cx| tooltip::close(handle, cx));
+            this.update(cx, |stack, cx| {
+                // A capture may have closed it already.
+                if let Some(index) = stack.tip_fading.iter().position(|fading| *fading == handle) {
+                    stack.tip_fading.remove(index);
+                    tooltip::close(handle, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -929,7 +973,8 @@ impl Stack {
     fn close_tip_now(&mut self, cx: &mut App) {
         self.tip_pending = None;
         self.tip_owner = None;
-        if let Some(handle) = self.tip_window.take() {
+        let fading = std::mem::take(&mut self.tip_fading);
+        for handle in self.tip_window.take().into_iter().chain(fading) {
             tooltip::close(handle, cx);
         }
     }
@@ -1196,29 +1241,27 @@ impl Stack {
                 return;
             }
             self.fold_distance = self.measure_fold_distance();
-            // Room below the stack for the cards to slide into.
-            if let Some(handle) = self.window
-                && grow_window(handle, self.fold_distance, cx)
-            {
-                self.extend = self.fold_distance;
-            }
-            let now = Instant::now();
-            self.fold_anim = Some((now, true));
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(anim::HIDE).await;
-                this.update(cx, |stack, cx| {
-                    if stack.fold_anim.is_some_and(|(at, hiding)| hiding && at == now) {
-                        stack.fold_anim = None;
-                        // The tab replaces the window, extension and all.
-                        stack.extend = 0.;
-                        stack.folded = true;
-                        cx.notify();
-                    }
-                })
-                .ok();
-            })
-            .detach();
+            // Cards hang from the top while the window grows below them, so
+            // the resize moves nothing; the slide starts once the room is there.
+            self.top_anchor = true;
             cx.notify();
+            let distance = self.fold_distance;
+            let this = cx.weak_entity();
+            let grown = self.window.is_some_and(|handle| {
+                grow_window(handle, distance, cx, move |cx| {
+                    this.update(cx, |stack, cx| {
+                        stack.extend = distance;
+                        if let Some(placed) = &mut stack.placed {
+                            placed.bounds.size.height += gpui::px(distance);
+                        }
+                        stack.start_fold_slide(true, cx);
+                    })
+                    .ok();
+                })
+            });
+            if !grown {
+                self.start_fold_slide(true, cx);
+            }
             return;
         }
         if !self.folded {
@@ -1240,21 +1283,52 @@ impl Stack {
         } else {
             0.
         };
+        self.top_anchor = true;
+        self.start_fold_slide(false, cx);
+    }
+
+    /// Runs the slide into the tab (`hiding`) or back out of it, and tidies
+    /// up when it ends.
+    fn start_fold_slide(&mut self, hiding: bool, cx: &mut Context<Self>) {
         let now = Instant::now();
-        self.fold_anim = Some((now, false));
+        self.fold_anim = Some((now, hiding));
+        let length = if hiding { anim::HIDE } else { anim::RESTORE_TIME };
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(anim::RESTORE_TIME).await;
+            cx.background_executor().timer(length).await;
             this.update(cx, |stack, cx| {
-                if stack.fold_anim.is_some_and(|(at, hiding)| !hiding && at == now) {
-                    stack.fold_anim = None;
-                    let extra = std::mem::take(&mut stack.extend);
-                    if extra > 0.
-                        && let Some(handle) = stack.window
-                    {
-                        grow_window(handle, -extra, cx);
-                    }
-                    cx.notify();
+                if stack.fold_anim != Some((now, hiding)) {
+                    return;
                 }
+                stack.fold_anim = None;
+                if hiding {
+                    // The tab replaces the window, extension and all.
+                    stack.extend = 0.;
+                    stack.top_anchor = false;
+                    stack.folded = true;
+                    cx.notify();
+                    return;
+                }
+                let extra = stack.extend;
+                let this = cx.weak_entity();
+                let shrinking = extra > 0.
+                    && stack.window.is_some_and(|handle| {
+                        grow_window(handle, -extra, cx, move |cx| {
+                            this.update(cx, |stack, cx| {
+                                stack.extend = 0.;
+                                if let Some(placed) = &mut stack.placed {
+                                    placed.bounds.size.height -= gpui::px(extra);
+                                }
+                                stack.top_anchor = false;
+                                cx.notify();
+                            })
+                            .ok();
+                        })
+                    });
+                if !shrinking {
+                    stack.extend = 0.;
+                    stack.top_anchor = false;
+                }
+                cx.notify();
             })
             .ok();
         })
@@ -1270,10 +1344,11 @@ impl Stack {
             // motion): the distance the reference geometry gives.
             return layout::BOTTOM - layout::TAB_HEIGHT - layout::TAB_TUCK + height;
         };
-        // The first card is the bottom one; the window holds the stack above it.
-        let first_top = placed.bounds.origin.y + placed.bounds.size.height
-            - gpui::px(layout::PADDING + self.extend)
-            - gpui::px(height);
+        // Counted from the window's top, which no extension moves; the first
+        // card is the bottom one.
+        let above = self.visible_cards().count().saturating_sub(1) as f32;
+        let first_top =
+            placed.bounds.origin.y + gpui::px(layout::PADDING + above * (height + layout::GAP));
         layout::fold_distance(placed.work_area, first_top)
     }
 
@@ -1707,17 +1782,14 @@ impl Stack {
         window: gpui::Bounds<gpui::Pixels>,
     ) -> Option<gpui::Bounds<gpui::Pixels>> {
         use gpui::{point, px, size};
-        let ids: Vec<u64> = self.visible_cards().map(|card| card.id).collect();
-        let index = ids.iter().position(|card| *card == id)?;
-        let from_bottom = (ids.len() - 1 - index) as f32;
+        let index = self.visible_cards().position(|card| card.id == id)? as f32;
         let (width, height) = (self.prefs.card_width(), self.prefs.card_height());
-        let bottom = window.origin.y + window.size.height
-            - px(layout::PADDING)
-            - px(from_bottom * (height + layout::GAP));
+        // From the window's top, which a fold's extra room below never moves.
+        let top = window.origin.y + px(layout::PADDING + index * (height + layout::GAP));
         Some(gpui::Bounds {
             origin: point(
                 window.origin.x + px(layout::card_inset(self.prefs.side)),
-                bottom - px(height),
+                top,
             ),
             size: size(px(width), px(height)),
         })

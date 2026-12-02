@@ -29,6 +29,8 @@ pub struct TipView {
     shown_at: Instant,
     /// When the fade out started and the opacity it started from.
     hidden: Option<(Instant, f32)>,
+    /// Drawn empty for a Wayland screenshot, before the window closes.
+    pub empty: bool,
 }
 
 impl TipView {
@@ -49,6 +51,9 @@ impl TipView {
 
 impl Render for TipView {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        if self.empty {
+            return div().size_full();
+        }
         let now = Instant::now();
         let level = self.level(now);
         let moving = match self.hidden {
@@ -110,6 +115,7 @@ pub fn open(
                     tip,
                     shown_at: Instant::now(),
                     hidden: None,
+                    empty: false,
                 })
             },
         )
