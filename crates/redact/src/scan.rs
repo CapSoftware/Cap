@@ -2718,6 +2718,86 @@ mod tests {
     }
 
     #[test]
+    fn a_slowly_typed_address_is_masked_from_its_fourth_character() {
+        // "jane.doe" typed one character at a time over three seconds at
+        // 60 fps, long before the address is read whole: every piece of four
+        // characters or more is covered.
+        let mut scan = Scan::new(0, 1000, 500, 960);
+        scan.fps_estimate = 60.0;
+        scan.end_time = Some(5.0);
+        scan.frame_times = (0..300).map(|i| f64::from(i) / 60.0).collect();
+        let address = "jane.doe@example.com";
+        let char_w = 12.0;
+        let line = |chars: usize| Rect::new(100.0, 100.0, char_w * chars as f32, 20.0);
+        let mut identity = Identity::default();
+        let mut pieces = Vec::new();
+        for typed in 1..=8 {
+            let text = &address[..typed];
+            let t0 = (typed - 1) as f64 * 0.375;
+            pieces.push((t0, text.len()));
+            scan.readings.push(Reading {
+                text: text.into(),
+                spans: (0..typed)
+                    .map(|i| (i as f32 / typed as f32, (i + 1) as f32 / typed as f32))
+                    .collect(),
+                own: Vec::new(),
+                cut_left: false,
+                cut_right: false,
+                confidence: 0.95,
+            });
+            identity.runs.push(Run {
+                t0,
+                t1: t0 + 0.375 - 1.0 / 60.0,
+                rect: line(typed),
+                reading: typed as u32 - 1,
+            });
+        }
+        let hit = Finding {
+            category: RedactCategory::Email,
+            start: 0,
+            end: address.len(),
+        };
+        scan.readings.push(Reading {
+            text: address.into(),
+            spans: (0..address.len())
+                .map(|i| {
+                    (
+                        i as f32 / address.len() as f32,
+                        (i + 1) as f32 / address.len() as f32,
+                    )
+                })
+                .collect(),
+            own: vec![hit],
+            cut_left: false,
+            cut_right: false,
+            confidence: 0.95,
+        });
+        identity.findings.insert(8, vec![hit]);
+        identity.runs.push(Run {
+            t0: 3.0,
+            t1: 4.0,
+            rect: line(address.len()),
+            reading: 8,
+        });
+        scan.identities.push(identity);
+        let regions = scan.regions();
+        for (t0, chars) in pieces.into_iter().filter(|&(_, chars)| chars >= 4) {
+            let t = t0 + 0.18;
+            let piece = line(chars);
+            let covered = regions
+                .iter()
+                .filter_map(|region| region.rect_at(t))
+                .any(|m| {
+                    m.x * 1000.0 <= piece.x + 0.5
+                        && (m.x + m.w) * 1000.0 >= piece.right() - 0.5
+                        && m.y * 500.0 <= piece.y + 0.5
+                        && (m.y + m.h) * 500.0 >= piece.bottom() - 0.5
+                });
+            assert!(covered, "{chars} characters at {t}: {regions:?}");
+        }
+    }
+
+    #[test]
     fn misreads_just_before_an_email_is_read_carry_its_mask() {
         // The page zooms in: the line reads with its '@' misread for a few
         // frames before the address is read whole at twice the size.
