@@ -52,6 +52,7 @@ class LibraryModel(
     parent: CoroutineScope,
     private val timeSource: TimeSource,
     private val edits: CapEdits = CapEdits(),
+    private val awaitOrganization: suspend () -> Unit = {},
 ) {
     sealed interface Status {
         data object Idle : Status
@@ -124,12 +125,14 @@ class LibraryModel(
     fun refresh(): Job = scope.launch { load() }
 
     private suspend fun load(): Boolean {
+        awaitOrganization()
         generation += 1
         val current = generation
         val asked = edits.stamp
         if (isEmpty) status = Status.Loading
         try {
             val first = api.listCaps(key.folderId, key.scope.spaceId, page = 1, limit = PAGE_SIZE)
+            awaitOrganization()
             if (current != generation) return true
             refreshOwed = false
             apply(first, asked)
@@ -167,8 +170,10 @@ class LibraryModel(
         return scope.launch {
             try {
                 do {
+                    awaitOrganization()
                     val next =
                         api.listCaps(key.folderId, key.scope.spaceId, page + 1, limit = PAGE_SIZE)
+                    awaitOrganization()
                     if (current != generation) return@launch
                     val known = caps.mapTo(mutableSetOf()) { it.id }
                     val added = edits.shown(next.caps.filter { it.id !in known }, asked)

@@ -3,6 +3,7 @@ package so.cap.mobile.app
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.zip.GZIPOutputStream
+import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.After
@@ -15,12 +16,16 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import so.cap.kit.CapApi
 import so.cap.kit.CapEnvironment
+import so.cap.kit.CapId
+import so.cap.kit.CredentialSnapshot
 
 class ImageRequestInterceptorTest {
     @get:Rule val temporaryFolder = TemporaryFolder()
 
     private val image = ByteArray(64) { it.toByte() }
+    private val signedIn = CredentialSnapshot("cap-api-key", "user_richie")
     private val servers = mutableListOf<LoopbackServer>()
     private lateinit var certificate: LoopbackCertificate
 
@@ -40,14 +45,19 @@ class ImageRequestInterceptorTest {
     private fun https(handler: (RecordedRequest) -> Reply = { Reply(body = image) }) =
         LoopbackServer.https(certificate, handler).also(servers::add)
 
+    private fun environment(cap: LoopbackServer) =
+        checkNotNull(CapEnvironment.parse(cap.origin, allowInsecureLocalhost = true))
+
+    private fun api(cap: LoopbackServer) =
+        CapApi(environment(cap), "Cap-Android/test", credentials = { signedIn })
+
     private fun client(
         cap: LoopbackServer,
         maxDownloadBytes: Long = ImageRequestInterceptor.MAX_DOWNLOAD_BYTES,
+        api: CapApi = api(cap),
     ): OkHttpClient {
-        val environment =
-            checkNotNull(CapEnvironment.parse(cap.origin, allowInsecureLocalhost = true))
         return imageHttpClient(
-                ImageRequestInterceptor(environment, maxDownloadBytes) { "cap-api-key" }
+                ImageRequestInterceptor(environment(cap), maxDownloadBytes, api::mediaHeaders)
             )
             .newBuilder()
             .sslSocketFactory(certificate.context.socketFactory, certificate.trustManager)
@@ -74,6 +84,30 @@ class ImageRequestInterceptorTest {
         assertEquals("/api/mobile/caps/abc/thumbnail", request.path)
         assertEquals("Bearer cap-api-key", request.headers["authorization"])
         assertEquals("image/*", request.headers["accept"])
+    }
+
+    @Test
+    fun aThumbnailOfAnUnlockedCapCarriesItsVideoAccessToken() = runBlocking {
+        val cap = http { request ->
+            if (request.path.endsWith("/unlock")) {
+                Reply(
+                    headers = mapOf("Content-Type" to "application/json"),
+                    body =
+                        """{"accessToken":"unlocked-token","expiresAt":"2099-01-01T00:00:00Z"}"""
+                            .toByteArray(),
+                )
+            } else {
+                Reply(body = image)
+            }
+        }
+        val api = api(cap)
+        api.unlockCap(checkNotNull(CapId.parse("cap_locked")), "secret")
+
+        get(client(cap, api = api), "${cap.origin}/api/mobile/caps/cap_locked/thumbnail")
+
+        val request = cap.requests.last()
+        assertEquals("Bearer cap-api-key", request.headers["authorization"])
+        assertEquals("unlocked-token", request.headers["x-cap-video-access"])
     }
 
     @Test

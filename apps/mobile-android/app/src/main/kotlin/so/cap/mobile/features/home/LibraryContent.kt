@@ -19,6 +19,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,6 +80,17 @@ fun LibraryContent(
     LaunchedEffect(uploadJob) {
         if (uploadJob != null && listState.firstVisibleItemIndex <= 1) listState.scrollToItem(0)
     }
+    val folders = library.folders
+    val showsFolders = library.key.folderId == null && folders.isNotEmpty()
+    var showedFolders by remember { mutableStateOf(showsFolders) }
+    SideEffect {
+        // The list keeps its first visible item in place by key, so a folder strip that
+        // appears above the first Cap would otherwise land above the viewport.
+        if (showsFolders && !showedFolders && !listState.canScrollBackward) {
+            listState.requestScrollToItem(0)
+        }
+        showedFolders = showsFolders
+    }
     caps
         .firstOrNull { it.id == pendingDeleteId }
         ?.let { cap ->
@@ -121,8 +133,7 @@ fun LibraryContent(
                     )
                 }
             }
-            val folders = library.folders
-            if (library.key.folderId == null && folders.isNotEmpty()) {
+            if (showsFolders) {
                 item(key = "folders", contentType = "folders") {
                     FolderStrip(folders = folders, onOpen = onOpenFolder)
                 }
@@ -136,7 +147,11 @@ fun LibraryContent(
                     }
                 }
             }
-            if (status == LibraryModel.Status.Loaded && caps.isEmpty()) {
+            if (
+                status == LibraryModel.Status.Loaded &&
+                    caps.isEmpty() &&
+                    library.loadMoreError == null
+            ) {
                 item(key = "empty", contentType = "empty") {
                     EmptyState(
                         icon = R.drawable.ic_video_library,
@@ -190,7 +205,9 @@ fun LibraryContent(
                     },
                     modifier = Modifier.padding(horizontal = CapTheme.spacing),
                 )
-                LaunchedEffect(cap.id) { library.loadMoreIfNeeded(cap) }
+                LaunchedEffect(cap.id, caps, library.isLoadingMore) {
+                    library.loadMoreIfNeeded(cap)
+                }
             }
             if (library.isLoadingMore) {
                 item(key = "footer", contentType = "loading") {
@@ -198,7 +215,7 @@ fun LibraryContent(
                         CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                     }
                 }
-            } else if (library.loadMoreError != null && rows.isNotEmpty()) {
+            } else if (library.loadMoreError != null) {
                 item(key = "footer", contentType = "retry") {
                     TextButton(
                         onClick = { library.retryLoadMore() },
