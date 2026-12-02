@@ -308,20 +308,21 @@ class SignInTest {
     @Test
     fun anAuthCallbackWithoutTheStateOfThePendingSignInIsRefused() {
         launch()
-        scenario.onActivity { checkNotNull(signIn).startProvider("google") }
 
-        deliver(callback)
-        deliver("$callback&state=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
-        var activity: SignInModel.Activity? = null
-        scenario.onActivity {
-            activity = signIn?.activity
-            signIn?.cancelProvider()
+        for (link in listOf(callback, "$callback&state=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")) {
+            scenario.onActivity { checkNotNull(signIn).startProvider("google") }
+            deliver(link)
+
+            compose.onNode(hasText("Sign in to Cap", substring = true)).assertIsDisplayed()
+            assertNull(app.services.vault.credentials)
+            assertNull(credentialStore(app, app.services.environment).load())
+            assertNull(signIn?.activity)
+            error(
+                    "Google sign-in couldn't finish in this browser. Install or turn on Chrome, " +
+                        "or sign in with your email."
+                )
+                .assertIsDisplayed()
         }
-
-        compose.onNode(hasText("Sign in to Cap", substring = true)).assertIsDisplayed()
-        assertNull(app.services.vault.credentials)
-        assertNull(credentialStore(app, app.services.environment).load())
-        assertEquals(SignInModel.Activity.Provider("google"), activity)
     }
 
     @Test
