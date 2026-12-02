@@ -40,7 +40,12 @@ use crate::{
 
 /// Matches the Tauri `InProgressRecording` window and
 /// `fake_window.rs` position math.
-pub const CONTROLS_WIDTH: f32 = 352.;
+/// One button wider where the bar carries the draw button.
+pub const CONTROLS_WIDTH: f32 = if crate::live_draw::SUPPORTED {
+    384.
+} else {
+    352.
+};
 pub const CONTROLS_HEIGHT: f32 = 150.;
 /// The bar alone, with its padding. A transparent window takes every click
 /// inside its frame, so without an issue to show the window is only this
@@ -82,7 +87,7 @@ pub(crate) fn display_work_area(
 }
 
 #[cfg(target_os = "linux")]
-fn uses_wayland() -> bool {
+pub(crate) fn uses_wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some()
         && (std::env::var_os("DISPLAY").is_none()
             || std::env::var("XDG_SESSION_TYPE")
@@ -597,6 +602,9 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
     cx.spawn(async move |cx| {
         while escape.recv_async().await.is_ok() {
             cx.update(|cx| {
+                if crate::live_draw::escape(cx) {
+                    return;
+                }
                 if TargetSelect::global(cx).read(cx).mode.is_some() && !cancel_area_drags(cx) {
                     dismiss_target_overlays(cx);
                 }
@@ -627,8 +635,14 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
             // status item becomes a stop button while a capture runs.
             crate::tray::set_recording(recording, cx);
         }
-        let markers = session.read(cx).markers_available();
-        crate::hotkeys::set_recording_scope(markers, cx);
+        let scopes = crate::hotkeys::RecordingScopes {
+            markers: session.read(cx).markers_available(),
+            drawing: crate::live_draw::availability(session.read(cx)).is_ok(),
+        };
+        crate::hotkeys::set_recording_scopes(scopes, cx);
+        if !recording {
+            crate::live_draw::end(cx);
+        }
         if phase == Phase::Stopping {
             open_preparing_studio_editor(&session, cx);
         }
@@ -908,6 +922,15 @@ pub fn broadcast_theme(cx: &mut App) {
             cx.notify();
         });
     }
+    let meeting_windows = crate::meetings_ui::MeetingWindows::dock_windows(cx)
+        .into_iter()
+        .chain(crate::meetings_ui::MeetingWindows::panel_windows(cx));
+    for handle in meeting_windows.collect::<Vec<_>>() {
+        let _ = handle.update(cx, |_, window, cx| {
+            refresh(window, cx);
+            window.refresh();
+        });
+    }
 }
 
 /// `makeKeyAndOrderFront:` re-enters gpui's window callbacks, so it runs from
@@ -1073,6 +1096,18 @@ pub fn heal_main_window_style(cx: &mut App) {
     });
 }
 
+/// The main window floats above normal windows, so a meeting window opened
+/// from it would sit underneath: put the main window away first, the way
+/// Settings does, inputs included. Linux keeps them for now.
+pub fn hide_main_for_meeting_window(cx: &mut App) {
+    if cx.has_global::<AppWindows>() {
+        #[cfg(target_os = "linux")]
+        cx.defer(hide_main_window);
+        #[cfg(not(target_os = "linux"))]
+        cx.defer(hide_main_and_park_camera_preview);
+    }
+}
+
 /// `getCurrentWindow().hide()` -- same rule, same reason.
 pub fn hide_main_window(cx: &mut App) {
     cx.global_mut::<AppWindows>().main_hidden_by_app = true;
@@ -1162,7 +1197,20 @@ fn park_idle_camera_preview(cx: &mut App) {
             .ok();
     }
     close_camera_window(cx);
-    crate::feeds::Feeds::global(cx).update(cx, |feeds, cx| feeds.release_inputs(cx));
+    release_inputs(cx);
+}
+
+/// `Feeds::release_inputs`, except that a Cap Notes note recording or
+/// starting keeps the microphone it records from.
+fn release_inputs(cx: &mut App) {
+    let note_holds_mic = crate::meetings::Meetings::holds_microphone(cx);
+    crate::feeds::Feeds::global(cx).update(cx, |feeds, cx| {
+        if note_holds_mic {
+            feeds.release_inputs_except_note_mic(cx);
+        } else {
+            feeds.release_inputs(cx);
+        }
+    });
 }
 
 fn camera_preview_can_be_parked(phase: Phase) -> bool {
@@ -1206,7 +1254,7 @@ pub fn request_close_main(cx: &mut App) {
     // Closing the main window explicitly is not a picker dismissal; a stale
     // flag here would reveal the window the user just closed.
     cx.global_mut::<AppWindows>().main_hidden_for_picker = false;
-    crate::feeds::Feeds::global(cx).update(cx, |feeds, cx| feeds.release_inputs(cx));
+    release_inputs(cx);
 }
 
 /// `RunEvent::Reopen` (`lib.rs:6089-6133`) -- the dock icon clicked while the
@@ -1636,12 +1684,50 @@ pub fn onboarding_is_open(cx: &App) -> bool {
     cx.has_global::<AppWindows>() && cx.global::<AppWindows>().onboarding.is_some()
 }
 
+/// The notes window is going away. Opening it put Cap's window away, so it
+/// comes back, the way it does after Settings; not when the user turned that
+/// off, closed Cap's window themselves, already brought it back, has Settings
+/// open, or a recording keeps it away on purpose.
+pub fn notes_closed(cx: &mut App) {
+    let wanted = crate::meetings_ui::live::settings(cx)
+        .is_none_or(|settings| settings.automation.show_cap_on_close);
+    let windows = cx.global::<AppWindows>();
+    let reveal = show_cap_after_notes(
+        wanted,
+        windows.main_hidden_by_app,
+        windows.main_closed_by_user,
+        windows.settings.is_some(),
+        RecordingSession::global(cx).read(cx).phase == Phase::Idle,
+    );
+    if reveal {
+        show_main_window(cx);
+    } else {
+        crate::menus::schedule_dock_sync(cx);
+    }
+}
+
+fn show_cap_after_notes(
+    wanted: bool,
+    main_hidden_by_app: bool,
+    main_closed_by_user: bool,
+    settings_open: bool,
+    idle: bool,
+) -> bool {
+    wanted && main_hidden_by_app && !main_closed_by_user && !settings_open && idle
+}
+
 fn restore_after_settings(cx: &mut App) {
     // A Shortcuts row may have been recording when the window went away.
     crate::hotkeys::resume(cx);
+    // Settings opened over the notes hands back to the notes; Cap's window
+    // returns when they close (`notes_closed`).
+    let notes_open = cx
+        .try_global::<crate::meetings_ui::MeetingWindows>()
+        .is_some_and(|windows| windows.documents.is_some());
     // Not while recording: the main window is deliberately hidden then, and
     // the session observer brings it back when the recording ends.
-    if RecordingSession::global(cx).read(cx).phase == Phase::Idle
+    if !notes_open
+        && RecordingSession::global(cx).read(cx).phase == Phase::Idle
         && !cx.global::<AppWindows>().main_closed_by_user
     {
         show_main_window(cx);
@@ -2367,6 +2453,32 @@ fn reveal_main_after_picker_cancel(
     hidden_for_picker && idle && (was_visible || !keep_hidden)
 }
 
+/// Drop the picker overlays under macOS's own prompts while one is asking
+/// the user something (they sit one level above the menu bar, over every
+/// alert), then put them back.
+pub fn lower_target_overlays(lowered: bool, cx: &mut App) {
+    let overlays: Vec<_> = cx
+        .global::<AppWindows>()
+        .overlays
+        .iter()
+        .map(|(_, handle)| *handle)
+        .collect();
+    let level = if lowered {
+        0
+    } else {
+        platform::target_overlay_level()
+    };
+    for handle in overlays {
+        let native = handle
+            .update(cx, |_, window, _| platform::native_window(window))
+            .ok()
+            .flatten();
+        if let Some(native) = native {
+            platform::set_panel_level(&native, level);
+        }
+    }
+}
+
 /// Close the overlays and disarm the cursor probe, leaving the main window's
 /// selection alone.
 pub fn close_target_overlays(cx: &mut App) {
@@ -2381,6 +2493,7 @@ fn disarm_target_selection(cx: &mut App) {
         select.arm(None, recording_mode, None, cx);
     });
     sync_camera_presentation(cx);
+    settle_camera_level(cx);
 }
 
 fn area_overlay_matches(
@@ -2508,7 +2621,14 @@ fn make_recording_area_passive(handle: WindowHandle<OverlayWindow>, cx: &mut App
         let Some(native) = native else {
             return;
         };
-        if !native.is_some_and(|native| platform::set_window_click_through(&native, true)) {
+        let passive = native.is_some_and(|native| {
+            let passive = platform::set_window_click_through(&native, true);
+            if passive {
+                platform::set_panel_level(&native, platform::recording_area_level());
+            }
+            passive
+        });
+        if !passive {
             tracing::warn!("recording area click-through failed; removing the outline");
             cx.update(|cx| {
                 let display = cx
@@ -2849,6 +2969,11 @@ fn open_overlay(
             show: false,
             is_resizable: false,
             is_minimizable: false,
+            // Above the menu bar the overlay's top strip is reachable, and
+            // AppKit would treat a drag there as a titlebar drag and move the
+            // whole overlay instead of drawing the selection.
+            #[cfg(target_os = "macos")]
+            app_owns_titlebar_drag: true,
             window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
@@ -2976,6 +3101,10 @@ pub enum OwnWindow {
     Editor,
     ScreenshotEditor,
     Onboarding,
+    Notes,
+    MeetingSetup,
+    MeetingPrompt,
+    MeetingIndicator,
 }
 
 impl OwnWindow {
@@ -2983,7 +3112,7 @@ impl OwnWindow {
     /// (`WindowCaptureOccluder`, `CaptureArea`, `RecordingsOverlay`, `Upgrade`,
     /// `Debug`) have no counterpart in this app; their default rules are still
     /// honoured for *other* processes by `resolve_excluded_window_ids`.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 14] = [
         Self::Main,
         Self::Settings,
         Self::Controls,
@@ -2994,6 +3123,18 @@ impl OwnWindow {
         Self::Editor,
         Self::ScreenshotEditor,
         Self::Onboarding,
+        Self::Notes,
+        Self::MeetingSetup,
+        Self::MeetingPrompt,
+        Self::MeetingIndicator,
+    ];
+
+    /// Chrome that floats over whatever is being recorded and is never part of
+    /// the picture, whatever the saved rule list says.
+    const ALWAYS_EXCLUDED: [Self; 3] = [
+        Self::Teleprompter,
+        Self::MeetingPrompt,
+        Self::MeetingIndicator,
     ];
 
     pub fn title(self) -> &'static str {
@@ -3008,6 +3149,10 @@ impl OwnWindow {
             Self::Editor => "Cap Editor",
             Self::ScreenshotEditor => "Cap Screenshot Editor",
             Self::Onboarding => "Welcome to Cap",
+            Self::Notes => crate::meetings_ui::documents::TITLE,
+            Self::MeetingSetup => crate::meetings_ui::setup::TITLE,
+            Self::MeetingPrompt => crate::meetings_ui::live::prompt::TITLE,
+            Self::MeetingIndicator => crate::meetings_ui::live::indicator::TITLE,
         }
     }
 }
@@ -3026,13 +3171,15 @@ fn own_window_exclusion_rules(
     if mode == RecordingMode::Instant {
         rules.retain(|rule| rule.window_title.as_deref() != Some(OwnWindow::Camera.title()));
     }
-    let teleprompter = crate::store::WindowExclusion {
-        bundle_identifier: None,
-        owner_name: None,
-        window_title: Some(OwnWindow::Teleprompter.title().to_string()),
-    };
-    if !rules.contains(&teleprompter) {
-        rules.push(teleprompter);
+    for kind in OwnWindow::ALWAYS_EXCLUDED {
+        let rule = crate::store::WindowExclusion {
+            bundle_identifier: None,
+            owner_name: None,
+            window_title: Some(kind.title().to_string()),
+        };
+        if !rules.contains(&rule) {
+            rules.push(rule);
+        }
     }
     rules
 }
@@ -3080,6 +3227,21 @@ struct OwnWindowHandle {
     number: Option<isize>,
     visible: bool,
     native: Option<platform::NativeWindow>,
+}
+
+fn probe_meeting_window(
+    kind: OwnWindow,
+    handle: gpui::AnyWindowHandle,
+    cx: &mut App,
+) -> Option<OwnWindowHandle> {
+    handle
+        .update(cx, |_, window, _| OwnWindowHandle {
+            kind,
+            number: platform::window_number(window),
+            visible: platform::window_is_visible(window),
+            native: platform::native_window(window),
+        })
+        .ok()
 }
 
 fn probe_own_window<V: 'static + gpui::Render>(
@@ -3163,6 +3325,26 @@ fn own_windows(cx: &mut App) -> Vec<OwnWindowHandle> {
     }
     for handle in screenshot_editors {
         windows.extend(probe_own_window(OwnWindow::ScreenshotEditor, handle, cx));
+    }
+    let meeting: Vec<(OwnWindow, gpui::AnyWindowHandle)> = cx
+        .try_global::<crate::meetings_ui::MeetingWindows>()
+        .map(|meeting| {
+            let one = |kind, handle: &Option<gpui::AnyWindowHandle>| handle.map(|h| (kind, h));
+            one(OwnWindow::Notes, &meeting.documents)
+                .into_iter()
+                .chain(one(OwnWindow::MeetingSetup, &meeting.setup))
+                .chain(one(OwnWindow::MeetingIndicator, &meeting.indicator))
+                .chain(
+                    meeting
+                        .prompts
+                        .iter()
+                        .map(|handle| (OwnWindow::MeetingPrompt, *handle)),
+                )
+                .collect()
+        })
+        .unwrap_or_default();
+    for (kind, handle) in meeting {
+        windows.extend(probe_meeting_window(kind, handle, cx));
     }
     windows
 }
@@ -3436,6 +3618,27 @@ fn linux_camera_presentation(
     Ok(presentation)
 }
 
+/// The picture is drawn where its bubble sits, as a camera is.
+#[cfg(target_os = "linux")]
+fn refresh_linux_instant_picture(config: &mut StartConfig, cx: &mut App) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !cap_recording::screenshot::uses_wayland_portal(),
+        tr::dialog::capture::camera_needs_x11()
+    );
+    let camera = cx
+        .global::<AppWindows>()
+        .camera
+        .ok_or_else(|| anyhow::anyhow!(tr::dialog::capture::camera_preview_closed()))?;
+    let snapshot = camera.update(cx, |camera, window, _| camera.recording_snapshot(window))??;
+    let capture = linux_capture_bounds(&config.target)?;
+    let presentation = linux_camera_presentation(snapshot, capture)?;
+    config.linux_instant_picture = Some(crate::recording::LinuxInstantPictureRequest {
+        presentation,
+        reference_size: (capture.width, capture.height),
+    });
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn refresh_linux_instant_camera(
     config: &mut StartConfig,
@@ -3445,10 +3648,16 @@ pub(crate) fn refresh_linux_instant_camera(
     use cap_recording::instant_recording::{LinuxCameraBlur, LinuxCameraProcessing};
 
     config.linux_instant_camera = None;
+    config.linux_instant_picture = None;
     if config.mode != RecordingMode::Instant
-        || config.camera.is_none()
         || matches!(config.target, ScreenCaptureTarget::CameraOnly)
     {
+        return Ok(());
+    }
+    if config.camera.is_none() {
+        if config.camera_picture.is_some() && !config.target.is_audio_only() {
+            refresh_linux_instant_picture(config, cx)?;
+        }
         return Ok(());
     }
     anyhow::ensure!(
@@ -4185,7 +4394,7 @@ pub fn begin_recording(mut config: StartConfig, cx: &mut App) {
         if clean_capture_supported(
             config.mode,
             &config.target,
-            config.camera.is_some(),
+            config.camera.is_some() || config.camera_picture.is_some(),
             wayland,
         ) {
             if let Err(error) = prepare_clean_capture(config, cx) {
@@ -4336,8 +4545,7 @@ pub fn open_camera_window(cx: &mut App) {
     }
 
     let state = crate::store::load().camera_window.unwrap_or_default();
-    let (width, height) =
-        camera_window::window_size(&state, camera_window::retained_preview_aspect(cx));
+    let (width, height) = camera_window::opening_window_size(&state, cx);
 
     let main = cx.global::<AppWindows>().main;
     let main_geometry = main
@@ -4433,6 +4641,9 @@ pub fn open_camera_window(cx: &mut App) {
             sync_camera_presentation(cx);
             sync_opened_camera_with_picker(cx);
             refresh_target_overlays(cx);
+            #[cfg(target_os = "macos")]
+            cx.spawn(async move |cx| raise_camera_above_overlays(cx))
+                .detach();
         }
         Err(error) => tracing::error!("camera window failed to open: {error:#}"),
     }
@@ -4461,8 +4672,13 @@ pub fn close_camera_window(cx: &mut App) {
     }
 }
 
+/// Camera Only shows the preview inside its overlay; Audio Only records no
+/// camera, so the floating preview steps aside for both.
 fn camera_preview_is_inline(cx: &App) -> bool {
-    TargetSelect::global(cx).read(cx).mode == Some(TargetType::CameraOnly)
+    matches!(
+        TargetSelect::global(cx).read(cx).mode,
+        Some(TargetType::CameraOnly | TargetType::AudioOnly)
+    )
 }
 
 pub fn camera_preview_entity(cx: &mut App) -> Option<Entity<CameraWindow>> {
@@ -4658,12 +4874,56 @@ pub(crate) fn studio_camera_snapshot(
 /// outside any gpui update: ordering a window front calls straight back into
 /// gpui, which drops those callbacks while the app is borrowed.
 pub(crate) fn raise_camera_above_overlays(cx: &mut gpui::AsyncApp) {
-    let Some(camera) = cx.update(camera_to_raise) else {
+    let Some((camera, level)) = cx.update(|cx| Some((camera_to_raise(cx)?, camera_level(cx))))
+    else {
         return;
     };
-    if let Err(error) = camera.raise() {
+    if let Err(error) = camera.raise(level) {
         tracing::warn!(%error, "could not raise the camera above the target picker");
     }
+}
+
+/// While a picker is up the overlays sit above the menu bar, so the camera
+/// bubble goes one level above them; otherwise it keeps the recording
+/// controls' level.
+fn camera_level(cx: &App) -> isize {
+    let picking = TargetSelect::global(cx).read(cx).mode.is_some()
+        && !cx.global::<AppWindows>().overlays.is_empty();
+    if picking {
+        platform::target_overlay_level() + 1
+    } else {
+        platform::recording_controls_level()
+    }
+}
+
+/// Picking ended: drop the camera bubble from above the picker back to the
+/// level it has everywhere else, so it never stays over the menu bar.
+fn settle_camera_level(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(handle) = cx.global::<AppWindows>().camera else {
+            return;
+        };
+        cx.spawn(async move |cx| {
+            let native = cx.update(|cx| {
+                if cx.global::<AppWindows>().camera != Some(handle) {
+                    return None;
+                }
+                let level = camera_level(cx);
+                handle
+                    .update(cx, |_, window, _| platform::native_window(window))
+                    .ok()
+                    .flatten()
+                    .map(|native| (native, level))
+            });
+            if let Some((native, level)) = native {
+                platform::set_panel_level(&native, level);
+            }
+        })
+        .detach();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
 }
 
 fn camera_to_raise(cx: &mut App) -> Option<CameraFrame> {
@@ -4696,16 +4956,14 @@ fn camera_snapshot(cx: &mut App) -> Option<CameraSnapshot> {
 }
 
 impl CameraFrame {
-    fn raise(&self) -> anyhow::Result<()> {
+    fn raise(&self, level: isize) -> anyhow::Result<()> {
+        #[cfg(target_os = "linux")]
+        let _ = level;
         match &self.native {
             #[cfg(target_os = "macos")]
-            CameraNativeFrame::Mac { native, .. } => {
-                platform::raise_panel_native(native, platform::recording_controls_level())
-            }
+            CameraNativeFrame::Mac { native, .. } => platform::raise_panel_native(native, level),
             #[cfg(target_os = "windows")]
-            CameraNativeFrame::Windows(native) => {
-                platform::raise_panel_native(native, platform::recording_controls_level())
-            }
+            CameraNativeFrame::Windows(native) => platform::raise_panel_native(native, level),
             #[cfg(target_os = "linux")]
             CameraNativeFrame::X11 { window_id, .. } => {
                 use x11rb::connection::Connection as _;
@@ -5459,12 +5717,14 @@ pub(crate) async fn shared_wgpu_device() -> Option<cap_rendering::SharedWgpuDevi
                 software = shared.is_software_adapter,
                 "shared wgpu device ready"
             );
+            crate::store::EditorPreviewQuality::note_rendering_adapter(shared.is_software_adapter);
             let cloned = clone_shared_wgpu_device(&shared);
             *guard = Some(CachedWgpuDevice { shared, lost });
             Some(cloned)
         }
         Err(error) => {
             tracing::warn!(%error, "could not precreate shared wgpu device");
+            crate::store::EditorPreviewQuality::note_rendering_adapter(true);
             None
         }
     }
@@ -5649,7 +5909,7 @@ fn start_preparing_editor(
                         &preparing.identity,
                         preparing.request.sequence,
                         editor_window::EditorFrame {
-                            frame,
+                            frame: editor_window::ArrivingFrame::Ready(frame),
                             layout: preparing.layout,
                             number: preparing.request.frame_number,
                         },
@@ -5946,6 +6206,7 @@ fn load_editor_project_candidate(
                 view.set_summary(summary, window, cx);
                 view.set_project(config, window, cx);
                 view.set_instance(instance.clone());
+                view.apply_pending_auto_zoom(window, cx);
                 view.refine_caption_timings(window, cx);
             })
             .is_err()
@@ -5954,14 +6215,29 @@ fn load_editor_project_candidate(
             return;
         }
 
-        // The pump: convert on the background executor (un-padding plus the
-        // BGRA swap is a few megabytes per frame), deliver on the main one.
+        #[cfg(not(target_os = "macos"))]
+        let preview_as_image = handle
+            .update(cx, |_, window, _| {
+                editor_window::preview_as_image(window.gpu_specs())
+            })
+            .unwrap_or(false);
         cx.spawn({
             let stats = stats.clone();
             let pump_instance = Arc::downgrade(&instance);
             async move |cx| {
                 while let Ok((output, layout)) = frame_rx.recv_async().await {
                     let (frame, number) = match output {
+                        #[cfg(not(target_os = "macos"))]
+                        cap_editor::EditorFrameOutput::Rgba(rgba) if !preview_as_image => {
+                            if !editor_window::frame_can_stream(&rgba) {
+                                tracing::warn!(
+                                    "a rendered frame could not be converted for display"
+                                );
+                                continue;
+                            }
+                            let number = rgba.frame_number;
+                            (editor_window::ArrivingFrame::Rgba(rgba), number)
+                        }
                         cap_editor::EditorFrameOutput::Rgba(rgba) => {
                             let stats = stats.clone();
                             let number = rgba.frame_number;
@@ -5977,7 +6253,12 @@ fn load_editor_project_candidate(
                                 );
                                 continue;
                             };
-                            (editor_window::EditorPreviewFrame::Image(image), number)
+                            (
+                                editor_window::ArrivingFrame::Ready(
+                                    editor_window::EditorPreviewFrame::Image(image),
+                                ),
+                                number,
+                            )
                         }
                         cap_editor::EditorFrameOutput::Nv12(frame) => {
                             tracing::warn!(
@@ -5989,7 +6270,12 @@ fn load_editor_project_candidate(
                         #[cfg(target_os = "macos")]
                         cap_editor::EditorFrameOutput::Surface(surface) => {
                             let number = surface.frame_number;
-                            (editor_window::surface_preview_frame(surface), number)
+                            (
+                                editor_window::ArrivingFrame::Ready(
+                                    editor_window::surface_preview_frame(surface),
+                                ),
+                                number,
+                            )
                         }
                     };
                     if handle
@@ -6089,6 +6375,7 @@ fn load_editor_project_candidate(
         crate::transcript::automation::run(handle, cx).await;
         drive_auto_export(handle, cx).await;
         crate::editor_hover_bench::run(handle, cx).await;
+        crate::editor_latency_bench::run(handle, cx).await;
     })
     .detach();
 }
@@ -6104,7 +6391,10 @@ async fn drive_auto_export(handle: WindowHandle<EditorWindow>, cx: &mut gpui::As
                 let flags: Vec<&str> = page.split(',').collect();
                 export.advanced_open = flags.contains(&"advanced");
                 if flags.contains(&"link") {
-                    export.destination = crate::editor_export::ExportDestination::Link;
+                    export.set_destination(crate::editor_export::ExportDestination::Link);
+                }
+                if flags.contains(&"tracks") {
+                    export.use_tracks(None);
                 }
             }
             cx.notify();
@@ -6118,10 +6408,32 @@ async fn drive_auto_export(handle: WindowHandle<EditorWindow>, cx: &mut gpui::As
     cx.background_executor()
         .timer(std::time::Duration::from_millis(300))
         .await;
+    if let Ok(style) = std::env::var("CAP_GPUI_AUTO_AUDIO_VISUALS") {
+        let _ = handle.update(cx, |view, window, cx| {
+            view.enable_audio_visuals_for_automation(&style, window, cx)
+        });
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(2))
+            .await;
+    }
     let _ = handle.update(cx, |view, window, cx| {
         view.open_export(window, cx);
-        if let Some(export) = view.export.as_mut() {
-            export.destination = crate::editor_export::ExportDestination::File;
+        let tracks = std::env::var("CAP_GPUI_AUTO_EXPORT_TRACKS").ok();
+        if let Some(export) = view.export.as_mut()
+            && let Some(tracks) = tracks.as_deref()
+        {
+            export.use_tracks(Some(tracks));
+        } else if let Some(export) = view.export.as_mut()
+            && let Some(format) = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .and_then(cap_export::audio::AudioExportFormat::from_extension)
+        {
+            export.set_destination(crate::editor_export::ExportDestination::File);
+            export.format = crate::editor_export::ExportFormatKind::Audio;
+            export.audio_format = format;
+        } else if let Some(export) = view.export.as_mut() {
+            export.set_destination(crate::editor_export::ExportDestination::File);
             export.format = if path.extension().is_some_and(|extension| extension == "gif") {
                 crate::editor_export::ExportFormatKind::Gif
             } else {
@@ -6700,6 +7012,10 @@ pub fn editor_closed(project_path: &Path, window_id: gpui::WindowId, cx: &mut Ap
     if let Ok(pending) = handle.update(cx, |view, _window, _cx| view.pending_save()) {
         pending.borrow_mut().flush();
     }
+    let unused_media = handle
+        .update(cx, |view, _window, _cx| view.unused_media_request())
+        .ok()
+        .flatten();
     let instance = handle
         .update(cx, |view, _window, _cx| view.take_instance())
         .ok()
@@ -6707,20 +7023,140 @@ pub fn editor_closed(project_path: &Path, window_id: gpui::WindowId, cx: &mut Ap
     if let Some(instance) = instance {
         let refresh =
             gpui_tokio::Tokio::spawn(cx, async move { instance.dispose_with_thumbnail().await });
+        let closed = key.clone();
         cx.spawn(async move |cx| {
-            if refresh.await.unwrap_or(false) {
-                cx.update(|cx| {
+            let refreshed = refresh.await.unwrap_or(false);
+            cx.update(|cx| {
+                if refreshed {
                     refresh_library_after_delete(cx);
                     let main = cx.global::<AppWindows>().main;
                     main.update(cx, |view, window, cx| view.refresh_open_library(window, cx))
                         .ok();
-                });
-            }
+                }
+                clean_unused_media(closed, unused_media, cx);
+            });
         })
         .detach();
     }
 
     restore_after_editor_close(&key, cx);
+}
+
+/// Runs once the closed editor's engine has let go of the media, off the UI
+/// thread, on a thread of its own (see `unused_media::move_to_trash`).
+fn clean_unused_media(key: PathBuf, request: Option<crate::unused_media::Request>, cx: &mut App) {
+    let Some(request) = request else {
+        cx.background_executor()
+            .spawn(async move { crate::unused_media::trash_leftovers(key) })
+            .detach();
+        return;
+    };
+    if let Some(reason) = unused_media_busy(&key, cx) {
+        tracing::info!(path = %key.display(), reason, "Kept unused clip media");
+        return;
+    }
+    let (ready_tx, ready_rx) = flume::bounded(1);
+    let project = key.clone();
+    let spawned = std::thread::Builder::new()
+        .name("unused-media".into())
+        .spawn(move || {
+            let free = crate::unused_media::wait_until_free(&project, &request);
+            ready_tx.send((free, request)).ok();
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "Could not start the unused clip media cleanup");
+        return;
+    }
+    cx.spawn(async move |cx| {
+        if let Ok((free, request)) = ready_rx.recv_async().await {
+            cx.update(|cx| start_unused_media_cleanup(key, request, free, cx));
+        }
+    })
+    .detach();
+}
+
+/// Everything that keeps a closed editor's project out of reach of the
+/// cleanup, checked again once the media is free, since the project may have
+/// been opened, exported or deleted while the cleanup waited.
+fn unused_media_busy(key: &Path, cx: &App) -> Option<&'static str> {
+    let session = RecordingSession::global(cx);
+    let session = session.read(cx);
+    let windows = cx.global::<AppWindows>();
+    crate::unused_media::Busy {
+        open_in_editor: windows.editors.iter().any(|(path, _)| path == key)
+            || crate::library::ensure_not_open_in_editor(key).is_err(),
+        deleting: windows.deleting_editors.contains(key) || crate::library::is_being_deleted(key),
+        recording: crate::library::is_recording_in_progress(key)
+            || session
+                .active_project_dir()
+                .is_some_and(|path| editor_key(path) == key)
+            || session
+                .preparing_studio_editor()
+                .is_some_and(|pending| editor_key(&pending.project_path) == key),
+        exporting_or_uploading: crate::recordings_overlay::work_in_flight(cx),
+        automation: crate::automation::studio_rules_running(key),
+    }
+    .reason()
+}
+
+fn start_unused_media_cleanup(
+    key: PathBuf,
+    request: crate::unused_media::Request,
+    free: bool,
+    cx: &mut App,
+) {
+    if !free {
+        tracing::info!(path = %key.display(), reason = "media still in use", "Kept unused clip media");
+        return;
+    }
+    if let Some(reason) = unused_media_busy(&key, cx) {
+        tracing::info!(path = %key.display(), reason, "Kept unused clip media");
+        return;
+    }
+    let Some(claim) = crate::unused_media::Claim::take(&key) else {
+        return;
+    };
+    let (done_tx, done_rx) = flume::bounded(1);
+    let project = key.clone();
+    let spawned = std::thread::Builder::new()
+        .name("unused-media".into())
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            let outcome = match cap_recording::upload_resume::UploadLock::acquire(&project) {
+                Ok(_lock) => crate::unused_media::run(&project, &request),
+                Err(error) => Err(format!("project in use: {error}")),
+            };
+            drop(claim);
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            match &outcome {
+                Ok(outcome) => {
+                    let trashed = crate::unused_media::trash_staged(
+                        &project,
+                        &crate::unused_media::move_to_trash,
+                    );
+                    tracing::info!(path = %project.display(), ?outcome, ?trashed, elapsed_ms, "Unused clip media cleanup finished");
+                }
+                Err(error) => {
+                    tracing::warn!(path = %project.display(), %error, elapsed_ms, "Unused clip media cleanup failed");
+                }
+            }
+            done_tx
+                .send(matches!(
+                    outcome,
+                    Ok(crate::unused_media::Outcome::Cleaned { .. })
+                ))
+                .ok();
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "Could not start the unused clip media cleanup");
+        return;
+    }
+    cx.spawn(async move |cx| {
+        if done_rx.recv_async().await.unwrap_or(false) {
+            cx.update(|cx| crate::recordings_overlay::project_changed(&key, cx));
+        }
+    })
+    .detach();
 }
 
 fn take_editor_window(
@@ -7255,20 +7691,45 @@ pub fn abort_editor_recording_flow(cx: &mut App) {
     }
 }
 
-/// The tray's Record Display / Record Window / Record Area.
+/// The "Record …" shortcuts and the tray's Record Display / Record Window /
+/// Record Area: the picker records, in the saved mode or Studio when that is
+/// Screenshot, and the saved mode stays as it is.
 ///
 /// `crate::open_target_picker(&app, RecordingTargetMode::*)` over there, which
 /// sets the target mode on the main window and opens the overlays; here the
-/// main window owns that state, so it is the same `arm_overlay` the tiles call.
-pub fn arm_target_mode(kind: crate::main_window::TargetType, cx: &mut App) {
+/// main window owns that state, so it is armed there, as its tiles arm it.
+pub fn arm_record_picker(kind: TargetType, cx: &mut App) {
     let main = cx.global::<AppWindows>().main;
-    main.update(cx, |view, _window, cx| view.arm_overlay(kind, cx))
+    main.update(cx, |view, _window, cx| {
+        let mode = view.mode().for_recording();
+        view.arm_overlay_for(kind, mode, cx)
+    })
+    .ok();
+}
+
+pub fn arm_picker(kind: TargetType, mode: Mode, cx: &mut App) {
+    let main = cx.global::<AppWindows>().main;
+    main.update(cx, |view, _window, cx| view.arm_overlay_for(kind, mode, cx))
         .ok();
+}
+
+/// The "Screenshot …" shortcuts and tray items that need a picker: it takes
+/// a screenshot, and the saved mode stays as it is.
+pub fn arm_screenshot_picker(kind: TargetType, cx: &mut App) {
+    let main = cx.global::<AppWindows>().main;
+    main.update(cx, |view, _window, cx| {
+        view.arm_overlay_for(kind, Mode::Screenshot, cx)
+    })
+    .ok();
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) fn camera_window_id(cx: &mut App) -> Option<scap_targets::WindowId> {
     camera_window_number(cx).and_then(|number| number.to_string().parse().ok())
+}
+
+pub(crate) fn camera_window_open(cx: &App) -> bool {
+    cx.global::<AppWindows>().camera.is_some()
 }
 
 pub(crate) fn camera_preview_shown(cx: &App) -> bool {
@@ -7382,9 +7843,10 @@ fn controls_origin(config: &StartConfig) -> (f64, f64) {
     }
 }
 
-/// Grow the bar's window upward to `height` to make room for the cards above
-/// the bar (an issue, the settings panel), or shrink it back, leaving the bar
-/// where it is. `setFrame` re-enters gpui, so call this from a task.
+/// Grow the bar's window upward to `height` to make room for what sits above
+/// the bar (an issue, the drawing tools, the settings panel), or shrink it
+/// back, leaving the bar where it is. `setFrame` re-enters gpui, so call this
+/// from a task.
 pub(crate) fn fit_controls(native: &platform::NativeWindow, height: f32, scale: f32) {
     let height = f64::from(height);
     let (x, y, width, current) = platform::window_frame(native);
@@ -7513,6 +7975,11 @@ pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
     release_camera_park(cx);
     keep_arranged_windows(cx);
     close_target_overlays(cx);
+    // The picker's capture is handed off, so its command's mode is spent. Not
+    // when the PNG lands: a picker opened while it is written keeps its own.
+    let main = cx.global::<AppWindows>().main;
+    main.update(cx, |view, _window, cx| view.end_capture_mode(cx))
+        .ok();
     true
 }
 
@@ -8327,6 +8794,70 @@ mod tests {
         });
     }
 
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn a_meeting_window_keeps_the_main_window_inputs_on_linux(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(test_app_windows(Vec::new()));
+            crate::session::RecordingSession::init(cx);
+            crate::feeds::Feeds::init(cx);
+            hide_main_for_meeting_window(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(cx.global::<AppWindows>().main_hidden_by_app);
+            assert!(
+                !crate::feeds::Feeds::global(cx)
+                    .read(cx)
+                    .mic_input_released()
+            );
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn parking_the_main_window_releases_its_inputs_only_when_idle(cx: &mut gpui::TestAppContext) {
+        for recording in [false, true] {
+            cx.update(|cx| {
+                cx.set_global(test_app_windows(Vec::new()));
+                let session = crate::session::RecordingSession::init(cx);
+                if recording {
+                    session.update(cx, |session, _| {
+                        session.phase = Phase::Recording { paused: false };
+                    });
+                }
+                crate::feeds::Feeds::init(cx);
+                hide_main_and_park_camera_preview(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|cx| {
+                assert!(cx.global::<AppWindows>().main_hidden_by_app);
+                assert_eq!(
+                    crate::feeds::Feeds::global(cx)
+                        .read(cx)
+                        .mic_input_released(),
+                    !recording
+                );
+            });
+        }
+    }
+
+    /// A start held for its shortcut already carries the picture, so the
+    /// picture cannot change under it.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn the_picture_cannot_change_while_a_clean_capture_holds_a_start(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(test_app_windows(Vec::new()));
+            assert!(crate::camera_picture::can_change(cx));
+            cx.global_mut::<AppWindows>().clean_capture =
+                Some(pending_clean_capture(RecordingMode::Instant, false));
+            assert!(!crate::camera_picture::can_change(cx));
+        });
+    }
+
     /// A clean capture keeps the bubble closed until its lease is released.
     /// Asking to show the preview while the lease holds must keep it hidden,
     /// so the reopen after the lease is released still brings it back.
@@ -8539,6 +9070,7 @@ mod tests {
                 },
                 microphone: None,
                 camera: None,
+                camera_picture: None,
                 device_settings: crate::store::RecordingDeviceSettings::default(),
                 input_readiness: crate::feeds::InputReadiness::default(),
                 system_audio: false,
@@ -8547,6 +9079,7 @@ mod tests {
                 mic_feed: None,
                 mic_meter: None,
                 linux_instant_camera: None,
+                linux_instant_picture: None,
                 start_gate: None,
             }),
             gate: CleanCaptureGate::default(),
@@ -9162,6 +9695,19 @@ mod tests {
         assert_eq!(capture, (-1910, 20, 800, 600));
     }
 
+    /// Notes put Cap's window away; closing them brings it back unless the
+    /// setting is off, the user closed or reopened Cap's window themselves,
+    /// Settings is open, or a recording keeps it hidden.
+    #[test]
+    fn closing_the_notes_brings_cap_back_only_when_notes_put_it_away() {
+        assert!(show_cap_after_notes(true, true, false, false, true));
+        assert!(!show_cap_after_notes(false, true, false, false, true));
+        assert!(!show_cap_after_notes(true, false, false, false, true));
+        assert!(!show_cap_after_notes(true, true, true, false, true));
+        assert!(!show_cap_after_notes(true, true, false, true, true));
+        assert!(!show_cap_after_notes(true, true, false, false, false));
+    }
+
     /// `restore_main_windows_if_no_editors` (`lib.rs:6242-6262`): the main
     /// window comes back only when the closing editor was the last one of
     /// either kind *and* no Settings window exists. Settings -> Recordings ->
@@ -9398,6 +9944,10 @@ mod tests {
             (OwnWindow::Editor, "Cap Editor"),
             (OwnWindow::ScreenshotEditor, "Cap Screenshot Editor"),
             (OwnWindow::Onboarding, "Welcome to Cap"),
+            (OwnWindow::Notes, "Cap Notes"),
+            (OwnWindow::MeetingSetup, "Cap Meeting Setup"),
+            (OwnWindow::MeetingPrompt, "Cap Meeting Prompt"),
+            (OwnWindow::MeetingIndicator, "Cap Meeting Indicator"),
         ];
         assert_eq!(OwnWindow::ALL.len(), expected.len());
         for (kind, title) in expected {
@@ -9456,6 +10006,10 @@ mod tests {
                 OwnWindow::Editor,
                 OwnWindow::ScreenshotEditor,
                 OwnWindow::Onboarding,
+                OwnWindow::Notes,
+                OwnWindow::MeetingSetup,
+                OwnWindow::MeetingPrompt,
+                OwnWindow::MeetingIndicator,
             ]
         );
     }
@@ -9477,6 +10031,8 @@ mod tests {
                 OwnWindow::Camera,
                 OwnWindow::ModeSelect,
                 OwnWindow::Teleprompter,
+                OwnWindow::MeetingPrompt,
+                OwnWindow::MeetingIndicator,
             ]
         );
 
@@ -9490,6 +10046,8 @@ mod tests {
                 OwnWindow::Controls,
                 OwnWindow::ModeSelect,
                 OwnWindow::Teleprompter,
+                OwnWindow::MeetingPrompt,
+                OwnWindow::MeetingIndicator,
             ]
         );
     }
@@ -9499,15 +10057,23 @@ mod tests {
     #[test]
     fn the_teleprompter_rule_is_always_present_and_never_duplicated() {
         let from_nothing = own_window_exclusion_rules(Vec::new(), RecordingMode::Instant);
-        assert_eq!(from_nothing, vec![title_rule("Cap Teleprompter")]);
+        let always = vec![
+            title_rule("Cap Teleprompter"),
+            title_rule("Cap Meeting Prompt"),
+            title_rule("Cap Meeting Indicator"),
+        ];
+        assert_eq!(from_nothing, always);
         assert_eq!(
             excluded_own_windows(&from_nothing),
-            vec![OwnWindow::Teleprompter]
+            vec![
+                OwnWindow::Teleprompter,
+                OwnWindow::MeetingPrompt,
+                OwnWindow::MeetingIndicator,
+            ]
         );
 
-        let already_configured =
-            own_window_exclusion_rules(vec![title_rule("Cap Teleprompter")], RecordingMode::Studio);
-        assert_eq!(already_configured, vec![title_rule("Cap Teleprompter")]);
+        let already_configured = own_window_exclusion_rules(always.clone(), RecordingMode::Studio);
+        assert_eq!(already_configured, always);
     }
 
     /// Our own windows are matched on title *alone*
@@ -9546,6 +10112,8 @@ mod tests {
                 OwnWindow::Controls,
                 OwnWindow::ModeSelect,
                 OwnWindow::Teleprompter,
+                OwnWindow::MeetingPrompt,
+                OwnWindow::MeetingIndicator,
             ]
         );
 
@@ -9565,7 +10133,11 @@ mod tests {
         let emptied = own_window_exclusion_rules(Vec::new(), RecordingMode::Studio);
         assert_eq!(
             content_protection_targets(&emptied),
-            vec![OwnWindow::Teleprompter]
+            vec![
+                OwnWindow::Teleprompter,
+                OwnWindow::MeetingPrompt,
+                OwnWindow::MeetingIndicator,
+            ]
         );
     }
 

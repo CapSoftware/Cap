@@ -3,12 +3,12 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
 };
 
 use cap_export::{ExporterBase, ExporterBuilder, Mp4ExporterBase, make_cursor_only_project};
-use cap_project::{RecordingMeta, RecordingMetaInner, XY};
+use cap_project::{ProjectConfiguration, RecordingMeta, RecordingMetaInner, XY};
 use clap::{Args, ValueEnum};
 use serde::{Deserialize, Serialize};
 use tracing::info;
@@ -87,6 +87,12 @@ pub struct Export {
     /// Emit a final JSON completion event to stdout ({"type":"Completed","path":"..."}). Implied by --json
     #[arg(long)]
     completion_json: bool,
+    /// Export the recorded tracks as separate files instead of one video: a comma-separated list of
+    /// screen, camera, microphone, system-audio, or `all`. They follow the edited timeline and are
+    /// written to the --output folder (default '<project>/output/tracks') as Screen.mp4, Camera.mp4,
+    /// Microphone.wav and System audio.wav. Takes --fps (default 60); one project at a time
+    #[arg(long, value_name = "TRACKS")]
+    tracks: Option<String>,
 }
 
 #[derive(Default)]
@@ -453,6 +459,11 @@ impl Export {
         completion_json: bool,
         stdout: &Arc<Mutex<std::io::Stdout>>,
     ) -> Result<(), String> {
+        if let Some(tracks) = self.tracks.clone() {
+            return self
+                .run_tracks(&tracks, progress_json, completion_json, stdout)
+                .await;
+        }
         let settings = self.resolve_settings()?;
         let (projects, output) = split_projects_and_output(self.project_paths, self.output)?;
 
@@ -592,9 +603,11 @@ impl Export {
             builder = builder.with_output_path(output_path);
         }
 
-        if settings.cursor_only() {
-            builder = builder.with_config(make_cursor_only_project(meta.project_config()));
-        }
+        builder = builder.with_config(if settings.cursor_only() {
+            make_cursor_only_project(meta.project_config())
+        } else {
+            export_project_config(project_path, &meta)
+        });
 
         let exporter = settings.prepare(builder).await?;
         let total_frames = exporter.total_frames(settings.fps());
@@ -659,6 +672,150 @@ impl Export {
     }
 }
 
+impl Export {
+    fn tracks_conflicts(&self) -> Option<&'static str> {
+        if self.settings_json.is_some() {
+            Some("--settings-json")
+        } else if self.format.is_some() {
+            Some("--format")
+        } else if self.resolution.is_some() {
+            Some("--resolution")
+        } else if self.quality.is_some() {
+            Some("--quality")
+        } else if self.optimize_filesize {
+            Some("--optimize-filesize")
+        } else {
+            None
+        }
+    }
+
+    async fn run_tracks(
+        self,
+        tracks: &str,
+        progress_json: bool,
+        completion_json: bool,
+        stdout: &Arc<Mutex<std::io::Stdout>>,
+    ) -> Result<(), String> {
+        if let Some(flag) = self.tracks_conflicts() {
+            return Err(format!(
+                "--tracks cannot be combined with {flag}; tracks keep their recorded size and only take --fps"
+            ));
+        }
+        let fps = self.fps.unwrap_or_else(|| default_fps(ExportFormat::Mp4));
+        if fps == 0 {
+            return Err("--fps must be greater than zero".to_string());
+        }
+        let (projects, output) = split_projects_and_output(self.project_paths, self.output)?;
+        let [project_path] = projects.as_slice() else {
+            return Err("--tracks exports one project at a time".to_string());
+        };
+
+        ensure_remuxed(project_path.clone()).await?;
+        let meta = RecordingMeta::load_for_project(project_path)
+            .map_err(|e| format!("Failed to load recording meta: {e}"))?;
+        let Some(studio) = meta.studio_meta() else {
+            return Err(cap_export::tracks::TrackExportError::NotStudio.to_string());
+        };
+        let selection = parse_tracks(tracks, || {
+            let recordings = cap_rendering::ProjectRecordingsMeta::new(&meta.project_path, studio)?;
+            Ok(cap_export::tracks::available_tracks(
+                &recordings,
+                &meta.project_config(),
+            ))
+        })?;
+        let output = output.unwrap_or_else(|| project_path.join("output").join("tracks"));
+
+        let total = Arc::new(AtomicU64::new(0));
+        let done = Arc::new(AtomicU64::new(0));
+        let progress_stdout = Arc::clone(stdout);
+        let progress_done = Arc::clone(&done);
+        let progress_total = Arc::clone(&total);
+        let files = cap_export::tracks::export_tracks(
+            project_path.clone(),
+            None,
+            cap_export::tracks::TrackExportSettings {
+                tracks: selection,
+                fps,
+                force_ffmpeg_decoder: self.force_ffmpeg_decoder,
+            },
+            output.clone(),
+            Arc::new(AtomicBool::new(false)),
+            move |progress| {
+                progress_done.store(progress.done, Ordering::Relaxed);
+                progress_total.store(progress.total, Ordering::Relaxed);
+                if progress_json {
+                    let _ = emit_export_message(
+                        &progress_stdout,
+                        &ExportProgressMessage::Progress {
+                            rendered_count: progress.done.min(u64::from(u32::MAX)) as u32,
+                            total_frames: progress.total.min(u64::from(u32::MAX)) as u32,
+                        },
+                    );
+                }
+            },
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+
+        if progress_json || completion_json {
+            emit_export_message(stdout, &ExportProgressMessage::Completed { path: &output })?;
+        } else {
+            println!("Exported {} tracks to {}", files.len(), output.display());
+            for file in &files {
+                if let Some(name) = file.file_name() {
+                    println!("  {}", name.to_string_lossy());
+                }
+            }
+        }
+        info!(
+            "Exported {} tracks to '{}' ({}/{} steps)",
+            files.len(),
+            output.display(),
+            done.load(Ordering::Relaxed),
+            total.load(Ordering::Relaxed)
+        );
+        Ok(())
+    }
+}
+
+/// `all`, or a comma-separated list of track names, in a stable order.
+fn parse_tracks(
+    value: &str,
+    available: impl FnOnce() -> Result<Vec<cap_export::tracks::TrackKind>, String>,
+) -> Result<Vec<cap_export::tracks::TrackKind>, String> {
+    use cap_export::tracks::TrackKind;
+    let names = value
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return Err(
+            "--tracks needs at least one of screen, camera, microphone, system-audio, or all"
+                .to_string(),
+        );
+    }
+    if names.iter().any(|name| name.eq_ignore_ascii_case("all")) {
+        if names.len() > 1 {
+            return Err("--tracks all cannot be combined with other track names".to_string());
+        }
+        return available();
+    }
+    let mut tracks = names
+        .iter()
+        .map(|name| {
+            TrackKind::from_slug(name).ok_or_else(|| {
+                format!(
+                    "Unknown track '{name}'; use screen, camera, microphone, system-audio, or all"
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    tracks.sort();
+    tracks.dedup();
+    Ok(tracks)
+}
+
 /// Remux a recording left as fragments (status `NeedsRemux`) into a progressive `display.mp4` before
 /// export, reusing the shared `RecoveryManager`. A graceful `cap record` stop already remuxes in
 /// `finalize`, so this only fires for recordings interrupted before that (e.g. a killed worker);
@@ -666,11 +823,12 @@ impl Export {
 /// that are already progressive.
 async fn ensure_remuxed(project_path: PathBuf) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
+        crate::record::salvage_failed_studio(&project_path)?;
         cap_recording::recovery::RecoveryManager::remux_if_needed(&project_path)
+            .map_err(|e| format!("Failed to remux recording before export: {e}"))
     })
     .await
-    .map_err(|e| format!("recording remux task failed: {e}"))?
-    .map_err(|e| format!("Failed to remux recording before export: {e}"))?;
+    .map_err(|e| format!("recording remux task failed: {e}"))??;
 
     Ok(())
 }
@@ -920,6 +1078,24 @@ async fn export_instant_project(
     Ok(())
 }
 
+// A missing or unreadable project-config.json exports with the same default
+// the editor and `cap project inspect` fall back to (#4453). A readable one is
+// passed through exactly as the exporter would load it itself.
+fn export_project_config(project_path: &Path, meta: &RecordingMeta) -> ProjectConfiguration {
+    match ProjectConfiguration::load(project_path) {
+        Ok(config) => config,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                eprintln!(
+                    "Could not read project-config.json in {} ({error}); exporting with default settings.",
+                    project_path.display()
+                );
+            }
+            meta.project_config()
+        }
+    }
+}
+
 /// Render a project to its default output path with default settings (mp4, 1080p60, Maximum). Used by
 /// `cap upload --export` to glue record -> export -> upload into one step.
 pub async fn export_project_default(project_path: PathBuf) -> Result<PathBuf, String> {
@@ -931,9 +1107,11 @@ pub async fn export_project_default(project_path: PathBuf) -> Result<PathBuf, St
         return prepare_instant_output(project_path).await;
     }
 
+    let config = export_project_config(&project_path, &meta);
     let exporter = settings
         .prepare(
             ExporterBase::builder(project_path)
+                .with_config(config)
                 .with_force_ffmpeg_decoder(settings.force_ffmpeg_decoder()),
         )
         .await?;
@@ -1020,6 +1198,31 @@ fn emit_export_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_lists_parse_in_a_stable_order() {
+        use cap_export::tracks::TrackKind;
+        let none = || -> Result<Vec<TrackKind>, String> { panic!("only `all` lists the project") };
+        assert_eq!(
+            parse_tracks("system-audio, mic,screen,mic", none).unwrap(),
+            [
+                TrackKind::Screen,
+                TrackKind::Microphone,
+                TrackKind::SystemAudio
+            ]
+        );
+        assert_eq!(
+            parse_tracks("ALL", || Ok(vec![TrackKind::Screen, TrackKind::Camera])).unwrap(),
+            [TrackKind::Screen, TrackKind::Camera]
+        );
+        assert!(parse_tracks("all,screen", none).is_err());
+        assert!(parse_tracks(" , ", none).is_err());
+        assert!(
+            parse_tracks("screen,cursor", none)
+                .unwrap_err()
+                .contains("Unknown track 'cursor'")
+        );
+    }
 
     fn playable_instant_project() -> tempfile::TempDir {
         ffmpeg::init().unwrap();
