@@ -222,6 +222,16 @@ class EditorTest {
     }
 
     @Test
+    fun aPreviewThatCantPlayKeepsItsSurfaceForTheNextBuild() {
+        relay.refusesMedia = true
+        val editor = openEditor()
+        await { editor.previewUnavailable }
+
+        compose.onNode(hasText("This video can't play right now.")).assertIsDisplayed()
+        compose.onNode(hasTestTag("editor-preview")).assertExists()
+    }
+
+    @Test
     fun aPreviewThatCantPlayStillSplitsAndDeletes() {
         relay.refusesMedia = true
         val editor = openEditor()

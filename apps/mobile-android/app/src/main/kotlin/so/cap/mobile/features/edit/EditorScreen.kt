@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
@@ -213,14 +214,9 @@ private fun EditorContent(model: EditorModel, preview: EditorPreview?, onRestore
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                if (model.previewUnavailable) {
-                    StageNotice(
-                        R.drawable.ic_play_disabled,
-                        stringResource(R.string.cap_playback_failed),
-                    )
-                } else if (preview != null) {
+                if (preview != null) {
                     Box(
-                        Modifier.fillMaxSize().clearAndSetSemantics {},
+                        Modifier.fillMaxSize().clearAndSetSemantics { testTag = "editor-preview" },
                         contentAlignment = Alignment.Center,
                     ) {
                         PlayerSurface(
@@ -235,6 +231,12 @@ private fun EditorContent(model: EditorModel, preview: EditorPreview?, onRestore
                             )
                         }
                     }
+                }
+                if (model.previewUnavailable) {
+                    StageNotice(
+                        R.drawable.ic_play_disabled,
+                        stringResource(R.string.cap_playback_failed),
+                    )
                 }
             }
             val length = CapFormat.timestamp(model.displayedTimeline.outputDuration)
