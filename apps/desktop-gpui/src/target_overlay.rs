@@ -1714,6 +1714,12 @@ impl OverlayWindow {
         #[cfg(target_os = "macos")]
         import_legacy_area_selection();
         let area_screen = AreaScreen::of(&display.id(), cx);
+        let pointer = display.raw_handle().logical_bounds().and_then(|bounds| {
+            crate::capture_overlay::pointer_on_display(
+                (bounds.position().x(), bounds.position().y()),
+                logical,
+            )
+        });
         let locked_area = locked_area_for(
             &area_screen,
             logical,
@@ -1772,7 +1778,7 @@ impl OverlayWindow {
             drawn_microphone_fill: Cell::new(None),
             selection_hint_started: None,
             selection_hint_redraw: None,
-            pointer: None,
+            pointer,
             pointer_modifiers: gpui::Modifiers::default(),
             space_move: None,
             capture_settings: crate::capture_overlay::CaptureSettings::load(),

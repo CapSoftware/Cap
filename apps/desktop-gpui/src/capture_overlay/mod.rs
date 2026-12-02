@@ -806,6 +806,19 @@ pub(crate) fn pointer_location() -> Option<(f64, f64)> {
     mac_pointer::location()
 }
 
+/// Where the pointer is on a display whose top-left is at `origin` (global
+/// points), when it is on it: the crosshair and magnifier show from the
+/// moment the picker opens, before the pointer moves.
+pub fn pointer_on_display(origin: (f64, f64), size: (f32, f32)) -> Option<(f32, f32)> {
+    #[cfg(target_os = "macos")]
+    let global = pointer_location();
+    #[cfg(not(target_os = "macos"))]
+    let global: Option<(f64, f64)> = None;
+    let (x, y) = global?;
+    let local = ((x - origin.0) as f32, (y - origin.1) as f32);
+    (local.0 >= 0. && local.1 >= 0. && local.0 < size.0 && local.1 < size.1).then_some(local)
+}
+
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub(crate) fn warp_pointer_to(point: (f64, f64)) {
     mac_pointer::warp_to(point);
