@@ -91,6 +91,9 @@ const ALL_CONTROLS: [Control; 12] = [
     Control::Lock,
 ];
 
+/// The widest control set (highlighter: colour, size, opacity, lock).
+const CONTROLS_WIDTH: f32 = 220.;
+
 /// How long a tool button is held before its key shows under it.
 const HOLD_HINT_DELAY: std::time::Duration = std::time::Duration::from_millis(450);
 
@@ -611,7 +614,7 @@ impl ScreenshotEditorWindow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .w(px(34.))
+                            .w(px(30.))
                             .h(px(26.))
                             .rounded(px(13.))
                             .cursor_pointer()
@@ -655,7 +658,7 @@ impl ScreenshotEditorWindow {
                             div()
                                 .absolute()
                                 .top(px(30.))
-                                .left(px(7.))
+                                .left(px(5.))
                                 .min_w(px(20.))
                                 .h(px(18.))
                                 .px(px(5.))
@@ -738,8 +741,8 @@ impl ScreenshotEditorWindow {
                 .items_center()
                 .gap(px(3.))
                 .h(px(28.))
-                .min_w(px(42.))
-                .px(px(8.))
+                .min_w(px(40.))
+                .px(px(7.))
                 .rounded(px(14.))
                 .cursor_pointer()
                 .bg(if open { theme.gray_5 } else { theme.gray_3 })
@@ -789,16 +792,23 @@ impl ScreenshotEditorWindow {
             .unwrap_or_else(|| self.annotation_state.tools.color.clone())
     }
 
-    /// The controls for the tool in force, in the reference order.
+    /// The controls for the tool in force, in the reference order, in a
+    /// fixed-width slot so switching tools never moves the tool buttons.
     pub(crate) fn render_tool_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tool = self.options_tool();
         let controls = tools::controls(tool);
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .w(px(CONTROLS_WIDTH))
+            .flex_shrink_0();
         if controls.is_empty() {
-            return None;
+            return Some(row.into_any_element());
         }
         let theme = self.theme;
         let settings = &self.annotation_state.tools;
-        let mut row = div().flex().flex_row().items_center().gap(px(6.));
         for control in controls {
             let element = match control {
                 Control::Color => {
@@ -1006,7 +1016,7 @@ impl ScreenshotEditorWindow {
                 fraction,
                 track,
             )
-            .row_width(px(100.))
+            .row_width(px(72.))
             .track(px(4.), theme.gray_5.into())
             .fill(theme.blue_9.into())
             .thumb(px(14.), gpui::white(), Some(theme.gray_6.into()))

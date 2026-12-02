@@ -2899,9 +2899,8 @@ impl ScreenshotEditorWindow {
                     .into_any_element()
                 }),
             );
-        #[cfg(not(target_os = "windows"))]
-        let tools = tools.absolute().top_0().left_0().size_full();
-        #[cfg(target_os = "windows")]
+        // A scrolling row between the window chrome and the actions, so the
+        // full tool set never paints under the Copy / Save cluster.
         let tools = div()
             .id("screenshot-header-tools")
             .flex()
@@ -2909,7 +2908,7 @@ impl ScreenshotEditorWindow {
             .min_w_0()
             .h(px(32.))
             .overflow_x_scroll()
-            .occlude()
+            .when(cfg!(target_os = "windows"), |row| row.occlude())
             .child(tools.flex_shrink_0().mx_auto());
 
         let header = div()
