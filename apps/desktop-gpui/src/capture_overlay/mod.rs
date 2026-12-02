@@ -1097,11 +1097,20 @@ pub fn frozen_layer(image: Arc<RenderImage>) -> impl IntoElement {
     .size_full()
 }
 
+/// Measured on the reference: the page's 243 reads 181 under a hairline.
 const HAIRLINE: Hsla = Hsla {
     h: 0.,
     s: 0.,
-    l: 0.35,
-    a: 0.75,
+    l: 0.,
+    a: 0.28,
+};
+
+/// The magnifier's centre lines: 243 -> 207 in the reference.
+const LOUPE_LINE: Hsla = Hsla {
+    h: 0.,
+    s: 0.,
+    l: 0.,
+    a: 0.16,
 };
 
 pub fn crosshair(pointer: (f32, f32), display: (f32, f32)) -> impl IntoElement {
@@ -1205,13 +1214,7 @@ pub fn loupe(
     let center = pixel_under(pointer, display, frame);
     let (x, y) = loupe_origin(pointer, display);
     let middle = LOUPE_CELLS / 2;
-    let mut grid = div()
-        .absolute()
-        .left_0()
-        .top_0()
-        .size(px(LOUPE_INNER))
-        .flex()
-        .flex_wrap();
+    let mut grid = div().absolute().left_0().top_0().size(px(LOUPE_INNER));
     for (index, pixel) in loupe_pixels(center, frame, LOUPE_CELLS)
         .into_iter()
         .enumerate()
@@ -1227,27 +1230,24 @@ pub fn loupe(
                 a: 1.,
             }))
         });
-        let centre = column == middle && row == middle;
+        // Placed one by one: a wrapped row of fractional widths drops its
+        // last cell.
         grid = grid.child(
             div()
-                .size(px(LOUPE_CELL))
+                .absolute()
+                .left(px(column as f32 * LOUPE_CELL))
+                .top(px(row as f32 * LOUPE_CELL))
+                .w(px(LOUPE_CELL + 0.5))
+                .h(px(LOUPE_CELL + 0.5))
                 .when_some(color, |cell, color| cell.bg(color))
                 // The faint pixel grid.
                 .border_r_1()
                 .border_b_1()
-                .border_color(gpui::hsla(0., 0., 0.5, 0.12))
-                .when(centre, |cell| {
-                    cell.child(
-                        div()
-                            .size_full()
-                            .border_1()
-                            .border_color(gpui::hsla(0., 0., 1., 0.9)),
-                    )
-                }),
+                .border_color(gpui::hsla(0., 0., 0., 0.04)),
         );
     }
     let centre = middle as f32 * LOUPE_CELL + LOUPE_CELL / 2.;
-    let line = gpui::hsla(0., 0., 0.35, 0.6);
+    let line = LOUPE_LINE;
     Some(
         div()
             .absolute()
