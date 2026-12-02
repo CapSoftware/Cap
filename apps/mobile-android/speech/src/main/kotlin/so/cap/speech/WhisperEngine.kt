@@ -105,6 +105,9 @@ private constructor(
         val library: String?
             get() = NativeLibrary.name
 
+        val supported: Boolean
+            get() = NativeLibrary.load()
+
         fun useBaselineLibraryOnly() {
             NativeLibrary.baselineOnly = true
         }

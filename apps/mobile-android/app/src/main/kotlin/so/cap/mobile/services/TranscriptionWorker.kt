@@ -26,6 +26,7 @@ import so.cap.kit.SpeechModel
 import so.cap.kit.Transcript
 import so.cap.kit.TranscriptionEstimate
 import so.cap.mobile.CapApplication
+import so.cap.mobile.app.SpeechModelCheckException
 import so.cap.mobile.features.studio.timeLeft
 import so.cap.speech.AudioDecoder
 import so.cap.speech.NoAudioTrackException
@@ -37,6 +38,7 @@ enum class TranscriptionFailure {
     CRASHED,
     NO_AUDIO,
     UNSUPPORTED,
+    MODEL,
     FAILED,
 }
 
@@ -53,7 +55,13 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
     private val elapsed: Double
         get() = (SystemClock.elapsedRealtime() - started) / 1000.0
 
-    override suspend fun doWork(): Result = running.withLock { analyse() }
+    override suspend fun doWork(): Result {
+        try {
+            setForeground(foreground(null, null))
+        } catch (_: IllegalStateException) {}
+        setProgress(workDataOf(PHASE to WAITING))
+        return running.withLock { analyse() }
+    }
 
     private suspend fun analyse(): Result {
         started = SystemClock.elapsedRealtime()
@@ -62,24 +70,23 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
         if (withContext(Dispatchers.IO) { marker.delete() }) {
             return failed(TranscriptionFailure.CRASHED)
         }
-        try {
-            setForeground(foreground(null, null))
-        } catch (_: IllegalStateException) {}
         return try {
             setProgress(workDataOf(PHASE to LISTENING))
             val audio = AudioDecoder.decode(projects.screen(projectId).absolutePath)
             val silences =
                 withContext(Dispatchers.Default) { Silence.detect(audio, Pcm.SPEECH_RATE) }
             val previous = withContext(Dispatchers.IO) { projects.speech(projectId) }
+            withContext(Dispatchers.IO) {
+                projects.saveSpeech(projectId, SpeechAnalysis(silences, previous?.transcript))
+            }
+            val (model, file) = services.speechModels.forRun() ?: return Result.success()
             val transcript =
-                services.speechModels.forRun()?.let { (model, file) ->
-                    try {
-                        withContext(Dispatchers.IO) { projects.markTranscribing(projectId) }
-                        transcribe(model, file, audio)
-                    } finally {
-                        withContext(NonCancellable + Dispatchers.IO) { marker.delete() }
-                    }
-                } ?: previous?.transcript
+                try {
+                    withContext(Dispatchers.IO) { projects.markTranscribing(projectId) }
+                    transcribe(model, file, audio)
+                } finally {
+                    withContext(NonCancellable + Dispatchers.IO) { marker.delete() }
+                }
             withContext(Dispatchers.IO) {
                 projects.saveSpeech(projectId, SpeechAnalysis(silences, transcript))
             }
@@ -88,6 +95,8 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
             failed(TranscriptionFailure.NO_AUDIO)
         } catch (_: SpeechUnavailableException) {
             failed(TranscriptionFailure.UNSUPPORTED)
+        } catch (_: SpeechModelCheckException) {
+            failed(TranscriptionFailure.MODEL)
         } catch (_: SpeechFailedException) {
             failed(TranscriptionFailure.FAILED)
         } catch (_: IOException) {
@@ -113,10 +122,15 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
             val next = percent to left
             if (next == shown) return
             shown = next
+            setForegroundAsync(
+                foreground(
+                    percent,
+                    timeLeft(applicationContext.resources, left.takeIf { it != UNKNOWN }),
+                )
+            )
             setProgressAsync(
                 workDataOf(PHASE to TRANSCRIBING, PERCENT to percent, REMAINING to left)
             )
-            setForegroundAsync(foreground(percent, left))
         }
         publish()
         val engine = WhisperEngine.load(file, model.id.removePrefix("ggml-"))
@@ -136,12 +150,12 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
     private fun failed(failure: TranscriptionFailure) =
         Result.failure(workDataOf(FAILURE to failure.name))
 
-    private fun foreground(percent: Int?, remaining: Long?): ForegroundInfo =
+    private fun foreground(percent: Int?, timeLeft: String?): ForegroundInfo =
         ForegroundInfo(
             projectId.hashCode(),
             services.notifications.transcribing(
                 percent,
-                remaining?.let { timeLeft(applicationContext.resources, it) },
+                timeLeft,
                 WorkManager.getInstance(applicationContext).createCancelPendingIntent(id),
             ),
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
@@ -158,6 +172,7 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
         const val REMAINING = "remaining"
         const val UNKNOWN = -1L
         const val FAILURE = "failure"
+        const val WAITING = "waiting"
         const val LISTENING = "listening"
         const val TRANSCRIBING = "transcribing"
         private const val PROJECT = "project"

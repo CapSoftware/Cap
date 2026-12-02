@@ -10,6 +10,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlinx.coroutines.flow.first
@@ -18,6 +19,8 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -27,6 +30,7 @@ import so.cap.kit.Pcm
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
+import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.services.TranscriptionFailure
 import so.cap.mobile.services.TranscriptionWorker
 import so.cap.speech.AudioDecoder
@@ -96,7 +100,7 @@ class TranscriptionTest {
         val finished = finished(id)
 
         assertEquals(WorkInfo.State.CANCELLED, finished.state)
-        assertNull(projects.speech(id))
+        assertNull(projects.speech(id)?.transcript)
 
         TranscriptionWorker.start(workManager, id)
         val again = finished(id)
@@ -151,6 +155,93 @@ class TranscriptionTest {
         assertFalse(projects.transcribing(id).exists())
         assertNull(projects.speech(id))
     }
+
+    @Test
+    fun theFirstRunWithAModelSaysTheTimeLeftIsNotKnownYet() {
+        val models = app.services.speechModels
+        runBlocking {
+            models.delete()
+            models.installFromFixture()
+        }
+        models.refresh()
+        val id = project(repeats = 20)
+        TranscriptionWorker.start(workManager, id)
+
+        assertEquals(WorkInfo.State.RUNNING, phase(id, TranscriptionWorker.TRANSCRIBING).state)
+
+        assertEquals(
+            app.getString(R.string.captions_time_unknown),
+            notification(id)?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+    }
+
+    @Test
+    fun aQueuedRunShowsItsForegroundNotificationWhileItWaits() {
+        val first = project(repeats = 20)
+        val second = project(repeats = 1)
+        TranscriptionWorker.start(workManager, first)
+        assertEquals(WorkInfo.State.RUNNING, phase(first, TranscriptionWorker.TRANSCRIBING).state)
+
+        TranscriptionWorker.start(workManager, second)
+
+        assertEquals(WorkInfo.State.RUNNING, phase(second, TranscriptionWorker.WAITING).state)
+        assertEquals("transcription", notification(second)?.channelId)
+    }
+
+    @Test
+    fun pausesAreSavedBeforeTranscriptionStartsAndSurviveACancel() {
+        val id = project(repeats = 20)
+        TranscriptionWorker.start(workManager, id)
+        assertEquals(WorkInfo.State.RUNNING, phase(id, TranscriptionWorker.TRANSCRIBING).state)
+
+        val saved = checkNotNull(projects.speech(id))
+        assertNull(saved.transcript)
+
+        workManager.cancelUniqueWork(TranscriptionWorker.name(id))
+        assertEquals(WorkInfo.State.CANCELLED, finished(id).state)
+        assertEquals(saved.silences, projects.speech(id)?.silences)
+    }
+
+    @Test
+    fun aModelThatFailsItsCheckFailsTheRunAndIsNoLongerReady() {
+        val models = app.services.speechModels
+        val file = checkNotNull(models.store.installed(models.model))
+        RandomAccessFile(file, "rw").use {
+            val middle = file.length() / 2
+            it.seek(middle)
+            val byte = it.read()
+            it.seek(middle)
+            it.write(byte xor 0xff)
+        }
+        val id = project(repeats = 1)
+        TranscriptionWorker.start(workManager, id)
+
+        val finished = finished(id)
+
+        assertEquals(WorkInfo.State.FAILED, finished.state)
+        assertEquals(
+            TranscriptionFailure.MODEL.name,
+            finished.outputData.getString(TranscriptionWorker.FAILURE),
+        )
+        assertNotNull(projects.speech(id))
+        assertNull(models.store.installed(models.model))
+        assertNotEquals(SpeechModelStatus.Ready, runBlocking { models.status.first() })
+    }
+
+    private fun phase(id: String, phase: String): WorkInfo = runBlocking {
+        workManager
+            .getWorkInfosForUniqueWorkFlow(TranscriptionWorker.name(id))
+            .mapNotNull { it.singleOrNull() }
+            .first {
+                it.state.isFinished || it.progress.getString(TranscriptionWorker.PHASE) == phase
+            }
+    }
+
+    private fun notification(id: String): Notification? =
+        app.getSystemService(NotificationManager::class.java)
+            .activeNotifications
+            .singleOrNull { it.id == id.hashCode() }
+            ?.notification
 
     private fun finished(id: String): WorkInfo = runBlocking {
         workManager

@@ -96,6 +96,7 @@ class StudioSpeech(
             TranscriptionFailure.CRASHED.name -> R.string.captions_failed_last_time
             TranscriptionFailure.NO_AUDIO.name -> R.string.captions_no_audio
             TranscriptionFailure.UNSUPPORTED.name -> R.string.captions_unsupported
+            TranscriptionFailure.MODEL.name -> R.string.captions_model_damaged
             else -> R.string.captions_failed
         }
 }

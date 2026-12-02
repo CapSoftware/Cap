@@ -215,6 +215,14 @@ private fun ModelRow(
     onDownload: () -> Unit,
     onUseMobileData: () -> Unit,
 ) {
+    if (status == SpeechModelStatus.Unsupported) {
+        Text(
+            stringResource(R.string.captions_unsupported),
+            color = Muted,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        return
+    }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             stringResource(

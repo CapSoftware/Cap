@@ -83,6 +83,8 @@ fun CaptionSettingsContent(
                             )
                         SpeechModelStatus.Absent ->
                             stringResource(R.string.settings_captions_model_absent, megabytes)
+                        SpeechModelStatus.Unsupported ->
+                            stringResource(R.string.captions_unsupported)
                     },
                 modifier = Modifier.testTag("speech-model"),
             ) {
@@ -99,6 +101,7 @@ fun CaptionSettingsContent(
                         TextButton(onClick = onCancel) {
                             Text(stringResource(R.string.captions_cancel))
                         }
+                    SpeechModelStatus.Unsupported -> Unit
                     else ->
                         TextButton(onClick = { scope.launch { onDownload() } }) {
                             Text(stringResource(R.string.settings_captions_download))

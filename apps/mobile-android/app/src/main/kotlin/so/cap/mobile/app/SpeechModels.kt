@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -36,6 +37,7 @@ import so.cap.kit.SpeechModel
 import so.cap.kit.SpeechModelChoice
 import so.cap.kit.TranscriptionEstimate
 import so.cap.mobile.services.SpeechModelWorker
+import so.cap.speech.WhisperEngine
 
 class SpeechPreferences(file: File) {
     private val store: DataStore<Preferences> =
@@ -73,6 +75,12 @@ class SpeechPreferences(file: File) {
         } catch (_: IOException) {}
     }
 
+    suspend fun forget(model: SpeechModel) {
+        try {
+            store.edit { it.remove(rateKey(model)) }
+        } catch (_: IOException) {}
+    }
+
     private fun rateKey(model: SpeechModel) = doublePreferencesKey("speech.rate.${model.id}")
 
     private companion object {
@@ -90,7 +98,11 @@ sealed interface SpeechModelStatus {
     data object Ready : SpeechModelStatus
 
     data class Failed(val failure: ModelFailure?) : SpeechModelStatus
+
+    data object Unsupported : SpeechModelStatus
 }
+
+class SpeechModelCheckException : Exception("The speech model failed its check and was deleted")
 
 class SpeechModels(context: Context, val preferences: SpeechPreferences) {
     private val workManager = WorkManager.getInstance(context)
@@ -112,30 +124,9 @@ class SpeechModels(context: Context, val preferences: SpeechPreferences) {
 
     val status: Flow<SpeechModelStatus> =
         combine(workManager.getWorkInfosForUniqueWorkFlow(WORK), installed) { infos, ready ->
-            val info = infos.firstOrNull { !it.state.isFinished } ?: infos.firstOrNull()
-            when {
-                ready -> SpeechModelStatus.Ready
-                info == null -> SpeechModelStatus.Absent
-                info.state == WorkInfo.State.RUNNING -> {
-                    val total = info.progress.getLong(SpeechModelWorker.TOTAL, 0)
-                    if (total > 0)
-                        SpeechModelStatus.Downloading(
-                            info.progress.getLong(SpeechModelWorker.RECEIVED, 0),
-                            total,
-                        )
-                    else SpeechModelStatus.Downloading(0, model.bytes)
-                }
-                info.state == WorkInfo.State.ENQUEUED || info.state == WorkInfo.State.BLOCKED ->
-                    SpeechModelStatus.Waiting
-                info.state == WorkInfo.State.FAILED ->
-                    SpeechModelStatus.Failed(
-                        info.outputData.getString(SpeechModelWorker.FAILURE)?.let { name ->
-                            ModelFailure.entries.firstOrNull { it.name == name }
-                        }
-                    )
-                else -> SpeechModelStatus.Absent
+                status(infos, ready, WhisperEngine.supported, model.bytes)
             }
-        }
+            .flowOn(Dispatchers.Default)
 
     suspend fun forRun(): Pair<SpeechModel, File>? {
         val installed =
@@ -145,7 +136,11 @@ class SpeechModels(context: Context, val preferences: SpeechPreferences) {
         val memory = memory()
         val chosen =
             SpeechModelChoice.forRun(installed, memory.availMem - memory.threshold) ?: return null
-        return store.verified(chosen)?.let { chosen to it }
+        store.verified(chosen)?.let {
+            return chosen to it
+        }
+        refresh()
+        throw SpeechModelCheckException()
     }
 
     private fun memory() = ActivityManager.MemoryInfo().also(activities::getMemoryInfo)
@@ -155,11 +150,9 @@ class SpeechModels(context: Context, val preferences: SpeechPreferences) {
     fun allowMobileData(allowed: Boolean) {
         preferences.setMobileData(allowed) {
             scope.launch {
-                val running =
-                    workManager.getWorkInfosForUniqueWorkFlow(WORK).first().any {
-                        !it.state.isFinished
-                    }
-                if (running) enqueue(ExistingWorkPolicy.REPLACE)
+                if (restartsDownload(workManager.getWorkInfosForUniqueWorkFlow(WORK).first())) {
+                    enqueue(ExistingWorkPolicy.REPLACE)
+                }
             }
         }
     }
@@ -170,7 +163,10 @@ class SpeechModels(context: Context, val preferences: SpeechPreferences) {
 
     suspend fun delete() {
         cancel()
-        SpeechCatalogue.ALL.forEach { store.delete(it) }
+        SpeechCatalogue.ALL.forEach {
+            store.delete(it)
+            preferences.forget(it)
+        }
         installed.value = false
     }
 
@@ -194,7 +190,41 @@ class SpeechModels(context: Context, val preferences: SpeechPreferences) {
         workManager.enqueueUniqueWork(WORK, policy, request)
     }
 
-    private companion object {
+    internal companion object {
         const val WORK = "speech-model"
+
+        fun restartsDownload(infos: List<WorkInfo>): Boolean = infos.any { !it.state.isFinished }
+
+        fun status(
+            infos: List<WorkInfo>,
+            ready: Boolean,
+            supported: Boolean,
+            bytes: Long,
+        ): SpeechModelStatus {
+            val info = infos.firstOrNull { !it.state.isFinished } ?: infos.firstOrNull()
+            return when {
+                !supported -> SpeechModelStatus.Unsupported
+                ready -> SpeechModelStatus.Ready
+                info == null -> SpeechModelStatus.Absent
+                info.state == WorkInfo.State.RUNNING -> {
+                    val total = info.progress.getLong(SpeechModelWorker.TOTAL, 0)
+                    if (total > 0)
+                        SpeechModelStatus.Downloading(
+                            info.progress.getLong(SpeechModelWorker.RECEIVED, 0),
+                            total,
+                        )
+                    else SpeechModelStatus.Downloading(0, bytes)
+                }
+                info.state == WorkInfo.State.ENQUEUED || info.state == WorkInfo.State.BLOCKED ->
+                    SpeechModelStatus.Waiting
+                info.state == WorkInfo.State.FAILED ->
+                    SpeechModelStatus.Failed(
+                        info.outputData.getString(SpeechModelWorker.FAILURE)?.let { name ->
+                            ModelFailure.entries.firstOrNull { it.name == name }
+                        }
+                    )
+                else -> SpeechModelStatus.Absent
+            }
+        }
     }
 }
