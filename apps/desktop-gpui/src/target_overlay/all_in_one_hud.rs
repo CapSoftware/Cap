@@ -241,7 +241,7 @@ impl OverlayWindow {
             .max_height(px(420.))
             .surface(
                 gpui::hsla(0., 0., 0., 0.06),
-                gpui::hsla(0., 0., 1., 0.16),
+                gpui::hsla(0., 0., 0., 0.5),
                 px(8.),
             )
     }
@@ -616,7 +616,9 @@ impl OverlayWindow {
             .items_center()
             .gap(px(4.))
             .rounded(px(8.))
-            .when(locked, |button| button.bg(gpui::hsla(0., 0., 1., 0.12)))
+            .when(locked || self.hud.ratio_menu.is_some(), |button| {
+                button.bg(gpui::hsla(0., 0., 1., 0.1))
+            })
             .hover(|style| style.bg(gpui::hsla(0., 0., 1., 0.1)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
