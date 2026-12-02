@@ -448,9 +448,9 @@ impl OverlayWindow {
             let ready = enabled && (mode != HudMode::Area || has_area);
             let id = mode_id(mode);
             let hint = if enabled {
-                Hint::new(mode_hint(mode))
+                Hint::new(mode_hint(mode)).pinned(crate::ui::HintSide::Below)
             } else {
-                Hint::new(mode_hint(mode)).body(tr::all_in_one::hint::not_available())
+                Hint::new(mode_hint(mode)).pinned(crate::ui::HintSide::Below).body(tr::all_in_one::hint::not_available())
             };
             let button = div()
                 .id(id)
@@ -620,14 +620,14 @@ impl OverlayWindow {
             .child(self.hinted(
                 toggle,
                 "aio-fullscreen-toggle",
-                Hint::new(tr::all_in_one::hint::toggle_fullscreen()),
+                Hint::new(tr::all_in_one::hint::toggle_fullscreen()).pinned(crate::ui::HintSide::Below),
                 cx,
             ))
             .child(Self::hud_divider())
             .child(self.hinted(
                 ratio,
                 "aio-ratio",
-                Hint::new(tr::all_in_one::ratio::title()),
+                Hint::new(tr::all_in_one::ratio::title()).pinned(crate::ui::HintSide::Below),
                 cx,
             ))
     }
