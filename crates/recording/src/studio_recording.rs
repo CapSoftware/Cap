@@ -401,6 +401,7 @@ struct LateStopInner {
     late: watch::Sender<bool>,
     finishing: std::sync::Mutex<Option<crate::recovery::finishing::FinishingProject>>,
     inputs: std::sync::Mutex<Option<StopInputs>>,
+    progress: std::sync::OnceLock<crate::stop_progress::StopProgress>,
 }
 
 /// The microphone and camera a stopping recording still holds. A stop that
@@ -419,6 +420,7 @@ impl Default for LateStopInner {
             late: watch::channel(false).0,
             finishing: std::sync::Mutex::new(None),
             inputs: std::sync::Mutex::new(None),
+            progress: std::sync::OnceLock::new(),
         }
     }
 }
@@ -471,7 +473,19 @@ impl LateStop {
             .take()
     }
 
+    /// Follows `progress`, which the recording's encoders report to, unless
+    /// this stop already follows one.
+    fn follow(&self, progress: &crate::stop_progress::StopProgress) {
+        let _ = self.0.progress.set(progress.clone());
+        self.progress().stop_began();
+    }
+
+    fn progress(&self) -> &crate::stop_progress::StopProgress {
+        self.0.progress.get_or_init(Default::default)
+    }
+
     fn release(&self) {
+        self.progress().tracks_finished();
         drop(self.take_inputs());
         let finished = self
             .0
@@ -492,6 +506,13 @@ impl LateStop {
         }
     }
 }
+
+/// How long the tracks of a late stop may show no progress before waiting
+/// for them is given up. A track that is only slow keeps writing packets,
+/// growing its files or working through its storage stages; one that moves
+/// nothing for this long is not expected to finish.
+#[cfg(windows)]
+pub const STUDIO_FINISH_STALL: Duration = Duration::from_secs(5);
 
 /// Completes a stop that returned while its tracks were still finishing.
 #[cfg(windows)]
@@ -525,6 +546,23 @@ impl StudioFinishing {
             });
         studio_stop_outcome(report)
     }
+
+    /// Resolves once the tracks still finishing have shown no progress for
+    /// [`STUDIO_FINISH_STALL`]: nothing written by their encoders, no stage
+    /// of their stop completed and nothing changed in the recording folder.
+    /// Stays pending for good once the tracks have finished, so it never
+    /// cuts short the saving that follows them.
+    pub async fn stalled(&self) {
+        self.stalled_for(STUDIO_FINISH_STALL).await;
+    }
+
+    async fn stalled_for(&self, window: Duration) {
+        self.terminal
+            .late_stop
+            .progress()
+            .stalled(self.recording_dir.clone(), window)
+            .await;
+    }
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -543,6 +581,37 @@ fn studio_stop_outcome(report: WindowsStudioStopReport) -> StudioStopOutcome {
         #[cfg(windows)]
         finishing: report.finishing,
     }
+}
+
+/// The muxer of a fragmented Studio audio track. On Windows its finish is
+/// reported to the recording's stop progress.
+#[cfg(windows)]
+type StudioAudioMuxer<M> = crate::stop_progress::StopReportingMuxer<M>;
+#[cfg(not(windows))]
+type StudioAudioMuxer<M> = M;
+
+#[cfg(windows)]
+fn studio_audio_muxer_config<C>(
+    config: C,
+    encoder_preferences: &crate::capture_pipeline::EncoderPreferences,
+) -> (C, crate::stop_progress::StopProgress) {
+    (config, encoder_preferences.finish_wait().progress().clone())
+}
+
+#[cfg(not(windows))]
+fn studio_audio_muxer_config<C>(config: C) -> C {
+    config
+}
+
+#[cfg(windows)]
+async fn stop_track_or_late(
+    track: OutputPipeline,
+    late: impl FnOnce(),
+    progress: &crate::stop_progress::StopProgress,
+) -> anyhow::Result<OutputPipelineStopOutcome> {
+    let stopped = track.stop_with_outcome_or_late(late).await;
+    progress.step();
+    stopped
 }
 
 #[derive(Clone)]
@@ -876,10 +945,9 @@ impl Actor {
 
                 #[cfg(windows)]
                 let late_stop = (!discard).then(|| {
-                    self.segment_factory
-                        .encoder_preferences
-                        .finish_wait()
-                        .wait_without_limit();
+                    let finish_wait = self.segment_factory.encoder_preferences.finish_wait();
+                    finish_wait.wait_without_limit();
+                    self.late_stop.follow(finish_wait.progress());
                     self.late_stop.clone()
                 });
                 match self
@@ -2077,18 +2145,20 @@ impl Pipeline {
             ),
             Some((late_stop, recording_dir)) => {
                 let late = || late_stop.mark(recording_dir);
+                let progress = late_stop.progress();
+                let stop = |track: OutputPipeline| stop_track_or_late(track, late, progress);
                 let (screen, microphone, camera, system_audio) =
                     (self.screen, self.microphone, self.camera, self.system_audio);
                 let stops = async {
                     futures::join!(
-                        screen.stop_with_outcome_or_late(late),
-                        OptionFuture::from(microphone.map(|s| s.stop_with_outcome_or_late(late))),
-                        OptionFuture::from(camera.map(|s| s.stop_with_outcome_or_late(late))),
-                        OptionFuture::from(system_audio.map(|s| s.stop_with_outcome_or_late(late)))
+                        stop(screen),
+                        OptionFuture::from(microphone.map(stop)),
+                        OptionFuture::from(camera.map(stop)),
+                        OptionFuture::from(system_audio.map(stop))
                     )
                 };
                 let mut stops = std::pin::pin!(stops);
-                tokio::select! {
+                let stopped = tokio::select! {
                     biased;
                     stopped = &mut stops => stopped,
                     () = late_stop.wait() => {
@@ -2097,7 +2167,9 @@ impl Pipeline {
                         }
                         stops.await
                     }
-                }
+                };
+                progress.tracks_finished();
+                stopped
             }
         };
 
@@ -3338,6 +3410,21 @@ pub struct CompletedRecording {
     pub cursor_data: cap_project::CursorImages,
     pub clean_stopped: Option<CleanStoppedStudio>,
     pub screen_frames: Option<sources::screen_capture::frame_accounting::ScreenFrameTotals>,
+    /// Set when screen capture lost its device and the recording carried on
+    /// without it: where on the recording's timeline the picture stops
+    /// changing.
+    pub screen_stopped_updating_at: Option<Duration>,
+}
+
+/// The last segment's last captured frame, placed after every earlier
+/// segment. A segment that lost its device before a pause is not reported:
+/// the next segment captures with a new one, so the picture moves again.
+fn screen_stop_on_timeline(
+    in_last_segment: Option<Duration>,
+    earlier_segments: impl Iterator<Item = f64>,
+) -> Option<Duration> {
+    let earlier: f64 = earlier_segments.filter(|duration| *duration > 0.0).sum();
+    Some(in_last_segment? + Duration::from_secs_f64(earlier))
 }
 
 /// Tracks starting within one audio output buffer of each other are treated
@@ -3458,6 +3545,9 @@ async fn stop_recording(
         }
     };
 
+    let stopped_updating_in_last_segment = segments
+        .last()
+        .and_then(|segment| segment.pipeline.screen.screen_stopped_updating_at);
     let segment_outputs: Vec<_> = segments
         .into_iter()
         .enumerate()
@@ -3593,6 +3683,14 @@ async fn stop_recording(
             }
         })
         .collect();
+    let screen_stopped_updating_at = screen_stop_on_timeline(
+        stopped_updating_in_last_segment,
+        segment_outputs
+            .iter()
+            .rev()
+            .skip(1)
+            .map(|segment| segment.duration),
+    );
     let timeline_segments: Vec<_> = segment_outputs
         .iter()
         .enumerate()
@@ -3749,6 +3847,7 @@ async fn stop_recording(
         cursor_data: Default::default(),
         clean_stopped,
         screen_frames: None,
+        screen_stopped_updating_at,
         // display_source: actor.options.capture_target,
         // segments: actor.segments,
     })
@@ -4412,10 +4511,14 @@ async fn create_segment_pipeline(
                 .with_audio_source::<sources::Microphone>(mic_feed)
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
-                .build::<FragmentedAudioMuxer>(FragmentedAudioMuxerConfig {
-                    shared_pause_state: shared_pause_state.clone(),
-                    write_behind: cfg!(target_os = "macos"),
-                })
+                .build::<StudioAudioMuxer<FragmentedAudioMuxer>>(studio_audio_muxer_config(
+                    FragmentedAudioMuxerConfig {
+                        shared_pause_state: shared_pause_state.clone(),
+                        write_behind: cfg!(target_os = "macos"),
+                    },
+                    #[cfg(windows)]
+                    &encoder_preferences,
+                ))
                 .instrument(error_span!("mic-out"))
                 .await
         } else {
@@ -4447,10 +4550,14 @@ async fn create_segment_pipeline(
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .with_audio_anchor(AudioAnchor::PipelineEpoch)
-                .build::<FragmentedAudioMuxer>(FragmentedAudioMuxerConfig {
-                    shared_pause_state: shared_pause_state.clone(),
-                    write_behind: cfg!(target_os = "macos"),
-                })
+                .build::<StudioAudioMuxer<FragmentedAudioMuxer>>(studio_audio_muxer_config(
+                    FragmentedAudioMuxerConfig {
+                        shared_pause_state: shared_pause_state.clone(),
+                        write_behind: cfg!(target_os = "macos"),
+                    },
+                    #[cfg(windows)]
+                    &encoder_preferences,
+                ))
                 .instrument(error_span!("system-audio-out"))
                 .await
         } else {
@@ -5683,6 +5790,145 @@ mod tests {
         assert!(!crate::recovery::finishing::contains(path));
     }
 
+    /// A track that never moves is reported as stalled, and giving up on it
+    /// changes nothing: the project is as a stop still waiting leaves it, and
+    /// is saved normally if the track does finish.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_stop_reports_a_stall_when_its_tracks_show_no_progress() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("recording.cap");
+        let path = project.as_path();
+        let (handle, release, _screen_tx, _sent) = studio_with_slow_screen_finish(path).await;
+
+        let outcome = tokio::time::timeout(Duration::from_secs(30), handle.stop_with_outcome())
+            .await
+            .expect("Stop must return at its limit while a track is still finishing");
+        let finishing = outcome.finishing.clone().unwrap();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(6),
+                finishing.stalled_for(Duration::from_secs(2)),
+            )
+            .await
+            .is_err(),
+            "a recording whose muxers report nothing must never be reported as stalled"
+        );
+        handle
+            .terminal
+            .late_stop
+            .progress()
+            .watch_packets(Arc::new(std::sync::atomic::AtomicU64::new(0)));
+        let waiting = Instant::now();
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            finishing.stalled_for(Duration::from_secs(3)),
+        )
+        .await
+        .expect("a track that shows no progress must be reported as stalled");
+        assert!(waiting.elapsed() >= Duration::from_secs(3));
+
+        assert!(matches!(
+            studio_status(path),
+            StudioRecordingStatus::InProgress
+        ));
+        assert!(crate::recovery::finishing::contains(path));
+        assert!(crate::recovery::RecoveryManager::find_incomplete(temp.path()).is_empty());
+
+        release.send(()).unwrap();
+        let finished = finishing.wait().await;
+        assert!(matches!(
+            finished.result.unwrap().meta.status(),
+            StudioRecordingStatus::Complete
+        ));
+        assert!(!crate::recovery::finishing::contains(path));
+    }
+
+    /// A slow track is waited for as long as it reports progress, whichever
+    /// way it reports it, and nothing stalls once the tracks have finished and
+    /// the recording is being saved.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_stop_is_not_stalled_while_its_tracks_report_progress() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("recording.cap");
+        let path = project.as_path();
+        let (handle, release, _screen_tx, _sent) = studio_with_slow_screen_finish(path).await;
+
+        let outcome = tokio::time::timeout(Duration::from_secs(30), handle.stop_with_outcome())
+            .await
+            .expect("Stop must return at its limit while a track is still finishing");
+        let finishing = outcome.finishing.clone().unwrap();
+        let progress = handle.terminal.late_stop.progress().clone();
+        let window = Duration::from_secs(2);
+        let not_stalled = |what: &'static str| {
+            let finishing = finishing.clone();
+            async move {
+                assert!(
+                    tokio::time::timeout(Duration::from_secs(6), finishing.stalled_for(window))
+                        .await
+                        .is_err(),
+                    "{what} must keep the stop alive"
+                );
+            }
+        };
+        let feed = |feed: Box<dyn Fn() + Send>| {
+            let (stop, stopped) = std::sync::mpsc::channel::<()>();
+            let feeder = std::thread::spawn(move || {
+                loop {
+                    feed();
+                    if stopped.recv_timeout(Duration::from_millis(250))
+                        != Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    {
+                        break;
+                    }
+                }
+            });
+            (stop, feeder)
+        };
+
+        let written = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        progress.watch_packets(written.clone());
+        let (stop, feeder) = feed(Box::new(move || {
+            written.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }));
+        not_stalled("an encoder writing packets").await;
+        drop(stop);
+        feeder.join().unwrap();
+
+        let steps = progress.clone();
+        let (stop, feeder) = feed(Box::new(move || steps.step()));
+        not_stalled("a stop working through its stages").await;
+        drop(stop);
+        feeder.join().unwrap();
+
+        let media = path.join("content/display.mp4");
+        let (stop, feeder) = feed(Box::new(move || {
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&media)
+                .unwrap();
+            file.write_all(&[0u8; 512]).unwrap();
+        }));
+        not_stalled("a file that keeps growing").await;
+        drop(stop);
+        feeder.join().unwrap();
+
+        let stage = progress.storage_stage("test");
+        not_stalled("a finish waiting on storage").await;
+        drop(stage);
+
+        tokio::time::timeout(Duration::from_secs(20), finishing.stalled_for(window))
+            .await
+            .expect("the stop must stall once nothing reports progress any more");
+
+        release.send(()).unwrap();
+        finishing.wait().await.result.unwrap();
+        not_stalled("a stop whose tracks have finished").await;
+    }
+
     /// The user asks to stop, but the Stop reaches the recording long after
     /// (its runtime was busy): what the screen captured in between is not
     /// saved, and the stop still goes late and finishes normally.
@@ -6464,6 +6710,7 @@ mod tests {
                         video_timestamp_span: Some((Duration::ZERO, Duration::from_millis(967))),
                         audio_gap_summary: None,
                         digital_silence_ms: None,
+                        screen_stopped_updating_at: None,
                     },
                     microphone: None,
                     camera: None,
@@ -7432,6 +7679,7 @@ mod tests {
             video_timestamp_span: None,
             audio_gap_summary: None,
             digital_silence_ms: None,
+            screen_stopped_updating_at: None,
         }
     }
 
@@ -7794,6 +8042,20 @@ mod tests {
     #[test]
     fn snap_nearby_start_time_aligns_near_track_start() {
         assert_eq!(snap_nearby_start_time(0.02, Some(0.0), 0.04), 0.0);
+    }
+
+    #[test]
+    fn screen_stop_is_placed_after_the_earlier_segments() {
+        let at = Some(Duration::from_secs(20));
+        assert_eq!(
+            screen_stop_on_timeline(None, [30.0, 12.5].into_iter()),
+            None
+        );
+        assert_eq!(screen_stop_on_timeline(at, std::iter::empty()), at);
+        assert_eq!(
+            screen_stop_on_timeline(at, [30.0, 0.0, 12.5].into_iter()),
+            Some(Duration::from_millis(62_500))
+        );
     }
 
     #[tokio::test]
@@ -8944,6 +9206,7 @@ mod clean_stop_receipt_tests {
             cursor_data: Default::default(),
             clean_stopped: receipt(metadata),
             screen_frames: None,
+            screen_stopped_updating_at: None,
         };
         let second = completed.clone();
         let first_receipt = completed.clean_stopped.as_ref().unwrap();
@@ -8991,6 +9254,7 @@ mod clean_stop_receipt_tests {
             cursor_data: Default::default(),
             clean_stopped: receipt(oversized),
             screen_frames: None,
+            screen_stopped_updating_at: None,
         };
         assert!(completed.clean_stopped.is_none());
         let StudioRecordingMeta::MultipleSegments { inner } = completed.meta else {
