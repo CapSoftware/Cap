@@ -5445,6 +5445,7 @@ mod tests {
         let meta = RecordingMeta {
             platform: Some(cap_project::Platform::default()),
             project_path: std::env::temp_dir().join("screenshot-annotation-bench.cap"),
+            pretty_name: "bench".into(),
             sharing: None,
             inner: RecordingMetaInner::Studio(Box::new(studio_meta.clone())),
             upload: None,

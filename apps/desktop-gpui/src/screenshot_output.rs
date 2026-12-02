@@ -30,7 +30,7 @@ use gpui::{App, Task};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
-pub use settings::{ClipboardFormat, FileFormat, OutputSettings, ShutterSound};
+pub use settings::{ClipboardFormat, FileFormat, OutputSettings};
 
 /// The sidecar every new capture writes into its bundle, so a file saved
 /// later is still named after the moment and window it was taken from.
