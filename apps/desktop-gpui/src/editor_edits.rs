@@ -1852,6 +1852,121 @@ pub fn cut_clip_range(
     RangeCut::Applied
 }
 
+/// What a ripple cut over a time range of the whole timeline did. Nothing is
+/// changed unless every clip the range touches can be cut, so a refusal never
+/// leaves half a cut behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputRangeCut {
+    /// This many clip pieces were cut, and the gap closed.
+    Applied(usize),
+    /// The range covers no footage.
+    Empty,
+    /// One of the clips refused, for this reason, so nothing changed.
+    Refused(RangeCut),
+}
+
+/// Cuts `start..end` (output seconds) out of the video and closes the gap,
+/// across every clip it touches. Overlay tracks ripple with it, the way a cut
+/// inside one clip does.
+pub fn cut_output_range(
+    timeline: &mut TimelineConfiguration,
+    start: f64,
+    end: f64,
+) -> OutputRangeCut {
+    if !(start.is_finite() && end.is_finite()) {
+        return OutputRangeCut::Empty;
+    }
+    let (start, end) = (start.min(end).max(0.0), start.max(end).max(0.0));
+    let holds = timeline.hold_windows();
+    let effective_start = start - held_time_before(&holds, start);
+    let effective_end = end - held_time_before(&holds, end);
+    if effective_end - effective_start < 1e-4 {
+        return OutputRangeCut::Empty;
+    }
+    let total = clip_timeline_duration(timeline);
+    if effective_start <= MIN_CLIP_PIECE && effective_end >= total - MIN_CLIP_PIECE {
+        return OutputRangeCut::Refused(RangeCut::LastClip);
+    }
+
+    // Last clip first, so the offsets of the clips still to come never move.
+    let mut draft = timeline.clone();
+    let offsets = editor_timeline::clip_timeline_offsets(&draft);
+    let mut applied = 0;
+    for index in (0..draft.segments.len()).rev() {
+        let offset = offsets.get(index).copied().unwrap_or(0.0);
+        let duration = draft.segments[index].duration();
+        let lo = effective_start.max(offset);
+        let hi = effective_end.min(offset + duration);
+        if hi - lo < 1e-6 {
+            continue;
+        }
+        match cut_clip_range(&mut draft, index, lo - offset, hi - offset) {
+            RangeCut::Applied => applied += 1,
+            RangeCut::Empty => {}
+            refused => return OutputRangeCut::Refused(refused),
+        }
+    }
+    if applied == 0 {
+        return OutputRangeCut::Empty;
+    }
+    *timeline = draft;
+    OutputRangeCut::Applied(applied)
+}
+
+/// Which end of the clip under the playhead a trim-to-playhead removes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrimSide {
+    /// From the clip's start up to the playhead (Premiere's Q).
+    Start,
+    /// From the playhead to the clip's end (Premiere's W).
+    End,
+}
+
+/// The clip containing `output_time` at least a frame away from both of its
+/// edges, and how far into it that is. A playhead parked on an edge, or at
+/// the very end of the timeline, has nothing to trim.
+pub fn clip_at_output(timeline: &TimelineConfiguration, output_time: f64) -> Option<(usize, f64)> {
+    let holds = timeline.hold_windows();
+    let time = output_time - held_time_before(&holds, output_time);
+    let offsets = editor_timeline::clip_timeline_offsets(timeline);
+    timeline
+        .segments
+        .iter()
+        .enumerate()
+        .find_map(|(index, segment)| {
+            let offset = offsets.get(index).copied().unwrap_or(0.0);
+            let local = time - offset;
+            (local >= MIN_CLIP_PIECE && local <= segment.duration() - MIN_CLIP_PIECE)
+                .then_some((index, local))
+        })
+}
+
+/// Ripple-trims the clip under the playhead to the playhead. Returns the cut's
+/// outcome and, for a start trim, where the playhead should land: the clip's
+/// new first frame, which is where the removed part began.
+pub fn trim_clip_to_playhead(
+    timeline: &mut TimelineConfiguration,
+    output_time: f64,
+    side: TrimSide,
+) -> (RangeCut, Option<f64>) {
+    let Some((index, local)) = clip_at_output(timeline, output_time) else {
+        return (RangeCut::Empty, None);
+    };
+    let duration = timeline.segments[index].duration();
+    let offset = editor_timeline::clip_timeline_offsets(timeline)
+        .get(index)
+        .copied()
+        .unwrap_or(0.0);
+    let holds = timeline.hold_windows();
+    let landing = effective_to_output(&holds, offset);
+    let outcome = match side {
+        TrimSide::Start => cut_clip_range(timeline, index, 0.0, local),
+        TrimSide::End => cut_clip_range(timeline, index, local, duration),
+    };
+    let playhead = (outcome == RangeCut::Applied && side == TrimSide::Start).then_some(landing);
+    (outcome, playhead)
+}
+
 pub fn ripple_insert_output_tracks(
     timeline: &mut TimelineConfiguration,
     boundary: f64,
@@ -3311,6 +3426,113 @@ mod tests {
             TrackKind::Mask => model.mask.clone(),
             _ => Vec::new(),
         }
+    }
+
+    // -- Range cuts and trim to playhead ------------------------------------
+
+    fn two_clips() -> TimelineConfiguration {
+        config(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 10.0, "end": 20.0 }
+                ],
+                "zoomSegments": [
+                    { "start": 15.0, "end": 18.0, "amount": 1.5, "mode": "auto" }
+                ]
+            }
+        }))
+        .timeline
+        .expect("timeline")
+    }
+
+    fn clip_edges(timeline: &TimelineConfiguration) -> Vec<(f64, f64)> {
+        timeline
+            .segments
+            .iter()
+            .map(|segment| (segment.start, segment.end))
+            .collect()
+    }
+
+    #[test]
+    fn a_range_across_two_clips_cuts_both_and_closes_the_gap() {
+        let mut timeline = two_clips();
+        assert_eq!(
+            cut_output_range(&mut timeline, 5.0, 15.0),
+            OutputRangeCut::Applied(2)
+        );
+        assert_eq!(clip_edges(&timeline), vec![(0.0, 5.0), (15.0, 20.0)]);
+        assert!((clip_timeline_duration(&timeline) - 10.0).abs() < 1e-9);
+        // The zoom after the range moved left by the ten seconds cut.
+        let zoom = &timeline.zoom_segments[0];
+        assert!((zoom.start - 5.0).abs() < 1e-9, "{}", zoom.start);
+        assert!((zoom.end - 8.0).abs() < 1e-9, "{}", zoom.end);
+    }
+
+    #[test]
+    fn a_range_given_backwards_cuts_the_same() {
+        let mut forwards = two_clips();
+        let mut backwards = two_clips();
+        cut_output_range(&mut forwards, 5.0, 15.0);
+        cut_output_range(&mut backwards, 15.0, 5.0);
+        assert_eq!(clip_edges(&forwards), clip_edges(&backwards));
+    }
+
+    #[test]
+    fn a_range_over_everything_or_nothing_changes_nothing() {
+        let mut timeline = two_clips();
+        assert_eq!(
+            cut_output_range(&mut timeline, 0.0, 20.0),
+            OutputRangeCut::Refused(RangeCut::LastClip)
+        );
+        assert_eq!(
+            cut_output_range(&mut timeline, 25.0, 30.0),
+            OutputRangeCut::Empty
+        );
+        assert_eq!(
+            cut_output_range(&mut timeline, 3.0, 3.0),
+            OutputRangeCut::Empty
+        );
+        assert_eq!(clip_edges(&timeline), clip_edges(&two_clips()));
+    }
+
+    #[test]
+    fn a_range_over_one_whole_clip_removes_it() {
+        let mut timeline = two_clips();
+        assert_eq!(
+            cut_output_range(&mut timeline, 10.0, 20.0),
+            OutputRangeCut::Applied(1)
+        );
+        assert_eq!(clip_edges(&timeline), vec![(0.0, 10.0)]);
+    }
+
+    #[test]
+    fn trim_start_to_playhead_removes_the_head_and_lands_on_the_cut() {
+        let mut timeline = two_clips();
+        let (outcome, playhead) = trim_clip_to_playhead(&mut timeline, 13.0, TrimSide::Start);
+        assert_eq!(outcome, RangeCut::Applied);
+        assert_eq!(playhead, Some(10.0));
+        assert_eq!(clip_edges(&timeline), vec![(0.0, 10.0), (13.0, 20.0)]);
+    }
+
+    #[test]
+    fn trim_end_to_playhead_removes_the_tail_and_keeps_the_playhead() {
+        let mut timeline = two_clips();
+        let (outcome, playhead) = trim_clip_to_playhead(&mut timeline, 4.0, TrimSide::End);
+        assert_eq!(outcome, RangeCut::Applied);
+        assert_eq!(playhead, None);
+        assert_eq!(clip_edges(&timeline), vec![(0.0, 4.0), (10.0, 20.0)]);
+    }
+
+    #[test]
+    fn trim_to_playhead_on_a_clip_edge_does_nothing() {
+        let mut timeline = two_clips();
+        // Edges, the end of the timeline, past it, and a hair inside an edge.
+        for time in [0.0, 10.0, 20.0, 25.0, 19.998, 10.001] {
+            let (outcome, _) = trim_clip_to_playhead(&mut timeline, time, TrimSide::Start);
+            assert_eq!(outcome, RangeCut::Empty, "{time}");
+        }
+        assert_eq!(clip_edges(&timeline), clip_edges(&two_clips()));
     }
 
     // -- Selection ----------------------------------------------------------
