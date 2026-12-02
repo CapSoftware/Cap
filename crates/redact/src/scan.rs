@@ -3311,6 +3311,147 @@ mod tests {
     }
 
     #[test]
+    fn a_line_settles_phone_against_its_address_reads() {
+        // Each line is read for a while, then another way. A misread of one
+        // frame (mid-scroll) on a line shown for seconds as a valid IPv4
+        // address does not make it a phone; a phone by its own shape, or a
+        // phone shown for seconds before an address takes its place (a table
+        // slot scrolling), stays one.
+        let frame = 1.0 / 30.0;
+        let cases: [(&[(&str, f64)], bool); 7] = [
+            (
+                &[
+                    ("198.51.100.41", 5.0),
+                    ("00.01.800.79", frame),
+                    ("198.51.100.41", 3.0),
+                ],
+                false,
+            ),
+            (&[("198.51.100.69", 5.0), ("00.01.800.00", frame)], false),
+            (&[("02.123.45.67", 4.0)], true),
+            (&[("020.7946.0123", 4.0)], true),
+            (&[("415.555.0132", 4.0)], true),
+            (
+                &[
+                    ("415.555.0132", 3.0),
+                    ("41.55.50.132", frame),
+                    ("415.555.0132", 3.0),
+                ],
+                true,
+            ),
+            (&[("01632 960123", 3.0), ("198.51.100.41", 3.0)], true),
+        ];
+        for (reads, phone) in cases {
+            let mut scan = Scan::new(0, 1000, 500, 960);
+            scan.fps_estimate = 30.0;
+            let end = reads.iter().map(|(_, seconds)| seconds).sum::<f64>();
+            scan.end_time = Some(end);
+            scan.frame_times = (0..(end * 30.0).ceil() as usize + 1)
+                .map(|i| i as f64 / 30.0)
+                .collect();
+            let mut identity = Identity::default();
+            let mut t0 = 0.0;
+            for (index, (text, seconds)) in reads.iter().enumerate() {
+                let own = classify_line(text);
+                let chars = text.chars().count();
+                scan.readings.push(Reading {
+                    text: (*text).into(),
+                    spans: (0..chars)
+                        .map(|i| (i as f32 / chars as f32, (i + 1) as f32 / chars as f32))
+                        .collect(),
+                    own: own.clone(),
+                    cut_left: false,
+                    cut_right: false,
+                    confidence: 0.95,
+                });
+                identity.findings.insert(index as u32, own);
+                identity.runs.push(Run {
+                    t0,
+                    t1: t0 + seconds - frame,
+                    rect: Rect::new(100.0, 100.0, 120.0, 20.0),
+                    reading: index as u32,
+                });
+                t0 += seconds;
+            }
+            scan.identities.push(identity);
+            let found = scan
+                .regions()
+                .iter()
+                .any(|r| r.category == RedactCategory::Phone);
+            assert_eq!(found, phone, "{reads:?}");
+        }
+    }
+
+    /// Whether a phone mask covers time `t` on one line read as `reads`
+    /// (text, seconds shown) one after another.
+    fn settled_phone_at(reads: &[(&str, f64)], t: f64) -> bool {
+        let frame = 1.0 / 30.0;
+        let mut scan = Scan::new(0, 1000, 500, 960);
+        scan.fps_estimate = 30.0;
+        let end = reads.iter().map(|(_, seconds)| seconds).sum::<f64>();
+        scan.end_time = Some(end);
+        scan.frame_times = (0..(end * 30.0).ceil() as usize + 1)
+            .map(|i| i as f64 / 30.0)
+            .collect();
+        let mut identity = Identity::default();
+        let mut t0 = 0.0;
+        for (index, (text, seconds)) in reads.iter().enumerate() {
+            let own = classify_line(text);
+            let chars = text.chars().count();
+            scan.readings.push(Reading {
+                text: (*text).into(),
+                spans: (0..chars)
+                    .map(|i| (i as f32 / chars as f32, (i + 1) as f32 / chars as f32))
+                    .collect(),
+                own: own.clone(),
+                cut_left: false,
+                cut_right: false,
+                confidence: 0.95,
+            });
+            identity.findings.insert(index as u32, own);
+            identity.runs.push(Run {
+                t0,
+                t1: t0 + seconds - frame,
+                rect: Rect::new(100.0, 100.0, 120.0, 20.0),
+                reading: index as u32,
+            });
+            t0 += seconds;
+        }
+        scan.identities.push(identity);
+        scan.regions()
+            .iter()
+            .filter(|r| r.category == RedactCategory::Phone)
+            .any(|r| r.rect_at(t).is_some())
+    }
+
+    #[test]
+    fn a_brief_weak_read_on_a_line_read_as_a_phone_stays_masked() {
+        // A line read as "415-555-0132" for two seconds, once (one frame) as
+        // a weaker phone, then as an address for two seconds: the weak frame
+        // stays masked as a phone.
+        let frame = 1.0 / 30.0;
+        let reads = [
+            ("415-555-0132", 2.0),
+            ("0415 555 0132", frame),
+            ("198.51.100.41", 2.0),
+        ];
+        assert!(settled_phone_at(&reads, 2.0 + frame / 2.0));
+    }
+
+    #[test]
+    fn a_phone_shown_briefly_in_a_slot_that_shows_an_address_stays_phone() {
+        // A slot that cycles values (a feed, a fast scroll) shows a phone for
+        // one frame between reads of an address: the phone stays masked.
+        let frame = 1.0 / 30.0;
+        let reads = [
+            ("198.51.100.41", 0.75),
+            ("020 7946 0958", frame),
+            ("198.51.100.41", 0.75),
+        ];
+        assert!(settled_phone_at(&reads, 0.75 + frame / 2.0));
+    }
+
+    #[test]
     fn a_domain_alone_does_not_match_a_known_address() {
         let mut scan = Scan::new(0, 1000, 500, 960);
         scan.known.push((
