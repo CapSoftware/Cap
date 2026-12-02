@@ -4849,3 +4849,41 @@ title = "Sounds"
 black = "Black"
 gradient = "Gradient {number}"
 white = "White"
+
+[capture_overlay.action]
+previous_area = "Capture Previous Area"
+self_timer = "Self-Timer"
+
+[capture_overlay.shortcut]
+previous_area_phrase = "capture the last area again"
+previous_area_sentence = "Captures the last area again, with no picker."
+self_timer_phrase = "select an area and capture it after the self-timer"
+self_timer_sentence = "Select an area, and it is captured when the self-timer ends."
+
+[capture_overlay.crosshair]
+disabled = "Disabled"
+always = "Always"
+hold_command = "When ⌘ is pressed"
+hold_windows = "When Win is pressed"
+hold_super = "When Super is pressed"
+
+[capture_overlay.timer]
+hint_title = "Self-timer"
+hint_body = "Wait a few seconds after you select before the screenshot is taken."
+
+[capture_overlay.settings]
+capture_title = "Capture"
+crosshair_title = "Crosshair"
+timer_label = "Self-timer interval"
+timer_description = "How long the self-timer waits before it takes the screenshot."
+timer_value = { text = "{seconds} s", context = "{seconds} is a whole number of seconds, 1 to 99." }
+cursor_label = "Show cursor on screenshots"
+cursor_description = "Only full-screen and self-timer screenshots include it."
+freeze_label = "Freeze screen when taking a screenshot"
+freeze_description = "Select over a still of the screen to catch hover states, menus or moving content."
+coordinates_label = "Show coordinates"
+coordinates_description = "Show where the pointer is before you start selecting."
+crosshair_label = "Crosshair"
+crosshair_description = "Lines through the pointer while you select an area."
+magnifier_label = "Show magnifier"
+magnifier_description = "A close-up of the pixels under the pointer. Turn on the crosshair first."

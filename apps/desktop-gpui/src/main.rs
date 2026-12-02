@@ -106,6 +106,7 @@ mod presets;
 mod project_save;
 mod recording;
 mod recordings_overlay;
+mod capture_overlay;
 mod screenshot;
 mod screenshot_annotations;
 mod screenshot_crop;
@@ -919,6 +920,8 @@ fn main() {
         picker_ui_benchmark::run(window_handle, cx);
         #[cfg(debug_assertions)]
         picker_probe::run(window_handle, cx);
+        #[cfg(debug_assertions)]
+        capture_overlay::demo::run(cx);
         #[cfg(debug_assertions)]
         glass_probe::run(cx);
         if let Ok(auto) = std::env::var("CAP_GPUI_AUTO_RECORD")

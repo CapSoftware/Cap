@@ -73,6 +73,8 @@ pub enum TrayItem {
     ScreenshotDisplay,
     ScreenshotWindow,
     ScreenshotArea,
+    ScreenshotPreviousArea,
+    ScreenshotSelfTimer,
     ImportMedia,
     ViewAllRecordings,
     ViewAllScreenshots,
@@ -244,6 +246,8 @@ fn row_symbol(item: &TrayItem) -> Option<&'static str> {
         TrayItem::RecordWindow | TrayItem::ScreenshotWindow => Some(window_symbol),
         TrayItem::RecordArea | TrayItem::ScreenshotArea => Some("rectangle.dashed"),
         TrayItem::TakeScreenshot => Some("camera.on.rectangle"),
+        TrayItem::ScreenshotPreviousArea => Some("arrow.counterclockwise"),
+        TrayItem::ScreenshotSelfTimer => Some("timer"),
         TrayItem::ImportMedia => Some("square.and.arrow.down"),
         TrayItem::OpenSettings => Some("gear"),
         TrayItem::Shot(action) => Some(screenshots::symbol(*action, false)),
@@ -683,6 +687,8 @@ fn hotkey_action(item: &TrayItem) -> Option<HotkeyAction> {
         }
         TrayItem::ScreenshotWindow => Some(HotkeyAction::ScreenshotWindow),
         TrayItem::ScreenshotArea => Some(HotkeyAction::ScreenshotArea),
+        TrayItem::ScreenshotPreviousArea => Some(HotkeyAction::ScreenshotPreviousArea),
+        TrayItem::ScreenshotSelfTimer => Some(HotkeyAction::ScreenshotSelfTimer),
         TrayItem::MeetingToggle => Some(HotkeyAction::ToggleMeetingNotes),
         TrayItem::MeetingOpenNotes => Some(HotkeyAction::OpenMeetingNotes),
         TrayItem::MeetingNewNote => Some(HotkeyAction::NewNote),
@@ -714,6 +720,10 @@ fn current_menu_entries(cx: &App, mode: Mode, previous: &[PreviousItem]) -> Vec<
         return build_onboarding_menu(crate::menus::app_version());
     }
     let mut entries = build_menu(mode, previous, crate::menus::app_version());
+    insert_screenshot_extras(
+        &mut entries,
+        crate::capture_overlay::previous_area().is_some(),
+    );
     if LOGS_UPLOADING.load(Ordering::Acquire) {
         mark_logs_uploading(&mut entries);
     }
@@ -723,6 +733,34 @@ fn current_menu_entries(cx: &App, mode: Mode, previous: &[PreviousItem]) -> Vec<
     meetings::insert(&mut entries, meetings::entries(&meeting));
     decorate_accelerators(&mut entries, cx);
     entries
+}
+
+/// Capture Previous Area (once an area has been captured) and Self-Timer,
+/// right under the last screenshot row.
+fn insert_screenshot_extras(entries: &mut Vec<Entry>, has_previous_area: bool) {
+    let Some(at) = entries.iter().rposition(|entry| {
+        matches!(
+            entry,
+            Entry::Item {
+                item: Some(TrayItem::ScreenshotArea | TrayItem::TakeScreenshot),
+                ..
+            }
+        )
+    }) else {
+        return;
+    };
+    let mut extras = Vec::new();
+    if has_previous_area {
+        extras.push(Entry::item(
+            tr::capture_overlay::action::previous_area(),
+            TrayItem::ScreenshotPreviousArea,
+        ));
+    }
+    extras.push(Entry::item(
+        tr::capture_overlay::action::self_timer(),
+        TrayItem::ScreenshotSelfTimer,
+    ));
+    entries.splice(at + 1..at + 1, extras);
 }
 
 static LOGS_UPLOADING: AtomicBool = AtomicBool::new(false);
@@ -804,6 +842,8 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
         TrayItem::TakeScreenshot | TrayItem::ScreenshotDisplay => take_display_screenshot(cx),
         TrayItem::ScreenshotWindow => app_windows::arm_screenshot_picker(TargetType::Window, cx),
         TrayItem::ScreenshotArea => app_windows::arm_screenshot_picker(TargetType::Area, cx),
+        TrayItem::ScreenshotPreviousArea => crate::capture_overlay::capture_previous_area(cx),
+        TrayItem::ScreenshotSelfTimer => crate::capture_overlay::start_self_timer(cx),
         // `TrayItem::ImportVideo` (`src-tauri/src/tray.rs:839-911`): one
         // picker over both media filters, routed by extension.
         TrayItem::ImportMedia => crate::import::pick_and_import_media(cx),
@@ -1135,6 +1175,8 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "record_display" => TrayItem::RecordDisplay,
         "record_window" => TrayItem::RecordWindow,
         "record_area" => TrayItem::RecordArea,
+        "screenshot_previous_area" => TrayItem::ScreenshotPreviousArea,
+        "screenshot_self_timer" => TrayItem::ScreenshotSelfTimer,
         "import_media" => TrayItem::ImportMedia,
         "recordings" => TrayItem::ViewAllRecordings,
         "screenshots" => TrayItem::ViewAllScreenshots,

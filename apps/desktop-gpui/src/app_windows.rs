@@ -2198,30 +2198,47 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     if defer_window_until_capture_safe(cx) {
         return;
     }
+    let reopen = request.clone();
+    if crate::capture_overlay::freeze_first(
+        request.mode,
+        request.recording_mode,
+        hide_main_for_picker,
+        move |cx| open_target_overlays(reopen, cx),
+        cx,
+    ) {
+        return;
+    }
     if !open_overlays_core(request, cx) {
         reject_unavailable_window(cx);
         return;
     }
+    hide_main_for_picker(cx);
+}
 
-    // `pickerActive && !hasHidden && !recording` -> `getCurrentWindow().hide()`
-    // (`new-main/index.tsx:2024-2028`): the picker owns the screen; the main
-    // window would otherwise float above the overlays at level 100.
-    if RecordingSession::global(cx).read(cx).phase == Phase::Idle {
-        let main = cx.global::<AppWindows>().main;
-        // No visibility probe on Linux; keep revealing there as before.
-        let visible = cfg!(target_os = "linux")
-            || main
-                .update(cx, |_, window, _| platform::window_is_visible(window))
-                .unwrap_or(true);
-        let windows = cx.global_mut::<AppWindows>();
-        windows.main_visible_before_picker = picker_start_visibility(
-            windows.main_hidden_for_picker,
-            windows.main_visible_before_picker,
-            visible,
-        );
-        windows.main_hidden_for_picker = true;
-        hide_main_window(cx);
+/// `pickerActive && !hasHidden && !recording` -> `getCurrentWindow().hide()`
+/// (`new-main/index.tsx:2024-2028`): the picker owns the screen; the main
+/// window would otherwise float above the overlays at level 100. True when
+/// it was on screen.
+fn hide_main_for_picker(cx: &mut App) -> bool {
+    if RecordingSession::global(cx).read(cx).phase != Phase::Idle {
+        return false;
     }
+    let main = cx.global::<AppWindows>().main;
+    // No visibility probe on Linux; keep revealing there as before.
+    let visible = cfg!(target_os = "linux")
+        || main
+            .update(cx, |_, window, _| platform::window_is_visible(window))
+            .unwrap_or(true);
+    let windows = cx.global_mut::<AppWindows>();
+    let already_hidden = windows.main_hidden_for_picker;
+    windows.main_visible_before_picker = picker_start_visibility(
+        windows.main_hidden_for_picker,
+        windows.main_visible_before_picker,
+        visible,
+    );
+    windows.main_hidden_for_picker = true;
+    hide_main_window(cx);
+    visible && !already_hidden
 }
 
 /// The editor's record modal opening the same picker
@@ -2520,6 +2537,7 @@ pub fn lower_target_overlays(lowered: bool, cx: &mut App) {
 pub fn close_target_overlays(cx: &mut App) {
     close_overlay_windows(cx);
     disarm_target_selection(cx);
+    crate::capture_overlay::picker_closed(cx);
 }
 
 fn disarm_target_selection(cx: &mut App) {
@@ -8093,8 +8111,14 @@ pub fn screenshot_finished(
     editor_choice: Option<bool>,
     rule_deletes: bool,
     after_capture: Option<crate::screenshot_entry::AfterCapture>,
+    options: crate::capture_overlay::CaptureOptions,
     cx: &mut App,
 ) {
+    tracing::info!(
+        copy_to_clipboard = options.copy_to_clipboard,
+        skip_preset = options.skip_preset,
+        "screenshot finished"
+    );
     let Some(png) = captured else {
         crate::recordings_overlay::screenshot_captured(None, cx);
         let hidden = std::mem::take(&mut cx.global_mut::<AppWindows>().main_hidden_for_picker);
@@ -8123,7 +8147,9 @@ pub fn screenshot_finished(
     if let Some(after) = after_capture {
         crate::screenshot_entry::after_capture_extras(after, &png, cx);
     }
-    if behaviour.copies() {
+    // ⌃ held as the screenshot was taken: copy it whatever the after-capture
+    // setting says.
+    if behaviour.copies() || options.copy_to_clipboard {
         let bundle = png.parent().map_or_else(|| png.clone(), Path::to_path_buf);
         let copied = crate::screenshot_output::copy_bundle(bundle, cx);
         cx.spawn(async move |_| {

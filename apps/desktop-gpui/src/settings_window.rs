@@ -2731,7 +2731,8 @@ impl SettingsWindow {
             ]
         };
 
-        let mut sections = self.render_screenshot_output(cx);
+        let mut sections = self.render_capture_settings(cx);
+        sections.extend(self.render_screenshot_output(cx));
         sections.push(
             self.section(
                 tr::settings::screenshots::title(),
@@ -5629,6 +5630,8 @@ fn format_project_name(template: &str) -> String {
 mod screenshot_output_page;
 #[cfg(test)]
 mod server_change_tests;
+
+mod capture_section;
 
 const BITRATE_SLIDER_MIN: f32 = store::MIN_STUDIO_VIDEO_BITRATE_MBPS as f32;
 const BITRATE_SLIDER_MAX: f32 = store::MAX_STUDIO_VIDEO_BITRATE_MBPS as f32;

@@ -1583,6 +1583,16 @@ pub struct OverlayWindow {
     /// When the area hint first drew since it was last hidden.
     selection_hint_started: Option<Instant>,
     selection_hint_redraw: Option<gpui::Task<()>>,
+    /// Where the pointer is on this overlay and the keys held with it, for
+    /// the screenshot picker's crosshair, readout and magnifier.
+    pointer: Option<(f32, f32)>,
+    pointer_modifiers: gpui::Modifiers,
+    /// Read once when the picker opens; it does not change under it.
+    capture_settings: crate::capture_overlay::CaptureSettings,
+    /// The screenshot window picker's windows, front to back, and the one
+    /// under the pointer. `None` until listed.
+    window_stack: Option<Vec<HoveredWindow>>,
+    window_hover: Option<HoveredWindow>,
     _main_subscription: Option<gpui::Subscription>,
 }
 
@@ -1705,6 +1715,12 @@ impl OverlayWindow {
         #[cfg(target_os = "macos")]
         import_legacy_area_selection();
         let area_screen = AreaScreen::of(&display.id(), cx);
+        let pointer = display.raw_handle().logical_bounds().and_then(|bounds| {
+            crate::capture_overlay::pointer_on_display(
+                (bounds.position().x(), bounds.position().y()),
+                logical,
+            )
+        });
         let locked_area = locked_area_for(
             &area_screen,
             logical,
@@ -1763,6 +1779,11 @@ impl OverlayWindow {
             drawn_microphone_fill: Cell::new(None),
             selection_hint_started: None,
             selection_hint_redraw: None,
+            pointer,
+            pointer_modifiers: gpui::Modifiers::default(),
+            capture_settings: crate::capture_overlay::CaptureSettings::load(),
+            window_stack: None,
+            window_hover: None,
             _main_subscription: main_subscription,
         }
     }
@@ -1885,7 +1906,7 @@ impl OverlayWindow {
             // straight to the capture path, which closes these overlays
             // itself (`startRecording`'s screenshot branch,
             // `target-select-overlay.tsx:1995`).
-            cx.defer(move |cx: &mut App| crate::screenshot::take_screenshot(target, cx));
+            self.capture_screenshot(target, window.modifiers(), cx);
             return;
         }
         // Deferred: this runs inside the overlay's own window update and the
@@ -1947,6 +1968,23 @@ impl OverlayWindow {
             if self.backdrop.has_image() {
                 self.backdrop.set_image(None, gpui::Bounds::default());
                 self.backdrop_at = None;
+            }
+            return;
+        }
+        if let Some(frozen) = self.frozen_frame(cx) {
+            if !self
+                .backdrop
+                .image()
+                .is_some_and(|image| Arc::ptr_eq(&image, &frozen))
+            {
+                let size = self.display_size;
+                self.backdrop.set_image(
+                    Some(frozen),
+                    gpui::Bounds::new(
+                        gpui::point(px(0.), px(0.)),
+                        gpui::size(px(size.0), px(size.1)),
+                    ),
+                );
             }
             return;
         }
@@ -2074,6 +2112,22 @@ impl OverlayWindow {
         self.drag.is_some()
     }
 
+    /// The pointer at `point` with `modifiers` held, the way a real move
+    /// reports it, for the capture demo.
+    #[cfg(debug_assertions)]
+    pub(crate) fn probe_pointer(
+        &mut self,
+        point: (f32, f32),
+        modifiers: gpui::Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = gpui::point(px(point.0), px(point.1));
+        self.track_pointer(position, modifiers, window, cx);
+        self.area_mouse_move(position, false, cx);
+        repaint(window, cx);
+    }
+
     /// Move the drawn area `offset` points right, the way a drag would, for
     /// the picker probe's timing.
     #[cfg(debug_assertions)]
@@ -2164,6 +2218,32 @@ impl Render for OverlayWindow {
         #[cfg(target_os = "linux")]
         if self.emptied_for_capture {
             return gpui::Empty.into_any_element();
+        }
+        if let Some(countdown) = crate::capture_overlay::countdown(cx) {
+            return div()
+                .id("overlay-countdown-root")
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.dismiss(cx);
+                    }
+                }))
+                .size_full()
+                .relative()
+                .font_family(crate::theme::UI_FONT)
+                .locale_font()
+                .when(countdown.display != self.display_id, |root| {
+                    root.bg(crate::capture_overlay::countdown_dim())
+                })
+                .when(countdown.display == self.display_id, |root| {
+                    root.child(crate::capture_overlay::countdown_view(
+                        countdown.region,
+                        self.display_size,
+                        countdown.seconds,
+                        countdown.started.elapsed(),
+                    ))
+                })
+                .into_any_element();
         }
         self.sync_appearance(window, cx);
         self.sync_inline_camera(window, cx);
@@ -2269,6 +2349,7 @@ impl Render for OverlayWindow {
             // `body { font-weight: 500 }` (`ui-solid/src/main.css:189-192`).
             .font_weight(FontWeight::MEDIUM)
             .text_color(gpui::white())
+            .children(self.frozen_frame(cx).map(crate::capture_overlay::frozen_layer))
             .child(self.backdrop.layer());
 
         let root = if self.recording_area {
@@ -2633,15 +2714,25 @@ impl OverlayWindow {
         )
     }
 
-    fn render_countdown_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let state = self.countdown_menu.as_ref()?;
-        let current = crate::store::GeneralSettings::load()
-            .recording_countdown
-            .unwrap_or(0);
-        let items = COUNTDOWN_OPTIONS
+    /// The gear's choices: the recording countdown, or in Screenshot mode a
+    /// self-timer for this screenshot (screenshots never read the countdown).
+    fn countdown_menu_items(&self, cx: &App) -> Vec<crate::ui::MenuItem> {
+        let current = if self.recording_mode(cx) == Mode::Screenshot {
+            crate::capture_overlay::armed_timer(cx).unwrap_or(0)
+        } else {
+            crate::store::GeneralSettings::load()
+                .recording_countdown
+                .unwrap_or(0)
+        };
+        COUNTDOWN_OPTIONS
             .iter()
             .map(|(value, label)| crate::ui::MenuItem::new(label(), *value == current))
-            .collect();
+            .collect()
+    }
+
+    fn render_countdown_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let state = self.countdown_menu.as_ref()?;
+        let items = self.countdown_menu_items(cx);
         Some(
             crate::ui::Menu::plain(&self.theme, "overlay-countdown-menu", items, state)
                 .on_select(cx.listener(|this, index: &usize, _, cx| {
@@ -2657,6 +2748,13 @@ impl OverlayWindow {
 
     fn choose_countdown(&mut self, index: usize, cx: &mut Context<Self>) {
         self.countdown_menu = None;
+        if self.recording_mode(cx) == Mode::Screenshot {
+            if let Some((value, _)) = COUNTDOWN_OPTIONS.get(index) {
+                crate::capture_overlay::arm_timer(Some(*value), cx);
+            }
+            cx.notify();
+            return;
+        }
         if let Some((value, _)) = COUNTDOWN_OPTIONS.get(index)
             && !crate::store::set_store_setting(
                 crate::store::GENERAL_SETTINGS,
@@ -2763,6 +2861,9 @@ impl OverlayWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        if self.select.read(cx).recording_mode == Mode::Screenshot {
+            return self.render_screenshot_window_variant(cx);
+        }
         let select = self.select.read(cx);
         let focus = select.focus_window && crate::foreign_window::can_arrange();
         let active = select
@@ -2854,6 +2955,129 @@ impl OverlayWindow {
                     .child(self.render_controls_cluster(self.target(cx), false, cx)),
             )
             .into_any_element()
+    }
+
+    /// The reference's window picker: the window under the pointer under a
+    /// flat blue tint, nothing else on screen, and a click takes it.
+    fn render_screenshot_window_variant(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if self.window_stack.is_none() {
+            self.window_stack = Some(Vec::new());
+            let display = self.display_id.clone();
+            cx.spawn(async move |this, cx| {
+                let stack = cx
+                    .background_executor()
+                    .spawn(async move { crate::capture_overlay::window_stack(&display) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.window_stack = Some(stack);
+                    this.update_window_hover();
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        crate::capture_overlay::cursors::set(crate::capture_overlay::cursors::PickerCursor::Camera);
+        let listed = self.window_stack.as_ref().is_some_and(|stack| !stack.is_empty());
+        let select = self.select.read(cx);
+        let hovered = if listed {
+            self.window_hover.clone()
+        } else {
+            select
+                .hovered_window
+                .as_ref()
+                .or(select.pinned_window.as_ref())
+                .filter(|window| window.display_id == self.display_id)
+                .cloned()
+        };
+        self.window_drawn.set(None);
+        let scale = self.capture_scale;
+        let as_tuple = |window: &HoveredWindow| {
+            let b = window.bounds.scaled(1. / scale);
+            (b.x, b.y, b.width, b.height)
+        };
+        // Only what is visible of the window gets the tint: the windows in
+        // front of it keep their own look, as the reference draws it.
+        let stack = self.window_stack.clone().unwrap_or_default();
+        let tint: Vec<(f32, f32, f32, f32)> = match &hovered {
+            Some(active) => {
+                let front: Vec<_> = stack
+                    .iter()
+                    .take_while(|window| window.id != active.id)
+                    .map(as_tuple)
+                    .collect();
+                crate::capture_overlay::visible_parts(as_tuple(active), &front)
+            }
+            // Over the desktop the whole display is what a click takes.
+            None if listed && self.pointer.is_some() => {
+                let all: Vec<_> = stack.iter().map(as_tuple).collect();
+                crate::capture_overlay::visible_parts(
+                    (0., 0., self.display_size.0, self.display_size.1),
+                    &all,
+                )
+            }
+            None => Vec::new(),
+        };
+        div()
+            .id("window-variant")
+            .size_full()
+            .relative()
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.pointer = Some((f32::from(event.position.x), f32::from(event.position.y)));
+                crate::capture_overlay::cursors::set(
+                    crate::capture_overlay::cursors::PickerCursor::Camera,
+                );
+                if this.update_window_hover() {
+                    repaint(window, cx);
+                }
+            }))
+            .on_click(cx.listener(|this, _, window, cx| {
+                let modifiers = window.modifiers();
+                let listed = this.window_stack.as_ref().is_some_and(|stack| !stack.is_empty());
+                let picked = if listed {
+                    this.window_hover.clone()
+                } else {
+                    this.select.read(cx).hovered_window.clone()
+                };
+                match picked {
+                    Some(picked) => {
+                        let id = picked.id.clone();
+                        this.select
+                            .update(cx, |select, cx| select.set_pinned(picked, cx));
+                        this.capture_screenshot(ScreenCaptureTarget::Window { id }, modifiers, cx);
+                    }
+                    None if listed => {
+                        let id = this.display_id.clone();
+                        this.capture_screenshot(ScreenCaptureTarget::Display { id }, modifiers, cx);
+                    }
+                    None => {}
+                }
+            }))
+            .children(tint.into_iter().map(|(x, y, width, height)| {
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(width))
+                    .h(px(height))
+                    .bg(crate::capture_overlay::window_tint())
+            }))
+            .into_any_element()
+    }
+
+    /// The window under the pointer from the listed stack. True when it
+    /// changed.
+    fn update_window_hover(&mut self) -> bool {
+        let (Some(stack), Some(pointer)) = (self.window_stack.as_ref(), self.pointer) else {
+            return false;
+        };
+        let next = crate::capture_overlay::window_at(stack, pointer, self.capture_scale).cloned();
+        if next != self.window_hover {
+            self.window_hover = next;
+            true
+        } else {
+            false
+        }
     }
 
     /// Recorded pixels per logical point of this display.
@@ -3851,15 +4075,25 @@ impl OverlayWindow {
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                        this.track_pointer(event.position, event.modifiers, window, cx);
                         this.area_hover_at(event.position, window, cx);
                         this.area_mouse_move(event.position, snap_off(&event.modifiers), cx);
                     }))
+                    .on_modifiers_changed(cx.listener(
+                        |this, event: &gpui::ModifiersChangedEvent, window, cx| {
+                            if let Some(pointer) = this.pointer {
+                                let position = gpui::point(px(pointer.0), px(pointer.1));
+                                this.track_pointer(position, event.modifiers, window, cx);
+                            }
+                        },
+                    ))
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseUpEvent, _window, cx| {
                             if event.modifiers.shift {
                                 crate::screenshot_output::skip_background_preset_for_next_capture();
                             }
+                            this.pointer_modifiers = event.modifiers;
                             this.area_mouse_up(event.position, snap_off(&event.modifiers), cx);
                         }),
                     )
@@ -3871,8 +4105,15 @@ impl OverlayWindow {
         }
 
         // The occluder: four `bg-black/45` rectangles around the crop (one
-        // full-screen rectangle while nothing is drawn).
-        let dim: Hsla = gpui::hsla(0., 0., 0., 0.45);
+        // full-screen rectangle while nothing is drawn). The screenshot
+        // picker leaves the screen undimmed.
+        let shot = self.screenshot_aids(cx);
+        let drawing_shot = shot && matches!(self.drag, Some(AreaDrag::Draw { .. }));
+        let dim: Hsla = if shot {
+            gpui::transparent_black()
+        } else {
+            gpui::hsla(0., 0., 0., 0.45)
+        };
         root = match shown {
             None => root.child(div().absolute().inset_0().bg(dim)),
             Some(crop) => root
@@ -3915,11 +4156,20 @@ impl OverlayWindow {
         };
 
         if let Some(shown) = shown {
-            root = root.child(self.render_crop_region(shown, editable));
-            if interactive && self.drag.is_some() {
-                root = root
-                    .child(render_thirds(shown))
-                    .child(self.render_area_size(shown));
+            if drawing_shot {
+                root = root.child(crate::capture_overlay::drawn_selection((
+                    shown.x,
+                    shown.y,
+                    shown.width,
+                    shown.height,
+                )));
+            } else {
+                root = root.child(self.render_crop_region(shown, editable));
+                if interactive && self.drag.is_some() {
+                    root = root
+                        .child(render_thirds(shown))
+                        .child(self.render_area_size(shown));
+                }
             }
             if interactive && self.area_locked {
                 root = root.child(self.render_locked_badge(shown, cx));
@@ -3935,8 +4185,17 @@ impl OverlayWindow {
         if self.recording_area {
             return root;
         }
-        if crop.is_none() && !interacting {
+        if self.screenshot_aids(cx) {
+            self.show_picker_cursor(cx);
+            root = root.children(self.render_capture_aids(window, cx));
+        }
+        if crop.is_none() && !interacting && !shot {
             root = root.child(self.render_selection_hint(hint_started, window, cx));
+        }
+        // The reference draws nothing but the wash and the size while an
+        // area is being drawn.
+        if drawing_shot {
+            return root;
         }
         root = root.child(self.render_area_toolbar(crop, valid, cx));
         if crop.is_some() {
@@ -4529,6 +4788,12 @@ impl OverlayWindow {
     /// Put the area back where the drag found it. False when nothing was
     /// being dragged, so Escape can go on to close the picker.
     pub fn cancel_area_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        // The screenshot picker closes on Escape even mid-drag, as the
+        // reference does; the caller goes on to dismiss.
+        if self.screenshot_aids(cx) {
+            self.drag = None;
+            return false;
+        }
         let Some(drag) = self.drag.take() else {
             return false;
         };
@@ -4657,6 +4922,58 @@ impl OverlayWindow {
             return false;
         }
         let key = keystroke.key.as_str();
+        if self.screenshot_aids(cx) && crate::capture_overlay::countdown(cx).is_none() {
+            let drawing = matches!(self.drag, Some(AreaDrag::Draw { .. }));
+            // The reference keeps growing the selection with Space held.
+            if key == "space" && drawing {
+                return true;
+            }
+            match crate::capture_overlay::picker_key(
+                key,
+                &keystroke.modifiers,
+                self.crop.is_some(),
+                drawing,
+                self.drag.is_some(),
+            ) {
+                crate::capture_overlay::PickerKey::WindowMode => {
+                    // The window picker follows the pointer from here, with
+                    // no window picked in advance.
+                    cx.defer(|cx| {
+                        app_windows::open_target_overlays(
+                            app_windows::OverlayRequest {
+                                mode: TargetType::Window,
+                                recording_mode: Mode::Screenshot,
+                                display: None,
+                                pinned_window: None,
+                            },
+                            cx,
+                        )
+                    });
+                    return true;
+                }
+                crate::capture_overlay::PickerKey::MovePointer(dx, dy)
+                    if crate::capture_overlay::move_pointer_by((dx, dy)) =>
+                {
+                    if let Some((x, y)) = self.pointer {
+                        let next = (
+                            (x + dx).clamp(0., self.display_size.0),
+                            (y + dy).clamp(0., self.display_size.1),
+                        );
+                        self.pointer = Some(next);
+                        if drawing {
+                            self.area_mouse_move(
+                                gpui::point(px(next.0), px(next.1)),
+                                snap_off(&keystroke.modifiers),
+                                cx,
+                            );
+                        }
+                        repaint(window, cx);
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if key == "escape" && self.cancel_area_drag(cx) {
             return true;
         }
@@ -4955,17 +5272,29 @@ impl OverlayWindow {
                         .items_center()
                         .child(self.render_close_button(cx))
                         .child(self.render_start_button(target, disabled, mode, cx))
-                        .child(
+                        .when(
+                            mode != Mode::Screenshot
+                                || crate::capture_overlay::SELF_TIMER_SUPPORTED,
+                            |row| row.child(
                             self.hinted(
                                 self.glass_button(36.).id("overlay-countdown"),
                                 "overlay-countdown",
-                                Hint::new(tr::overlay::countdown_title())
-                                    .body(tr::overlay::countdown_body()),
+                                if mode == Mode::Screenshot {
+                                    Hint::new(tr::capture_overlay::timer::hint_title())
+                                        .body(tr::capture_overlay::timer::hint_body())
+                                } else {
+                                    Hint::new(tr::overlay::countdown_title())
+                                        .body(tr::overlay::countdown_body())
+                                },
                                 cx,
                             )
                             .child(
                                 svg()
-                                    .path("icons/gear.svg")
+                                    .path(if mode == Mode::Screenshot {
+                                        "icons/timer.svg"
+                                    } else {
+                                        "icons/gear.svg"
+                                    })
                                     .size(px(20.))
                                     .text_color(theme.gray_12),
                             )
@@ -4976,15 +5305,7 @@ impl OverlayWindow {
                             .on_click(cx.listener(
                                 |this, event: &gpui::ClickEvent, _, cx| {
                                     cx.stop_propagation();
-                                    let current = crate::store::GeneralSettings::load()
-                                        .recording_countdown
-                                        .unwrap_or(0);
-                                    let items = COUNTDOWN_OPTIONS
-                                        .iter()
-                                        .map(|(value, label)| {
-                                            crate::ui::MenuItem::new(label(), *value == current)
-                                        })
-                                        .collect::<Vec<_>>();
+                                    let items = this.countdown_menu_items(cx);
                                     this.mode_menu = None;
                                     this.device_menu = None;
                                     this.aspect_menu = None;
@@ -4994,7 +5315,8 @@ impl OverlayWindow {
                                     cx.notify();
                                 },
                             )),
-                        ),
+                            )
+                            ),
                 ),
             )
             .when(mode != Mode::Screenshot, |cluster| {
@@ -5301,6 +5623,7 @@ impl OverlayWindow {
     }
 
     fn area_mouse_down(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        tracing::debug!(?position, locked = self.area_locked, "area mouse down");
         if self.recording_area {
             return;
         }
@@ -5355,7 +5678,53 @@ impl OverlayWindow {
             }
         };
         self.sync_area_camera(cx);
+        if self.screenshot_aids(cx) {
+            self.watch_for_release(cx);
+        }
         cx.notify();
+    }
+
+    /// A release the overlay never hears about (seen with other apps'
+    /// windows under the picker) would leave the drag stuck: when the
+    /// window server says the button is up and the drag is still going, it
+    /// ends where the pointer last was.
+    fn watch_for_release(&mut self, cx: &mut Context<Self>) {
+        // Only a drag the button is really holding: the picker probe drags
+        // with the button up.
+        if crate::capture_overlay::primary_button_down() != Some(true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(30))
+                    .await;
+                let Ok(dragging) = this.read_with(cx, |this, _| this.drag.is_some()) else {
+                    return;
+                };
+                if !dragging {
+                    return;
+                }
+                if crate::capture_overlay::primary_button_down() != Some(false) {
+                    continue;
+                }
+                // Give a release already on its way a frame to arrive.
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                this.update(cx, |this, cx| {
+                    if this.drag.is_some()
+                        && let Some(pointer) = this.pointer
+                    {
+                        tracing::info!("the release never arrived; ending the drag");
+                        this.area_mouse_up(gpui::point(px(pointer.0), px(pointer.1)), false, cx);
+                    }
+                })
+                .ok();
+                return;
+            }
+        })
+        .detach();
     }
 
     fn snap_free_area_to_ratio(
@@ -5388,10 +5757,29 @@ impl OverlayWindow {
         if self.recording_area {
             return;
         }
-        let Some(drag) = &self.drag else { return };
         let x = f32::from(position.x).clamp(0., self.display_size.0);
         let y = f32::from(position.y).clamp(0., self.display_size.1);
+        let Some(drag) = &self.drag else { return };
 
+        if self.pointer_modifiers.alt
+            && self.area_ratio.is_none()
+            && self.screenshot_aids(cx)
+            && let AreaDrag::Draw { anchor, .. } = drag
+        {
+            let (left, top, width, height) =
+                crate::capture_overlay::centred_rect(*anchor, (x, y), self.display_size);
+            self.crop = Some(AreaRect {
+                x: left,
+                y: top,
+                width,
+                height,
+            });
+            self.snap_guides.clear();
+            self.area_snapped = None;
+            self.area_camera_pending = true;
+            cx.notify();
+            return;
+        }
         let ratio = self.area_ratio.map(ratio_value);
         let moving = matches!(drag, AreaDrag::Move { .. });
         let mut snapped = None;
@@ -5512,6 +5900,7 @@ impl OverlayWindow {
     }
 
     fn area_mouse_up(&mut self, position: Point<Pixels>, free: bool, cx: &mut Context<Self>) {
+        tracing::debug!(?position, dragging = self.drag.is_some(), "area mouse up");
         if self.recording_area {
             return;
         }
@@ -5554,9 +5943,158 @@ impl OverlayWindow {
             && self.select.read(cx).recording_mode == Mode::Screenshot
             && let Some(target) = self.target(cx)
         {
-            cx.defer(move |cx: &mut App| crate::screenshot::take_screenshot(target, cx));
+            let modifiers = self.pointer_modifiers;
+            self.capture_screenshot(target, modifiers, cx);
         }
         cx.notify();
+    }
+
+    fn screenshot_aids(&self, cx: &App) -> bool {
+        let select = self.select.read(cx);
+        !self.recording_area
+            && select.recording_mode == Mode::Screenshot
+            && select.mode == Some(TargetType::Area)
+    }
+
+    /// The crosshair while picking, unless the pointer is on a selection
+    /// it can move or resize, where Cap's own cursors stay.
+    fn show_picker_cursor(&self, cx: &App) {
+        let on_selection = self.area_hover.is_some()
+            || matches!(
+                self.drag,
+                Some(AreaDrag::Move { .. } | AreaDrag::Resize { .. })
+            );
+        if self.screenshot_aids(cx) && !on_selection {
+            crate::capture_overlay::cursors::set(
+                crate::capture_overlay::cursors::PickerCursor::Crosshair,
+            );
+        }
+    }
+
+    fn frozen_frame(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
+        (self.select.read(cx).recording_mode == Mode::Screenshot)
+            .then(|| crate::capture_overlay::frozen_frame(&self.display_id, cx))
+            .flatten()
+    }
+
+    fn track_pointer(
+        &mut self,
+        position: Point<Pixels>,
+        modifiers: gpui::Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let point = (f32::from(position.x), f32::from(position.y));
+        let changed = self.pointer != Some(point) || self.pointer_modifiers != modifiers;
+        self.pointer = Some(point);
+        self.pointer_modifiers = modifiers;
+        self.show_picker_cursor(cx);
+        let follows_pointer = self.capture_settings.show_coordinates
+            || self.capture_settings.crosshair != crate::capture_overlay::CrosshairMode::Disabled;
+        if changed && follows_pointer && self.drag.is_none() && self.screenshot_aids(cx) {
+            repaint(window, cx);
+        }
+    }
+
+    fn render_capture_aids(&self, window: &Window, cx: &App) -> Vec<gpui::AnyElement> {
+        let Some(pointer) = self.pointer.filter(|_| self.is_active_display(window, cx)) else {
+            return Vec::new();
+        };
+        let settings = self.capture_settings;
+        let display = self.display_size;
+        let mut aids = Vec::new();
+        let crosshair = settings.crosshair.shows(self.pointer_modifiers.platform);
+        if crosshair {
+            aids.push(crate::capture_overlay::crosshair(pointer, display).into_any_element());
+        }
+        let drawn = match self.drag {
+            Some(AreaDrag::Draw { .. }) => self.crop.map(|crop| (crop.width, crop.height)),
+            _ => None,
+        };
+        let label =
+            crate::capture_overlay::readout_label(pointer, drawn, settings.show_coordinates);
+        let loupe = (crosshair && settings.magnifier_enabled())
+            .then(|| self.frozen_frame(cx).or_else(|| self.backdrop.image()))
+            .flatten()
+            .and_then(|image| {
+                crate::capture_overlay::loupe(pointer, display, &image, label.clone())
+            });
+        match loupe {
+            Some(loupe) => aids.push(loupe.into_any_element()),
+            None => {
+                if let Some(label) = label {
+                    aids.push(
+                        crate::capture_overlay::readout(pointer, display, label)
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        aids
+    }
+
+    fn capture_region(&self, target: &ScreenCaptureTarget, cx: &App) -> (f32, f32, f32, f32) {
+        let whole = (0., 0., self.display_size.0, self.display_size.1);
+        match target {
+            ScreenCaptureTarget::Area { .. } => self
+                .crop
+                .map_or(whole, |crop| (crop.x, crop.y, crop.width, crop.height)),
+            ScreenCaptureTarget::Window { .. } => self
+                .select
+                .read(cx)
+                .active_window()
+                .filter(|window| window.display_id == self.display_id)
+                .and_then(|window| {
+                    window
+                        .bounds
+                        .scaled(1. / self.capture_scale)
+                        .intersected(self.display_size)
+                })
+                .map_or(whole, |bounds| {
+                    (bounds.x, bounds.y, bounds.width, bounds.height)
+                }),
+            _ => whole,
+        }
+    }
+
+    /// Every screenshot the picker takes: with the keys held as it was taken,
+    /// from the frozen frame when the screen is frozen, after the self-timer
+    /// when one is armed.
+    fn capture_screenshot(
+        &mut self,
+        target: ScreenCaptureTarget,
+        modifiers: gpui::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let mut options = crate::capture_overlay::CaptureOptions::from_modifiers(&modifiers);
+        options.remember_area = matches!(target, ScreenCaptureTarget::Area { .. });
+        let region = self.capture_region(&target, cx);
+        if let Some(seconds) = crate::capture_overlay::armed_timer(cx) {
+            options.cursor = Some(true);
+            let display = self.display_id.clone();
+            self.drag = None;
+            self.snap_guides.clear();
+            cx.defer(move |cx: &mut App| {
+                crate::capture_overlay::start_countdown(
+                    target, options, display, region, seconds, cx,
+                )
+            });
+            cx.notify();
+            return;
+        }
+        if let Some(frozen) = self.frozen_frame(cx) {
+            let size = frozen.size(0);
+            options.frozen = crate::capture_overlay::pixel_rect(
+                region,
+                self.display_size,
+                (size.width.0 as u32, size.height.0 as u32),
+            )
+            .map(|rect| crate::capture_overlay::FrozenCrop {
+                image: frozen,
+                rect,
+            });
+        }
+        cx.defer(move |cx: &mut App| crate::screenshot::take_screenshot_with(target, options, cx));
     }
 }
 

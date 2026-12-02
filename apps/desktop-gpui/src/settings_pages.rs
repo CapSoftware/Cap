@@ -934,6 +934,15 @@ impl SettingsWindow {
 
 const SCREENSHOT_SHORTCUTS: [&str; 3] = ["screenshotArea", "screenshotWindow", "screenshotDisplay"];
 
+#[cfg(any(target_os = "macos", windows))]
+const CAPTURE_EXTRA_SHORTCUTS: &[&str] = &[
+    crate::hotkeys::PREVIOUS_AREA_HOTKEY,
+    crate::hotkeys::SELF_TIMER_HOTKEY,
+];
+
+#[cfg(not(any(target_os = "macos", windows)))]
+const CAPTURE_EXTRA_SHORTCUTS: &[&str] = &[crate::hotkeys::PREVIOUS_AREA_HOTKEY];
+
 const RECORDING_SHORTCUTS: [&str; 8] = [
     "startRecording",
     "startStudioRecording",
@@ -974,6 +983,7 @@ const SHORTCUT_SAVED_NOTICE: std::time::Duration = std::time::Duration::from_sec
 fn page_shortcuts() -> impl Iterator<Item = &'static str> {
     SCREENSHOT_SHORTCUTS
         .iter()
+        .chain(CAPTURE_EXTRA_SHORTCUTS.iter())
         .chain(RECORDING_SHORTCUTS.iter())
         .chain(WHILE_RECORDING_SHORTCUTS.iter())
         .chain(MEETING_SHORTCUTS.iter())
@@ -1214,6 +1224,8 @@ fn shortcut_label(action: &str) -> &'static str {
         "screenshotArea" => tr::settings::shortcuts::label::screenshot_area(),
         "screenshotWindow" => tr::settings::shortcuts::label::screenshot_window(),
         "screenshotDisplay" => tr::settings::shortcuts::label::screenshot_display(),
+        crate::hotkeys::PREVIOUS_AREA_HOTKEY => tr::capture_overlay::action::previous_area(),
+        crate::hotkeys::SELF_TIMER_HOTKEY => tr::capture_overlay::action::self_timer(),
         "startRecording" => tr::settings::shortcuts::label::start_selected(),
         "startStudioRecording" => tr::settings::shortcuts::label::start_studio(),
         "startInstantRecording" => tr::settings::shortcuts::label::start_instant(),
@@ -1315,6 +1327,14 @@ fn shortcut_effect(
                 phrase: tr::settings::shortcuts::effect::screenshot_display_save,
                 sentence: tr::settings::shortcuts::sentence::screenshot_display_save,
             },
+        },
+        crate::hotkeys::PREVIOUS_AREA_HOTKEY => ShortcutEffect {
+            phrase: tr::capture_overlay::shortcut::previous_area_phrase,
+            sentence: tr::capture_overlay::shortcut::previous_area_sentence,
+        },
+        crate::hotkeys::SELF_TIMER_HOTKEY => ShortcutEffect {
+            phrase: tr::capture_overlay::shortcut::self_timer_phrase,
+            sentence: tr::capture_overlay::shortcut::self_timer_sentence,
         },
         "startStudioRecording" => studio_start_effect(settings),
         "startInstantRecording" => instant_start_effect(settings),

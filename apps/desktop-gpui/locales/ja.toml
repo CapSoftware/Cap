@@ -4847,3 +4847,41 @@ title = "サウンド"
 black = "黒"
 gradient = "グラデーション{number}"
 white = "白"
+
+[capture_overlay.action]
+previous_area = "前回の範囲をキャプチャ"
+self_timer = "セルフタイマー"
+
+[capture_overlay.shortcut]
+previous_area_phrase = "前回の範囲をもう一度キャプチャ"
+previous_area_sentence = "ピッカーを開かずに前回の範囲をもう一度キャプチャします。"
+self_timer_phrase = "範囲を選んでセルフタイマー後にキャプチャ"
+self_timer_sentence = "範囲を選ぶと、セルフタイマー終了時にキャプチャされます。"
+
+[capture_overlay.crosshair]
+disabled = "無効"
+always = "常に"
+hold_command = "⌘を押している間"
+hold_windows = "Winを押している間"
+hold_super = "Superを押している間"
+
+[capture_overlay.timer]
+hint_title = "セルフタイマー"
+hint_body = "選択してから数秒待ってスクリーンショットを撮ります。"
+
+[capture_overlay.settings]
+capture_title = "キャプチャ"
+crosshair_title = "十字線"
+timer_label = "セルフタイマーの間隔"
+timer_description = "スクリーンショットを撮るまでセルフタイマーが待つ時間です。"
+timer_value = "{seconds}秒"
+cursor_label = "スクリーンショットにカーソルを表示"
+cursor_description = "全画面とセルフタイマーのスクリーンショットのみ含まれます。"
+freeze_label = "スクリーンショット時に画面を固定"
+freeze_description = "静止した画面上で選択し、ホバー状態やメニュー、動く内容を捉えます。"
+coordinates_label = "座標を表示"
+coordinates_description = "選択を始める前にポインタの位置を表示します。"
+crosshair_label = "十字線"
+crosshair_description = "範囲を選ぶ間、ポインタを通る線を表示します。"
+magnifier_label = "拡大鏡を表示"
+magnifier_description = "ポインタの下のピクセルを拡大表示します。先に十字線をオンにしてください。"

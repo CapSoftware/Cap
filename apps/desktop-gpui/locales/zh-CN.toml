@@ -4847,3 +4847,41 @@ title = "声音"
 black = "黑色"
 gradient = "渐变 {number}"
 white = "白色"
+
+[capture_overlay.action]
+previous_area = "截取上次区域"
+self_timer = "自拍定时"
+
+[capture_overlay.shortcut]
+previous_area_phrase = "再次截取上次的区域"
+previous_area_sentence = "不打开选择器，直接再次截取上次的区域。"
+self_timer_phrase = "选择区域并在定时结束后截取"
+self_timer_sentence = "选择一个区域，定时结束时截取。"
+
+[capture_overlay.crosshair]
+disabled = "禁用"
+always = "始终"
+hold_command = "按下 ⌘ 时"
+hold_windows = "按下 Win 时"
+hold_super = "按下 Super 时"
+
+[capture_overlay.timer]
+hint_title = "自拍定时"
+hint_body = "选择后等待几秒再截图。"
+
+[capture_overlay.settings]
+capture_title = "截取"
+crosshair_title = "十字线"
+timer_label = "定时间隔"
+timer_description = "定时器在截图前等待的时长。"
+timer_value = "{seconds} 秒"
+cursor_label = "在截图中显示光标"
+cursor_description = "仅全屏和定时截图包含光标。"
+freeze_label = "截图时冻结屏幕"
+freeze_description = "在静止画面上选择，以截取悬停状态、菜单或运动中的内容。"
+coordinates_label = "显示坐标"
+coordinates_description = "开始选择前显示指针的位置。"
+crosshair_label = "十字线"
+crosshair_description = "选择区域时穿过指针的线条。"
+magnifier_label = "显示放大镜"
+magnifier_description = "放大指针下方的像素。请先开启十字线。"
