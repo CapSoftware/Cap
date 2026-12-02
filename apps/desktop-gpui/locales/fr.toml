@@ -4694,3 +4694,4 @@ guide_trouble_straight = "Lorsque vous ne faites pas défiler parfaitement à la
 guide_trouble_fast = "Lorsque vous faites défiler trop vite."
 next = "Suivant"
 start_capturing = "Commencer la capture"
+grab_failed = "Cap ne peut pas capturer cette zone pour l'instant. Cliquez sur Terminé pour garder ce qui a été capturé."

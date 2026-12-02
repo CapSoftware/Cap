@@ -4694,3 +4694,4 @@ guide_trouble_straight = "完全に縦方向または横方向にスクロール
 guide_trouble_fast = "速くスクロールしすぎたとき。"
 next = "次へ"
 start_capturing = "キャプチャを開始"
+grab_failed = "現在この範囲をキャプチャできません。「完了」をクリックすると、ここまでの内容を保存します。"

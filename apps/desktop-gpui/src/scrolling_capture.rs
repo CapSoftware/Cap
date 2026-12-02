@@ -41,6 +41,7 @@ const PREVIEW_INTERVAL: Duration = Duration::from_millis(100);
 const UI_TICK: Duration = Duration::from_millis(50);
 const SLOW_DOWN_HOLD: Duration = Duration::from_millis(900);
 const FIRST_GRAB_DELAY: Duration = Duration::from_millis(200);
+const FAILED_GRABS_SHOWN: u32 = 30;
 
 const PILL_HEIGHT: f32 = 30.;
 const CANCEL_WIDTH: f32 = 102.;
@@ -66,6 +67,8 @@ pub(crate) const EDITOR_MAX_SIDE: u32 = 8192;
 /// Escape reaches a capture only through the global hotkey, which only
 /// macOS registers; elsewhere the Ready bar keeps a Cancel button.
 const ESCAPE_IS_GLOBAL: bool = cfg!(target_os = "macos");
+
+const IN_REGION_PANELS: bool = cfg!(target_os = "macos");
 
 static PICKER_ARMED: AtomicBool = AtomicBool::new(false);
 
@@ -505,6 +508,7 @@ struct Report {
     full: bool,
     cursor_outside: bool,
     auto_ended: bool,
+    grab_failed: bool,
 }
 
 struct Shared {
@@ -590,6 +594,7 @@ fn run_capture(
     let global = region.global();
     let scroll_step = (region.local.height * 0.3).clamp(40., 300.) as i32;
 
+    let mut failed_grabs = 0u32;
     std::thread::sleep(FIRST_GRAB_DELAY);
     timings.started = Some(Instant::now());
     while !shared.stop.load(Ordering::Acquire) {
@@ -598,9 +603,17 @@ fn run_capture(
         let frame = grabber.grab(&region, &target, below);
         let grabbed = tick.elapsed();
         let Some(frame) = frame else {
+            failed_grabs = failed_grabs.saturating_add(1);
+            if failed_grabs == FAILED_GRABS_SHOWN {
+                tracing::warn!("scrolling capture cannot grab the region");
+                if let Ok(mut report) = shared.report.lock() {
+                    report.grab_failed = true;
+                }
+            }
             std::thread::sleep(FRAME_INTERVAL);
             continue;
         };
+        failed_grabs = 0;
         let step = stitcher.push(frame);
         let stitched = tick.elapsed().saturating_sub(grabbed);
         timings.frames += 1;
@@ -669,6 +682,7 @@ fn run_capture(
             report.full = stitcher.is_full();
             report.cursor_outside = cursor_outside;
             report.auto_ended |= auto_ended;
+            report.grab_failed = false;
         }
 
         if let Some(rest) = FRAME_INTERVAL.checked_sub(tick.elapsed()) {
@@ -975,6 +989,7 @@ enum Phase {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Status {
+    GrabFailed,
     Full,
     NeedsPermission,
     SlowDown,
@@ -986,6 +1001,7 @@ enum Status {
 impl Status {
     fn text(self) -> Option<&'static str> {
         Some(match self {
+            Self::GrabFailed => tr::scrolling_capture::grab_failed(),
             Self::Full => tr::scrolling_capture::full(),
             Self::NeedsPermission => tr::scrolling_capture::needs_permission(),
             Self::SlowDown => tr::scrolling_capture::slow_down(),
@@ -1003,11 +1019,14 @@ struct Snapshot {
     slow_down: bool,
     full: bool,
     cursor_outside: bool,
+    grab_failed: bool,
 }
 
 fn status(phase: Phase, snapshot: Snapshot, auto: bool, needs_permission: bool) -> Status {
     if phase == Phase::Ready {
         Status::Quiet
+    } else if snapshot.grab_failed {
+        Status::GrabFailed
     } else if snapshot.full {
         Status::Full
     } else if needs_permission {
@@ -1101,6 +1120,7 @@ impl ScrollSession {
                     .is_some_and(|lost| lost.elapsed() < SLOW_DOWN_HOLD),
                 full: report.full,
                 cursor_outside: report.cursor_outside,
+                grab_failed: report.grab_failed,
             };
             if snapshot != self.snapshot {
                 self.snapshot = snapshot;
@@ -1290,7 +1310,19 @@ fn open_capture_panels(session: gpui::Entity<ScrollSession>, cx: &mut App) {
     if !current {
         return;
     }
-    let region = session.read(cx).region.clone();
+    let (region, grabbed_beneath) = {
+        let session = session.read(cx);
+        (
+            session.region.clone(),
+            session.shared.below_window.load(Ordering::Acquire) != 0,
+        )
+    };
+    // Only a grab from beneath the backdrop keeps panels inside the region
+    // out of the frames; elsewhere capture exclusion can be refused (remote
+    // and virtual displays on Windows), so they stay off.
+    if !IN_REGION_PANELS || !grabbed_beneath {
+        return;
+    }
     let display = region.display_bounds;
     let level = platform::target_overlay_level();
     let mut opened = Vec::new();
@@ -2524,6 +2556,11 @@ mod tests {
         assert_eq!(status(capturing, fast, true, true), Status::NeedsPermission);
         let full = Snapshot { full: true, ..fast };
         assert_eq!(status(capturing, full, true, true), Status::Full);
+        let failed = Snapshot {
+            grab_failed: true,
+            ..full
+        };
+        assert_eq!(status(capturing, failed, true, true), Status::GrabFailed);
         assert_eq!(Status::Quiet.text(), None);
     }
 

@@ -4694,3 +4694,4 @@ guide_trouble_straight = "Cuando no te desplazas totalmente en vertical u horizo
 guide_trouble_fast = "Cuando te desplazas demasiado rápido."
 next = "Siguiente"
 start_capturing = "Empezar a capturar"
+grab_failed = "Cap no puede capturar esta área ahora. Haz clic en Listo para guardar lo capturado."
