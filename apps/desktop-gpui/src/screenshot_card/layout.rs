@@ -21,6 +21,8 @@ pub const GAP: f32 = 10.;
 pub const PADDING: f32 = 12.;
 /// How much of the tab the folded stack leaves at the bottom edge.
 pub const TAB_HEIGHT: f32 = 31.;
+/// How far above the tab a folding card's top stops.
+pub const TAB_TUCK: f32 = 7.;
 /// How far a two-finger swipe has to travel before it counts.
 pub const SWIPE_DISTANCE: f32 = 70.;
 /// How many closed captures Restore Last Capture can bring back.
@@ -94,6 +96,14 @@ pub fn stack_bounds(
         ),
         size: size(width, height),
     }
+}
+
+/// How far the stack slides down when it folds: until the first card's top
+/// sits [`TAB_TUCK`] above the tab, so the cards go in under it. 213 pt at
+/// the default size with a hidden Dock, as measured.
+pub fn fold_distance(work_area: Bounds<Pixels>, first_card_top: Pixels) -> f32 {
+    let tab_top = work_area.origin.y + work_area.size.height - px(TAB_HEIGHT);
+    f32::from(tab_top - px(TAB_TUCK) - first_card_top).max(0.)
 }
 
 /// The tab at the bottom edge that brings a hidden stack back: as wide as a
@@ -304,6 +314,20 @@ mod tests {
         assert_eq!(tab.origin.x, px(EDGE));
         let right = tab_bounds(work_area(), Side::Right, 210.);
         assert_eq!(right.origin.x + right.size.width, px(1440. - EDGE));
+    }
+
+    #[test]
+    fn folding_slides_the_stack_213_pt_with_the_dock_hidden() {
+        let full = Bounds {
+            origin: point(px(0.), px(25.)),
+            size: size(px(1440.), px(1415.)),
+        };
+        let first = stack_bounds(full, px(1440.), Side::Left, 210., 150., 1, 0.);
+        let card_top = first.origin.y + px(PADDING);
+        assert_eq!(fold_distance(full, card_top), 213.);
+        // A larger card starts higher, so it travels further.
+        let big = stack_bounds(full, px(1440.), Side::Left, 270., 193., 1, 0.);
+        assert_eq!(fold_distance(full, big.origin.y + px(PADDING)), 256.);
     }
 
     #[test]

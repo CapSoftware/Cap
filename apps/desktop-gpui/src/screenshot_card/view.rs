@@ -3,8 +3,7 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity, FontWeight,
-    Hsla,
+    AnyElement, App, Context, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit,
     ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, SharedString,
     StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Window, div, img,
@@ -243,16 +242,18 @@ impl CardView {
                     .path(icon)
                     .size(px(12.))
                     .text_color(gpui::rgb(0x121212))
-                    .group_hover(group, |style| style.text_color(gpui::rgb(0x353535))),
+                    .group_hover(group.clone(), |style| style.text_color(gpui::rgb(0x353535))),
             )
-            .tooltip_show_delay(anim::TOOLTIP_DELAY)
-            .tooltip(move |_, cx| {
-                let tip = ui::Tooltip::new(&theme, label);
-                let tip = match key {
-                    Some(key) => tip.keys(key.chips().iter().copied()),
-                    None => tip,
-                };
-                fade_in(tip, cx)
+            .on_hover({
+                let model = self.model.clone();
+                let chips: &'static [&'static str] = key.map_or(&[], |key| key.chips());
+                move |hovered: &bool, _, cx| {
+                    let hovered = *hovered;
+                    let tip = (theme, label, chips);
+                    model.update(cx, |stack, cx| {
+                        stack.tip_hover(group.clone(), tip, hovered, cx)
+                    });
+                }
             })
             .on_click(on_click)
             .into_any_element()
@@ -270,8 +271,9 @@ impl CardView {
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let theme = self.theme;
+        let id: gpui::ElementId = id.into();
         div()
-            .id(id.into())
+            .id(id.clone())
             .h(px(PILL_HEIGHT))
             .px(px(11.))
             .flex()
@@ -296,12 +298,16 @@ impl CardView {
                     this.child(label)
                 }
             })
-            .tooltip_show_delay(anim::TOOLTIP_DELAY)
-            .tooltip(move |_, cx| {
-                fade_in(
-                    ui::Tooltip::new(&theme, tooltip).keys(key.chips().iter().copied()),
-                    cx,
-                )
+            .on_hover({
+                let model = self.model.clone();
+                let owner: SharedString = format!("{id:?}").into();
+                move |hovered: &bool, _, cx| {
+                    let hovered = *hovered;
+                    let tip = (theme, tooltip, key.chips());
+                    model.update(cx, |stack, cx| {
+                        stack.tip_hover(owner.clone(), tip, hovered, cx)
+                    });
+                }
             })
             .on_click(on_click)
             .into_any_element()
@@ -723,16 +729,17 @@ impl Render for CardView {
         }
         let now = std::time::Instant::now();
         let reduce = cx.reduce_motion();
-        let (cards, fold_anim, leave_distance): (Vec<CardSnapshot>, _, _) = {
+        let (cards, fold_anim, leave_distance, distance, extend): (Vec<CardSnapshot>, _, _, _, _) = {
             let stack = self.model.read(cx);
             (
                 stack.visible_cards().map(CardSnapshot::from).collect(),
                 stack.fold_anim,
                 stack.leave_distance(),
+                stack.fold_distance,
+                stack.extend,
             )
         };
         // Sliding into the tab, or back out of it.
-        let height = f32::from(window.viewport_size().height);
         let mut animating = false;
         let stack_y = match fold_anim {
             Some((since, hiding)) => {
@@ -747,9 +754,9 @@ impl Render for CardView {
                 };
                 animating |= p < 1.;
                 if hiding {
-                    height * anim::EASE_OUT.at(p)
+                    distance * anim::EASE_OUT.at(p)
                 } else {
-                    height * (1. - anim::RESTORE.at(p))
+                    distance * (1. - anim::RESTORE.at(p))
                 }
             }
             None => 0.,
@@ -780,6 +787,10 @@ impl Render for CardView {
         div()
             .id("screenshot-card-stack")
             .size_full()
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                let at = window.bounds().origin + event.position;
+                this.model.update(cx, |stack, _| stack.pointer_moved(at));
+            }))
             .flex()
             .flex_col()
             .justify_end()
@@ -804,7 +815,8 @@ impl Render for CardView {
                 this.update_stack(cx, |stack, cx| stack.swipe(id, phase, dx, dy, cx));
             }))
             .pt(px(layout::PADDING))
-            .pb(px(layout::PADDING))
+            // The window may have grown below the stack for a fold slide.
+            .pb(px(layout::PADDING + extend))
             .pl(px(inset_left))
             .pr(px(inset_right))
             .font_family(crate::theme::UI_FONT)
@@ -857,31 +869,5 @@ impl From<&Card> for CardSnapshot {
             added: card.added,
             swipe_dx: card.swipe_dx,
         }
-    }
-}
-
-/// A tooltip that fades in over the measured 95 ms. Each one gets its own
-/// animation id, so every showing fades in rather than only the first.
-fn fade_in(tooltip: ui::Tooltip, cx: &mut App) -> gpui::AnyView {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let inner = cx.new(|_| tooltip);
-    cx.new(|_| FadeIn { inner, id }).into()
-}
-
-struct FadeIn {
-    inner: Entity<ui::Tooltip>,
-    id: u64,
-}
-
-impl Render for FadeIn {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let ease = anim::EASE;
-        div().child(self.inner.clone()).with_animation(
-            ("screenshot-card-tooltip", self.id),
-            Animation::new(anim::TOOLTIP_IN).with_easing(move |t| ease.at(t)),
-            |element, delta| element.opacity(delta),
-        )
     }
 }

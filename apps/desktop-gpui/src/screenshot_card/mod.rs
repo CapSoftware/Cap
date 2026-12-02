@@ -18,6 +18,7 @@ mod layout;
 mod native;
 mod preview;
 pub mod settings;
+mod tooltip;
 pub(crate) mod settings_ui;
 mod view;
 
@@ -172,6 +173,17 @@ pub(crate) struct Stack {
     pub dragging: Option<u64>,
     /// The stack sliding into the tab (`true`) or back out of it.
     pub fold_anim: Option<(Instant, bool)>,
+    /// How far that slide goes.
+    pub fold_distance: f32,
+    /// How far the window has grown below the stack so the slide is not cut
+    /// off at its edge.
+    pub extend: f32,
+    /// Where the pointer last was over the stack, in screen points.
+    pointer: Option<gpui::Point<gpui::Pixels>>,
+    /// The control the pointer rests on, waiting for its tooltip.
+    tip_owner: Option<gpui::SharedString>,
+    tip_pending: Option<Task<()>>,
+    tip_window: Option<WindowHandle<tooltip::TipView>>,
     /// Where the open window sits, for placing the preview beside a card.
     placed: Option<Placed>,
     preview: Option<(u64, WindowHandle<preview::PreviewView>)>,
@@ -438,6 +450,7 @@ pub fn hide_for(capture: Capture, cx: &mut App) -> bool {
     let visible = model.read(cx).window.is_some();
     let (handle, preview) = model.update(cx, |stack, cx| {
         stack.set_hidden(capture, true, cx);
+        stack.close_tip_now(cx);
         stack.release_keys(cx);
         stack.shape = None;
         (stack.window.take(), stack.preview.take())
@@ -668,7 +681,7 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
     let bounds = if shape.folded {
         layout::tab_bounds(work_area, shape.side, shape.card_width)
     } else {
-        layout::stack_bounds(
+        let mut bounds = layout::stack_bounds(
             work_area,
             screen_bottom,
             shape.side,
@@ -676,7 +689,10 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
             card_height,
             shape.cards,
             shape.lifted,
-        )
+        );
+        // Coming back from the tab: room below for the cards to rise from.
+        bounds.size.height += gpui::px(model.read(cx).extend);
+        bounds
     };
     let view_model = model.clone();
     let handle = cx.open_window(
@@ -729,6 +745,41 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
         .ok()
         .flatten();
     crate::app_windows::remove_popup_window_chrome(native, cx);
+}
+
+/// Grows the window downward by `extra` points (shrinks it for a negative
+/// value), keeping its top where it is. False where the platform cannot
+/// move a window's frame directly.
+fn grow_window(handle: WindowHandle<CardView>, extra: f32, cx: &mut App) -> bool {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let Ok((Some(native), scale)) = handle.update(cx, |_, window, _| {
+            (platform::native_window(window), window.scale_factor())
+        }) else {
+            return false;
+        };
+        let (x, y, width, height) = platform::window_frame(&native);
+        if width <= 0. {
+            return false;
+        }
+        let extra = f64::from(extra);
+        #[cfg(target_os = "macos")]
+        {
+            // AppKit frames grow up from the bottom-left corner.
+            let _ = scale;
+            platform::set_window_frame(&native, x, y - extra, width, height + extra);
+        }
+        #[cfg(windows)]
+        {
+            platform::set_window_frame(&native, x, y, width, height + extra * f64::from(scale));
+        }
+        true
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (handle, extra, cx);
+        false
+    }
 }
 
 fn resize_window(handle: WindowHandle<CardView>, shape: Shape, cx: &mut App) {
@@ -811,6 +862,76 @@ impl Stack {
     fn release_keys(&mut self, cx: &mut App) {
         self.keys.release(cx);
         self.hovered = None;
+    }
+
+    pub fn pointer_moved(&mut self, at: gpui::Point<gpui::Pixels>) {
+        self.pointer = Some(at);
+    }
+
+    /// The pointer came onto (or left) a control with a tooltip. Each
+    /// control waits the full delay again; leaving fades the shown one out.
+    pub fn tip_hover(
+        &mut self,
+        key: gpui::SharedString,
+        tip: (crate::theme::Theme, &'static str, &'static [&'static str]),
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if hovered {
+            self.hide_tip(cx);
+            self.tip_owner = Some(key.clone());
+            self.tip_pending = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(anim::TOOLTIP_DELAY).await;
+                this.update(cx, |stack, cx| stack.show_tip(&key, tip, cx)).ok();
+            }));
+        } else if self.tip_owner.as_ref() == Some(&key) {
+            self.tip_owner = None;
+            self.hide_tip(cx);
+        }
+    }
+
+    fn show_tip(
+        &mut self,
+        key: &gpui::SharedString,
+        (theme, label, chips): (crate::theme::Theme, &'static str, &'static [&'static str]),
+        cx: &mut Context<Self>,
+    ) {
+        self.tip_pending = None;
+        if self.tip_owner.as_ref() != Some(key) || self.window.is_none() {
+            return;
+        }
+        let (Some(pointer), Some(placed)) = (self.pointer, self.placed) else {
+            return;
+        };
+        let bounds = tooltip::bounds_for(pointer, placed.work_area);
+        let tip = crate::ui::Tooltip::new(&theme, label).keys(chips.iter().copied());
+        self.tip_window = tooltip::open(tip, bounds, placed.display_id, cx);
+    }
+
+    /// Fades the shown tooltip out, then closes it.
+    fn hide_tip(&mut self, cx: &mut Context<Self>) {
+        self.tip_pending = None;
+        let Some(handle) = self.tip_window.take() else {
+            return;
+        };
+        let now = Instant::now();
+        handle
+            .update(cx, |view, _, cx| view.fade_out(now, cx))
+            .ok();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(tooltip::OUT).await;
+            cx.update(|cx| tooltip::close(handle, cx));
+        })
+        .detach();
+    }
+
+    /// Gone at once, for a capture about to grab the screen.
+    fn close_tip_now(&mut self, cx: &mut App) {
+        self.tip_pending = None;
+        self.tip_owner = None;
+        if let Some(handle) = self.tip_window.take() {
+            tooltip::close(handle, cx);
+        }
     }
 
     fn enforce_limit(&mut self, limit: usize, cx: &mut Context<Self>) {
@@ -1015,6 +1136,8 @@ impl Stack {
         };
         if self.hovered == Some(id) {
             self.release_keys(cx);
+            self.tip_owner = None;
+            self.hide_tip(cx);
         }
         if !visible || cx.reduce_motion() {
             self.remove_now(id, cx);
@@ -1065,10 +1188,19 @@ impl Stack {
                 return;
             }
             self.release_keys(cx);
+            self.tip_owner = None;
+            self.hide_tip(cx);
             if cx.reduce_motion() {
                 self.folded = true;
                 cx.notify();
                 return;
+            }
+            self.fold_distance = self.measure_fold_distance();
+            // Room below the stack for the cards to slide into.
+            if let Some(handle) = self.window
+                && grow_window(handle, self.fold_distance, cx)
+            {
+                self.extend = self.fold_distance;
             }
             let now = Instant::now();
             self.fold_anim = Some((now, true));
@@ -1077,6 +1209,8 @@ impl Stack {
                 this.update(cx, |stack, cx| {
                     if stack.fold_anim.is_some_and(|(at, hiding)| hiding && at == now) {
                         stack.fold_anim = None;
+                        // The tab replaces the window, extension and all.
+                        stack.extend = 0.;
                         stack.folded = true;
                         cx.notify();
                     }
@@ -1092,6 +1226,20 @@ impl Stack {
         }
         self.folded = false;
         self.release_keys(cx);
+        if cx.reduce_motion() {
+            cx.notify();
+            return;
+        }
+        // The stack window opens with the room below already there, and the
+        // cards start where they went in.
+        if self.fold_distance <= 0. {
+            self.fold_distance = self.measure_fold_distance();
+        }
+        self.extend = if cfg!(any(target_os = "macos", windows)) {
+            self.fold_distance
+        } else {
+            0.
+        };
         let now = Instant::now();
         self.fold_anim = Some((now, false));
         cx.spawn(async move |this, cx| {
@@ -1099,6 +1247,12 @@ impl Stack {
             this.update(cx, |stack, cx| {
                 if stack.fold_anim.is_some_and(|(at, hiding)| !hiding && at == now) {
                     stack.fold_anim = None;
+                    let extra = std::mem::take(&mut stack.extend);
+                    if extra > 0.
+                        && let Some(handle) = stack.window
+                    {
+                        grow_window(handle, -extra, cx);
+                    }
                     cx.notify();
                 }
             })
@@ -1106,6 +1260,21 @@ impl Stack {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The slide into the tab for the stack as it stands on screen.
+    fn measure_fold_distance(&self) -> f32 {
+        let height = self.prefs.card_height();
+        let Some(placed) = self.placed.filter(|_| !self.folded) else {
+            // Not measured from a stack on screen (a fold made under reduced
+            // motion): the distance the reference geometry gives.
+            return layout::BOTTOM - layout::TAB_HEIGHT - layout::TAB_TUCK + height;
+        };
+        // The first card is the bottom one; the window holds the stack above it.
+        let first_top = placed.bounds.origin.y + placed.bounds.size.height
+            - gpui::px(layout::PADDING + self.extend)
+            - gpui::px(height);
+        layout::fold_distance(placed.work_area, first_top)
     }
 
     fn set_state(&mut self, id: u64, state: CardState, then: Then, cx: &mut Context<Self>) {
