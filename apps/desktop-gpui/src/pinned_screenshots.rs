@@ -1094,6 +1094,7 @@ pub struct PinView {
     scale: crate::motion::Tween,
     alpha: crate::motion::Tween,
     closing: bool,
+    driver: crate::motion::Driver,
     /// One more shadow refresh is owed after the last animated frame.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     shadow_stale: bool,
@@ -1112,7 +1113,7 @@ impl PinView {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.on_release(move |_, cx| forget(id, cx)).detach();
-        Self {
+        let mut view = Self {
             id,
             png,
             base,
@@ -1135,12 +1136,22 @@ impl PinView {
             scale: appear_tween(curves::APPEAR_FROM_SCALE, curves::APPEAR_SCALE),
             alpha: appear_tween(0., curves::APPEAR_ALPHA),
             closing: false,
+            driver: crate::motion::Driver::default(),
             shadow_stale: true,
-        }
+        };
+        view.drive(cx);
+        view
+    }
+
+    fn drive(&mut self, cx: &mut Context<Self>) {
+        self.driver.follow(
+            &[&self.chrome, &self.locked_dim, &self.scale, &self.alpha],
+            cx,
+        );
     }
 
     /// Point the hover controls and the locked dim at the current state.
-    fn sync_transitions(&mut self) {
+    fn sync_transitions(&mut self, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
         let shown = !self.closing && ((!self.locked && self.hovered) || (self.locked && self.locked_hover));
         let chrome_curve = if shown {
@@ -1157,6 +1168,7 @@ impl PinView {
         };
         self.locked_dim
             .set(if dimmed { LOCKED_HOVER_OPACITY } else { 1. }, dim_curve, now);
+        self.drive(cx);
     }
 
     /// Start a gesture from where the window really is, unless a frame this
@@ -1298,7 +1310,7 @@ impl PinView {
         self.scale
             .set(curves::CLOSE_TO_SCALE, curves::CLOSE_SCALE, now);
         self.alpha.set(0., curves::CLOSE_ALPHA, now);
-        self.sync_transitions();
+        self.sync_transitions(cx);
         let done = curves::CLOSE_SCALE.total().max(curves::CLOSE_ALPHA.total());
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(done).await;
@@ -1400,7 +1412,7 @@ impl PinView {
             // without waiting for it to leave and come back.
             self.hovered = pointer_on_pin;
         }
-        self.sync_transitions();
+        self.sync_transitions(cx);
         cx.defer(move |cx| mark_locked(id, locked, cx));
         tracing::info!(id, locked, "pin lock changed");
         cx.notify();
@@ -1424,7 +1436,7 @@ impl PinView {
         let inside = local.0 >= 0. && local.1 >= 0. && local.0 < size.0 && local.1 < size.1;
         if inside != self.locked_hover {
             self.locked_hover = inside;
-            self.sync_transitions();
+            self.sync_transitions(cx);
             cx.notify();
         }
         let through = !(inside && on_control(local, size));
@@ -1762,10 +1774,10 @@ impl Render for PinView {
         } else {
             px(0.)
         };
-        let chrome = crate::motion::level(&self.chrome, window, cx);
-        let dim = crate::motion::level(&self.locked_dim, window, cx);
-        let scale = crate::motion::level(&self.scale, window, cx);
-        let alpha = crate::motion::level(&self.alpha, window, cx);
+        let chrome = crate::motion::value(&self.chrome, cx);
+        let dim = crate::motion::value(&self.locked_dim, cx);
+        let scale = crate::motion::value(&self.scale, cx);
+        let alpha = crate::motion::value(&self.alpha, cx);
         // AppKit keeps a borderless window's shadow from when it was last
         // computed, so a fading or shrinking pin would keep a full-strength
         // outline; recompute it on every frame the content changes.
@@ -1835,7 +1847,7 @@ impl Render for PinView {
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if this.hovered != *hovered {
                     this.hovered = *hovered;
-                    this.sync_transitions();
+                    this.sync_transitions(cx);
                     cx.notify();
                 }
             }))
