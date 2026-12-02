@@ -29,10 +29,13 @@ impl OverlayWindow {
         &mut self,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        // Only the window under the pointer: a window the main window had
+        // selected must not hold the highlight.
         let bounds = self
             .select
             .read(cx)
-            .active_window()
+            .hovered_window
+            .as_ref()
             .filter(|window| window.display_id == self.display_id)
             .map(|window| window.bounds.scaled(1. / self.capture_scale));
         self.window_drawn.set(bounds);
@@ -58,12 +61,11 @@ impl OverlayWindow {
     }
 
     fn capture_hovered_window(&mut self, cx: &mut Context<Self>) {
-        self.select.update(cx, |select, cx| {
-            select.pin_hovered(cx);
-        });
-        let Some(target) = self.target(cx) else {
+        let Some(window) = self.select.read(cx).hovered_window.clone() else {
             return;
         };
+        let target =
+            cap_recording::sources::screen_capture::ScreenCaptureTarget::Window { id: window.id };
         tracing::info!("window picked for a screenshot");
         crate::platform::reset_cursor();
         cx.defer(move |cx: &mut App| crate::screenshot::take_screenshot(target, cx));
