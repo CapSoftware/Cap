@@ -239,7 +239,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 readPicked {
                     when (source) {
                         UploadSource.Photos ->
-                            if (resolver.getType(uri).orEmpty().startsWith("image/")) {
+                            if (pickedType(resolver, uri).startsWith("image/")) {
                                 "Photo"
                             } else {
                                 "Video from Photos"
@@ -251,16 +251,23 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 "Video"
             }
         val job = UploadJob(name)
-        queue.launch(job) { run(job, session, uri, folderId) }
+        val title = name.takeIf { source == UploadSource.Photos }
+        queue.launch(job) { run(job, session, uri, title, folderId) }
     }
 
-    private suspend fun run(job: UploadJob, session: SessionModel, uri: Uri, folderId: String?) {
+    private suspend fun run(
+        job: UploadJob,
+        session: SessionModel,
+        uri: Uri,
+        title: String?,
+        folderId: String?,
+    ) {
         var prepared: PreparedUpload? = null
         var handedOff = false
         try {
             val upload =
                 withContext(Dispatchers.IO) {
-                    MediaProbe(resolver, services.pendingUploads.directory).prepare(uri)
+                    MediaProbe(resolver, services.pendingUploads.directory).prepare(uri, title)
                 }
             prepared = upload
             if (upload.size <= 0) {
