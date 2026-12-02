@@ -1347,6 +1347,20 @@ impl PinView {
         } else {
             self.lock_poll = None;
             self.apply_click_through(false, window, cx);
+            // gpui reports hover only when it changes, and an unlock from the
+            // lock button leaves the pointer on the pin: show the controls
+            // without waiting for it to leave and come back.
+            self.hovered = global_pointer(window).is_some_and(|pointer| {
+                let bounds = window.bounds();
+                let local = (
+                    pointer.0 - f32::from(bounds.origin.x),
+                    pointer.1 - f32::from(bounds.origin.y),
+                );
+                local.0 >= 0.
+                    && local.1 >= 0.
+                    && local.0 < f32::from(bounds.size.width)
+                    && local.1 < f32::from(bounds.size.height)
+            });
         }
         cx.defer(move |cx| mark_locked(id, locked, cx));
         tracing::info!(id, locked, "pin lock changed");
