@@ -13,8 +13,10 @@ import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import so.cap.kit.BubbleSpot
 import so.cap.kit.OverlaySide
@@ -23,6 +25,13 @@ class CapturePreferences(file: File) {
     private val store: DataStore<Preferences> =
         PreferenceDataStoreFactory.create(produceFile = { file })
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val data: Flow<Preferences> =
+        store.data.catch { failure ->
+            if (failure is IOException) emit(emptyPreferences()) else throw failure
+        }
+
+    val overlayDeclined: Flow<Boolean>
+        get() = data.map { it[OVERLAY_DECLINED] == true }
 
     suspend fun mode(): String? = read()[MODE]
 
@@ -55,20 +64,15 @@ class CapturePreferences(file: File) {
         } catch (_: IOException) {}
     }
 
-    suspend fun overlayDeclined(): Boolean = read()[OVERLAY_DECLINED] == true
-
-    suspend fun setOverlayDeclined(declined: Boolean) {
-        try {
-            store.edit { it[OVERLAY_DECLINED] = declined }
-        } catch (_: IOException) {}
+    fun setOverlayDeclined(declined: Boolean) {
+        scope.launch {
+            try {
+                store.edit { it[OVERLAY_DECLINED] = declined }
+            } catch (_: IOException) {}
+        }
     }
 
-    private suspend fun read(): Preferences =
-        store.data
-            .catch { failure ->
-                if (failure is IOException) emit(emptyPreferences()) else throw failure
-            }
-            .first()
+    private suspend fun read(): Preferences = data.first()
 
     private companion object {
         val MODE = stringPreferencesKey("capture.mode")

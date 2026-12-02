@@ -94,6 +94,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.OverlayPermissionFlow
@@ -227,7 +228,8 @@ fun RecordScreen(
     }
     val askForOverlay: (CaptureMode?) -> Unit = { mode ->
         scope.launch {
-            val flow = OverlayPermissionFlow(declined = mode != null && capture.overlayDeclined())
+            val flow =
+                OverlayPermissionFlow(declined = mode != null && capture.overlayDeclined.first())
             overlayFlow = flow
             overlayFor = mode
             proceed(flow.start(Settings.canDrawOverlays(context)))
@@ -237,7 +239,7 @@ fun RecordScreen(
         val granted = Settings.canDrawOverlays(context)
         overlayGranted = granted
         overlayFlow?.returned(granted)?.let { step ->
-            if (granted) scope.launch { capture.setOverlayDeclined(false) }
+            if (granted) capture.setOverlayDeclined(false)
             proceed(step)
         }
     }
@@ -246,7 +248,7 @@ fun RecordScreen(
             studio = overlayFor == CaptureMode.STUDIO,
             onAllow = { overlayFlow?.allow()?.let(::proceed) },
             onNotNow = {
-                scope.launch { capture.setOverlayDeclined(true) }
+                capture.setOverlayDeclined(true)
                 overlayFlow?.notNow()?.let(::proceed)
             },
         )

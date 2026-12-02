@@ -1,6 +1,8 @@
 package so.cap.mobile.app
 
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -44,18 +46,22 @@ class CapturePreferencesTest {
         val preferences = CapturePreferences(file)
 
         assertEquals(BubbleSpot.DEFAULT, preferences.bubble())
-        assertEquals(false, preferences.overlayDeclined())
+        assertEquals(false, preferences.overlayDeclined.first())
     }
 
     @Test
     fun decliningTheOverlayIsRememberedUntilItIsAllowed() = runBlocking {
         val preferences = CapturePreferences(file)
-        assertEquals(false, preferences.overlayDeclined())
+        assertEquals(false, preferences.overlayDeclined.first())
 
         preferences.setOverlayDeclined(true)
-        assertEquals(true, preferences.overlayDeclined())
+        assertEquals(true, withTimeout(WAIT_MILLIS) { preferences.overlayDeclined.first { it } })
 
         preferences.setOverlayDeclined(false)
-        assertEquals(false, preferences.overlayDeclined())
+        assertEquals(false, withTimeout(WAIT_MILLIS) { preferences.overlayDeclined.first { !it } })
+    }
+
+    private companion object {
+        const val WAIT_MILLIS = 5_000L
     }
 }
