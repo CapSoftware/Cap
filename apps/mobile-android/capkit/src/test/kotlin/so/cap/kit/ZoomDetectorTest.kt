@@ -144,6 +144,26 @@ class ZoomDetectorTest {
     }
 
     @Test
+    fun aCaretBlinkingInTheFieldAfterTypingDoesNotHoldTheZoom() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 0.6)
+        val opened = detector.openKeyboard(screen, 0.6)
+        detector.hold(screen, opened, opened + 2 * STEP)
+        val typed = detector.type(screen, opened + 2 * STEP, 8, 12, 63, keyboard = true)
+        times(typed, 12.0).forEach { time ->
+            val shown = ((time - typed) / CARET_BLINK).toInt() % 2 == 0
+            screen.fill(60, 63, 2, 8, if (shown) 30 else 250)
+            detector.add(screen.frame(time))
+        }
+
+        val zoom = detector.suggestions(12.0).single()
+
+        assertTrue("${zoom.end}", zoom.end < typed + 2.0)
+        zoom.focusesOn(10, 60, 70, 14, screen)
+    }
+
+    @Test
     fun keyPressesAreIgnoredWhenTheKeyboardWasAlreadyOpen() {
         val screen = Screen()
         screen.fill(0, KEYBOARD_TOP, screen.width, screen.height - KEYBOARD_TOP, 70)
@@ -530,6 +550,7 @@ class ZoomDetectorTest {
 
     private companion object {
         const val STEP = 0.2
+        const val CARET_BLINK = 0.5
         const val KEYBOARD_TOP = 120
         const val KEY_TOP = 122
         const val KEY_LEFT = 4

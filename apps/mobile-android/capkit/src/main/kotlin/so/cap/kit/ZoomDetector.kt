@@ -75,38 +75,38 @@ class ZoomDetector {
 
     private var previous: LumaFrame? = null
     private var pending: LumaFrame? = null
-    private var settled: LumaFrame? = null
+    private val recent = ArrayDeque<LumaFrame>()
     private var keyboardTop: Int? = null
     private var inBand = false
     private var opening = false
     private val changes = mutableListOf<Change>()
 
     fun add(frame: LumaFrame) {
-        val earlier = settled
         val before = pending
         val after = previous
-        settled = before
         pending = after
         previous = frame
         if (after != null && (after.width != frame.width || after.height != frame.height)) {
-            if (before != null) compare(earlier, before, after, null)?.let { changes += it }
+            if (before != null) compare(before, after, null)?.let { changes += it }
             keyboardTop = null
             changes += Break(after.time, frame.time)
-            settled = null
+            recent.clear()
             pending = null
             return
         }
         if (before != null && after != null) {
-            compare(earlier, before, after, frame)?.let { changes += it }
+            compare(before, after, frame)?.let { changes += it }
+        }
+        if (before != null) {
+            recent.addLast(before)
+            while (recent.first().time < before.time - RECENT) recent.removeFirst()
         }
     }
 
     fun suggestions(duration: Double): List<ZoomSegment> {
         val before = pending
         val after = previous
-        val all =
-            changes +
-                listOfNotNull(after?.let { before?.let { compare(settled, it, after, null) } })
+        val all = changes + listOfNotNull(after?.let { before?.let { compare(it, after, null) } })
         val candidates = mutableListOf<Candidate>()
         val open = mutableListOf<Cluster>()
         var floor = 0.0
@@ -200,7 +200,6 @@ class ZoomDetector {
     }
 
     private fun compare(
-        earlier: LumaFrame?,
         before: LumaFrame,
         after: LumaFrame,
         later: LumaFrame?,
@@ -251,9 +250,20 @@ class ZoomDetector {
                     PIXEL_THRESHOLD
         val kept =
             BooleanArray(changed.size) { index ->
-                changed[index] && (later == null || same(later, index)) && !same(earlier, index)
+                changed[index] &&
+                    (later == null || same(later, index)) &&
+                    !same(recent.lastOrNull(), index)
             }
-        val regions = regionsOf(kept, width, height, limit)
+        fun reverts(region: Region): Boolean {
+            for (y in (region.top * height).toInt() until (region.bottom * height).roundToInt()) {
+                for (x in (region.left * width).toInt() until (region.right * width).roundToInt()) {
+                    val index = y * width + x
+                    if (kept[index] && recent.none { same(it, index) }) return false
+                }
+            }
+            return true
+        }
+        val regions = regionsOf(kept, width, height, limit).filterNot(::reverts)
         if (regions.isEmpty() || regions.size > MAX_PLACES) return null
         return Activity(before.time, after.time, regions)
     }
@@ -412,6 +422,7 @@ class ZoomDetector {
         const val MAX_PLACES = 4
         const val SYSTEM_BAR = 0.05
         const val SETTLE = 1.5
+        const val RECENT = 1.2
         const val SPARSE = 2.0
         const val MAX_EXTENT = 0.85
         const val MIN_EXTENT = 0.08
