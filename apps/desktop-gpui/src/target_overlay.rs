@@ -1960,7 +1960,6 @@ impl OverlayWindow {
             }
             return;
         }
-        // A frozen screen is what the glass sits on, and nothing new is taken.
         if let Some(frozen) = self.frozen_frame(cx) {
             if !self
                 .backdrop
@@ -2210,9 +2209,14 @@ impl Render for OverlayWindow {
             return gpui::Empty.into_any_element();
         }
         if let Some(countdown) = crate::capture_overlay::countdown(cx) {
-            // The self-timer is running: only its number shows, and only on
-            // the display it will capture.
             return div()
+                .id("overlay-countdown-root")
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.dismiss(cx);
+                    }
+                }))
                 .size_full()
                 .relative()
                 .font_family(crate::theme::UI_FONT)
@@ -4018,8 +4022,6 @@ impl OverlayWindow {
 
         if let Some(shown) = shown {
             if drawing_shot {
-                // Drawn the way the screenshot picker draws it; its size is
-                // in the pill by the pointer.
                 root = root.child(crate::capture_overlay::drawn_selection((
                     shown.x,
                     shown.y,
@@ -5125,7 +5127,10 @@ impl OverlayWindow {
                         .items_center()
                         .child(self.render_close_button(cx))
                         .child(self.render_start_button(target, disabled, mode, cx))
-                        .child(
+                        .when(
+                            mode != Mode::Screenshot
+                                || crate::capture_overlay::SELF_TIMER_SUPPORTED,
+                            |row| row.child(
                             self.hinted(
                                 self.glass_button(36.).id("overlay-countdown"),
                                 "overlay-countdown",
@@ -5165,7 +5170,8 @@ impl OverlayWindow {
                                     cx.notify();
                                 },
                             )),
-                        ),
+                            )
+                            ),
                 ),
             )
             .when(mode != Mode::Screenshot, |cluster| {
@@ -5584,7 +5590,6 @@ impl OverlayWindow {
         }
         let Some(drag) = &self.drag else { return };
 
-        // ⌥ while drawing a free screenshot area grows it from its centre.
         if self.pointer_modifiers.alt
             && self.area_ratio.is_none()
             && self.screenshot_aids(cx)
@@ -5773,7 +5778,6 @@ impl OverlayWindow {
         cx.notify();
     }
 
-    /// The screenshot picker's own drawing on the area overlay.
     fn screenshot_aids(&self, cx: &App) -> bool {
         let select = self.select.read(cx);
         !self.recording_area
@@ -5805,7 +5809,6 @@ impl OverlayWindow {
         }
     }
 
-    /// Crosshair, readout and magnifier, where the pointer is.
     fn render_capture_aids(&self, window: &Window, cx: &App) -> Vec<gpui::AnyElement> {
         let Some(pointer) = self.pointer.filter(|_| self.is_active_display(window, cx)) else {
             return Vec::new();
@@ -5823,7 +5826,6 @@ impl OverlayWindow {
         };
         let label =
             crate::capture_overlay::readout_label(pointer, drawn, settings.show_coordinates);
-        // With the magnifier up, the pill sits inside its bottom edge.
         let loupe = (crosshair && settings.magnifier_enabled())
             .then(|| self.frozen_frame(cx).or_else(|| self.backdrop.image()))
             .flatten()
@@ -5844,7 +5846,6 @@ impl OverlayWindow {
         aids
     }
 
-    /// What a screenshot of `target` covers on this overlay, in its points.
     fn capture_region(&self, target: &ScreenCaptureTarget, cx: &App) -> (f32, f32, f32, f32) {
         let whole = (0., 0., self.display_size.0, self.display_size.1);
         match target {

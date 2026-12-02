@@ -61,6 +61,10 @@ pub const CURSOR_SUPPORTED: bool = cfg!(target_os = "macos");
 /// or the frozen frame.
 pub const MAGNIFIER_SUPPORTED: bool = crate::overlay_backdrop::SUPPORTED;
 
+/// The countdown overlay has to let clicks through so the user can set up
+/// the shot, which Linux overlays cannot do.
+pub const SELF_TIMER_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CrosshairMode {
     #[default]
@@ -71,7 +75,6 @@ pub enum CrosshairMode {
 }
 
 impl CrosshairMode {
-    /// In the order the setting lists them.
     pub const ALL: [Self; 3] = [Self::Always, Self::HoldPlatformKey, Self::Disabled];
 
     pub fn key(self) -> &'static str {
@@ -256,7 +259,6 @@ impl CaptureOptions {
     }
 }
 
-/// A rectangle of a frozen frame, in its pixels.
 #[derive(Clone)]
 pub struct FrozenCrop {
     pub image: Arc<RenderImage>,
@@ -299,7 +301,6 @@ pub fn pixel_rect(
     })
 }
 
-/// The frozen crop as an RGB image, the shape a fresh capture has.
 pub fn crop_frozen(crop: &FrozenCrop) -> Option<image::DynamicImage> {
     let size = crop.image.size(0);
     let (width, height) = (size.width.0 as u32, size.height.0 as u32);
@@ -327,8 +328,10 @@ pub fn crop_frozen(crop: &FrozenCrop) -> Option<image::DynamicImage> {
 struct CaptureState {
     /// Display id -> the still the picker shows instead of the live screen.
     frozen: HashMap<String, Arc<RenderImage>>,
-    /// A freeze is being taken; the picker opens once it is done.
     freezing: bool,
+    /// Set once a freeze was tried for this picker, frames or not: a failed
+    /// grab opens the live picker instead of trying again.
+    freeze_tried: bool,
     /// The next screenshot from this picker waits this many seconds.
     timer: Option<u32>,
     countdown: Option<Countdown>,
@@ -339,11 +342,9 @@ impl Global for CaptureState {}
 #[derive(Clone)]
 pub struct Countdown {
     pub display: DisplayId,
-    /// What the number sits in, in the overlay's points.
     pub region: (f32, f32, f32, f32),
     pub started: Instant,
     pub seconds: u32,
-    /// Keeps the tick running; dropped with the countdown.
     _tick: Arc<gpui::Task<()>>,
 }
 
@@ -385,7 +386,9 @@ pub fn armed_timer(cx: &App) -> Option<u32> {
 }
 
 pub fn arm_timer(seconds: Option<u32>, cx: &mut App) {
-    state(cx).timer = seconds.filter(|seconds| *seconds > 0).map(clamp_timer);
+    state(cx).timer = seconds
+        .filter(|seconds| SELF_TIMER_SUPPORTED && *seconds > 0)
+        .map(clamp_timer);
 }
 
 pub fn countdown(cx: &App) -> Option<Countdown> {
@@ -400,6 +403,7 @@ pub fn picker_closed(cx: &mut App) {
     }
     let current = state(cx);
     current.frozen.clear();
+    current.freeze_tried = false;
     current.timer = None;
     current.countdown = None;
 }
@@ -425,10 +429,14 @@ pub fn freeze_first(
         return false;
     }
     let current = state(cx);
-    if current.freezing || !current.frozen.is_empty() {
-        return current.freezing;
+    if current.freezing {
+        return true;
+    }
+    if current.freeze_tried || !current.frozen.is_empty() {
+        return false;
     }
     current.freezing = true;
+    current.freeze_tried = true;
     let settle = clear_screen(cx);
     let displays = scap_targets::Display::list();
     let started = Instant::now();
@@ -482,7 +490,6 @@ pub fn start_countdown(
     let started = Instant::now();
     let tick = cx.spawn(async move |cx| {
         loop {
-            // Often enough for the ring around the number to run smoothly.
             cx.background_executor()
                 .timer(Duration::from_millis(33))
                 .await;
@@ -491,6 +498,11 @@ pub fn start_countdown(
                     return None;
                 };
                 if countdown.started != started {
+                    return None;
+                }
+                if escape_held() {
+                    tracing::info!("self-timer cancelled");
+                    crate::app_windows::dismiss_target_overlays(cx);
                     return None;
                 }
                 crate::app_windows::refresh_target_overlays(cx);
@@ -517,6 +529,19 @@ pub fn start_countdown(
     });
     set_overlays_click_through(true, cx);
     crate::app_windows::refresh_target_overlays(cx);
+}
+
+/// Windows has no global Escape while the picker is up, and a click-through
+/// countdown leaves the keyboard with whatever app the user clicked into.
+#[cfg(windows)]
+fn escape_held() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+    (unsafe { GetAsyncKeyState(VK_ESCAPE as i32) } as u16 & 0x8000) != 0
+}
+
+#[cfg(not(windows))]
+fn escape_held() -> bool {
+    false
 }
 
 fn set_overlays_click_through(click_through: bool, cx: &mut App) {
@@ -546,6 +571,10 @@ fn set_overlays_click_through(click_through: bool, cx: &mut App) {
 /// The Self-Timer hotkey and tray item: select an area, then the countdown
 /// runs. The interval comes from the setting.
 pub fn start_self_timer(cx: &mut App) {
+    if !SELF_TIMER_SUPPORTED {
+        tracing::info!("the self-timer is not available on this platform");
+        return;
+    }
     arm_timer(Some(CaptureSettings::load().timer_seconds), cx);
     crate::app_windows::arm_screenshot_picker(TargetType::Area, cx);
 }
@@ -608,7 +637,6 @@ impl PreviousArea {
         area.is_valid().then_some(area)
     }
 
-    /// The target, when its display is still connected.
     pub fn target(&self, displays: &[DisplayId]) -> Option<ScreenCaptureTarget> {
         let screen = displays
             .iter()
@@ -662,12 +690,10 @@ pub fn capture_previous_area(cx: &mut App) {
 /// What a key does in the Screenshot area picker, before Cap's own area keys.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PickerKey {
-    /// Space: switch to picking a window.
     WindowMode,
     /// An arrow with nothing selected yet, or while drawing: move the
     /// pointer this many points.
     MovePointer(f32, f32),
-    /// Not ours: Cap's area keys (nudge, Return, Escape) handle it.
     Pass,
 }
 
@@ -696,7 +722,6 @@ pub fn picker_key(
     }
 }
 
-/// Move the system pointer by `delta` points from where it is now.
 pub fn move_pointer_by(delta: (f32, f32)) -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -781,7 +806,6 @@ pub(crate) fn pointer_location() -> Option<(f64, f64)> {
     mac_pointer::location()
 }
 
-/// Put the system pointer at `point` (global points), for the demo.
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub(crate) fn warp_pointer_to(point: (f64, f64)) {
     mac_pointer::warp_to(point);
@@ -837,9 +861,6 @@ pub fn format_points(value: f32) -> String {
     out
 }
 
-/// What the pill beside the pointer reads: the selection's size while one
-/// is drawn, else the pointer's position when coordinates are on, else
-/// nothing.
 pub fn readout_label(
     pointer: (f32, f32),
     drawn: Option<(f32, f32)>,
@@ -861,7 +882,6 @@ pub const READOUT_HEIGHT: f32 = 16.;
 const READOUT_PADDING: f32 = 5.;
 const READOUT_CHAR: f32 = 6.;
 
-/// The pill's width for `label`: a little generous, so it never clips.
 pub fn readout_width(label: &str) -> f32 {
     READOUT_PADDING * 2. + label.chars().count() as f32 * READOUT_CHAR
 }
@@ -905,9 +925,6 @@ fn flip_beside(
     (x.max(0.), y.max(0.))
 }
 
-/// The pixels the magnifier shows, row by row: `cells` across, centred on
-/// `center` (a pixel of a `image`-sized frame). `None` past the frame's
-/// edge, which the magnifier leaves empty.
 pub fn loupe_pixels(center: (i64, i64), image: (u32, u32), cells: u32) -> Vec<Option<(u32, u32)>> {
     let half = (cells / 2) as i64;
     let mut out = Vec::with_capacity((cells * cells) as usize);
@@ -924,7 +941,6 @@ pub fn loupe_pixels(center: (i64, i64), image: (u32, u32), cells: u32) -> Vec<Op
     out
 }
 
-/// The frame pixel under `pointer` (points on a `display`-sized overlay).
 pub fn pixel_under(pointer: (f32, f32), display: (f32, f32), image: (u32, u32)) -> (i64, i64) {
     let scale_x = if display.0 > 0. {
         image.0 as f32 / display.0
@@ -944,7 +960,6 @@ pub fn pixel_under(pointer: (f32, f32), display: (f32, f32), image: (u32, u32)) 
 
 // -- Rendering ----------------------------------------------------------------
 
-/// The frozen frame, painted under everything else on the overlay.
 pub fn frozen_layer(image: Arc<RenderImage>) -> impl IntoElement {
     canvas(
         |_, _, _| {},
@@ -965,7 +980,6 @@ const HAIRLINE: Hsla = Hsla {
     a: 0.75,
 };
 
-/// Full-length hairlines through the pointer.
 pub fn crosshair(pointer: (f32, f32), display: (f32, f32)) -> impl IntoElement {
     div()
         .absolute()
@@ -990,7 +1004,6 @@ pub fn crosshair(pointer: (f32, f32), display: (f32, f32)) -> impl IntoElement {
         )
 }
 
-/// The small dark pill beside the pointer.
 pub fn readout(pointer: (f32, f32), display: (f32, f32), label: String) -> impl IntoElement {
     let width = readout_width(&label);
     let (x, y) = readout_origin(pointer, width, display);

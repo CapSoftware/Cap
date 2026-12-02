@@ -65,11 +65,13 @@ impl SettingsWindow {
                 this.update(cx, |_, cx| cx.notify()).ok();
             }
         });
-        capture_rows.push(self.setting_row(
-            tr::capture_overlay::settings::timer_label(),
-            Some(tr::capture_overlay::settings::timer_description()),
-            timer.into_any_element(),
-        ));
+        if capture::SELF_TIMER_SUPPORTED {
+            capture_rows.push(self.setting_row(
+                tr::capture_overlay::settings::timer_label(),
+                Some(tr::capture_overlay::settings::timer_description()),
+                timer.into_any_element(),
+            ));
+        }
 
         if capture::CURSOR_SUPPORTED {
             capture_rows.push(self.setting_row(

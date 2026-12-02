@@ -912,11 +912,14 @@ impl SettingsWindow {
 
 const SCREENSHOT_SHORTCUTS: [&str; 3] = ["screenshotArea", "screenshotWindow", "screenshotDisplay"];
 
-/// The screenshot picker's extra captures, listed under the three above.
-const CAPTURE_EXTRA_SHORTCUTS: [&str; 2] = [
+#[cfg(any(target_os = "macos", windows))]
+const CAPTURE_EXTRA_SHORTCUTS: &[&str] = &[
     crate::hotkeys::PREVIOUS_AREA_HOTKEY,
     crate::hotkeys::SELF_TIMER_HOTKEY,
 ];
+
+#[cfg(not(any(target_os = "macos", windows)))]
+const CAPTURE_EXTRA_SHORTCUTS: &[&str] = &[crate::hotkeys::PREVIOUS_AREA_HOTKEY];
 
 const RECORDING_SHORTCUTS: [&str; 8] = [
     "startRecording",
@@ -1772,7 +1775,7 @@ impl SettingsWindow {
         };
 
         let mut screenshots = rows_for(&SCREENSHOT_SHORTCUTS, cx);
-        screenshots.extend(rows_for(&CAPTURE_EXTRA_SHORTCUTS, cx));
+        screenshots.extend(rows_for(CAPTURE_EXTRA_SHORTCUTS, cx));
         screenshots.push(
             self.render_outcome_panel(
                 "outcome-screenshot",
