@@ -79,6 +79,7 @@ pub fn drive_from_env(cx: &mut App) {
                 let _ = writeln!(file, "{line}");
             }
         }
+        ACTIVE.store(false, Ordering::Relaxed);
         tracing::info!("text capture demo done");
     })
     .detach();
