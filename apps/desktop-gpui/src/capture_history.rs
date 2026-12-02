@@ -734,19 +734,30 @@ impl Render for PreviewView {
 // ---------------------------------------------------------------------------
 
 const BAND_BG: u32 = 0x141414ff;
-const BLUE: u32 = 0x3478f6ff;
-const BAND_RADIUS: f32 = 22.;
-const PILL_TOP: f32 = 14.;
+const BLUE: u32 = 0x447cf7ff;
+const BAND_RADIUS: f32 = 20.;
+const PILL_TOP: f32 = 15.;
 const PILL_HEIGHT: f32 = 22.;
-const CARD_TOP: f32 = 58.;
-const CARD_W: f32 = 186.;
+const PILL_GAP: f32 = 15.;
+const PILL_RADIUS: f32 = 8.;
+const PILL_PAD: f32 = 11.;
+const PILL_FILL: u32 = 0x2b2b2bff;
+const PILL_TEXT: u32 = 0xaaaaaaff;
+const CARD_TOP: f32 = 59.;
+const CARD_W: f32 = 185.;
 const CARD_H: f32 = 130.;
 const CARD_RADIUS: f32 = 10.;
 const CARD_STEP: f32 = 255.;
-const SIDE_PAD: f32 = 52.;
-const OUTLINE: f32 = 3.;
-const OUTLINE_GAP: f32 = 2.;
-const CAPTION_TOP: f32 = CARD_TOP + CARD_H + 16.;
+const SIDE_PAD: f32 = 55.;
+const OUTLINE: f32 = 4.;
+const OUTLINE_GAP: f32 = 1.;
+/// Not concentric with the card: the reference rounds the ring more.
+const OUTLINE_RADIUS: f32 = 17.;
+/// Top of the Restore pill and of the caption line under each card.
+const CAPTION_TOP: f32 = CARD_TOP + CARD_H + 15.;
+const CAPTION_HEIGHT: f32 = 25.;
+const CAPTION_TEXT: u32 = 0x787878ff;
+const DOTS: u32 = 0x959595ff;
 const MENU_WIDTH: f32 = 230.;
 const MENU_ROW: f32 = 24.;
 const SLIDE: Duration = Duration::from_millis(200);
@@ -1474,23 +1485,23 @@ impl HistoryView {
             .flex()
             .flex_row()
             .justify_center()
-            .gap(px(14.))
+            .gap(px(PILL_GAP))
             .children(Filter::ALL.into_iter().map(|filter| {
                 let selected = filter == self.filter;
                 div()
                     .id(SharedString::from(format!("history-filter-{filter:?}")))
                     .h(px(PILL_HEIGHT))
-                    .px(px(10.))
+                    .px(px(PILL_PAD))
                     .flex()
                     .items_center()
-                    .rounded(px(7.))
+                    .rounded(px(PILL_RADIUS))
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
                     .when(selected, |pill| pill.bg(rgba(BLUE)).text_color(rgba(0xffffffff)))
                     .when(!selected, |pill| {
-                        pill.bg(rgba(0x2a2a2aff))
-                            .text_color(rgba(0xffffffb8))
+                        pill.bg(rgba(PILL_FILL))
+                            .text_color(rgba(PILL_TEXT))
                             .hover(|pill| pill.bg(rgba(0x363636ff)))
                     })
                     .child(filter.label())
@@ -1542,12 +1553,12 @@ impl HistoryView {
         let caption = if selected {
             div()
                 .id("history-restore")
-                .h(px(24.))
-                .px(px(10.))
+                .h(px(CAPTION_HEIGHT))
+                .px(px(12.))
                 .flex()
                 .items_center()
                 .gap(px(5.))
-                .rounded(px(7.))
+                .rounded_full()
                 .bg(rgba(BLUE))
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
@@ -1566,8 +1577,11 @@ impl HistoryView {
                 .into_any_element()
         } else {
             div()
+                .h(px(CAPTION_HEIGHT))
+                .flex()
+                .items_center()
                 .text_size(px(13.))
-                .text_color(rgba(0xffffff8c))
+                .text_color(rgba(CAPTION_TEXT))
                 .child(ago(self.now, item.created_millis).label())
                 .into_any_element()
         };
@@ -1582,7 +1596,7 @@ impl HistoryView {
                     .w(px(CARD_W + ring * 2.))
                     .h(px(CARD_H + ring * 2.))
                     .p(px(OUTLINE_GAP))
-                    .rounded(px(CARD_RADIUS + ring))
+                    .rounded(px(OUTLINE_RADIUS))
                     .border(px(OUTLINE))
                     .border_color(if selected {
                         rgba(BLUE)
@@ -1654,7 +1668,7 @@ impl HistoryView {
                 div()
                     .absolute()
                     .left_0()
-                    .top(px(CAPTION_TOP - CARD_TOP + ring - 6.))
+                    .top(px(CAPTION_TOP - CARD_TOP + ring))
                     .w(px(CARD_W + ring * 2.))
                     .flex()
                     .justify_center()
@@ -1770,22 +1784,18 @@ impl Render for HistoryView {
                 div()
                     .id("history-more")
                     .absolute()
-                    .right(px(18.))
+                    .right(px(19.))
                     .top(px(PILL_TOP))
                     .w(px(30.))
                     .h(px(PILL_HEIGHT))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(7.))
+                    .gap(px(3.))
+                    .rounded(px(PILL_RADIUS))
                     .cursor_pointer()
                     .hover(|button| button.bg(rgba(0xffffff1a)))
-                    .child(
-                        svg()
-                            .path("icons/more-horizontal.svg")
-                            .size(px(16.))
-                            .text_color(rgba(0xffffffb3)),
-                    )
+                    .children((0..3).map(|_| div().size(px(4.)).rounded_full().bg(rgba(DOTS))))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.popup = match this.popup {
