@@ -52,7 +52,10 @@ struct NameSheet {
 impl NameSheet {
     fn from_settings(settings: &OutputSettings) -> Self {
         Self {
-            edit: TemplateEdit::new(settings.file_name_template.clone()),
+            edit: TemplateEdit {
+                text: settings.file_name_template.clone(),
+                caret: 0,
+            },
             remove_illegal: settings.remove_illegal,
             use_utc: settings.use_utc,
             start: settings.increment_start,
@@ -1068,6 +1071,7 @@ impl SettingsWindow {
                 .child(
                     div()
                         .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.settings_text())
                         .child(tr::screenshot_output::token::with_colon(token_label(token))),
                 )
@@ -1351,6 +1355,8 @@ mod tests {
             file_name_template: "Cap ".into(),
             ..OutputSettings::default()
         });
+        assert_eq!(sheet.edit.caret, 0, "the sheet opens with the caret at the start");
+        sheet.edit.end();
         sheet.replace(None, "´", true);
         assert_eq!(sheet.edit.text, "Cap ´");
         assert_eq!(sheet.marked, Some(4..6));
