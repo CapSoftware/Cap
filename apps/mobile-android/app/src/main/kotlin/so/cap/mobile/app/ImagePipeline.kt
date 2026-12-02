@@ -21,7 +21,7 @@ import so.cap.kit.CapEnvironment
 class ImageRequestInterceptor(
     private val environment: CapEnvironment,
     private val maxDownloadBytes: Long = MAX_DOWNLOAD_BYTES,
-    private val apiKey: () -> String?,
+    private val headers: (String) -> Map<String, String>,
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
@@ -31,7 +31,7 @@ class ImageRequestInterceptor(
         }
         val builder = request.newBuilder().header("Accept", "image/*")
         if (sameOrigin) {
-            apiKey()?.let { builder.header("Authorization", "Bearer $it") }
+            headers(request.url.toString()).forEach(builder::header)
         } else {
             PRIVATE_HEADERS.forEach(builder::removeHeader)
         }
