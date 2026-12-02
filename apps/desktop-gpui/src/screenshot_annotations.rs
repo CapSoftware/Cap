@@ -1347,6 +1347,9 @@ pub struct AnnotationState {
     emoji_button: BoundsCell,
     tool_group: BoundsCell,
     spotlight_cache: SpotlightCache,
+    popover_fade: Option<(tool_bar::ToolPopover, std::time::Instant)>,
+    own_button_close: bool,
+    popover_task: Option<gpui::Task<()>>,
     custom_open: bool,
 }
 
@@ -1367,9 +1370,6 @@ struct LayerPaint {
     scale: f32,
     handle_size: f64,
     spotlight_cache: SpotlightCache,
-    popover_fade: Option<(tool_bar::ToolPopover, std::time::Instant)>,
-    own_button_close: bool,
-    popover_task: Option<gpui::Task<()>>,
 }
 
 // ---------------------------------------------------------------------------
