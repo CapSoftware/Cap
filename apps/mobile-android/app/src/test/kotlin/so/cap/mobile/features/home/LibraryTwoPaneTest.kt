@@ -56,6 +56,35 @@ class LibraryTwoPaneTest {
     }
 
     @Test
+    fun reselectingALinkedCapKeepsItsTimeAndCommentAndClosesItsAnalytics() {
+        val linked = Route.Cap("abc", startTime = 30.0, commentId = "cmt_1")
+        val stack = mutableListOf<NavKey>(Route.Caps, linked, Route.CapAnalytics("abc", "Demo"))
+
+        stack.selectCap("abc")
+
+        assertEquals(listOf(Route.Caps, linked), stack)
+    }
+
+    @Test
+    fun anotherCapReplacesTheOpenOneAndItsPagesInTwoPanes() {
+        val stack = mutableListOf<NavKey>(Route.Caps, folder, Route.Cap("abc"), edit)
+
+        stack.openCap(Route.Cap("def"), twoPane = true)
+
+        assertEquals(listOf(Route.Caps, folder, Route.Cap("def")), stack)
+        assertEquals(listOf(Route.Caps, folder), CapsPath(stack).library)
+    }
+
+    @Test
+    fun anotherCapOpensOnTopInOnePane() {
+        val stack = mutableListOf<NavKey>(Route.Caps, Route.Cap("abc"), edit)
+
+        stack.openCap(Route.Cap("def"), twoPane = false)
+
+        assertEquals(listOf(Route.Caps, Route.Cap("abc"), edit, Route.Cap("def")), stack)
+    }
+
+    @Test
     fun aFolderOpensUnderTheOpenCapInTwoPanes() {
         val stack = mutableListOf<NavKey>(Route.Caps, Route.Cap("abc"))
 

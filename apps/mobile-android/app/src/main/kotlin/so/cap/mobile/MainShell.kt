@@ -74,6 +74,7 @@ import so.cap.mobile.features.home.LibraryDisplay
 import so.cap.mobile.features.home.LoomImportSheet
 import so.cap.mobile.features.home.OpenLinkSheet
 import so.cap.mobile.features.home.isLargeWindow
+import so.cap.mobile.features.home.openCap
 import so.cap.mobile.features.home.openFromLibrary
 import so.cap.mobile.features.record.RecordScreen
 import so.cap.mobile.features.settings.DeleteAccountScreen
@@ -162,6 +163,7 @@ fun MainShell(
         capsStack.add(Route.Cap(link.id.rawValue, link.startTime, link.commentId))
     }
 
+    val largeWindow = isLargeWindow()
     var linkSheetOpen by rememberSaveable { mutableStateOf(false) }
     var loomSheetOpen by rememberSaveable { mutableStateOf(false) }
     val notificationPermission =
@@ -182,7 +184,7 @@ fun MainShell(
                 loomSheetOpen = false
                 askForNotifications()
                 tab = AppTab.Caps
-                capsStack.add(Route.Cap(id.rawValue))
+                capsStack.openCap(Route.Cap(id.rawValue), largeWindow)
             },
             onCancel = { loomSheetOpen = false },
         )
@@ -232,7 +234,7 @@ fun MainShell(
         OpenLinkSheet(
             onOpen = { id ->
                 linkSheetOpen = false
-                capsStack.add(Route.Cap(id.rawValue))
+                capsStack.openCap(Route.Cap(id.rawValue), largeWindow)
             },
             onCancel = { linkSheetOpen = false },
         )
@@ -240,7 +242,7 @@ fun MainShell(
 
     BackHandler(enabled = tab != AppTab.Caps && backStack.size == 1) { tab = AppTab.Caps }
 
-    val twoPane = tab == AppTab.Caps && isLargeWindow()
+    val twoPane = tab == AppTab.Caps && largeWindow
 
     Box(Modifier.fillMaxSize()) {
         Scaffold(
@@ -465,7 +467,7 @@ fun MainShell(
                 onOpenCap = { id ->
                     leaveRecorder()
                     tab = AppTab.Caps
-                    capsStack.add(Route.Cap(id))
+                    capsStack.openCap(Route.Cap(id), largeWindow)
                 },
             )
         }
