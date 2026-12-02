@@ -30,6 +30,9 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
         return;
     }
     tracing::info!(kind = target.kind_str(), "taking a screenshot");
+    let (after, armed_for) = crate::screenshot_entry::take_armed();
+    #[cfg(not(target_os = "linux"))]
+    let _ = armed_for;
 
     #[cfg(target_os = "linux")]
     if cap_recording::screenshot::uses_wayland_portal()
@@ -50,15 +53,18 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
             Ok(()) => {
                 WAYLAND_SCREENSHOTS_ALLOWED.store(true, std::sync::atomic::Ordering::Release);
                 tracing::info!("the desktop allows Cap's screenshots");
-                cx.update(|cx| capture(target, cx));
+                cx.update(|cx| capture(target, after, cx));
             }
             // The picker is still up, so the user can try again.
-            Err(error) => tracing::error!("screenshot capture failed: {error:#}"),
+            Err(error) => {
+                crate::screenshot_entry::rearm(after, armed_for);
+                tracing::error!("screenshot capture failed: {error:#}")
+            }
         })
         .detach();
         return;
     }
-    capture(target, cx);
+    capture(target, after, cx);
 }
 
 /// Set once the screenshot portal has answered a request: the permission it
@@ -67,7 +73,11 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
 static WAYLAND_SCREENSHOTS_ALLOWED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-fn capture(target: ScreenCaptureTarget, cx: &mut App) {
+fn capture(
+    target: ScreenCaptureTarget,
+    after: Option<crate::screenshot_entry::AfterCapture>,
+    cx: &mut App,
+) {
     // A Wayland compositor keeps drawing a closed window while it animates it
     // away, and the animation can outlast the pause below (KWin's fade does
     // at slower animation speeds), which left the selection overlay in the
@@ -81,15 +91,19 @@ fn capture(target: ScreenCaptureTarget, cx: &mut App) {
     {
         cx.spawn(async move |cx| {
             emptied.await;
-            cx.update(|cx| capture_without_overlays(target, cx));
+            cx.update(|cx| capture_without_overlays(target, after, cx));
         })
         .detach();
         return;
     }
-    capture_without_overlays(target, cx);
+    capture_without_overlays(target, after, cx);
 }
 
-fn capture_without_overlays(target: ScreenCaptureTarget, cx: &mut App) {
+fn capture_without_overlays(
+    target: ScreenCaptureTarget,
+    after: Option<crate::screenshot_entry::AfterCapture>,
+    cx: &mut App,
+) {
     let settle = app_windows::prepare_for_screenshot_capture(cx);
     let automation_target = crate::automation::screenshot_target(&target);
 
@@ -123,7 +137,9 @@ fn capture_without_overlays(target: ScreenCaptureTarget, cx: &mut App) {
             }
             _ => (None, false),
         };
-        cx.update(|cx| app_windows::screenshot_finished(captured, editor_choice, rule_deletes, cx));
+        cx.update(|cx| {
+            app_windows::screenshot_finished(captured, editor_choice, rule_deletes, after, cx)
+        });
     })
     .detach();
 }
