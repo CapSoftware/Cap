@@ -17,6 +17,7 @@ import {
 	bigint,
 	boolean,
 	customType,
+	date,
 	datetime,
 	float,
 	foreignKey,
@@ -41,6 +42,7 @@ import {
 	DEVELOPER_VIDEO_STATUSES,
 	type DeveloperVideoProcessingState,
 	type DeveloperVideoRendition,
+	type OrganizationDefaultCallToAction,
 	type VideoCallToAction,
 	type VideoEditSpec,
 	type VideoMetadata,
@@ -118,6 +120,10 @@ export const users = mysqlTable(
 				trackedEvents?: {
 					user_signed_up?: boolean;
 				};
+				dashboard?: {
+					pageSize?: number;
+				};
+				passkeyPromptDismissedAt?: string;
 			} | null>()
 			.default(null),
 		activeOrganizationId: nanoId(
@@ -248,6 +254,7 @@ export const organizations = mysqlTable(
 			aiGenerationLanguage?: AiGenerationLanguage;
 			defaultPlaybackSpeed?: number;
 			allowPublicLinkOverride?: boolean;
+			defaultCallToAction?: OrganizationDefaultCallToAction;
 		}>(),
 		iconUrl: varchar("iconUrl", {
 			length: 1024,
@@ -497,7 +504,7 @@ export const videos = mysqlTable(
 			disableComments?: boolean;
 			disableDownloads?: boolean;
 			defaultPlaybackSpeed?: number;
-			callToAction?: VideoCallToAction;
+			callToAction?: VideoCallToAction | false;
 			linkAccess?: "anyone";
 		}>(),
 		transcriptionStatus: varchar("transcriptionStatus", { length: 255 }).$type<
@@ -542,6 +549,7 @@ export const videos = mysqlTable(
 		xStreamInfo: text("xStreamInfo"),
 		firstViewEmailSentAt: timestamp("firstViewEmailSentAt"),
 		isScreenshot: boolean("isScreenshot").notNull().default(false),
+		archivedAt: timestamp("archivedAt"),
 		// DEPRECATED
 		awsRegion: varchar("awsRegion", { length: 255 }),
 		awsBucket: varchar("awsBucket", { length: 255 }),
@@ -570,6 +578,13 @@ export const videos = mysqlTable(
 		),
 		index("org_effective_created_idx").on(
 			table.orgId,
+			table.effectiveCreatedAt,
+		),
+		index("org_owner_folder_archived_effective_idx").on(
+			table.orgId,
+			table.ownerId,
+			table.folderId,
+			table.archivedAt,
 			table.effectiveCreatedAt,
 		),
 		index("screenshot_transcription_created_idx").on(
@@ -1024,6 +1039,69 @@ export const authApiKeys = mysqlTable(
 	}),
 );
 
+export const userPasskeys = mysqlTable(
+	"user_passkeys",
+	{
+		id: nanoId("id").notNull().primaryKey(),
+		userId: nanoId("userId").notNull().$type<User.UserId>(),
+		credentialId: varchar("credentialId", { length: 1400 }).notNull(),
+		credentialIdHash: varchar("credentialIdHash", { length: 64 }).notNull(),
+		publicKey: text("publicKey").notNull(),
+		counter: bigint("counter", { mode: "number", unsigned: true })
+			.notNull()
+			.default(0),
+		transports: json("transports").$type<string[]>(),
+		deviceType: varchar("deviceType", { length: 32 }).notNull(),
+		backedUp: boolean("backedUp").notNull().default(false),
+		confirmsIdentity: boolean("confirmsIdentity").notNull().default(true),
+		aaguid: varchar("aaguid", { length: 36 }),
+		name: varchar("name", { length: 64 }).notNull(),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+		lastUsedAt: timestamp("lastUsedAt"),
+	},
+	(table) => ({
+		credentialIdHashIndex: uniqueIndex("credential_id_hash_idx").on(
+			table.credentialIdHash,
+		),
+		userIdIndex: index("user_id_idx").on(table.userId),
+	}),
+);
+
+export const authChallenges = mysqlTable(
+	"auth_challenges",
+	{
+		id: nanoId("id").notNull().primaryKey(),
+		userId: nanoIdNullable("userId").$type<User.UserId>(),
+		purpose: varchar("purpose", { length: 32 }).notNull(),
+		secretHash: varchar("secretHash", { length: 64 }).notNull(),
+		attempts: int("attempts").notNull().default(0),
+		expiresAt: datetime("expiresAt").notNull(),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+	},
+	(table) => ({
+		secretHashIndex: uniqueIndex("secret_hash_idx").on(table.secretHash),
+		userPurposeIndex: index("user_purpose_idx").on(table.userId, table.purpose),
+		expiresAtIndex: index("expires_at_idx").on(table.expiresAt),
+	}),
+);
+
+export const emailChangeRequests = mysqlTable(
+	"email_change_requests",
+	{
+		id: nanoId("id").notNull().primaryKey(),
+		userId: nanoId("userId").notNull().$type<User.UserId>(),
+		newEmail: varchar("newEmail", { length: 255 }).notNull(),
+		codeHash: varchar("codeHash", { length: 64 }).notNull(),
+		attempts: int("attempts").notNull().default(0),
+		expiresAt: datetime("expiresAt").notNull(),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+	},
+	(table) => ({
+		userIdIndex: index("user_id_idx").on(table.userId),
+		expiresAtIndex: index("expires_at_idx").on(table.expiresAt),
+	}),
+);
+
 export const mobilePushTokens = mysqlTable(
 	"mobile_push_tokens",
 	{
@@ -1171,6 +1249,7 @@ export const mcpOAuthCodes = mysqlTable(
 	(table) => [
 		uniqueIndex("code_hash_idx").on(table.codeHash),
 		index("expires_at_idx").on(table.expiresAt),
+		index("user_consumed_idx").on(table.userId, table.consumedAt),
 	],
 );
 
@@ -1193,6 +1272,7 @@ export const mcpOAuthTokens = mysqlTable(
 		uniqueIndex("access_hash_idx").on(table.accessHash),
 		uniqueIndex("refresh_hash_idx").on(table.refreshHash),
 		index("family_id_idx").on(table.familyId),
+		index("user_revoked_idx").on(table.userId, table.revokedAt),
 		index("client_active_idx").on(
 			table.clientId,
 			table.revokedAt,
@@ -1500,6 +1580,7 @@ export const spaces = mysqlTable(
 			disableTranscript?: boolean;
 			disableComments?: boolean;
 			publicPage?: PublicCollection.PublicPageSettings;
+			videoOrder?: "newest" | "oldest" | "custom";
 		}>(),
 		password: encryptedTextNullable("password"),
 		createdAt: timestamp("createdAt").notNull().defaultNow(),
@@ -1553,6 +1634,7 @@ export const spaceVideos = mysqlTable(
 		videoId: nanoId("videoId").notNull().$type<Video.VideoId>(),
 		addedById: nanoId("addedById").notNull().$type<User.UserId>(),
 		addedAt: timestamp("addedAt").notNull().defaultNow(),
+		position: int("position"),
 	},
 	(table) => ({
 		folderIdIndex: index("folder_id_idx").on(table.folderId),
@@ -1905,6 +1987,7 @@ export const developerVideos = mysqlTable(
 		storedBytes: bigint("storedBytes", { mode: "number", unsigned: true }),
 		errorReason: varchar("errorReason", { length: 512 }),
 		processing: json("processing").$type<DeveloperVideoProcessingState>(),
+		storagePaidUntil: timestamp("storagePaidUntil"),
 		deletedAt: timestamp("deletedAt"),
 		filesDeletedAt: timestamp("filesDeletedAt"),
 		createdAt: timestamp("createdAt").notNull().defaultNow(),
@@ -1916,6 +1999,22 @@ export const developerVideos = mysqlTable(
 		index("app_deleted_idx").on(table.appId, table.deletedAt),
 		uniqueIndex("playback_id_idx").on(table.playbackId),
 		index("files_pending_idx").on(table.filesDeletedAt, table.deletedAt),
+		index("app_storage_idx").on(
+			table.appId,
+			table.deletedAt,
+			table.status,
+			table.maxResolutionTier,
+			table.width,
+			table.height,
+			table.storagePaidUntil,
+			table.duration,
+			table.createdAt,
+		),
+		index("first_month_due_idx").on(
+			table.storagePaidUntil,
+			table.status,
+			table.createdAt,
+		),
 	],
 );
 
@@ -1926,7 +2025,7 @@ export type DeveloperTranscriptStatus =
 	| "complete"
 	| "error";
 
-export type DeveloperTranscriptSourceType = "upload" | "url";
+export type DeveloperTranscriptSourceType = "upload" | "url" | "video";
 
 export const developerTranscripts = mysqlTable(
 	"developer_transcripts",
@@ -1945,11 +2044,13 @@ export const developerTranscripts = mysqlTable(
 			.$type<DeveloperTranscriptStatus>(),
 		sourceType: varchar("sourceType", {
 			length: 8,
-			enum: ["upload", "url"],
+			enum: ["upload", "url", "video"],
 		})
 			.notNull()
 			.$type<DeveloperTranscriptSourceType>(),
 		sourceUrl: varchar("sourceUrl", { length: 2048 }),
+		videoId: nanoIdNullable("videoId"),
+		requestedAt: timestamp("requestedAt", { fsp: 3 }),
 		s3Key: varchar("s3Key", { length: 512 }),
 		resultKey: varchar("resultKey", { length: 512 }),
 		sourceBytes: bigint("sourceBytes", { mode: "number", unsigned: true }),
@@ -2002,6 +2103,26 @@ export const developerTranscripts = mysqlTable(
 			table.status,
 			table.updatedAt,
 		),
+		index("dev_transcripts_app_completed_idx").on(
+			table.appId,
+			table.status,
+			table.completedAt,
+			table.durationSeconds,
+			table.billedMicroCredits,
+		),
+		index("dev_transcripts_app_status_held_idx").on(
+			table.appId,
+			table.status,
+			table.createdAt,
+			table.deletedAt,
+			table.reservedMicroCredits,
+		),
+		index("dev_transcripts_app_video_idx").on(
+			table.appId,
+			table.videoId,
+			table.requestedAt,
+			table.id,
+		),
 	],
 );
 
@@ -2035,6 +2156,7 @@ export const developerCreditAccounts = mysqlTable(
 	(table) => [
 		uniqueIndex("app_id_unique").on(table.appId),
 		index("owner_idx").on(table.ownerId),
+		index("auto_top_up_idx").on(table.autoTopUpEnabled),
 	],
 );
 
@@ -2042,6 +2164,7 @@ export type DeveloperCreditTransactionType =
 	| "topup"
 	| "video_create"
 	| "storage_daily"
+	| "delivery_daily"
 	| "transcription"
 	| "refund"
 	| "adjustment"
@@ -2057,6 +2180,7 @@ export type DeveloperCreditReferenceType =
 	| "manual"
 	| "pro_monthly_credit"
 	| "storage_day"
+	| "delivery_day"
 	| "auto_top_up"
 	| "auto_top_up_failed"
 	| "auto_top_up_pending"
@@ -2074,6 +2198,7 @@ export const developerCreditTransactions = mysqlTable(
 				"topup",
 				"video_create",
 				"storage_daily",
+				"delivery_daily",
 				"transcription",
 				"refund",
 				"adjustment",
@@ -2102,6 +2227,7 @@ export const developerCreditTransactions = mysqlTable(
 				"manual",
 				"pro_monthly_credit",
 				"storage_day",
+				"delivery_day",
 				"auto_top_up",
 				"auto_top_up_failed",
 				"auto_top_up_pending",
@@ -2129,6 +2255,7 @@ export const developerCreditTransactions = mysqlTable(
 			table.referenceId,
 			table.referenceType,
 		),
+		index("reference_type_id_idx").on(table.referenceType, table.referenceId),
 	],
 );
 
@@ -2152,6 +2279,119 @@ export const developerDailyStorageSnapshots = mysqlTable(
 		createdAt: timestamp("createdAt").notNull().defaultNow(),
 	},
 	(table) => [unique("app_date_unique").on(table.appId, table.snapshotDate)],
+);
+
+export const DEVELOPER_DELIVERY_TIERS = [
+	"360p",
+	"720p",
+	"1080p",
+	"1440p",
+	"2160p",
+	"audio",
+] as const;
+
+export type DeveloperDeliveryTier = (typeof DEVELOPER_DELIVERY_TIERS)[number];
+
+export const developerDeliveryDaily = mysqlTable(
+	"developer_delivery_daily",
+	{
+		appId: nanoId("appId")
+			.notNull()
+			.references(() => developerApps.id),
+		day: date("day", { mode: "string" }).notNull(),
+		tier: varchar("tier", {
+			length: 8,
+			enum: DEVELOPER_DELIVERY_TIERS,
+		}).notNull(),
+		seconds: bigint("seconds", { mode: "number" }).notNull().default(0),
+		bytes: bigint("bytes", { mode: "number" }).notNull().default(0),
+		requests: int("requests").notNull().default(0),
+		abandonedBytes: bigint("abandonedBytes", { mode: "number" })
+			.notNull()
+			.default(0),
+		final: boolean("final").notNull().default(false),
+		finalizedAt: timestamp("finalizedAt"),
+		updatedAt: timestamp("updatedAt").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.appId, table.day, table.tier] }),
+		index("day_idx").on(table.day),
+	],
+);
+
+export const developerDeliveryLogFiles = mysqlTable(
+	"developer_delivery_log_files",
+	{
+		logFile: varchar("logFile", { length: 191 }).notNull().primaryKey(),
+		etag: varchar("etag", { length: 128 }).notNull(),
+		logHour: datetime("logHour").notNull(),
+		parts: json("parts").notNull().$type<unknown[]>(),
+		processedAt: timestamp("processedAt").notNull(),
+	},
+	(table) => [index("log_hour_idx").on(table.logHour)],
+);
+
+export const developerWebhookEndpoints = mysqlTable(
+	"developer_webhook_endpoints",
+	{
+		id: nanoId("id").notNull().primaryKey(),
+		appId: nanoId("appId")
+			.notNull()
+			.references(() => developerApps.id),
+		url: varchar("url", { length: 2048 }).notNull(),
+		secretPrefix: varchar("secretPrefix", { length: 12 }).notNull(),
+		encryptedSecret: encryptedText("encryptedSecret").notNull(),
+		events: json("events").notNull().$type<string[]>(),
+		enabled: boolean("enabled").notNull().default(true),
+		disabledReason: varchar("disabledReason", { length: 32 }),
+		lastDeliveryAt: timestamp("lastDeliveryAt"),
+		lastDeliveryStatus: varchar("lastDeliveryStatus", {
+			length: 16,
+			enum: ["succeeded", "failed"],
+		}),
+		lastResponseStatus: int("lastResponseStatus"),
+		lastErrorCode: varchar("lastErrorCode", { length: 32 }),
+		consecutiveFailures: int("consecutiveFailures").notNull().default(0),
+		failingSince: timestamp("failingSince"),
+		deletedAt: timestamp("deletedAt"),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
+	},
+	(table) => [
+		index("dev_webhooks_app_list_idx").on(
+			table.appId,
+			table.deletedAt,
+			table.createdAt,
+			table.id,
+		),
+	],
+);
+
+export const developerVideoImports = mysqlTable(
+	"developer_video_imports",
+	{
+		videoId: nanoId("videoId").notNull().primaryKey(),
+		appId: nanoId("appId")
+			.notNull()
+			.references(() => developerApps.id),
+		keyId: nanoId("keyId").notNull(),
+		sourceUrl: varchar("sourceUrl", { length: 2048 }).notNull(),
+		state: varchar("state", {
+			length: 16,
+			enum: ["downloading", "complete", "failed"],
+		})
+			.notNull()
+			.default("downloading"),
+		bytes: bigint("bytes", { mode: "number", unsigned: true }),
+		errorCode: varchar("errorCode", { length: 32 }),
+		startedAt: timestamp("startedAt").notNull().defaultNow(),
+		finishedAt: timestamp("finishedAt"),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+	},
+	(table) => [
+		index("dev_imports_app_state_idx").on(table.appId, table.state),
+		index("dev_imports_key_created_idx").on(table.keyId, table.createdAt),
+	],
 );
 
 export const developerAppsRelations = relations(
@@ -2245,4 +2485,46 @@ export const developerDailyStorageSnapshotsRelations = relations(
 			references: [developerApps.id],
 		}),
 	}),
+);
+
+export const developerWebhookEndpointsRelations = relations(
+	developerWebhookEndpoints,
+	({ one }) => ({
+		app: one(developerApps, {
+			fields: [developerWebhookEndpoints.appId],
+			references: [developerApps.id],
+		}),
+	}),
+);
+
+export const meetingNotesTrialUses = mysqlTable(
+	"meeting_notes_trial_uses",
+	{
+		userId: nanoId("userId").notNull().$type<User.UserId>(),
+		meetingId: varchar("meetingId", { length: 64 }).notNull(),
+		slot: int("slot").notNull(),
+		notesRuns: int("notesRuns").notNull().default(1),
+		askRuns: int("askRuns").notNull().default(0),
+		startedAt: datetime("startedAt", { mode: "date" }).notNull(),
+		completedAt: datetime("completedAt", { mode: "date" }),
+		createdAt: datetime("createdAt", { mode: "date" })
+			.notNull()
+			.$defaultFn(() => new Date()),
+	},
+	(table) => [
+		primaryKey({ columns: [table.userId, table.meetingId] }),
+		uniqueIndex("user_slot_idx").on(table.userId, table.slot),
+	],
+);
+
+// Seconds of meeting audio transcribed per user and UTC day, in units of 10 s,
+// so the daily cap holds across every server instance.
+export const meetingAudioUsage = mysqlTable(
+	"meeting_audio_usage",
+	{
+		userId: nanoId("userId").notNull().$type<User.UserId>(),
+		day: date("day", { mode: "string" }).notNull(),
+		units: int("units").notNull().default(0),
+	},
+	(table) => [primaryKey({ columns: [table.userId, table.day] })],
 );

@@ -38,6 +38,106 @@ export const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 export const UPLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const mediaFetch: typeof fetch = globalThis.fetch.bind(globalThis);
 
+const ENCODE_LENGTH_MARGIN_SECONDS = 2;
+const ENCODE_LENGTH_MARGIN_RATIO = 0.02;
+
+// The longest output an encode of a source this long may write: the probed
+// length, with room for a last frame the probe and FFmpeg time differently.
+// An encode follows the timestamps it finds, so without a limit a file that
+// plays for longer than the probe measured would be encoded, and its job
+// slot held, for as long as it lasts. Null when the length is not known.
+export function maxEncodeSeconds(probedSeconds: number): number | null {
+	if (!Number.isFinite(probedSeconds) || probedSeconds <= 0) return null;
+	const margin = Math.max(
+		ENCODE_LENGTH_MARGIN_SECONDS,
+		probedSeconds * ENCODE_LENGTH_MARGIN_RATIO,
+	);
+	return Math.ceil((probedSeconds + margin) * 1000) / 1000;
+}
+
+// The output limit for an encode of a probed file: its longest measured
+// length with the margin. Null, so nothing is cut, when the probe could not
+// measure how long the timestamps run: a header alone can say too little,
+// as a browser recording often does.
+export function encodeLengthLimit(metadata: {
+	duration: number;
+	timestampSpan?: number | null;
+}): number | null {
+	const span = metadata.timestampSpan;
+	if (typeof span !== "number" || !Number.isFinite(span) || span <= 0)
+		return null;
+	return maxEncodeSeconds(
+		Number.isFinite(metadata.duration)
+			? Math.max(span, metadata.duration)
+			: span,
+	);
+}
+
+export const LENGTH_LIMIT_ERROR_PREFIX = "media-length-limit-exceeded";
+
+// A capped encode runs a little past the requested length, so a source that
+// fits keeps every frame and one that does not is seen to run over. The
+// tolerance covers an encode rounding a fitting source up.
+const LENGTH_LIMIT_ENCODE_MARGIN_SECONDS = 2;
+const LENGTH_LIMIT_TOLERANCE_SECONDS = 0.5;
+
+export function encodeCapForRequestedLength(maxSeconds: number): number {
+	return maxSeconds + LENGTH_LIMIT_ENCODE_MARGIN_SECONDS;
+}
+
+export function runsPastRequestedLength(
+	outputSeconds: number,
+	maxSeconds: number,
+): boolean {
+	return (
+		Number.isFinite(outputSeconds) &&
+		outputSeconds > maxSeconds + LENGTH_LIMIT_TOLERANCE_SECONDS
+	);
+}
+
+// Whether a probed source runs longer than the caller allows. The header
+// length and the length the timestamps span are both measured, and the longer
+// one counts, so a header that understates the file does not pass.
+export function exceedsRequestedLength(
+	metadata: { duration: number; timestampSpan?: number | null },
+	maxSeconds: number | undefined,
+): boolean {
+	if (
+		typeof maxSeconds !== "number" ||
+		!Number.isFinite(maxSeconds) ||
+		maxSeconds <= 0
+	)
+		return false;
+	const lengths = [metadata.duration, metadata.timestampSpan].filter(
+		(value): value is number =>
+			typeof value === "number" && Number.isFinite(value) && value > 0,
+	);
+	return lengths.some((length) => length > maxSeconds);
+}
+
+// The tighter of the probed limit and a limit the caller asked for. The
+// caller's limit also bounds encodes the probe could not, such as a damaged
+// source read with rebuilt timestamps.
+export function capOutputSeconds(
+	probedLimit: number | null,
+	requestedLimit: number | undefined,
+): number | null {
+	const requested =
+		typeof requestedLimit === "number" &&
+		Number.isFinite(requestedLimit) &&
+		requestedLimit > 0
+			? requestedLimit
+			: null;
+	if (probedLimit === null) return requested;
+	return requested === null ? probedLimit : Math.min(probedLimit, requested);
+}
+
+export function outputLengthCapArgs(
+	maxOutputSeconds: number | null | undefined,
+): string[] {
+	return maxOutputSeconds ? ["-t", String(maxOutputSeconds)] : [];
+}
+
 export function decodeThreadsFromEnv(
 	name: string,
 	fallback: number,
@@ -128,10 +228,27 @@ function withInheritedQuery(path: string, query: string): string {
 function createHttpSource(
 	path: string,
 	onRefused: (reason: string) => void,
+	onTransportFailure: () => void,
 ): Source {
 	const root = new URL(path);
+	const guarded = createGuardedMediaFetch(path);
+	// A range past the end of the file (416) is the file's own fault: a
+	// field in it points at bytes it does not have.
+	const fetchFn = Object.assign(
+		async (...args: Parameters<typeof fetch>) => {
+			try {
+				const response = await guarded(...args);
+				if (!response.ok && response.status !== 416) onTransportFailure();
+				return response;
+			} catch (error) {
+				onTransportFailure();
+				throw error;
+			}
+		},
+		{ preconnect: guarded.preconnect },
+	) as typeof fetch;
 	const options = {
-		fetchFn: createGuardedMediaFetch(path),
+		fetchFn,
 		getRetryDelay: () => null,
 	};
 
@@ -188,14 +305,26 @@ export function mediaInputRefusal(input: Input<Source>): string | undefined {
 	return refusedInputs.get(input);
 }
 
+const transportFailedInputs = new WeakSet<Input<Source>>();
+
+// Whether a remote input failed to fetch something it asked for. An error
+// from reading such an input is about the network, not about the file.
+export function mediaInputTransportFailed(input: Input<Source>): boolean {
+	return transportFailedInputs.has(input);
+}
+
 export function createMediaInput(path: string): Input<Source> {
 	registerMediaEngine();
 	if (isHttpUrl(path)) {
 		const input: Input<Source> = withSafeDispose(
 			new Input({
-				source: createHttpSource(path, (reason) => {
-					if (!refusedInputs.has(input)) refusedInputs.set(input, reason);
-				}),
+				source: createHttpSource(
+					path,
+					(reason) => {
+						if (!refusedInputs.has(input)) refusedInputs.set(input, reason);
+					},
+					() => transportFailedInputs.add(input),
+				),
 				formats: ALL_FORMATS,
 			}),
 		);
