@@ -204,7 +204,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
             record: PendingUpload,
             fileName: String,
             contentType: String,
-            target: UploadTarget,
+            target: UploadTarget?,
         ) {
             val request =
                 OneTimeWorkRequestBuilder<UploadWorker>()
@@ -214,7 +214,9 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
                             FILE_NAME to fileName,
                             CONTENT_TYPE to contentType,
                             TARGET to
-                                CapJson.json.encodeToString(UploadTarget.serializer(), target),
+                                target?.let {
+                                    CapJson.json.encodeToString(UploadTarget.serializer(), it)
+                                },
                         )
                     )
                     .setConstraints(

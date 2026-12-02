@@ -7,6 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import so.cap.kit.PendingUpload
 import so.cap.mobile.features.home.loomImportUrl
 import so.cap.mobile.services.ProgressThrottle
 
@@ -32,6 +33,28 @@ class UploadTest {
         assertFalse(throttle.shouldReport(finished = false))
         clock += 1.seconds
         assertTrue(throttle.shouldReport(finished = false))
+    }
+
+    @Test
+    fun anUploadLeftWithoutItsWorkIsFinishedOrFailedOnRelaunch() {
+        val sending =
+            PendingUpload(
+                capId = "cap_a",
+                shareUrl = "https://cap.so/s/cap_a",
+                rawFileKey = "u/cap_a/raw-upload.mp4",
+                contentLength = 5,
+                title = "Clip",
+                userId = "user_1",
+                isImage = false,
+                sourceFile = "clip.mov",
+                temporaryBody = null,
+            )
+        val sent = sending.copy(state = PendingUpload.State.UPLOADED)
+
+        assertEquals(RestoredUpload.Follow, restoredUpload(sending, hasWork = true))
+        assertEquals(RestoredUpload.Follow, restoredUpload(sent, hasWork = true))
+        assertEquals(RestoredUpload.Fail, restoredUpload(sending, hasWork = false))
+        assertEquals(RestoredUpload.Finish, restoredUpload(sent, hasWork = false))
     }
 
     @Test

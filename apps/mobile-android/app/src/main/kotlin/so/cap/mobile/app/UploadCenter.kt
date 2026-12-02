@@ -73,6 +73,19 @@ class UploadJob(val fileName: String) {
             }
 }
 
+enum class RestoredUpload {
+    Follow,
+    Finish,
+    Fail,
+}
+
+fun restoredUpload(record: PendingUpload, hasWork: Boolean): RestoredUpload =
+    when {
+        hasWork -> RestoredUpload.Follow
+        record.state == PendingUpload.State.UPLOADED -> RestoredUpload.Finish
+        else -> RestoredUpload.Fail
+    }
+
 class UploadCenter(private val services: AppServices, context: Context) {
     private val resolver = context.contentResolver
     private val notifications = UploadNotifications(context)
@@ -102,7 +115,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                         UploadPhase.Uploading(0.0)
                     }
                 jobs += job
-                follow(job, record.capId)
+                restore(job, record)
             }
         }
         this.session = session
@@ -230,6 +243,35 @@ class UploadCenter(private val services: AppServices, context: Context) {
         }
     }
 
+    private fun restore(job: UploadJob, record: PendingUpload) {
+        scope.launch {
+            val hasWork =
+                services.workManager
+                    .getWorkInfosForUniqueWorkFlow(UploadWorker.workName(record.capId))
+                    .first()
+                    .isNotEmpty()
+            when (restoredUpload(record, hasWork)) {
+                RestoredUpload.Follow -> Unit
+                RestoredUpload.Finish ->
+                    UploadWorker.start(
+                        services.workManager,
+                        record,
+                        fileName = record.title,
+                        contentType = "",
+                        target = null,
+                    )
+                RestoredUpload.Fail -> {
+                    try {
+                        services.pendingUploads.remove(record.capId)
+                    } catch (_: IOException) {}
+                    job.phase = UploadPhase.Failed(INTERRUPTED)
+                    return@launch
+                }
+            }
+            follow(job, record.capId)
+        }
+    }
+
     private fun follow(job: UploadJob, capId: String) {
         scope.launch {
             val finished =
@@ -272,6 +314,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
 
     private companion object {
         const val FAILED = "The upload failed. Try again."
+        const val INTERRUPTED = "The upload stopped before it could start. Try again."
         const val NOT_SAVED = "Cap couldn't save the upload on this device. Try again."
         const val IMPORT_CHECKS = 120
     }
