@@ -2,6 +2,7 @@ package so.cap.mobile
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -9,6 +10,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.browser.auth.AuthTabIntent
+import androidx.browser.customtabs.CustomTabsClient
+import androidx.browser.customtabs.CustomTabsService
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.tween
@@ -43,6 +46,7 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
 import so.cap.mobile.features.auth.SignInScreen
+import so.cap.mobile.features.auth.authTabBrowser
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.LocalPictureInPicture
 import so.cap.mobile.features.cap.PictureInPicture
@@ -173,12 +177,28 @@ class MainActivity : ComponentActivity() {
 
     private fun signInWith(provider: String) {
         val signIn = signIn ?: return
-        val url = signIn.startProvider(provider) ?: return
+        val url = signIn.startProvider(provider)?.toUri() ?: return
+        val customTabs = Intent(CustomTabsService.ACTION_CUSTOM_TABS_CONNECTION)
+        val customTabsBrowsers =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.queryIntentServices(
+                    customTabs,
+                    PackageManager.ResolveInfoFlags.of(0),
+                )
+            } else {
+                packageManager.queryIntentServices(customTabs, 0)
+            }
+        val browser =
+            authTabBrowser(
+                Intent(Intent.ACTION_VIEW, url).resolveActivity(packageManager)?.packageName,
+                customTabsBrowsers.map { it.serviceInfo.packageName },
+            ) {
+                CustomTabsClient.isAuthTabSupported(this, it)
+            }
+        val tab = AuthTabIntent.Builder().setEphemeralBrowsingEnabled(true).build()
+        tab.intent.setPackage(browser)
         try {
-            AuthTabIntent.Builder()
-                .setEphemeralBrowsingEnabled(true)
-                .build()
-                .launch(authTab, url.toUri(), AuthCallback.SCHEME)
+            tab.launch(authTab, url, AuthCallback.SCHEME)
         } catch (_: ActivityNotFoundException) {
             signIn.failProvider()
         }
