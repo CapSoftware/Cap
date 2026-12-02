@@ -5,10 +5,19 @@
 //! Keep one [`Tween`] per animated value in the view, call [`Tween::set`]
 //! when the state changes, and read it in `render` with [`level`], which
 //! keeps frames coming while it moves and honours Reduce Motion.
+//!
+//! In a window that is not key (a floating panel, a card, a HUD) gpui caps
+//! frames requested that way at 30 fps. There, read values with [`value`] and
+//! keep a [`Driver`] in the view: [`Driver::follow`] redraws the view at the
+//! display rate until its tweens settle.
 
 use std::time::{Duration, Instant};
 
-use gpui::{App, Window};
+use gpui::{App, Context, Task, Window};
+
+/// How often a [`Driver`] marks its view dirty: under one 120 Hz frame, so
+/// every display refresh has a new frame to draw.
+const DRIVE_INTERVAL: Duration = Duration::from_millis(4);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Easing {
@@ -158,6 +167,13 @@ impl Tween {
         self.since = Some(now);
     }
 
+    /// When the tween stops moving, or `None` if it is at rest.
+    pub fn settles_at(&self, now: Instant) -> Option<Instant> {
+        let since = self.since?;
+        let end = since + self.curve.total();
+        (end > now).then_some(end)
+    }
+
     /// Jump straight to `value` (Reduce Motion, or a state with no
     /// transition).
     pub fn snap(&mut self, value: f32) {
@@ -177,6 +193,53 @@ pub fn level(tween: &Tween, window: &mut Window, cx: &App) -> f32 {
         window.request_animation_frame();
     }
     value
+}
+
+/// The tween's value for this frame without requesting another one, for
+/// views animated by a [`Driver`]. With Reduce Motion on it is already at its
+/// target.
+pub fn value(tween: &Tween, cx: &App) -> f32 {
+    if cx.reduce_motion() {
+        return tween.target();
+    }
+    tween.sample(Instant::now()).0
+}
+
+/// Redraws a view at the display rate while its tweens move. Plain dirty
+/// redraws are not throttled in windows that are not key, unlike frames asked
+/// for with `request_animation_frame`.
+#[derive(Default)]
+pub struct Driver {
+    until: Option<Instant>,
+    task: Option<Task<()>>,
+}
+
+impl Driver {
+    /// Keep the view redrawing until every tween in `tweens` has settled. Call
+    /// it after changing any of them.
+    pub fn follow<V: 'static>(&mut self, tweens: &[&Tween], cx: &mut Context<V>) {
+        if cx.reduce_motion() {
+            return;
+        }
+        let now = Instant::now();
+        let Some(until) = tweens.iter().filter_map(|tween| tween.settles_at(now)).max() else {
+            return;
+        };
+        if self.task.is_some() && self.until.is_some_and(|current| current >= until) {
+            return;
+        }
+        self.until = Some(until);
+        self.task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(DRIVE_INTERVAL).await;
+                let settled = Instant::now() >= until;
+                if this.update(cx, |_, cx| cx.notify()).is_err() || settled {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
 }
 
 #[cfg(test)]
@@ -231,6 +294,19 @@ mod tests {
         let (value, _) = tween.sample(turn);
         assert!(close(value, 0.5));
         assert_eq!(tween.sample(turn + Duration::from_millis(100)), (0., false));
+    }
+
+    #[test]
+    fn a_tween_reports_when_it_settles() {
+        let start = Instant::now();
+        let mut tween = Tween::at(0.);
+        assert_eq!(tween.settles_at(start), None);
+        tween.set(1., Curve::new(100, Easing::Linear).delayed(20), start);
+        assert_eq!(
+            tween.settles_at(start),
+            Some(start + Duration::from_millis(120))
+        );
+        assert_eq!(tween.settles_at(start + Duration::from_millis(130)), None);
     }
 
     #[test]
