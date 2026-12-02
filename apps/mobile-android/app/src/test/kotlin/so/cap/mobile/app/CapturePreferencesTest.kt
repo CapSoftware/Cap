@@ -1,6 +1,11 @@
 package so.cap.mobile.app
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -59,6 +64,17 @@ class CapturePreferencesTest {
 
         preferences.setOverlayDeclined(false)
         assertEquals(false, withTimeout(WAIT_MILLIS) { preferences.overlayDeclined.first { !it } })
+    }
+
+    @Test
+    fun aDeclineIsKeptWhenTheRecorderClosesStraightAfter() = runBlocking {
+        val preferences = CapturePreferences(file)
+        val recorder = CoroutineScope(Dispatchers.Unconfined + Job())
+
+        recorder.launch { preferences.setOverlayDeclined(true) }
+        recorder.cancel()
+
+        assertEquals(true, withTimeout(WAIT_MILLIS) { preferences.overlayDeclined.first { it } })
     }
 
     private companion object {
