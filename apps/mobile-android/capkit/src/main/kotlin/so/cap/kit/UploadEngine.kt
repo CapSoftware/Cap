@@ -39,6 +39,15 @@ sealed interface UploadError {
                 is Rejected -> "Storage rejected the upload. Try again."
                 is Transport -> error.description
             }
+
+    val isRetryable: Boolean
+        get() =
+            when (this) {
+                is Rejected -> status == 408 || status == 429 || status in 500..599
+                is Transport -> error.isRetryable
+                InsecureTarget,
+                FileUnavailable -> false
+            }
 }
 
 class UploadException(val error: UploadError) : Exception(error.description)

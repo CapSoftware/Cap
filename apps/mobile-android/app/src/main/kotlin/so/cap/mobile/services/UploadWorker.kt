@@ -29,7 +29,6 @@ import so.cap.kit.CapApiException
 import so.cap.kit.CapId
 import so.cap.kit.CapJson
 import so.cap.kit.PendingUpload
-import so.cap.kit.UploadError
 import so.cap.kit.UploadException
 import so.cap.kit.UploadTarget
 import so.cap.kit.withLiveTarget
@@ -109,7 +108,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
             }
         } catch (error: UploadException) {
             val reason = error.error
-            if (reason is UploadError.Transport && reason.error.isRetryable) return Result.retry()
+            if (reason.isRetryable) return Result.retry()
             forget(record.capId)
             return failure(record, reason.description)
         } catch (error: CapApiException) {
