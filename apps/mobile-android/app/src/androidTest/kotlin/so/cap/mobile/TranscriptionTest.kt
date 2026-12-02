@@ -45,7 +45,7 @@ class TranscriptionTest {
                 .grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
         }
         val models = app.services.speechModels
-        runBlocking { models.store.verified(models.model) ?: models.store.download(models.model) }
+        runBlocking { models.installFromFixture() }
         models.refresh()
         projects.removeAll()
     }

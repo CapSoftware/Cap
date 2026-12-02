@@ -28,7 +28,7 @@ class SpeechEngineTest {
     @Test
     fun theOnDeviceModelTranscribesASpokenClipWithWordTimings() = runBlocking {
         val models = app.services.speechModels
-        val model = models.store.verified(models.model) ?: models.store.download(models.model)
+        val model = models.installFromFixture()
         val clip = File(app.cacheDir, "hello.wav")
         InstrumentationRegistry.getInstrumentation().context.assets.open("speech/hello.wav").use {
             input ->
@@ -74,7 +74,7 @@ class SpeechEngineTest {
     @Test
     fun aCancelThatArrivesBeforeWhisperStartsStopsTheRun() = runBlocking {
         val models = app.services.speechModels
-        val model = models.store.verified(models.model) ?: models.store.download(models.model)
+        val model = models.installFromFixture()
         val clip = File(app.cacheDir, "hello.wav")
         InstrumentationRegistry.getInstrumentation().context.assets.open("speech/hello.wav").use {
             input ->
