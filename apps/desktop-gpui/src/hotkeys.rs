@@ -56,13 +56,19 @@ pub enum HotkeyAction {
     ToggleMeetingNotes,
     OpenMeetingNotes,
     NewNote,
+    CaptureText,
+    CaptureTextWithLineBreaks,
+    CaptureTextWithoutLineBreaks,
 }
 
 pub const MEETING_TOGGLE_HOTKEY: &str = "toggleMeetingNotes";
 pub const MEETING_OPEN_HOTKEY: &str = "openMeetingNotes";
 pub const NEW_NOTE_HOTKEY: &str = "newNote";
+pub const CAPTURE_TEXT_HOTKEY: &str = "captureText";
+pub const CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY: &str = "captureTextWithLineBreaks";
+pub const CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY: &str = "captureTextWithoutLineBreaks";
 
-const ACTION_KEYS: [(&str, HotkeyAction); 19] = [
+const ACTION_KEYS: [(&str, HotkeyAction); 22] = [
     ("startRecording", HotkeyAction::StartRecording),
     ("startStudioRecording", HotkeyAction::StartStudioRecording),
     ("startInstantRecording", HotkeyAction::StartInstantRecording),
@@ -94,6 +100,15 @@ const ACTION_KEYS: [(&str, HotkeyAction); 19] = [
     (MEETING_TOGGLE_HOTKEY, HotkeyAction::ToggleMeetingNotes),
     (MEETING_OPEN_HOTKEY, HotkeyAction::OpenMeetingNotes),
     (NEW_NOTE_HOTKEY, HotkeyAction::NewNote),
+    (CAPTURE_TEXT_HOTKEY, HotkeyAction::CaptureText),
+    (
+        CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY,
+        HotkeyAction::CaptureTextWithLineBreaks,
+    ),
+    (
+        CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY,
+        HotkeyAction::CaptureTextWithoutLineBreaks,
+    ),
 ];
 
 impl HotkeyAction {
@@ -164,7 +179,10 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
         | HotkeyAction::ToggleDrawing
         | HotkeyAction::ToggleMeetingNotes
         | HotkeyAction::OpenMeetingNotes
-        | HotkeyAction::NewNote => ModePlan::Unrelated,
+        | HotkeyAction::NewNote
+        | HotkeyAction::CaptureText
+        | HotkeyAction::CaptureTextWithLineBreaks
+        | HotkeyAction::CaptureTextWithoutLineBreaks => ModePlan::Unrelated,
     }
 }
 
@@ -948,6 +966,10 @@ fn registers_now(action: HotkeyAction, scopes: RecordingScopes) -> bool {
     match action {
         HotkeyAction::AddRecordingMarker => scopes.markers,
         HotkeyAction::ToggleDrawing => scopes.drawing,
+        // No engine to read text with: leave the combos to other apps.
+        HotkeyAction::CaptureText
+        | HotkeyAction::CaptureTextWithLineBreaks
+        | HotkeyAction::CaptureTextWithoutLineBreaks => crate::text_capture::SUPPORTED,
         _ => true,
     }
 }
@@ -1151,6 +1173,15 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
         HotkeyAction::NewNote => {
             crate::meetings_ui::documents::new_note(cx);
             cx.activate(true);
+        }
+        HotkeyAction::CaptureText => {
+            crate::text_capture::start(crate::text_capture::LineBreaks::FromSettings, cx)
+        }
+        HotkeyAction::CaptureTextWithLineBreaks => {
+            crate::text_capture::start(crate::text_capture::LineBreaks::Keep, cx)
+        }
+        HotkeyAction::CaptureTextWithoutLineBreaks => {
+            crate::text_capture::start(crate::text_capture::LineBreaks::Remove, cx)
         }
     }
 }
@@ -1560,7 +1591,10 @@ mod tests {
                     | HotkeyAction::ToggleDrawing
                     | HotkeyAction::ToggleMeetingNotes
                     | HotkeyAction::OpenMeetingNotes
-                    | HotkeyAction::NewNote => ModePlan::Unrelated,
+                    | HotkeyAction::NewNote
+                    | HotkeyAction::CaptureText
+                    | HotkeyAction::CaptureTextWithLineBreaks
+                    | HotkeyAction::CaptureTextWithoutLineBreaks => ModePlan::Unrelated,
                 };
                 assert_eq!(
                     mode_plan(action, selected),

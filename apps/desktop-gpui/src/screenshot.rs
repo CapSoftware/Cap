@@ -29,6 +29,11 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
         tracing::error!(kind = target.kind_str(), "not a screenshot target");
         return;
     }
+    // The picker was opened by Capture Text: read the selection instead.
+    if let Some(line_breaks) = crate::text_capture::take_pending() {
+        crate::text_capture::capture(target, line_breaks, cx);
+        return;
+    }
     tracing::info!(kind = target.kind_str(), "taking a screenshot");
 
     #[cfg(target_os = "linux")]

@@ -73,6 +73,7 @@ pub enum TrayItem {
     ScreenshotDisplay,
     ScreenshotWindow,
     ScreenshotArea,
+    CaptureText,
     ImportMedia,
     ViewAllRecordings,
     ViewAllScreenshots,
@@ -154,6 +155,10 @@ const ROW_ICON_SOURCES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/window.svg") as &[u8],
     ),
     ("area", include_bytes!("../assets/icons/area.svg") as &[u8]),
+    (
+        "text",
+        include_bytes!("../assets/icons/scan-text.svg") as &[u8],
+    ),
     (
         "screenshot",
         include_bytes!("../assets/icons/screenshot.svg") as &[u8],
@@ -243,6 +248,7 @@ fn row_symbol(item: &TrayItem) -> Option<&'static str> {
         TrayItem::RecordWindow | TrayItem::ScreenshotWindow => Some(window_symbol),
         TrayItem::RecordArea | TrayItem::ScreenshotArea => Some("rectangle.dashed"),
         TrayItem::TakeScreenshot => Some("camera.on.rectangle"),
+        TrayItem::CaptureText => Some("text.viewfinder"),
         TrayItem::ImportMedia => Some("square.and.arrow.down"),
         TrayItem::OpenSettings => Some("gear"),
         _ => None,
@@ -615,6 +621,13 @@ pub fn build_menu(mode: Mode, previous: &[PreviousItem], version: &str) -> Vec<E
             "screenshot",
         ));
     }
+    if crate::text_capture::SUPPORTED {
+        entries.push(Entry::icon_item(
+            tr::text_capture::capture_text(),
+            TrayItem::CaptureText,
+            "text",
+        ));
+    }
 
     entries.push(Entry::Separator);
     entries.push(previous_submenu(previous));
@@ -681,6 +694,7 @@ fn hotkey_action(item: &TrayItem) -> Option<HotkeyAction> {
         }
         TrayItem::ScreenshotWindow => Some(HotkeyAction::ScreenshotWindow),
         TrayItem::ScreenshotArea => Some(HotkeyAction::ScreenshotArea),
+        TrayItem::CaptureText => Some(HotkeyAction::CaptureText),
         TrayItem::MeetingToggle => Some(HotkeyAction::ToggleMeetingNotes),
         TrayItem::MeetingOpenNotes => Some(HotkeyAction::OpenMeetingNotes),
         TrayItem::MeetingNewNote => Some(HotkeyAction::NewNote),
@@ -800,6 +814,9 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
         TrayItem::TakeScreenshot | TrayItem::ScreenshotDisplay => take_display_screenshot(cx),
         TrayItem::ScreenshotWindow => app_windows::arm_screenshot_picker(TargetType::Window, cx),
         TrayItem::ScreenshotArea => app_windows::arm_screenshot_picker(TargetType::Area, cx),
+        TrayItem::CaptureText => {
+            crate::text_capture::start(crate::text_capture::LineBreaks::FromSettings, cx)
+        }
         // `TrayItem::ImportVideo` (`src-tauri/src/tray.rs:839-911`): one
         // picker over both media filters, routed by extension.
         TrayItem::ImportMedia => crate::import::pick_and_import_media(cx),
@@ -1110,6 +1127,7 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "record_display" => TrayItem::RecordDisplay,
         "record_window" => TrayItem::RecordWindow,
         "record_area" => TrayItem::RecordArea,
+        "capture_text" => TrayItem::CaptureText,
         "import_media" => TrayItem::ImportMedia,
         "recordings" => TrayItem::ViewAllRecordings,
         "screenshots" => TrayItem::ViewAllScreenshots,
@@ -2732,6 +2750,31 @@ mod tests {
     }
 
     #[test]
+    fn capture_text_sits_after_the_capture_rows_where_cap_reads_text() {
+        for mode in [Mode::Studio, Mode::Instant, Mode::Screenshot] {
+            let menu = build_menu(mode, &[], "0.1.0");
+            let position = |wanted: &TrayItem| {
+                menu.iter().position(|entry| {
+                    matches!(entry, Entry::Item { item: Some(item), .. } if item == wanted)
+                })
+            };
+            let text = position(&TrayItem::CaptureText);
+            assert_eq!(text.is_some(), crate::text_capture::SUPPORTED, "{mode:?}");
+            if let Some(text) = text {
+                let area = position(&TrayItem::RecordArea)
+                    .or_else(|| position(&TrayItem::ScreenshotArea))
+                    .unwrap();
+                assert!(text > area, "{mode:?}");
+                assert!(matches!(menu[text + 1], Entry::Separator), "{mode:?}");
+            }
+        }
+        assert_eq!(
+            hotkey_action(&TrayItem::CaptureText),
+            Some(HotkeyAction::CaptureText)
+        );
+    }
+
+    #[test]
     fn screenshot_mode_drops_take_a_screenshot_and_recording_mode_keeps_it() {
         let has = |mode| {
             build_menu(mode, &[], "0.1.0").iter().any(|entry| {
@@ -2796,6 +2839,7 @@ mod tests {
             TrayItem::ScreenshotWindow,
             TrayItem::ScreenshotArea,
             TrayItem::TakeScreenshot,
+            TrayItem::CaptureText,
             TrayItem::ImportMedia,
             TrayItem::OpenSettings,
         ] {
