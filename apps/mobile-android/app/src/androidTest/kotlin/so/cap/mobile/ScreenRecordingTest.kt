@@ -1,6 +1,8 @@
 package so.cap.mobile
 
 import android.Manifest
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -107,6 +109,19 @@ class ScreenRecordingTest {
         runBlocking {
             ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
         }
+        val privateStop =
+            PendingIntent.getActivity(
+                app,
+                0,
+                Intent().setClassName(app, MainActivity.STOP_SCREEN_RECORDING),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE,
+            )
+        assertNotNull(privateStop)
+        assertTrue(
+            app.getSystemService(NotificationManager::class.java).activeNotifications.any {
+                it.notification.contentIntent == privateStop
+            }
+        )
         device.pressHome()
         device.openNotification()
         val notification = device.wait(Until.findObject(By.text(RECORDING)), WAIT_MILLIS)
