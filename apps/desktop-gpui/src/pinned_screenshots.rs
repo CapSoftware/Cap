@@ -54,13 +54,12 @@ const DRAG_OUT_SUPPORTED: bool = cfg!(target_os = "macos");
 pub const SHADOW_SUPPORTED: bool = cfg!(target_os = "macos");
 
 pub const PIN_LAST_HOTKEY: &str = "pinLastScreenshot";
-pub const PIN_IMAGE_HOTKEY: &str = "pinImage";
 pub const TOGGLE_PINS_HOTKEY: &str = "togglePinsVisibility";
 pub const CLOSE_ALL_PINS_HOTKEY: &str = "closeAllPins";
 
-/// The four shortcut slots, in the order the Shortcuts page lists them.
-pub const HOTKEYS: [&str; 4] = [
-    PIN_IMAGE_HOTKEY,
+/// The pin shortcut slots, in the order the Shortcuts page lists them.
+/// "Pin to the Screen..." is the screenshot slot `screenshotPinImage`.
+pub const HOTKEYS: [&str; 3] = [
     PIN_LAST_HOTKEY,
     TOGGLE_PINS_HOTKEY,
     CLOSE_ALL_PINS_HOTKEY,

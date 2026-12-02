@@ -932,23 +932,8 @@ impl SettingsWindow {
 // Shortcuts
 // ---------------------------------------------------------------------------
 
-const SCREENSHOT_SHORTCUTS: [&str; 4] = [
-    "screenshotArea",
-    "screenshotWindow",
-    "screenshotDisplay",
-    crate::scrolling_capture::HOTKEY,
-];
+const SCREENSHOT_SHORTCUTS: [&str; 3] = ["screenshotArea", "screenshotWindow", "screenshotDisplay"];
 
-#[cfg(any(target_os = "macos", windows))]
-const CAPTURE_EXTRA_SHORTCUTS: &[&str] = &[
-    crate::hotkeys::PREVIOUS_AREA_HOTKEY,
-    crate::hotkeys::SELF_TIMER_HOTKEY,
-];
-
-#[cfg(not(any(target_os = "macos", windows)))]
-const CAPTURE_EXTRA_SHORTCUTS: &[&str] = &[crate::hotkeys::PREVIOUS_AREA_HOTKEY];
-
-const ALL_IN_ONE_SHORTCUTS: [&str; 1] = [crate::all_in_one::HOTKEY];
 
 const RECORDING_SHORTCUTS: [&str; 8] = [
     "startRecording",
@@ -985,8 +970,7 @@ const MEETING_SHORTCUTS: [&str; 3] = [
     crate::hotkeys::MEETING_OPEN_HOTKEY,
 ];
 
-const TEXT_CAPTURE_SHORTCUTS: [&str; 3] = [
-    crate::hotkeys::CAPTURE_TEXT_HOTKEY,
+const TEXT_CAPTURE_SHORTCUTS: [&str; 2] = [
     crate::hotkeys::CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY,
     crate::hotkeys::CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY,
 ];
@@ -1003,7 +987,6 @@ const SHORTCUT_SAVED_NOTICE: std::time::Duration = std::time::Duration::from_sec
 fn page_shortcuts() -> impl Iterator<Item = &'static str> {
     SCREENSHOT_SHORTCUTS
         .iter()
-        .chain(CAPTURE_EXTRA_SHORTCUTS.iter())
         .chain(RECORDING_SHORTCUTS.iter())
         .chain(WHILE_RECORDING_SHORTCUTS.iter())
         .chain(MEETING_SHORTCUTS.iter())
@@ -1211,8 +1194,6 @@ fn shortcut_label(action: &str) -> &'static str {
         "screenshotArea" => tr::settings::shortcuts::label::screenshot_area(),
         "screenshotWindow" => tr::settings::shortcuts::label::screenshot_window(),
         "screenshotDisplay" => tr::settings::shortcuts::label::screenshot_display(),
-        crate::hotkeys::PREVIOUS_AREA_HOTKEY => tr::capture_overlay::action::previous_area(),
-        crate::hotkeys::SELF_TIMER_HOTKEY => tr::capture_overlay::action::self_timer(),
         "startRecording" => tr::settings::shortcuts::label::start_selected(),
         "startStudioRecording" => tr::settings::shortcuts::label::start_studio(),
         "startInstantRecording" => tr::settings::shortcuts::label::start_instant(),
@@ -1229,14 +1210,12 @@ fn shortcut_label(action: &str) -> &'static str {
         crate::hotkeys::MEETING_TOGGLE_HOTKEY => tr::meeting::shortcuts::toggle(),
         crate::hotkeys::MEETING_OPEN_HOTKEY => tr::meeting::shortcuts::open(),
         crate::hotkeys::NEW_NOTE_HOTKEY => tr::meeting::shortcuts::new_note(),
-        crate::hotkeys::CAPTURE_TEXT_HOTKEY => tr::text_capture::shortcuts::capture_text(),
         crate::hotkeys::CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY => {
             tr::text_capture::shortcuts::with_line_breaks()
         }
         crate::hotkeys::CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY => {
             tr::text_capture::shortcuts::without_line_breaks()
         }
-        crate::pinned_screenshots::PIN_IMAGE_HOTKEY => tr::pinned_screenshots::shortcuts::pin_image(),
         crate::pinned_screenshots::PIN_LAST_HOTKEY => tr::pinned_screenshots::shortcuts::pin_last(),
         crate::pinned_screenshots::TOGGLE_PINS_HOTKEY => tr::pinned_screenshots::shortcuts::toggle(),
         crate::pinned_screenshots::CLOSE_ALL_PINS_HOTKEY => {
@@ -1328,14 +1307,6 @@ fn shortcut_effect(
                 sentence: tr::settings::shortcuts::sentence::screenshot_display_save,
             },
         },
-        crate::hotkeys::PREVIOUS_AREA_HOTKEY => ShortcutEffect {
-            phrase: tr::capture_overlay::shortcut::previous_area_phrase,
-            sentence: tr::capture_overlay::shortcut::previous_area_sentence,
-        },
-        crate::hotkeys::SELF_TIMER_HOTKEY => ShortcutEffect {
-            phrase: tr::capture_overlay::shortcut::self_timer_phrase,
-            sentence: tr::capture_overlay::shortcut::self_timer_sentence,
-        },
         "startStudioRecording" => studio_start_effect(settings),
         "startInstantRecording" => instant_start_effect(settings),
         "startRecording" => ShortcutEffect {
@@ -1414,10 +1385,6 @@ fn shortcut_effect(
             phrase: tr::meeting::shortcuts::new_note_effect,
             sentence: tr::meeting::shortcuts::new_note_sentence,
         },
-        crate::hotkeys::CAPTURE_TEXT_HOTKEY => ShortcutEffect {
-            phrase: tr::text_capture::shortcuts::capture_text_effect,
-            sentence: tr::text_capture::shortcuts::capture_text_sentence,
-        },
         crate::hotkeys::CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY => ShortcutEffect {
             phrase: tr::text_capture::shortcuts::with_line_breaks_effect,
             sentence: tr::text_capture::shortcuts::with_line_breaks_sentence,
@@ -1425,10 +1392,6 @@ fn shortcut_effect(
         crate::hotkeys::CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY => ShortcutEffect {
             phrase: tr::text_capture::shortcuts::without_line_breaks_effect,
             sentence: tr::text_capture::shortcuts::without_line_breaks_sentence,
-        },
-        crate::pinned_screenshots::PIN_IMAGE_HOTKEY => ShortcutEffect {
-            phrase: tr::pinned_screenshots::shortcuts::pin_image_effect,
-            sentence: tr::pinned_screenshots::shortcuts::pin_image_sentence,
         },
         crate::pinned_screenshots::PIN_LAST_HOTKEY => ShortcutEffect {
             phrase: tr::pinned_screenshots::shortcuts::pin_last_effect,
@@ -1481,7 +1444,7 @@ fn instant_start_effect(settings: &store::GeneralSettings) -> ShortcutEffect {
 }
 
 fn description_follows_outcome(action: &str) -> bool {
-    (SCREENSHOT_SHORTCUTS.contains(&action) && action != crate::scrolling_capture::HOTKEY)
+    SCREENSHOT_SHORTCUTS.contains(&action)
         || matches!(action, "startStudioRecording" | "startInstantRecording")
 }
 
@@ -1945,8 +1908,10 @@ impl SettingsWindow {
         // After capture; this row leads there.
         let screenshot_outcome = vec![self.render_after_capture_link(cx)];
 
-        let mut all_in_one = rows_for(&ALL_IN_ONE_SHORTCUTS, cx);
-        all_in_one.push(
+        // The All-In-One shortcut is in the Screenshots group with the
+        // other slots; this card keeps its option.
+        let all_in_one = vec![
+
             self.setting_row(
                 tr::all_in_one::settings::remember(),
                 Some(tr::all_in_one::settings::remember_description()),
@@ -1963,7 +1928,7 @@ impl SettingsWindow {
                 )
                 .into_any_element(),
             ),
-        );
+        ];
 
         let mut recording = rows_for(&RECORDING_SHORTCUTS, cx);
         recording.push(
@@ -8953,7 +8918,7 @@ mod tests {
             .collect();
         assert_eq!(
             shown.len(),
-            21 + usize::from(crate::live_draw::SUPPORTED) + PIN_SHORTCUTS.len()
+            20 + usize::from(crate::live_draw::SUPPORTED) + PIN_SHORTCUTS.len()
         );
         let settings = store::GeneralSettings::default();
         for action in &shown {

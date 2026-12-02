@@ -124,6 +124,7 @@ mod screenshot_output;
 mod screenshot_shortcuts;
 mod screenshot_tool_window;
 mod screenshot_tools;
+mod screenshot_wiring;
 mod script_text;
 mod scroll_stitch;
 mod scrolling_capture;
@@ -604,10 +605,14 @@ fn main() {
             tray::init(cx);
         }
         // The store's global shortcuts, after the registry they dispatch into.
+        screenshot_entry::migrate_stored_shortcuts();
         hotkeys::init(cx);
         screenshot_output::migrate_settings();
         window_shot::seed_existing_users();
         desktop_icons::init(cx);
+        screenshot_wiring::init(cx);
+        screenshot_canvas::output::register_save_hook(screenshot_output::save_image, cx);
+        screenshot_canvas::output::register_pin_hook(pinned_screenshots::pin_screenshot, cx);
         // Remember which grants this process started with: an Input Monitoring
         // grant that lands later only reaches the next launch.
         cx.background_executor()

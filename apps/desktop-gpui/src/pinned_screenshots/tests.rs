@@ -339,7 +339,6 @@ fn hotkey_names_are_stable() {
     assert_eq!(
         HOTKEYS,
         [
-            "pinImage",
             "pinLastScreenshot",
             "togglePinsVisibility",
             "closeAllPins",

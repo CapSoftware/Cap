@@ -73,14 +73,9 @@ pub enum TrayItem {
     ScreenshotDisplay,
     ScreenshotWindow,
     ScreenshotArea,
-    ScreenshotPreviousArea,
-    ScreenshotSelfTimer,
-    CaptureText,
-    AllInOne,
     ImportMedia,
     ViewAllRecordings,
     ViewAllScreenshots,
-    CaptureHistory,
     OpenSettings,
     UploadLogs,
     StreamingMode,
@@ -95,14 +90,10 @@ pub enum TrayItem {
     MeetingNewNote,
     MeetingEvent(String),
     Shot(crate::screenshot_entry::ShotAction),
-    RestoreLastCapture,
-    DesktopIcons,
-    PinImage,
     PinLastScreenshot,
     TogglePins,
     UnlockPins,
     CloseAllPins,
-    ScrollingCapture,
 }
 
 /// A global hotkey as the menu renders it: the NSMenuItem key equivalent on
@@ -265,16 +256,10 @@ fn row_symbol(item: &TrayItem) -> Option<&'static str> {
         TrayItem::RecordWindow | TrayItem::ScreenshotWindow => Some(window_symbol),
         TrayItem::RecordArea | TrayItem::ScreenshotArea => Some("rectangle.dashed"),
         TrayItem::TakeScreenshot => Some("camera.on.rectangle"),
-        TrayItem::ScreenshotPreviousArea => Some("arrow.counterclockwise"),
-        TrayItem::ScreenshotSelfTimer => Some("timer"),
-        TrayItem::CaptureText => Some("text.viewfinder"),
-        TrayItem::ScrollingCapture => Some("scroll"),
-        TrayItem::AllInOne => Some("camera.viewfinder"),
         TrayItem::ImportMedia => Some("square.and.arrow.down"),
         TrayItem::OpenSettings => Some("gear"),
         TrayItem::Shot(action) => Some(screenshots::symbol(*action, false)),
-        TrayItem::DesktopIcons => Some("eye.slash"),
-        TrayItem::PinImage | TrayItem::PinLastScreenshot => Some("pin"),
+        TrayItem::PinLastScreenshot => Some("pin"),
         _ => None,
     }
 }
@@ -635,11 +620,6 @@ pub fn build_menu(mode: Mode, previous: &[PreviousItem], version: &str) -> Vec<E
         entries.push(Entry::Separator);
     }
 
-    entries.push(Entry::icon_item(
-        tr::all_in_one::tray(),
-        TrayItem::AllInOne,
-        "all_in_one",
-    ));
     for target in [TargetType::Display, TargetType::Window, TargetType::Area] {
         entries.push(capture_entry(target, mode));
     }
@@ -648,20 +628,6 @@ pub fn build_menu(mode: Mode, previous: &[PreviousItem], version: &str) -> Vec<E
             tr::tray::take_screenshot(),
             TrayItem::TakeScreenshot,
             "screenshot",
-        ));
-    }
-    if crate::text_capture::SUPPORTED {
-        entries.push(Entry::icon_item(
-            tr::text_capture::capture_text(),
-            TrayItem::CaptureText,
-            "text",
-        ));
-    }
-    if crate::scrolling_capture::supported() {
-        entries.push(Entry::icon_item(
-            tr::scrolling_capture::menu(),
-            TrayItem::ScrollingCapture,
-            "area",
         ));
     }
 
@@ -674,14 +640,6 @@ pub fn build_menu(mode: Mode, previous: &[PreviousItem], version: &str) -> Vec<E
     entries.push(Entry::item(
         tr::tray::view_all_screenshots(),
         TrayItem::ViewAllScreenshots,
-    ));
-    entries.push(Entry::item(
-        tr::screenshot_card::restore_last(),
-        TrayItem::RestoreLastCapture,
-    ));
-    entries.push(Entry::item(
-        tr::capture_history::tray_item(),
-        TrayItem::CaptureHistory,
     ));
 
     entries.push(Entry::Separator);
@@ -738,22 +696,13 @@ fn hotkey_action(item: &TrayItem) -> Option<HotkeyAction> {
         }
         TrayItem::ScreenshotWindow => Some(HotkeyAction::ScreenshotWindow),
         TrayItem::ScreenshotArea => Some(HotkeyAction::ScreenshotArea),
-        TrayItem::ScreenshotPreviousArea => Some(HotkeyAction::ScreenshotPreviousArea),
-        TrayItem::ScreenshotSelfTimer => Some(HotkeyAction::ScreenshotSelfTimer),
-        TrayItem::CaptureText => Some(HotkeyAction::CaptureText),
-        TrayItem::AllInOne => Some(HotkeyAction::AllInOne),
         TrayItem::MeetingToggle => Some(HotkeyAction::ToggleMeetingNotes),
         TrayItem::MeetingOpenNotes => Some(HotkeyAction::OpenMeetingNotes),
         TrayItem::MeetingNewNote => Some(HotkeyAction::NewNote),
         TrayItem::Shot(action) => Some(HotkeyAction::for_shot(*action)),
-        TrayItem::RestoreLastCapture => Some(HotkeyAction::RestoreLastCapture),
-        TrayItem::DesktopIcons => Some(HotkeyAction::ToggleDesktopIcons),
-        TrayItem::PinImage => Some(HotkeyAction::PinImage),
         TrayItem::PinLastScreenshot => Some(HotkeyAction::PinLastScreenshot),
         TrayItem::TogglePins => Some(HotkeyAction::TogglePinsVisibility),
         TrayItem::CloseAllPins => Some(HotkeyAction::CloseAllPins),
-        TrayItem::CaptureHistory => Some(HotkeyAction::OpenCaptureHistory),
-        TrayItem::ScrollingCapture => Some(HotkeyAction::ScrollingCapture),
         _ => None,
     }
 }
@@ -781,10 +730,6 @@ fn current_menu_entries(cx: &App, mode: Mode, previous: &[PreviousItem]) -> Vec<
         return build_onboarding_menu(crate::menus::app_version());
     }
     let mut entries = build_menu(mode, previous, crate::menus::app_version());
-    insert_screenshot_extras(
-        &mut entries,
-        crate::capture_overlay::previous_area().is_some(),
-    );
     if LOGS_UPLOADING.load(Ordering::Acquire) {
         mark_logs_uploading(&mut entries);
     }
@@ -792,65 +737,12 @@ fn current_menu_entries(cx: &App, mode: Mode, previous: &[PreviousItem]) -> Vec<
     let meeting = meetings::state(cx);
     meetings::remember_started(&meeting);
     meetings::insert(&mut entries, meetings::entries(&meeting));
-    insert_desktop_icons(&mut entries, crate::desktop_icons::hidden_by_user(cx));
     pins::insert(&mut entries, pins::entries(&pins::state(cx)));
     decorate_accelerators(&mut entries, cx);
     entries
 }
 
-/// Capture Previous Area (once an area has been captured) and Self-Timer,
-/// right under the last screenshot row.
-fn insert_screenshot_extras(entries: &mut Vec<Entry>, has_previous_area: bool) {
-    let Some(at) = entries.iter().rposition(|entry| {
-        matches!(
-            entry,
-            Entry::Item {
-                item: Some(TrayItem::ScreenshotArea | TrayItem::TakeScreenshot),
-                ..
-            }
-        )
-    }) else {
-        return;
-    };
-    let mut extras = Vec::new();
-    if has_previous_area {
-        extras.push(Entry::item(
-            tr::capture_overlay::action::previous_area(),
-            TrayItem::ScreenshotPreviousArea,
-        ));
-    }
-    extras.push(Entry::item(
-        tr::capture_overlay::action::self_timer(),
-        TrayItem::ScreenshotSelfTimer,
-    ));
-    entries.splice(at + 1..at + 1, extras);
-}
 
-fn insert_desktop_icons(entries: &mut Vec<Entry>, hidden: bool) {
-    if !crate::desktop_icons::SUPPORTED {
-        return;
-    }
-    let Some(last_capture) = entries.iter().rposition(|entry| {
-        matches!(
-            entry,
-            Entry::Item {
-                item: Some(
-                    TrayItem::RecordArea | TrayItem::ScreenshotArea | TrayItem::TakeScreenshot
-                ),
-                ..
-            }
-        )
-    }) else {
-        return;
-    };
-    let title = if hidden {
-        tr::tray::desktop_icons::show()
-    } else {
-        tr::tray::desktop_icons::hide()
-    };
-    entries.insert(last_capture + 1, Entry::item(title, TrayItem::DesktopIcons));
-    entries.insert(last_capture + 1, Entry::Separator);
-}
 
 pub fn refresh_desktop_icons(cx: &mut App) {
     refresh_menu(cx);
@@ -935,13 +827,6 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
         TrayItem::TakeScreenshot | TrayItem::ScreenshotDisplay => take_display_screenshot(cx),
         TrayItem::ScreenshotWindow => app_windows::arm_screenshot_picker(TargetType::Window, cx),
         TrayItem::ScreenshotArea => app_windows::arm_screenshot_picker(TargetType::Area, cx),
-        TrayItem::ScreenshotPreviousArea => crate::capture_overlay::capture_previous_area(cx),
-        TrayItem::ScreenshotSelfTimer => crate::capture_overlay::start_self_timer(cx),
-        TrayItem::CaptureText => {
-            crate::text_capture::start(crate::text_capture::LineBreaks::FromSettings, cx)
-        }
-        TrayItem::ScrollingCapture => crate::scrolling_capture::start(cx),
-        TrayItem::AllInOne => crate::all_in_one::open(cx),
         // `TrayItem::ImportVideo` (`src-tauri/src/tray.rs:839-911`): one
         // picker over both media filters, routed by extension.
         TrayItem::ImportMedia => crate::import::pick_and_import_media(cx),
@@ -953,15 +838,12 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
             app_windows::open_settings(Page::Screenshots, cx);
             cx.activate(true);
         }
-        TrayItem::RestoreLastCapture => crate::screenshot_card::restore_last(cx),
-        TrayItem::CaptureHistory => crate::capture_history::open(cx),
         TrayItem::OpenSettings => {
             app_windows::open_settings(Page::General, cx);
             cx.activate(true);
         }
         TrayItem::UploadLogs => upload_logs(cx),
         TrayItem::StreamingMode => crate::streaming_mode::toggle(cx),
-        TrayItem::DesktopIcons => crate::desktop_icons::toggle(cx),
         TrayItem::RequestPermissions => {
             app_windows::open_onboarding(cx);
             cx.activate(true);
@@ -996,7 +878,6 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
             crate::meetings_ui::live::start_or_set_up(crate::meetings::StartSource::Event(id), cx)
         }
         TrayItem::Shot(action) => crate::screenshot_entry::run(action, cx),
-        TrayItem::PinImage => crate::pinned_screenshots::choose_and_pin(cx),
         TrayItem::PinLastScreenshot => crate::pinned_screenshots::pin_last_screenshot(cx),
         TrayItem::TogglePins => crate::pinned_screenshots::toggle_visibility(cx),
         TrayItem::UnlockPins => crate::pinned_screenshots::unlock_all(cx),
@@ -1281,19 +1162,19 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "record_display" => TrayItem::RecordDisplay,
         "record_window" => TrayItem::RecordWindow,
         "record_area" => TrayItem::RecordArea,
-        "screenshot_previous_area" => TrayItem::ScreenshotPreviousArea,
-        "screenshot_self_timer" => TrayItem::ScreenshotSelfTimer,
-        "capture_text" => TrayItem::CaptureText,
-        "all_in_one" => TrayItem::AllInOne,
+        "screenshot_previous_area" => TrayItem::Shot(crate::screenshot_entry::ShotAction::PreviousArea),
+        "screenshot_self_timer" => TrayItem::Shot(crate::screenshot_entry::ShotAction::SelfTimer),
+        "capture_text" => TrayItem::Shot(crate::screenshot_entry::ShotAction::Text),
+        "all_in_one" => TrayItem::Shot(crate::screenshot_entry::ShotAction::AllInOne),
         "import_media" => TrayItem::ImportMedia,
         "recordings" => TrayItem::ViewAllRecordings,
         "screenshots" => TrayItem::ViewAllScreenshots,
-        "restore_last_capture" => TrayItem::RestoreLastCapture,
-        "capture_history" => TrayItem::CaptureHistory,
+        "restore_last_capture" => TrayItem::Shot(crate::screenshot_entry::ShotAction::RestoreLastCapture),
+        "capture_history" => TrayItem::Shot(crate::screenshot_entry::ShotAction::CaptureHistory),
         "settings" => TrayItem::OpenSettings,
         "upload_logs" => TrayItem::UploadLogs,
         "streaming_mode" => TrayItem::StreamingMode,
-        "desktop_icons" => TrayItem::DesktopIcons,
+        "desktop_icons" => TrayItem::Shot(crate::screenshot_entry::ShotAction::ToggleDesktopIcons),
         "quit" => TrayItem::Quit,
         "mode_studio" => TrayItem::ModeStudio,
         "mode_instant" => TrayItem::ModeInstant,
@@ -1301,12 +1182,12 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "meeting_toggle" => TrayItem::MeetingToggle,
         "meeting_open" => TrayItem::MeetingOpenNotes,
         "meeting_new_note" => TrayItem::MeetingNewNote,
-        "pin_image" => TrayItem::PinImage,
+        "pin_image" => TrayItem::Shot(crate::screenshot_entry::ShotAction::PinImage),
         "pin_last" => TrayItem::PinLastScreenshot,
         "toggle_pins" => TrayItem::TogglePins,
         "unlock_pins" => TrayItem::UnlockPins,
         "close_pins" => TrayItem::CloseAllPins,
-        "scrolling_capture" => TrayItem::ScrollingCapture,
+        "scrolling_capture" => TrayItem::Shot(crate::screenshot_entry::ShotAction::Scrolling),
         _ => return None,
     })
 }
@@ -2435,57 +2316,6 @@ fn _global_bound<T: Global>() {}
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_desktop_icons_row_follows_the_capture_rows_in_its_own_group() {
-        for mode in [Mode::Studio, Mode::Screenshot] {
-            let mut entries = build_menu(mode, &[], "1.0.0");
-            let before = entries.len();
-            insert_desktop_icons(&mut entries, false);
-            if !crate::desktop_icons::SUPPORTED {
-                assert_eq!(entries.len(), before);
-                continue;
-            }
-            let at = entries
-                .iter()
-                .position(|entry| {
-                    matches!(
-                        entry,
-                        Entry::Item {
-                            item: Some(TrayItem::DesktopIcons),
-                            ..
-                        }
-                    )
-                })
-                .expect("the row is there");
-            assert_eq!(entries[at - 1], Entry::Separator);
-            let last_capture = if mode == Mode::Screenshot {
-                TrayItem::ScreenshotArea
-            } else {
-                TrayItem::TakeScreenshot
-            };
-            assert!(matches!(
-                &entries[at - 2],
-                Entry::Item { item: Some(item), .. } if *item == last_capture
-            ));
-            assert_eq!(entries[at + 1], Entry::Separator);
-            assert!(matches!(
-                &entries[at],
-                Entry::Item { title, .. } if title == tr::tray::desktop_icons::hide()
-            ));
-
-            let mut hidden = build_menu(mode, &[], "1.0.0");
-            insert_desktop_icons(&mut hidden, true);
-            assert!(hidden.iter().any(|entry| matches!(
-                entry,
-                Entry::Item { title, item: Some(TrayItem::DesktopIcons), .. }
-                    if title == tr::tray::desktop_icons::show()
-            )));
-        }
-        assert_eq!(
-            hotkey_action(&TrayItem::DesktopIcons),
-            Some(HotkeyAction::ToggleDesktopIcons)
-        );
-    }
 
     #[test]
     fn titles_truncate_at_thirty_characters() {
@@ -2758,25 +2588,14 @@ mod tests {
         };
         let mut expected = vec!["Open Main Window", "-", mode_label, "-"];
         expected.extend([
-            "All-In-One",
             "Record Display",
             "Record Window",
             "Record Area",
             "Take a Screenshot",
-        ]);
-        if crate::text_capture::SUPPORTED {
-            expected.push("Capture Text (OCR)");
-        }
-        if crate::scrolling_capture::supported() {
-            expected.push("Scrolling Capture");
-        }
-        expected.extend([
             "-",
             "Previous",
             "View all recordings",
             "View all screenshots",
-            "Restore Last Capture",
-            "Capture History...",
             "-",
             "Import Media...",
             "Settings",
@@ -3017,30 +2836,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn capture_text_sits_after_the_capture_rows_where_cap_reads_text() {
-        for mode in [Mode::Studio, Mode::Instant, Mode::Screenshot] {
-            let menu = build_menu(mode, &[], "0.1.0");
-            let position = |wanted: &TrayItem| {
-                menu.iter().position(|entry| {
-                    matches!(entry, Entry::Item { item: Some(item), .. } if item == wanted)
-                })
-            };
-            let text = position(&TrayItem::CaptureText);
-            assert_eq!(text.is_some(), crate::text_capture::SUPPORTED, "{mode:?}");
-            if let Some(text) = text {
-                let area = position(&TrayItem::RecordArea)
-                    .or_else(|| position(&TrayItem::ScreenshotArea))
-                    .unwrap();
-                assert!(text > area, "{mode:?}");
-                assert!(matches!(menu[text + 1], Entry::Separator), "{mode:?}");
-            }
-        }
-        assert_eq!(
-            hotkey_action(&TrayItem::CaptureText),
-            Some(HotkeyAction::CaptureText)
-        );
-    }
 
     #[test]
     fn screenshot_mode_drops_take_a_screenshot_and_recording_mode_keeps_it() {
@@ -3106,10 +2901,7 @@ mod tests {
             TrayItem::ScreenshotDisplay,
             TrayItem::ScreenshotWindow,
             TrayItem::ScreenshotArea,
-            TrayItem::AllInOne,
             TrayItem::TakeScreenshot,
-            TrayItem::CaptureText,
-            TrayItem::ScrollingCapture,
             TrayItem::ImportMedia,
             TrayItem::OpenSettings,
         ] {

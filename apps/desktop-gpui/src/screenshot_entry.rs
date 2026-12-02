@@ -138,6 +138,20 @@ pub enum AfterCapture {
 }
 
 impl AfterCapture {
+    /// The screenshot card's after-capture actions for this one capture:
+    /// only what the shortcut names. Pin runs through the pin hook in
+    /// [`after_capture_extras`], so it asks the card for nothing.
+    pub fn card_actions(self) -> crate::screenshot_card::settings::AfterCapture {
+        crate::screenshot_card::settings::AfterCapture {
+            show_card: false,
+            copy: self == Self::Copy,
+            save: self == Self::Save,
+            upload: false,
+            open_editor: self == Self::Annotate,
+            pin: false,
+        }
+    }
+
     /// The after-capture setting this capture behaves as. Pin saves, then
     /// hands the image to the pin hook.
     pub fn behaviour(self) -> crate::store::PostScreenshotBehaviour {
@@ -486,9 +500,66 @@ pub fn after_capture_extras(after: AfterCapture, png: &Path, cx: &mut App) {
     }
 }
 
+/// Shortcut keys the features stored before they shared these slots. A
+/// binding moves to its slot once, unless the slot already has one.
+const RENAMED_KEYS: [(&str, ShotAction); 4] = [
+    ("captureText", ShotAction::Text),
+    ("pinImage", ShotAction::PinImage),
+    ("scrollingCapture", ShotAction::Scrolling),
+    ("allInOne", ShotAction::AllInOne),
+];
+
+fn migrate_renamed_keys(map: &mut serde_json::Map<String, serde_json::Value>) -> bool {
+    let mut changed = false;
+    for (old, action) in RENAMED_KEYS {
+        if let Some(value) = map.remove(old) {
+            changed = true;
+            map.entry(action.store_key().to_string()).or_insert(value);
+        }
+    }
+    changed
+}
+
+/// Run before the shortcuts register.
+pub fn migrate_stored_shortcuts() {
+    let mut map = crate::store::hotkeys_raw();
+    if migrate_renamed_keys(&mut map) {
+        crate::store::set_hotkeys_raw(&map);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renamed_shortcut_keys_move_to_their_slots_once() {
+        let mut map = serde_json::json!({
+            "captureText": { "code": "KeyT" },
+            "allInOne": { "code": "KeyA" },
+            "screenshotAllInOne": { "code": "Digit5" },
+            "screenshotArea": { "code": "Digit4" },
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert!(migrate_renamed_keys(&mut map));
+        assert_eq!(map["screenshotText"]["code"], "KeyT");
+        assert_eq!(map["screenshotAllInOne"]["code"], "Digit5");
+        assert_eq!(map["screenshotArea"]["code"], "Digit4");
+        assert!(!map.contains_key("captureText") && !map.contains_key("allInOne"));
+        assert!(!migrate_renamed_keys(&mut map));
+    }
+
+    #[test]
+    fn a_capture_area_shortcut_asks_the_card_for_its_one_action() {
+        let copy = AfterCapture::Copy.card_actions();
+        assert!(copy.copy && !copy.show_card && !copy.save && !copy.open_editor);
+        assert!(AfterCapture::Save.card_actions().save);
+        assert!(AfterCapture::Annotate.card_actions().open_editor);
+        let pin = AfterCapture::Pin.card_actions();
+        assert!(!pin.pin && !pin.copy && !pin.save && !pin.show_card);
+    }
 
     #[test]
     fn store_keys_are_unique_and_round_trip() {

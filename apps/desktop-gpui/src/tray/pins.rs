@@ -22,14 +22,13 @@ pub fn state(cx: &App) -> PinMenu {
     }
 }
 
-/// "Pin to the Screen..." and "Pin Last Screenshot" always; the rows that act
-/// on open pins only while there are some.
+/// "Pin Last Screenshot" always ("Pin to the Screen..." is in the screenshot
+/// block); the rows that act on open pins only while there are some.
 pub fn entries(menu: &PinMenu) -> Vec<Entry> {
     if !menu.supported {
         return Vec::new();
     }
     let mut entries = vec![
-        Entry::item(tr::pinned_screenshots::tray::pin_image(), TrayItem::PinImage),
         Entry::item(
             tr::pinned_screenshots::tray::pin_last(),
             TrayItem::PinLastScreenshot,
@@ -98,7 +97,7 @@ mod tests {
         };
         assert_eq!(
             items(&entries(&base)),
-            vec![TrayItem::PinImage, TrayItem::PinLastScreenshot]
+            vec![TrayItem::PinLastScreenshot]
         );
         let open = PinMenu {
             has_pins: true,
@@ -107,7 +106,6 @@ mod tests {
         assert_eq!(
             items(&entries(&open)),
             vec![
-                TrayItem::PinImage,
                 TrayItem::PinLastScreenshot,
                 TrayItem::TogglePins,
                 TrayItem::CloseAllPins,
@@ -128,7 +126,7 @@ mod tests {
             has_pins: true,
             hidden,
             locked: false,
-        })[2]
+        })[1]
         {
             Entry::Item { title, .. } => title.clone(),
             _ => String::new(),
@@ -154,7 +152,6 @@ mod tests {
             .iter()
             .position(|item| *item == TrayItem::ViewAllScreenshots)
             .unwrap();
-        assert_eq!(all[screenshots + 1], TrayItem::PinImage);
-        assert_eq!(all[screenshots + 2], TrayItem::PinLastScreenshot);
+        assert_eq!(all[screenshots + 1], TrayItem::PinLastScreenshot);
     }
 }
