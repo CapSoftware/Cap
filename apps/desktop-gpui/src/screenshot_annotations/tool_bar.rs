@@ -113,7 +113,7 @@ const TEXT_STYLES: [TextStyle; 7] = [
 
 const REDACT_STYLES: [(RedactStyle, &str); 4] = [
     (RedactStyle::Pixelate, "icons/pixelate.svg"),
-    (RedactStyle::SecureBlur, "icons/shield.svg"),
+    (RedactStyle::SecureBlur, "icons/eye-off.svg"),
     (RedactStyle::SmoothBlur, "icons/droplet.svg"),
     (RedactStyle::BlackOut, "icons/square-filled.svg"),
 ];
