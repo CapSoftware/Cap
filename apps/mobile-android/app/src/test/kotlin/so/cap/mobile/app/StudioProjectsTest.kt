@@ -1,6 +1,10 @@
 package so.cap.mobile.app
 
 import java.io.File
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -12,6 +16,7 @@ import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
 import so.cap.kit.ZoomSegment
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class StudioProjectsTest {
     @get:Rule val folder = TemporaryFolder()
 
@@ -78,5 +83,41 @@ class StudioProjectsTest {
 
         assertFalse(export.exists())
         assertEquals(emptyList<StudioProject>(), projects.all())
+    }
+
+    @Test
+    fun editsSaveInTheOrderTheyWereMadeAndTheLastOneWins() = runTest {
+        val projects = StudioProjects(folder.newFolder("studio"), folder.newFolder("exports"))
+        val id = projects.create()
+        var failures = 0
+        val save =
+            projects.saver(backgroundScope, StandardTestDispatcher(testScheduler)) { failures++ }
+        val edits = (1..5).map { project(id, 1).copy(title = "Edit $it") }
+
+        edits.forEach(save)
+        runCurrent()
+
+        assertEquals(edits.last(), projects.load(id))
+        assertEquals(0, failures)
+        assertEquals(listOf("project.json"), projects.directory(id).list()?.toList())
+    }
+
+    @Test
+    fun aFailedSaveIsReportedAndTheNextEditStillSaves() = runTest {
+        val projects = StudioProjects(folder.newFolder("studio"), folder.newFolder("exports"))
+        val id = projects.create()
+        var failures = 0
+        val save =
+            projects.saver(backgroundScope, StandardTestDispatcher(testScheduler)) { failures++ }
+        projects.directory(id).delete()
+
+        save(project(id, 1))
+        runCurrent()
+        projects.directory(id).mkdirs()
+        save(project(id, 2))
+        runCurrent()
+
+        assertEquals(1, failures)
+        assertEquals(project(id, 2), projects.load(id))
     }
 }

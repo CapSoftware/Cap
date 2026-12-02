@@ -3,6 +3,12 @@ package so.cap.mobile.app
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import so.cap.kit.CapJson
 import so.cap.kit.StudioProject
@@ -42,6 +48,24 @@ class StudioProjects(private val root: File, private val exports: File) {
         val next = File(directory, "$PROJECT.next")
         next.writeText(CapJson.json.encodeToString(project))
         if (!next.renameTo(File(directory, PROJECT))) throw IOException("Couldn't save the project")
+    }
+
+    fun saver(
+        scope: CoroutineScope,
+        io: CoroutineDispatcher = Dispatchers.IO,
+        onFailure: () -> Unit,
+    ): (StudioProject) -> Unit {
+        val edits = Channel<StudioProject>(Channel.CONFLATED)
+        scope.launch {
+            for (project in edits) {
+                try {
+                    withContext(io) { save(project) }
+                } catch (_: IOException) {
+                    onFailure()
+                }
+            }
+        }
+        return { edits.trySend(it) }
     }
 
     fun all(): List<StudioProject> =
