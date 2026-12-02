@@ -4768,8 +4768,8 @@ four = "4.  Désactivez tous les raccourcis."
 one_after = "."
 one_before = "1.  Ouvrez "
 one_link = "Réglages Système"
-three = "3.  Choisissez Captures d’écran dans la liste de gauche."
-two = "2.  Ouvrez le panneau Clavier et cliquez sur Raccourcis clavier…"
+three = "3.  Choisissez **Captures d’écran** dans la liste de gauche."
+two = "2.  Ouvrez le panneau **Clavier** et cliquez sur **Raccourcis clavier…**"
 
 [shot_entry.onboarding]
 description = "Utiliser ⇧⌘3 et ⇧⌘4 pour les captures Cap au lieu de celles de macOS."

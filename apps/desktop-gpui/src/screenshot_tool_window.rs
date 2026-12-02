@@ -31,7 +31,32 @@ const ART_HEIGHT: f32 = 99.;
 const STEP_ICON: f32 = 38.;
 const STEP_LEFT: f32 = 46.;
 const STEP_TEXT_LEFT: f32 = 105.;
-const STEP_TOPS: [f32; 4] = [95., 170., 243., 317.];
+const STEP_TOPS: [f32; 4] = [95., 170., 243., 314.];
+/// The title and the body's first line, as measured: glyph tops at y = 264
+/// and y = 311 for 27 pt bold and 13 pt text.
+const TITLE_SIZE: f32 = 27.;
+const STEP_TEXT_SIZE: f32 = 15.;
+const STEP_LINE: f32 = 17.;
+
+/// `**word**` marks the words a step sets in bold, the way the reference
+/// does for the names of the panes and buttons. Returns the plain text and
+/// the byte ranges to embolden.
+pub fn emphasis(text: &str) -> (String, Vec<std::ops::Range<usize>>) {
+    let mut plain = String::with_capacity(text.len());
+    let mut ranges = Vec::new();
+    let mut open: Option<usize> = None;
+    let mut rest = text;
+    while let Some(at) = rest.find("**") {
+        plain.push_str(&rest[..at]);
+        match open.take() {
+            Some(start) => ranges.push(start..plain.len()),
+            None => open = Some(plain.len()),
+        }
+        rest = &rest[at + 2..];
+    }
+    plain.push_str(rest);
+    (plain, ranges)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -263,12 +288,12 @@ impl ScreenshotToolWindow {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(44.))
-                .rounded(px(9.))
+                .size(px(51.))
+                .rounded(px(10.))
                 .bg(Hsla::from(theme.gray_12))
                 .border_b(px(4.))
                 .border_color(Hsla::from(theme.gray_10))
-                .text_size(px(22.))
+                .text_size(px(24.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(Hsla::from(theme.gray_1))
                 .child(label)
@@ -287,33 +312,34 @@ impl ScreenshotToolWindow {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .justify_center()
-                    .gap(px(6.))
+                    .justify_between()
                     .child(
                         div()
                             .flex()
-                            .gap(px(6.))
+                            .gap(px(8.))
                             .child(key("⇧"))
                             .child(key("⌘")),
                     )
                     .child(
                         svg()
                             .path("icons/screenshot.svg")
-                            .size(px(22.))
+                            .size(px(34.))
                             .text_color(Hsla::from(theme.gray_11)),
                     ),
             )
             .child(
                 div()
-                    .mt(px(47.))
-                    .text_size(px(22.))
+                    .mt(px(41.))
+                    .h(px(32.))
+                    .line_height(px(32.))
+                    .text_size(px(TITLE_SIZE))
                     .font_weight(FontWeight::BOLD)
                     .text_color(Hsla::from(theme.gray_12))
                     .child(tr::shot_entry::defaults::intro_title()),
             )
             .child(
                 div()
-                    .mt(px(14.))
+                    .mt(px(12.))
                     .w(px(300.))
                     .text_center()
                     .text_size(px(13.))
@@ -323,9 +349,21 @@ impl ScreenshotToolWindow {
             )
     }
 
+    fn emphasized(&self, text: &'static str) -> gpui::AnyElement {
+        let (plain, ranges) = emphasis(text);
+        let strong = gpui::HighlightStyle {
+            color: Some(Hsla::from(self.theme.gray_12)),
+            font_weight: Some(FontWeight::BOLD),
+            ..Default::default()
+        };
+        gpui::StyledText::new(plain)
+            .with_highlights(ranges.into_iter().map(move |range| (range, strong)))
+            .into_any_element()
+    }
+
     fn render_steps(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let text = Hsla::from(theme.gray_11);
+        let text = Hsla::from(theme.gray_10);
         let strong = Hsla::from(theme.gray_12);
         let icon = |path: &'static str| {
             div()
@@ -347,6 +385,7 @@ impl ScreenshotToolWindow {
                     .child(
                         div()
                             .id("screenshot-tool-open-settings")
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(Hsla::from(theme.blue_11))
                             .cursor_pointer()
                             .child(tr::shot_entry::steps::one_link())
@@ -359,21 +398,15 @@ impl ScreenshotToolWindow {
             ),
             (
                 "icons/keyboard.svg",
-                div()
-                    .child(tr::shot_entry::steps::two())
-                    .into_any_element(),
+                self.emphasized(tr::shot_entry::steps::two()),
             ),
             (
                 "icons/screenshot.svg",
-                div()
-                    .child(tr::shot_entry::steps::three())
-                    .into_any_element(),
+                self.emphasized(tr::shot_entry::steps::three()),
             ),
             (
                 "icons/circle-check.svg",
-                div()
-                    .child(tr::shot_entry::steps::four())
-                    .into_any_element(),
+                self.emphasized(tr::shot_entry::steps::four()),
             ),
         ];
         div().absolute().inset_0().children(
@@ -393,8 +426,8 @@ impl ScreenshotToolWindow {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(14.))
-                                .line_height(px(18.))
+                                .text_size(px(STEP_TEXT_SIZE))
+                                .line_height(px(STEP_LINE))
                                 .text_color(text)
                                 .child(line),
                         )
@@ -442,5 +475,25 @@ impl Render for ScreenshotToolWindow {
                     .child(self.button("screenshot-tool-secondary", secondary, false, cx))
                     .child(self.button("screenshot-tool-primary", primary, true, cx)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::emphasis;
+
+    #[test]
+    fn emphasis_strips_the_markers_and_keeps_byte_ranges() {
+        let (plain, ranges) =
+            emphasis("2.  Open **Keyboard** and **Keyboard Shortcuts...**.");
+        assert_eq!(plain, "2.  Open Keyboard and Keyboard Shortcuts....");
+        assert_eq!(ranges, vec![9..17, 22..43]);
+        assert_eq!(&plain[ranges[0].clone()], "Keyboard");
+        let (plain, ranges) = emphasis("3.  「**スクリーンショット**」");
+        assert_eq!(&plain[ranges[0].clone()], "スクリーンショット");
+        assert_eq!(
+            emphasis("4.  Turn off all shortcuts."),
+            ("4.  Turn off all shortcuts.".into(), vec![])
+        );
     }
 }

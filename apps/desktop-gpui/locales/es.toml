@@ -4768,8 +4768,8 @@ four = "4.  Desactiva todos los atajos."
 one_after = "."
 one_before = "1.  Abre "
 one_link = "Ajustes del Sistema"
-three = "3.  Elige Capturas de pantalla en la lista de la izquierda."
-two = "2.  Abre el panel Teclado y haz clic en Funciones rápidas de teclado..."
+three = "3.  Elige **Capturas de pantalla** en la lista de la izquierda."
+two = "2.  Abre el panel **Teclado** y haz clic en **Funciones rápidas de teclado...**"
 
 [shot_entry.onboarding]
 description = "Usa ⇧⌘3 y ⇧⌘4 para las capturas de Cap en lugar de las de macOS."

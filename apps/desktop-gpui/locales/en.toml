@@ -4770,8 +4770,8 @@ four = "4.  Turn off all shortcuts."
 one_after = "."
 one_before = "1.  Open "
 one_link = "System Settings"
-three = "3.  Choose Screenshots from the list on the left."
-two = "2.  Open Keyboard panel and click on Keyboard Shortcuts... button."
+three = "3.  Choose **Screenshots** from the list on the left."
+two = "2.  Open **Keyboard** panel and click on **Keyboard Shortcuts...** button."
 
 [shot_entry.onboarding]
 description = "Use ⇧⌘3 and ⇧⌘4 for Cap screenshots instead of the macOS ones."

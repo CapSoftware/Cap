@@ -4768,8 +4768,8 @@ four = "4.  Deaktiviere alle Kurzbefehle."
 one_after = "."
 one_before = "1.  Öffne die "
 one_link = "Systemeinstellungen"
-three = "3.  Wähle links „Bildschirmfotos“."
-two = "2.  Öffne „Tastatur“ und klicke auf „Tastaturkurzbefehle …“."
+three = "3.  Wähle links **Bildschirmfotos**."
+two = "2.  Öffne **Tastatur** und klicke auf **Tastaturkurzbefehle …**."
 
 [shot_entry.onboarding]
 description = "⇧⌘3 und ⇧⌘4 für Bildschirmfotos mit Cap statt mit macOS verwenden."
