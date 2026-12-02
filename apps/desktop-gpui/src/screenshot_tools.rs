@@ -1622,7 +1622,9 @@ pub fn smooth_stroke(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
 }
 
 pub const POPOVER_FADE: std::time::Duration = std::time::Duration::from_millis(200);
-pub const OWN_BUTTON_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(140);
+// The reference starts this fade 135-160 ms after mouse-up; Cap's own input-to-frame latency
+// (about 35 ms, measured) comes on top of the timer.
+pub const OWN_BUTTON_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(115);
 pub const POPOVER_FADE_CURVE: (f64, f64, f64, f64) = (0.25, 0.42, 0.35, 0.94);
 
 pub fn cubic_bezier((x1, y1, x2, y2): (f64, f64, f64, f64), t: f64) -> f64 {
