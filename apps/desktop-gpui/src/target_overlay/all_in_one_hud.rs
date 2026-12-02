@@ -485,7 +485,7 @@ impl OverlayWindow {
                             .top(px(1.))
                             .w(px(BUTTON_WIDTH - 3.))
                             .h(px(BUTTON_HEIGHT - 2.))
-                            .rounded(px(14.))
+                            .rounded(px(12.))
                             .group_hover(id, |style| style.bg(gpui::hsla(0., 0., 1., 0.05))),
                     )
                         .on_click(cx.listener(move |this, _, _, cx| {
