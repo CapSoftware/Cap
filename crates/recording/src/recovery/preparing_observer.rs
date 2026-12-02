@@ -478,6 +478,7 @@ mod tests {
                     cursors: cap_project::Cursors::Correct(Default::default()),
                     status: Some(StudioRecordingStatus::NeedsRemux),
                     cursor_shape_version: 0,
+                    audio_only: false,
                 },
             })),
             upload: None,
@@ -490,6 +491,8 @@ mod tests {
             meta: studio.as_ref().clone(),
             cursor_data: Default::default(),
             clean_stopped: CleanStoppedStudio::for_test(metadata, ProjectConfiguration::default()),
+            screen_frames: None,
+            screen_stopped_updating_at: None,
         }
     }
 

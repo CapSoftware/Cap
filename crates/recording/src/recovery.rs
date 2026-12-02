@@ -27,6 +27,7 @@ use crate::studio_recording::CompletedRecording;
 mod prefix;
 mod preparing_observer;
 mod preparing_projection;
+mod recording_lock;
 mod retirement;
 
 type PreparingRecoveryLock = retirement::RecoveryLease;
@@ -39,6 +40,71 @@ pub use preparing_observer::{
 pub use preparing_projection::{
     PreparingAudioInput, PreparingCursorImage, PreparingStudioSegment, PreparingVideoInput,
 };
+pub use recording_lock::{RecordingLock, RecordingLockHolder, is_recording_elsewhere};
+
+/// Studio projects whose stop returned while their tracks were still
+/// writing. Recovery leaves them alone until the stop completes, since it
+/// would otherwise publish media that is still being written.
+#[cfg(windows)]
+pub mod finishing {
+    use std::{
+        path::{Path, PathBuf},
+        sync::{Mutex, MutexGuard, PoisonError},
+    };
+
+    static PROJECTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    fn projects() -> MutexGuard<'static, Vec<PathBuf>> {
+        PROJECTS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn key(project_path: &Path) -> PathBuf {
+        project_path
+            .canonicalize()
+            .unwrap_or_else(|_| project_path.to_path_buf())
+    }
+
+    #[must_use]
+    pub struct FinishingProject {
+        key: PathBuf,
+        path: PathBuf,
+    }
+
+    impl FinishingProject {
+        pub fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for FinishingProject {
+        fn drop(&mut self) {
+            let mut projects = projects();
+            if let Some(index) = projects.iter().position(|key| *key == self.key) {
+                projects.swap_remove(index);
+            }
+        }
+    }
+
+    pub fn register(project_path: &Path) -> FinishingProject {
+        let key = key(project_path);
+        projects().push(key.clone());
+        FinishingProject {
+            key,
+            path: project_path.to_path_buf(),
+        }
+    }
+
+    pub fn contains(project_path: &Path) -> bool {
+        let key = key(project_path);
+        projects().contains(&key)
+    }
+
+    pub(super) fn busy() -> super::RecoveryError {
+        super::RecoveryError::Io(std::io::Error::other(
+            "The recording is still finishing in this app; recovery waits until it completes",
+        ))
+    }
+}
 
 macro_rules! finalization_info {
     ($($arg:tt)*) => {
@@ -151,6 +217,8 @@ pub enum RecoveryError {
     Validation(String),
     #[error("Recovered video is not playable: {0}")]
     UnplayableVideo(String),
+    #[error("This recording is still being recorded by another Cap process")]
+    RecordingInProgress,
 }
 
 impl RecoveryError {
@@ -224,6 +292,10 @@ impl RecoveryManager {
         if !project_path.is_dir() {
             return None;
         }
+        #[cfg(windows)]
+        if finishing::contains(project_path) {
+            return None;
+        }
 
         let _lock = RecoveryLock::acquire(project_path).ok()?;
 
@@ -238,6 +310,10 @@ impl RecoveryManager {
 
     pub fn find_incomplete_single(project_path: &Path) -> Option<IncompleteRecording> {
         if !project_path.is_dir() {
+            return None;
+        }
+        #[cfg(windows)]
+        if finishing::contains(project_path) {
             return None;
         }
 
@@ -325,6 +401,10 @@ impl RecoveryManager {
         if !project_path.join("recording-meta.json").is_file() {
             return Ok(());
         }
+        #[cfg(windows)]
+        if finishing::contains(project_path) {
+            return Ok(());
+        }
         RecoveryLock::acquire(project_path).map(drop)
     }
 
@@ -339,6 +419,11 @@ impl RecoveryManager {
         if !project_path.is_dir() {
             return Ok(false);
         }
+        #[cfg(windows)]
+        if finishing::contains(project_path) {
+            return Err(finishing::busy());
+        }
+        let _release = recording_lock::ReleaseWhenDone(project_path);
         let incomplete = {
             let _lock = RecoveryLock::acquire(project_path)?;
             let Ok(meta) = RecordingMeta::load_for_project(project_path) else {
@@ -408,6 +493,10 @@ impl RecoveryManager {
             if !path.join("recording-meta.json").exists() {
                 continue;
             }
+            #[cfg(windows)]
+            if finishing::contains(&path) {
+                continue;
+            }
 
             let Ok(_lock) = RecoveryLock::acquire(&path) else {
                 continue;
@@ -455,6 +544,9 @@ impl RecoveryManager {
 
         let mut recoverable_segments = Vec::new();
         let mut total_duration = Duration::ZERO;
+        let audio_only = meta
+            .studio_meta()
+            .is_some_and(StudioRecordingMeta::is_audio_only);
 
         let mut segment_dirs: Vec<_> = std::fs::read_dir(&segments_dir)
             .ok()?
@@ -477,6 +569,10 @@ impl RecoveryManager {
                 .strip_prefix("segment-")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0);
+
+            if audio_only {
+                Self::restore_audio_only_standin(&segment_path);
+            }
 
             let display_info = Self::segment_track_fragments(&segment_path, "display", true);
             let display_fragments = display_info.fragments;
@@ -535,6 +631,27 @@ impl RecoveryManager {
             recoverable_segments,
             estimated_duration: total_duration,
         })
+    }
+
+    /// An audio-only segment's display stand-in is written when the segment
+    /// finishes, so a recording that was killed has none. It is rebuilt here
+    /// as long as the audio the segment kept.
+    fn restore_audio_only_standin(segment_path: &Path) {
+        let standin = segment_path.join("display.mp4");
+        if standin.is_file() {
+            return;
+        }
+        let duration = ["audio-input", "system_audio"]
+            .iter()
+            .filter_map(|track| Self::find_audio_fragments(&segment_path.join(track)))
+            .filter_map(|fragments| Self::estimate_fragments_duration(&fragments))
+            .max();
+        let Some(duration) = duration else {
+            return;
+        };
+        if let Err(error) = crate::sources::standin_for_span(&standin, duration) {
+            warn!(%error, segment = %segment_path.display(), "Could not rebuild the audio-only display track");
+        }
     }
 
     fn find_studio_fragments_with_init(dir: &Path) -> FragmentsInfo {
@@ -1358,6 +1475,10 @@ impl RecoveryManager {
         preparing: Option<PreparingStudioJob>,
     ) -> Result<RecoveredRecording, RecoveryError> {
         let started = Instant::now();
+        #[cfg(windows)]
+        if finishing::contains(&recording.project_path) {
+            return Err(finishing::busy());
+        }
         if purpose.keeps_failed_tracks_out() {
             Self::require_no_track_failure(&recording.project_path)?;
         }
@@ -2247,6 +2368,7 @@ impl RecoveryManager {
             VideoValidation::Full => RecoveryCopyDurability::Durable,
             VideoValidation::Bounded => RecoveryCopyDurability::Deferred,
         };
+        let _release = recording_lock::ReleaseWhenDone(project);
         Self::require_no_track_failure(project)?;
         let _lock = RecoveryLock::acquire(project)?;
         let before = recovery_snapshot(project)?;
@@ -2906,6 +3028,10 @@ impl RecoveryManager {
                     .meta
                     .studio_meta()
                     .map_or(0, StudioRecordingMeta::cursor_shape_version),
+                audio_only: recording
+                    .meta
+                    .studio_meta()
+                    .is_some_and(StudioRecordingMeta::is_audio_only),
             },
         })
     }
@@ -3585,6 +3711,7 @@ struct RecoveryLock {
     _file: std::fs::File,
     #[cfg(unix)]
     owner_pid: libc::pid_t,
+    _recording: recording_lock::RecordingProbe,
 }
 
 impl RecoveryLock {
@@ -3610,6 +3737,7 @@ impl RecoveryLock {
         reconcile: impl FnOnce(&Path) -> Result<(), RecoveryError>,
     ) -> Result<Self, RecoveryError> {
         reject_recovery_link(&project.symlink_metadata()?)?;
+        let recording = recording_lock::probe(project)?;
         let path = project.join(".recovery.lock");
         let mut options = std::fs::OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
@@ -3653,6 +3781,7 @@ impl RecoveryLock {
             _file: file,
             #[cfg(unix)]
             owner_pid: unsafe { libc::getpid() },
+            _recording: recording,
         };
         if let Err(error) = reconcile(project) {
             warn!(path = %project.display(), %error, "Interrupted recovery publication requires attention; all files retained");
@@ -4881,7 +5010,8 @@ fn validate_recovery_track(
     video_validation: VideoValidation,
 ) -> Result<(), RecoveryError> {
     let validate = || -> Result<(), String> {
-        let mut input = ffmpeg::format::input(path).map_err(|error| error.to_string())?;
+        let mut input = cap_enc_ffmpeg::remux::open_input_without_rate_analysis(path)
+            .map_err(|error| error.to_string())?;
         let stream = input
             .streams()
             .best(kind)
@@ -5258,6 +5388,7 @@ mod clean_studio_snapshot_tests {
                     cursors: Cursors::default(),
                     status: Some(status),
                     cursor_shape_version: 0,
+                    audio_only: false,
                 },
             })),
         }
@@ -5879,6 +6010,8 @@ mod clean_studio_snapshot_tests {
             meta: metadata.studio_meta().unwrap().clone(),
             cursor_data: Default::default(),
             clean_stopped: CleanStoppedStudio::for_test(metadata, configuration),
+            screen_frames: None,
+            screen_stopped_updating_at: None,
         }
     }
 
@@ -5921,6 +6054,8 @@ mod clean_studio_snapshot_tests {
                     metadata,
                     configuration,
                 ),
+                screen_frames: None,
+                screen_stopped_updating_at: None,
             };
             PreparingStudioJob::claim(&alternate_completed, 73).unwrap()
         } else {
@@ -7356,6 +7491,7 @@ mod empty_orphan_segment_tests {
                     cursors: Cursors::default(),
                     status: Some(StudioRecordingStatus::NeedsRemux),
                     cursor_shape_version: 0,
+                    audio_only: false,
                 },
             })),
         };
@@ -7770,6 +7906,7 @@ mod transactional_recovery_tests {
                     cursors: Cursors::default(),
                     status: Some(StudioRecordingStatus::NeedsRemux),
                     cursor_shape_version: 0,
+                    audio_only: false,
                 },
             })),
         };
@@ -8472,6 +8609,7 @@ mod transactional_recovery_tests {
                     cursors: Cursors::default(),
                     status: Some(StudioRecordingStatus::NeedsRemux),
                     cursor_shape_version: 0,
+                    audio_only: false,
                 },
             })),
         };
