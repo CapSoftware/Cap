@@ -4606,6 +4606,9 @@ impl Render for ScreenshotEditorWindow {
                     .when(self.canvas.background_open && !crop_mode, |this| {
                         this.child(self.render_background_panel(cx))
                     })
+                    .when(!self.canvas.background_open && !crop_mode, |this| {
+                        this.children(self.render_closing_panel(cx))
+                    })
                     .when(self.layers_panel_open && !crop_mode, |this| {
                         this.child(self.render_layers_panel(cx))
                     })

@@ -155,6 +155,9 @@ pub struct CanvasUi {
     pub(crate) info: Option<CanvasInfo>,
     pub(crate) crop: Option<crop_mode::CropMode>,
     pub(crate) background_open: bool,
+    /// The panel's close animation: when it started.
+    pub(crate) panel_closing: Option<std::time::Instant>,
+    pub(crate) panel_close_task: Option<gpui::Task<()>>,
     pub(crate) gradients_expanded: bool,
     pub(crate) panel: background_panel::PanelState,
     pub(crate) menu: Option<(CanvasMenu, ui::MenuState)>,
@@ -180,6 +183,8 @@ impl CanvasUi {
             info: None,
             crop: None,
             background_open: settings.opens_background_tool(),
+            panel_closing: None,
+            panel_close_task: None,
             gradients_expanded: true,
             panel: background_panel::PanelState::default(),
             menu: None,
@@ -379,8 +384,12 @@ impl ScreenshotEditorWindow {
         self.canvas.menu = None;
         let open = self.canvas.background_open;
         if open {
+            self.canvas.panel_closing = None;
+            self.canvas.panel_close_task = None;
             self.ensure_panel_wallpapers(cx);
             window::grow_for_panel(window);
+        } else {
+            self.start_panel_close(window, cx);
         }
         settings::update(move |settings| settings.background_tool_open = open, cx);
         window.focus(&self.focus, cx);

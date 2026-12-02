@@ -18,6 +18,40 @@ use crate::screenshot_editor::{Anchor, Popover, ScreenshotEditorWindow, StyleSli
 use crate::ui;
 
 pub(crate) const PANEL_WIDTH: f32 = 250.;
+/// The reference's panel close: 239 ms on cubic-bezier(0, 0.407, 0.739, 1).
+const PANEL_CLOSE: std::time::Duration = std::time::Duration::from_millis(239);
+const PANEL_CLOSE_CURVE: (f64, f64, f64, f64) = (0., 0.407, 0.739, 1.);
+
+/// A CSS cubic-bezier timing function at `x` in 0..1.
+pub fn cubic_bezier(curve: (f64, f64, f64, f64), x: f64) -> f64 {
+    let (x1, y1, x2, y2) = curve;
+    let x = x.clamp(0., 1.);
+    let sample = |a: f64, b: f64, t: f64| {
+        let u = 1. - t;
+        3. * u * u * t * a + 3. * u * t * t * b + t * t * t
+    };
+    let (mut lo, mut hi) = (0., 1.);
+    let mut t = x;
+    for _ in 0..40 {
+        let current = sample(x1, x2, t);
+        if (current - x).abs() < 1e-6 {
+            break;
+        }
+        if current < x {
+            lo = t;
+        } else {
+            hi = t;
+        }
+        t = (lo + hi) / 2.;
+    }
+    sample(y1, y2, t)
+}
+
+/// How much of the panel is still showing while it closes, 1 to 0.
+pub fn panel_close_remaining(elapsed: std::time::Duration) -> f32 {
+    let x = elapsed.as_secs_f64() / PANEL_CLOSE.as_secs_f64();
+    (1. - cubic_bezier(PANEL_CLOSE_CURVE, x)) as f32
+}
 const SWATCH: f32 = 36.;
 const COLOR_DOT: f32 = 16.;
 const COLOR_GAP: f32 = 9.5;
@@ -411,6 +445,49 @@ impl ScreenshotEditorWindow {
         )
     }
 
+
+    pub(crate) fn start_panel_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.canvas.panel_closing = Some(std::time::Instant::now());
+        self.canvas.panel_close_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(8)).await;
+                let done = this
+                    .update(cx, |this, cx| {
+                        cx.notify();
+                        this.canvas
+                            .panel_closing
+                            .is_none_or(|start| start.elapsed() >= PANEL_CLOSE)
+                    })
+                    .unwrap_or(true);
+                if done {
+                    break;
+                }
+            }
+            this.update(cx, |this, cx| {
+                this.canvas.panel_closing = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// The panel while it collapses shut, clipped to its shrinking width.
+    pub(crate) fn render_closing_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let start = self.canvas.panel_closing?;
+        let remaining = panel_close_remaining(start.elapsed());
+        if remaining <= 0. {
+            return None;
+        }
+        Some(
+            div()
+                .flex_shrink_0()
+                .h_full()
+                .w(px(PANEL_WIDTH * remaining))
+                .overflow_hidden()
+                .child(self.render_background_panel(cx))
+                .into_any_element(),
+        )
+    }
 
     pub(crate) fn render_background_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
@@ -983,6 +1060,16 @@ impl ScreenshotEditorWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_closes_on_the_reference_curve() {
+        assert_eq!(panel_close_remaining(std::time::Duration::ZERO), 1.);
+        assert!(panel_close_remaining(PANEL_CLOSE) <= 1e-4);
+        let half = panel_close_remaining(PANEL_CLOSE / 2);
+        // cubic-bezier(0, 0.407, 0.739, 1) is past half way at t = 0.5.
+        assert!(half < 0.5 && half > 0.2, "{half}");
+        assert!((cubic_bezier((0.25, 0.1, 0.25, 1.), 0.5) - 0.8024).abs() < 0.01);
+    }
 
     #[test]
     fn a_resize_moves_annotations_with_the_aligned_content() {

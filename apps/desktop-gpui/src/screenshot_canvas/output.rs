@@ -654,8 +654,7 @@ impl ScreenshotEditorWindow {
             return false;
         }
         if self.canvas.background_open {
-            self.canvas.background_open = false;
-            cx.notify();
+            self.toggle_background_panel(window, cx);
             return true;
         }
         self.canvas.output.prompt_open = true;
