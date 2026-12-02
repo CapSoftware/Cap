@@ -70,6 +70,9 @@ class EditorModel(
 
     var errorMessage: String? by mutableStateOf(null)
 
+    var outcome: EditorOutcome? by mutableStateOf(null)
+        private set
+
     var isScrubbing by mutableStateOf(false)
         private set
 
@@ -322,28 +325,32 @@ class EditorModel(
             else -> Leaving.Now
         }
 
-    suspend fun save(): Boolean {
-        if (!hasChanges || isSaving) return false
-        return saving { api.saveEdit(capId, timeline) }
+    fun save(): Job? {
+        if (!hasChanges || isSaving) return null
+        val kept = timeline
+        return send(EditorOutcome.Saved) { api.saveEdit(capId, kept) }
     }
 
-    suspend fun restoreOriginal(): Boolean {
-        if (isSaving) return false
-        return saving { api.restoreOriginal(capId) }
+    fun restoreOriginal(): Job? {
+        if (isSaving) return null
+        return send(EditorOutcome.Restored) { api.restoreOriginal(capId) }
     }
 
-    private suspend fun saving(request: suspend () -> Unit): Boolean {
+    fun takeOutcome(): EditorOutcome? = outcome.also { outcome = null }
+
+    private fun send(done: EditorOutcome, request: suspend () -> Unit): Job {
         isSaving = true
-        return try {
-            request()
-            true
-        } catch (failure: CapApiException) {
-            errorMessage =
-                if (failure.error == CapApiError.Conflict) EDITING_BUSY
-                else failure.error.description
-            false
-        } finally {
-            isSaving = false
+        return scope.launch {
+            try {
+                request()
+                outcome = done
+            } catch (failure: CapApiException) {
+                errorMessage =
+                    if (failure.error == CapApiError.Conflict) EDITING_BUSY
+                    else failure.error.description
+            } finally {
+                isSaving = false
+            }
         }
     }
 

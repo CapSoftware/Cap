@@ -35,7 +35,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,12 +49,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
-import kotlinx.coroutines.launch
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapTheme
@@ -79,7 +78,7 @@ fun EditorScreen(
 ) {
     LaunchedEffect(model) { model.load() }
     DisposableEffect(model) { onDispose { model.close() } }
-    val scope = rememberCoroutineScope()
+    LaunchedEffect(model, model.outcome) { model.takeOutcome()?.let(onFinished) }
     var confirmingDiscard by rememberSaveable { mutableStateOf(false) }
     var confirmingRestore by rememberSaveable { mutableStateOf(false) }
     val cancel = {
@@ -102,9 +101,7 @@ fun EditorScreen(
                 actions = {
                     val saveLabel = stringResource(R.string.editor_save)
                     TextButton(
-                        onClick = {
-                            scope.launch { if (model.save()) onFinished(EditorOutcome.Saved) }
-                        },
+                        onClick = { model.save() },
                         enabled = model.hasChanges && !model.isSaving,
                         modifier = Modifier.semantics { contentDescription = saveLabel },
                     ) {
@@ -169,9 +166,7 @@ fun EditorScreen(
                     TextButton(
                         onClick = {
                             confirmingRestore = false
-                            scope.launch {
-                                if (model.restoreOriginal()) onFinished(EditorOutcome.Restored)
-                            }
+                            model.restoreOriginal()
                         }
                     ) {
                         Text(
@@ -219,14 +214,9 @@ private fun EditorContent(model: EditorModel, preview: EditorPreview?, onRestore
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                if (model.previewUnavailable) {
-                    StageNotice(
-                        R.drawable.ic_play_disabled,
-                        stringResource(R.string.cap_playback_failed),
-                    )
-                } else if (preview != null) {
+                if (preview != null) {
                     Box(
-                        Modifier.fillMaxSize().clearAndSetSemantics {},
+                        Modifier.fillMaxSize().clearAndSetSemantics { testTag = "editor-preview" },
                         contentAlignment = Alignment.Center,
                     ) {
                         PlayerSurface(
@@ -241,6 +231,12 @@ private fun EditorContent(model: EditorModel, preview: EditorPreview?, onRestore
                             )
                         }
                     }
+                }
+                if (model.previewUnavailable) {
+                    StageNotice(
+                        R.drawable.ic_play_disabled,
+                        stringResource(R.string.cap_playback_failed),
+                    )
                 }
             }
             val length = CapFormat.timestamp(model.displayedTimeline.outputDuration)
