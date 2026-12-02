@@ -20,6 +20,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.testTimeSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -69,6 +70,42 @@ class ScreenRecordingStopsTest {
         advanceTimeBy(1.milliseconds)
         runCurrent()
         assertEquals(listOf(ScreenRecordingStop.LIMIT), stopped)
+    }
+
+    @Test
+    fun timeSpentPausedDoesNotCountTowardsTheFreeLimit() = runTest {
+        val stopped = ArrayList<ScreenRecordingStop>()
+        val stops =
+            ScreenRecordingStops(backgroundScope, ScreenRecordingStops.FREE_LIMIT, testTimeSource) {
+                stopped += it
+            }
+        advanceTimeBy(100.seconds)
+        stops.pause()
+        advanceTimeBy(10.minutes)
+        runCurrent()
+        assertTrue(stopped.isEmpty())
+        stops.resume()
+        advanceTimeBy(200.seconds - 1.milliseconds)
+        runCurrent()
+        assertTrue(stopped.isEmpty())
+        advanceTimeBy(1.milliseconds)
+        runCurrent()
+        assertEquals(listOf(ScreenRecordingStop.LIMIT), stopped)
+    }
+
+    @Test
+    fun aLimitLiftedWhilePausedStaysLiftedOnResume() = runTest {
+        val stopped = ArrayList<ScreenRecordingStop>()
+        val stops =
+            ScreenRecordingStops(backgroundScope, ScreenRecordingStops.FREE_LIMIT, testTimeSource) {
+                stopped += it
+            }
+        stops.pause()
+        stops.lift()
+        stops.resume()
+        advanceTimeBy(1.hours)
+        runCurrent()
+        assertTrue(stopped.isEmpty())
     }
 
     @Test

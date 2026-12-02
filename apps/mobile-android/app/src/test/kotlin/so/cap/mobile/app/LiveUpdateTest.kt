@@ -74,6 +74,13 @@ class LiveUpdateTest {
     }
 
     @Test
+    fun aPausedRecordingSaysSoUntilItIsSaving() {
+        assertEquals("Paused", RecordingCopy.detail(stopping = false, paused = true))
+        assertEquals("Paused", RecordingCopy.detail(stopping = false, studio = true, paused = true))
+        assertEquals("Saving your recording", RecordingCopy.detail(stopping = true, paused = true))
+    }
+
+    @Test
     fun capLinksOpenTheCap() {
         assertEquals("cap://s/cap_up0", capLink(checkNotNull(CapId.parse("cap_up0"))))
     }

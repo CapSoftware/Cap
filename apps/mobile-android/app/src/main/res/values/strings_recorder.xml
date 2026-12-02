@@ -54,4 +54,18 @@
     <string name="recent_link_copied">Link copied</string>
     <string name="recent_dismiss">Dismiss</string>
     <string name="recent_open">open the recording</string>
+    <string name="overlay_bubble">Camera bubble. Drag to move, pinch to resize, tap for controls.</string>
+    <string name="overlay_pause">Pause recording</string>
+    <string name="overlay_resume">Resume recording</string>
+    <string name="overlay_stop">Stop recording</string>
+    <string name="overlay_show_controls">Show recording controls</string>
+    <string name="overlay_sheet_title">Keep Cap on top while you record</string>
+    <string name="overlay_sheet_message">Cap can float your camera and a small pause and stop control over the apps you record, so you never have to come back to stop.</string>
+    <string name="overlay_sheet_steps">On the next screen, turn on Allow display over other apps for Cap, then come back. Recording starts straight after.</string>
+    <string name="overlay_sheet_studio">In Studio your camera is recorded on its own, so only the controls float. They fold into a small handle at the edge of the screen after a few seconds.</string>
+    <string name="overlay_sheet_allow">Continue</string>
+    <string name="overlay_sheet_not_now">Not now</string>
+    <string name="overlay_off">Floating controls off</string>
+    <string name="recorder_camera_on">Camera on</string>
+    <string name="recorder_camera_off">Camera off</string>
 </resources>
