@@ -8209,6 +8209,10 @@ pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
         tracing::error!(path = %path.display(), "not a screenshot bundle; not opening the editor");
         return;
     };
+    if let Some(image) = crate::scrolling_capture::too_large_for_editor(&bundle) {
+        crate::library::open_with_system(&image, cx);
+        return;
+    }
     let key = editor_key(&bundle);
 
     cx.add_recent_document(&bundle);

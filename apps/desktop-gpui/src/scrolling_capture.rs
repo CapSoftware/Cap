@@ -64,7 +64,14 @@ const GUIDE_SIZE: (f32, f32) = (600., 450.);
 /// The screenshot editor renders through wgpu's default limits, whose
 /// largest texture side is 8192, so a longer capture opens in the system
 /// viewer instead of failing in the editor.
-pub(crate) const EDITOR_MAX_SIDE: u32 = 8192;
+const EDITOR_MAX_SIDE: u32 = 8192;
+
+/// The bundle's image, when it is longer than the editor can render.
+pub(crate) fn too_large_for_editor(bundle: &std::path::Path) -> Option<std::path::PathBuf> {
+    let image = bundle.join("original.png");
+    let (width, height) = image::image_dimensions(&image).ok()?;
+    (width.max(height) > EDITOR_MAX_SIDE).then_some(image)
+}
 
 /// Escape reaches a capture only through the global hotkey, which only
 /// macOS registers; elsewhere the Ready bar keeps a Cancel button.
@@ -150,6 +157,10 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
         Some(region) => {
             open(region, target, phase, cx);
             app_windows::prepare_for_screenshot_capture(cx);
+            // Closing the picker released Escape, which the session needs.
+            if cx.has_global::<SessionWindows>() {
+                platform::register_escape_hotkey();
+            }
         }
         None => {
             app_windows::prepare_for_screenshot_capture(cx);
@@ -2720,6 +2731,23 @@ mod tests {
         }
         assert!((ease(0.5, (0.42, 0., 0.58, 1.)) - 0.5).abs() < 0.01);
         assert!(ease(0.25, (0.72, 0., 0.38, 0.92)) < 0.1);
+    }
+
+    #[test]
+    fn only_images_past_the_editor_limit_open_outside_it() {
+        let dir = std::env::temp_dir().join(format!("cap-scroll-editor-{}", std::process::id()));
+        let small = dir.join("small.cap");
+        let tall = dir.join("tall.cap");
+        for (bundle, height) in [(&small, EDITOR_MAX_SIDE), (&tall, EDITOR_MAX_SIDE + 1)] {
+            std::fs::create_dir_all(bundle).unwrap();
+            image::RgbImage::new(2, height)
+                .save(bundle.join("original.png"))
+                .unwrap();
+        }
+        assert_eq!(too_large_for_editor(&small), None);
+        assert_eq!(too_large_for_editor(&tall), Some(tall.join("original.png")));
+        assert_eq!(too_large_for_editor(&dir.join("missing.cap")), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
