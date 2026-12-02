@@ -2547,6 +2547,9 @@ mod restart_tests {
                 camera_feed: None,
                 mic_feed: None,
                 mic_meter: None,
+                camera_picture: None,
+                #[cfg(target_os = "linux")]
+                linux_instant_picture: None,
                 #[cfg(target_os = "linux")]
                 linux_instant_camera: None,
                 start_gate: None,
