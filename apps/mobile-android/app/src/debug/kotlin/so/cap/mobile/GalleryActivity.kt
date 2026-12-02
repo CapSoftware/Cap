@@ -91,7 +91,7 @@ class GalleryActivity : ComponentActivity() {
         val images =
             imageLoader(
                 this,
-                imageHttpClient(ImageRequestInterceptor(environment) { null }),
+                imageHttpClient(ImageRequestInterceptor(environment) { emptyMap() }),
                 (application as CapApplication).services.imageCache,
             )
         setContent {

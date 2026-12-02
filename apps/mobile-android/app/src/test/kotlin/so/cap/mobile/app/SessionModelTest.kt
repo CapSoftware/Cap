@@ -22,6 +22,7 @@ import so.cap.kit.Bootstrap
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
 import so.cap.kit.CapJson
+import so.cap.kit.CapsPage
 import so.cap.kit.CredentialSnapshot
 import so.cap.kit.MemberRole
 import so.cap.kit.Organization
@@ -588,6 +589,56 @@ class SessionModelTest {
             cache
                 .read(Bootstrap.serializer(), Samples.richie.userId, "bootstrap")
                 ?.activeOrganizationId,
+        )
+    }
+
+    @Test
+    fun aLibraryListsNothingWhileTheOrganisationIsChanging() = runBlocking {
+        val arrived = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var serverSwitched = false
+        val model =
+            model(
+                handler =
+                    organisations { request ->
+                        when {
+                            request.path == switchPath -> {
+                                serverSwitched = true
+                                arrived.complete(Unit)
+                                runBlocking { release.await() }
+                                null
+                            }
+                            request.path.startsWith("/api/mobile/caps") ->
+                                json(
+                                    Samples.page(
+                                        if (serverSwitched) listOf(Samples.cap("acme"))
+                                        else emptyList()
+                                    )
+                                )
+                            else -> null
+                        }
+                    }
+            )
+        checkNotNull(model.start()).join()
+        val key = checkNotNull(model.currentLibraryKey)
+        val library = model.library(key)
+        library.loadIfNeeded().join()
+        assertEquals(LibraryModel.Status.Loaded, library.status)
+
+        val switch = checkNotNull(model.switchOrganization(acme))
+        arrived.await()
+        val refresh = library.refresh()
+        assertEquals(LibraryModel.Status.Loaded, library.status)
+        release.complete(Unit)
+        switch.join()
+        refresh.join()
+
+        assertTrue(library.caps.isEmpty())
+        assertEquals(
+            emptyList<String>(),
+            cache.read(CapsPage.serializer(), Samples.richie.userId, key.cacheKey)?.caps?.map {
+                it.id
+            },
         )
     }
 
