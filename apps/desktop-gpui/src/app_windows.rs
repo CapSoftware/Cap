@@ -1098,10 +1098,13 @@ pub fn heal_main_window_style(cx: &mut App) {
 
 /// The main window floats above normal windows, so a meeting window opened
 /// from it would sit underneath: put the main window away first, the way
-/// Settings does.
+/// Settings does, inputs included. Linux keeps them for now.
 pub fn hide_main_for_meeting_window(cx: &mut App) {
     if cx.has_global::<AppWindows>() {
+        #[cfg(target_os = "linux")]
         cx.defer(hide_main_window);
+        #[cfg(not(target_os = "linux"))]
+        cx.defer(hide_main_and_park_camera_preview);
     }
 }
 
@@ -1194,7 +1197,20 @@ fn park_idle_camera_preview(cx: &mut App) {
             .ok();
     }
     close_camera_window(cx);
-    crate::feeds::Feeds::global(cx).update(cx, |feeds, cx| feeds.release_inputs(cx));
+    release_inputs(cx);
+}
+
+/// `Feeds::release_inputs`, except that a Cap Notes note recording or
+/// starting keeps the microphone it records from.
+fn release_inputs(cx: &mut App) {
+    let note_holds_mic = crate::meetings::Meetings::holds_microphone(cx);
+    crate::feeds::Feeds::global(cx).update(cx, |feeds, cx| {
+        if note_holds_mic {
+            feeds.release_inputs_except_note_mic(cx);
+        } else {
+            feeds.release_inputs(cx);
+        }
+    });
 }
 
 fn camera_preview_can_be_parked(phase: Phase) -> bool {
@@ -1238,7 +1254,7 @@ pub fn request_close_main(cx: &mut App) {
     // Closing the main window explicitly is not a picker dismissal; a stale
     // flag here would reveal the window the user just closed.
     cx.global_mut::<AppWindows>().main_hidden_for_picker = false;
-    crate::feeds::Feeds::global(cx).update(cx, |feeds, cx| feeds.release_inputs(cx));
+    release_inputs(cx);
 }
 
 /// `RunEvent::Reopen` (`lib.rs:6089-6133`) -- the dock icon clicked while the
@@ -6199,15 +6215,20 @@ fn load_editor_project_candidate(
             return;
         }
 
+        #[cfg(not(target_os = "macos"))]
+        let preview_as_image = handle
+            .update(cx, |_, window, _| {
+                editor_window::preview_as_image(window.gpu_specs())
+            })
+            .unwrap_or(false);
         cx.spawn({
-            #[cfg(target_os = "macos")]
             let stats = stats.clone();
             let pump_instance = Arc::downgrade(&instance);
             async move |cx| {
                 while let Ok((output, layout)) = frame_rx.recv_async().await {
                     let (frame, number) = match output {
                         #[cfg(not(target_os = "macos"))]
-                        cap_editor::EditorFrameOutput::Rgba(rgba) => {
+                        cap_editor::EditorFrameOutput::Rgba(rgba) if !preview_as_image => {
                             if !editor_window::frame_can_stream(&rgba) {
                                 tracing::warn!(
                                     "a rendered frame could not be converted for display"
@@ -6217,7 +6238,6 @@ fn load_editor_project_candidate(
                             let number = rgba.frame_number;
                             (editor_window::ArrivingFrame::Rgba(rgba), number)
                         }
-                        #[cfg(target_os = "macos")]
                         cap_editor::EditorFrameOutput::Rgba(rgba) => {
                             let stats = stats.clone();
                             let number = rgba.frame_number;
@@ -8772,6 +8792,54 @@ mod tests {
             assert!(cx.global::<AppWindows>().camera.is_none());
             assert!(cx.global::<AppWindows>().camera_preview_hidden);
         });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn a_meeting_window_keeps_the_main_window_inputs_on_linux(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(test_app_windows(Vec::new()));
+            crate::session::RecordingSession::init(cx);
+            crate::feeds::Feeds::init(cx);
+            hide_main_for_meeting_window(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(cx.global::<AppWindows>().main_hidden_by_app);
+            assert!(
+                !crate::feeds::Feeds::global(cx)
+                    .read(cx)
+                    .mic_input_released()
+            );
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn parking_the_main_window_releases_its_inputs_only_when_idle(cx: &mut gpui::TestAppContext) {
+        for recording in [false, true] {
+            cx.update(|cx| {
+                cx.set_global(test_app_windows(Vec::new()));
+                let session = crate::session::RecordingSession::init(cx);
+                if recording {
+                    session.update(cx, |session, _| {
+                        session.phase = Phase::Recording { paused: false };
+                    });
+                }
+                crate::feeds::Feeds::init(cx);
+                hide_main_and_park_camera_preview(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|cx| {
+                assert!(cx.global::<AppWindows>().main_hidden_by_app);
+                assert_eq!(
+                    crate::feeds::Feeds::global(cx)
+                        .read(cx)
+                        .mic_input_released(),
+                    !recording
+                );
+            });
+        }
     }
 
     /// A start held for its shortcut already carries the picture, so the

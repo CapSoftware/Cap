@@ -200,10 +200,11 @@ class CapApi(
         return session
     }
 
-    fun sessionRequestUrl(provider: String): String {
+    fun sessionRequestUrl(provider: String, state: String): String {
         val redirectUri = percentEncode(AuthCallback.REDIRECT_URI)
         return "${environment.baseUrl}${CapKit.API_PATH_PREFIX}/session/request" +
-            "?redirectUri=$redirectUri&provider=${percentEncode(provider)}"
+            "?redirectUri=$redirectUri&provider=${percentEncode(provider)}" +
+            "&state=${percentEncode(state)}"
     }
 
     suspend fun revokeSession() = expectSuccess(mobile(HttpMethod.POST, "session", "revoke"))

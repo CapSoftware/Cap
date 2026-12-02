@@ -35,6 +35,9 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.AuthCallback
+import so.cap.kit.CapApiError
+import so.cap.kit.CapApiException
 import so.cap.kit.CredentialSnapshot
 import so.cap.mobile.app.AppModel
 import so.cap.mobile.app.Phase
@@ -297,12 +300,32 @@ class SignInTest {
     @Test
     fun anAuthCallbackForASignInThisAppStartedSignsIn() {
         launch()
-        scenario.onActivity { checkNotNull(signIn).startProvider("google") }
+        lateinit var url: String
+        scenario.onActivity { url = checkNotNull(checkNotNull(signIn).startProvider("google")) }
 
-        deliver(callback)
+        deliver("$callback&state=${AuthCallback.state(url)}")
 
         tab("Caps").assertIsSelected()
         assertEquals(richie, app.services.vault.credentials)
+    }
+
+    @Test
+    fun anAuthCallbackWithoutTheStateOfThePendingSignInIsRefused() {
+        launch()
+        scenario.onActivity { checkNotNull(signIn).startProvider("google") }
+
+        deliver(callback)
+        deliver("$callback&state=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        var activity: SignInModel.Activity? = null
+        scenario.onActivity {
+            activity = signIn?.activity
+            signIn?.cancelProvider()
+        }
+
+        compose.onNode(hasText("Sign in to Cap", substring = true)).assertIsDisplayed()
+        assertNull(app.services.vault.credentials)
+        assertNull(credentialStore(app, app.services.environment).load())
+        assertEquals(SignInModel.Activity.Provider("google"), activity)
     }
 
     @Test

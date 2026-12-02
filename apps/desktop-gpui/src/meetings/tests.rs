@@ -1479,6 +1479,174 @@ fn scratch_audio_is_repairable_but_never_part_of_the_note() {
     assert!(persist::audio_parts_with(&library, &meta, &scratch_root).is_empty());
 }
 
+/// A note whose earlier recording kept `you.ogg`, then a recording that
+/// wrote `you-2.ogg` kept (`kept`) or as a scratch copy, and `others-2.ogg`
+/// the other way.
+fn note_recorded_both_ways(kept: bool) -> (tempfile::TempDir, Library, DocMeta, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let scratch_root = dir.path().join("scratch");
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 12).unwrap();
+    let audio = library.audio_dir(&meta.id).unwrap();
+    let scratch = persist::scratch_dir_in(&scratch_root, &meta.id);
+    let (this_dir, other_dir) = if kept { (&audio, &scratch) } else { (&scratch, &audio) };
+    for path in [audio.join("you.ogg"), this_dir.join("you-2.ogg"), other_dir.join("others-2.ogg")] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut writer = OpusOggWriter::create(&path).unwrap();
+        for chunk in tone(1.0).chunks(320) {
+            writer.write(chunk).unwrap();
+        }
+        writer.finish().unwrap();
+        drop(writer);
+    }
+    let part = |file: &str, source: &str| serde_json::json!({ "file": file, "source": source, "offsetMs": 60_000 });
+    let (this_key, other_key, this_file, other_file) = if kept {
+        (persist::AUDIO_PARTS_KEY, persist::SCRATCH_PARTS_KEY, "audio/you-2.ogg", "others-2.ogg")
+    } else {
+        (persist::SCRATCH_PARTS_KEY, persist::AUDIO_PARTS_KEY, "you-2.ogg", "audio/others-2.ogg")
+    };
+    let mut details = MeetingDetails::default();
+    details.extra.insert(persist::AUDIO_PARTS_KEY.into(), serde_json::json!([
+        { "file": "audio/you.ogg", "source": "mic", "offsetMs": 0 }
+    ]));
+    for (key, file, source) in [(this_key, this_file, "mic"), (other_key, other_file, "system")] {
+        let mut parts = details.extra.get(key).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        parts.push(part(file, source));
+        details.extra.insert(key.into(), serde_json::Value::Array(parts));
+    }
+    details.extra.insert(persist::SCRATCH_KEY.into(), serde_json::json!(true));
+    details.extra.insert(persist::KEPT_FROM_KEY.into(), serde_json::json!(1));
+    meta.meeting = Some(details);
+    library.save(&meta).unwrap();
+    (dir, library, meta, scratch_root)
+}
+
+fn ogg_names(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|e| e.filter_map(Result::ok).filter_map(|e| e.file_name().into_string().ok()).collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+fn keep_audio_as_it_is_when_the_note_finishes_decides_what_stays() {
+    for kept in [true, false] {
+        // Turned off before the note finished: only the earlier recording's
+        // kept audio stays, and no scratch copy.
+        let (_dir, library, mut meta, root) = note_recorded_both_ways(kept);
+        assert!(persist::settle_audio_in(&library, &root, &mut meta, false));
+        assert_eq!(ogg_names(&library.audio_dir(&meta.id).unwrap()), vec!["you.ogg"], "kept={kept}");
+        assert!(!persist::scratch_dir_in(&root, &meta.id).exists());
+        let parts = persist::audio_parts_with(&library, &meta, &root);
+        assert_eq!(parts.len(), 1);
+        assert!(parts[0].path.ends_with("audio/you.ogg"));
+        assert_eq!(meta.meeting.as_ref().unwrap().audio.len(), 1);
+        assert!(!persist::flag(&meta, persist::SCRATCH_KEY));
+
+        // Turned on before the note finished: every file joins the note.
+        let (_dir, library, mut meta, root) = note_recorded_both_ways(kept);
+        assert!(persist::settle_audio_in(&library, &root, &mut meta, true));
+        assert_eq!(
+            ogg_names(&library.audio_dir(&meta.id).unwrap()),
+            vec!["others-2.ogg", "you-2.ogg", "you.ogg"],
+            "kept={kept}"
+        );
+        assert!(!persist::scratch_dir_in(&root, &meta.id).exists());
+        let parts = persist::audio_parts_with(&library, &meta, &root);
+        assert_eq!(parts.len(), 3);
+        assert!(parts.iter().all(|p| p.path.parent() == Some(library.audio_dir(&meta.id).unwrap().as_path())));
+        assert!(parts.iter().skip(1).all(|p| p.offset_samples == timeline::ms_to_samples(60_000)));
+        let audio = &meta.meeting.as_ref().unwrap().audio;
+        assert_eq!(audio.len(), 3);
+        assert!(audio.iter().all(|a| a.duration_ms > 900), "{audio:?}");
+        assert!(!persist::flag(&meta, persist::SCRATCH_KEY));
+        assert!(!meta.meeting.as_ref().unwrap().extra.contains_key(persist::KEPT_FROM_KEY));
+
+        // Settled once: a later pass finds nothing to do.
+        assert!(!persist::settle_audio_in(&library, &root, &mut meta, false));
+        assert_eq!(ogg_names(&library.audio_dir(&meta.id).unwrap()).len(), 3);
+    }
+}
+
+#[test]
+fn audio_moved_by_a_pass_whose_save_failed_is_still_kept() {
+    let (_dir, library, meta, root) = note_recorded_both_ways(false);
+    let unsaved = meta.clone();
+    let mut first = meta;
+    assert!(persist::settle_audio_in(&library, &root, &mut first, true));
+    // The save did not land: the next pass starts from the old record.
+    let mut again = unsaved;
+    assert!(persist::settle_audio_in(&library, &root, &mut again, true));
+    assert_eq!(persist::audio_parts_with(&library, &again, &root), persist::audio_parts_with(&library, &first, &root));
+    assert_eq!(again.meeting.as_ref().unwrap().audio.len(), 3);
+    assert!(!persist::flag(&again, persist::SCRATCH_KEY));
+}
+
+#[cfg(unix)]
+#[test]
+fn audio_that_could_not_be_deleted_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, library, mut meta, root) = note_recorded_both_ways(true);
+    let audio = library.audio_dir(&meta.id).unwrap();
+    std::fs::set_permissions(&audio, std::fs::Permissions::from_mode(0o555)).unwrap();
+    assert!(persist::settle_audio_in(&library, &root, &mut meta, false));
+    std::fs::set_permissions(&audio, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(ogg_names(&audio), vec!["you-2.ogg", "you.ogg"], "nothing could go");
+    assert_eq!(meta.meeting.as_ref().unwrap().extra.get(persist::KEPT_FROM_KEY), Some(&serde_json::json!(1)));
+    assert!(persist::settle_audio_in(&library, &root, &mut meta, false));
+    assert_eq!(ogg_names(&audio), vec!["you.ogg"], "the earlier recording's audio stays");
+    assert!(!meta.meeting.as_ref().unwrap().extra.contains_key(persist::KEPT_FROM_KEY));
+}
+
+#[test]
+fn a_launch_settles_notes_an_earlier_run_finished_but_not_the_rest() {
+    let (_dir, library, meta, root) = note_recorded_both_ways(false);
+    let mut finished = meta.clone();
+    finished.meeting.as_mut().unwrap().ended_at = Some(Utc::now());
+    library.save(&finished).unwrap();
+    let mut repairing = library.create(DocKind::Meeting, Utc::now(), 14).unwrap();
+    let mut details = MeetingDetails { ended_at: Some(Utc::now()), ..Default::default() };
+    details.extra.insert(persist::SCRATCH_KEY.into(), serde_json::json!(true));
+    details.extra.insert(persist::REPAIR_KEY.into(), serde_json::json!(true));
+    repairing.meeting = Some(details);
+    library.save(&repairing).unwrap();
+    let mut recording = library.create(DocKind::Meeting, Utc::now(), 15).unwrap();
+    let mut details = MeetingDetails::default();
+    details.extra.insert(persist::KEPT_FROM_KEY.into(), serde_json::json!(0));
+    recording.meeting = Some(details);
+    library.save(&recording).unwrap();
+
+    let opened = persist::OpenedHere::default();
+    assert_eq!(persist::settle_finished(&library, &root, true, &opened), vec![finished.id.clone()]);
+    let settled = library.load(&finished.id).unwrap();
+    assert_eq!(ogg_names(&library.audio_dir(&settled.id).unwrap()).len(), 3);
+    assert!(!persist::flag(&settled, persist::SCRATCH_KEY));
+    assert!(persist::flag(&library.load(&repairing.id).unwrap(), persist::SCRATCH_KEY), "its repair still reads it");
+    assert!(library.load(&recording.id).unwrap().meeting.unwrap().extra.contains_key(persist::KEPT_FROM_KEY));
+    assert!(persist::settle_finished(&library, &root, true, &opened).is_empty(), "once");
+}
+
+#[test]
+fn a_note_from_before_keeps_its_audio_whatever_keep_audio_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let root = dir.path().join("scratch");
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 13).unwrap();
+    let audio = library.audio_dir(&meta.id).unwrap();
+    std::fs::create_dir_all(&audio).unwrap();
+    std::fs::write(audio.join("you.ogg"), b"x").unwrap();
+    let mut details = MeetingDetails::default();
+    details.extra.insert(persist::AUDIO_PARTS_KEY.into(), serde_json::json!([
+        { "file": "audio/you.ogg", "source": "mic", "offsetMs": 0 }
+    ]));
+    meta.meeting = Some(details);
+    let before = serde_json::to_value(&meta).unwrap();
+    assert!(!persist::settle_audio_in(&library, &root, &mut meta, false));
+    assert_eq!(serde_json::to_value(&meta).unwrap(), before);
+    assert!(audio.join("you.ogg").exists());
+}
+
 #[test]
 fn stale_scratch_goes_but_a_pending_repair_or_a_live_recording_keeps_its_copy() {
     let dir = tempfile::tempdir().unwrap();
@@ -1496,6 +1664,38 @@ fn stale_scratch_goes_but_a_pending_repair_or_a_live_recording_keeps_its_copy() 
     assert_eq!(removed, vec!["old-done".to_string()]);
     assert!(root.join("old-pending").exists(), "a repair still needs it");
     assert!(root.join("recording-now").exists(), "written to just now");
+}
+
+#[test]
+fn a_launch_keeps_scratch_audio_a_finished_note_could_not_take_in() {
+    let (_dir, library, mut meta, root) = note_recorded_both_ways(true);
+    meta.meeting.as_mut().unwrap().ended_at = Some(Utc::now());
+    library.save(&meta).unwrap();
+    let audio = library.audio_dir(&meta.id).unwrap();
+    std::fs::write(audio.join("others-2.ogg"), b"other").unwrap();
+    let scratch = persist::scratch_dir_in(&root, &meta.id);
+    std::fs::create_dir_all(root.join("forgotten")).unwrap();
+    std::fs::write(root.join("forgotten").join("you.ogg"), b"x").unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+    for file in [scratch.join("others-2.ogg"), root.join("forgotten").join("you.ogg")] {
+        let f = std::fs::File::options().write(true).open(file).unwrap();
+        f.set_modified(old).unwrap();
+    }
+
+    let opened = persist::OpenedHere::default();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+
+    let after = library.load(&meta.id).unwrap();
+    assert!(persist::flag(&after, persist::SCRATCH_KEY), "the note still lists its scratch audio");
+    assert!(scratch.join("others-2.ogg").exists(), "audio the person chose to keep is not deleted");
+    assert!(!root.join("forgotten").exists(), "scratch nothing lists still goes");
+
+    std::fs::remove_file(audio.join("others-2.ogg")).unwrap();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+    let after = library.load(&meta.id).unwrap();
+    assert!(!persist::flag(&after, persist::SCRATCH_KEY));
+    assert_eq!(ogg_names(&audio), vec!["others-2.ogg", "you-2.ogg", "you.ogg"]);
+    assert!(!scratch.exists());
 }
 
 #[test]
