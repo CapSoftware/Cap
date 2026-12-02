@@ -62,6 +62,12 @@
     <string name="export_share">Share</string>
     <string name="export_save">Save to device</string>
     <string name="export_rendering">Rendering your video</string>
+    <string name="export_rendering_count">Rendering video %1$d of %2$d</string>
+    <string name="reframe_original">Original</string>
+    <string name="reframe_vertical">9:16</string>
+    <string name="reframe_square">1:1</string>
+    <string name="reframe_wide">16:9</string>
+    <string name="reframe_all">All three</string>
     <string name="export_percent">%1$d%%</string>
     <string name="export_cancel">Cancel</string>
     <string name="studio_recording_failed">Cap couldn\'t save your Studio recording.</string>

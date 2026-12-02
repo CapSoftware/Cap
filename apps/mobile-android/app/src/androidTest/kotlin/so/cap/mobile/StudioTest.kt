@@ -7,6 +7,8 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import android.os.SystemClock
+import android.util.Log
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -47,13 +49,19 @@ import so.cap.kit.DeviceFinish
 import so.cap.kit.DeviceStyle
 import so.cap.kit.EditRange
 import so.cap.kit.Rgb
+import so.cap.kit.SocialAspect
 import so.cap.kit.StatusBars
 import so.cap.kit.StudioLayout
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioSize
 import so.cap.kit.ZoomSegment
+import so.cap.kit.reframed
 import so.cap.mobile.features.studio.ExportQuality
+import so.cap.mobile.features.studio.StudioBatch
+import so.cap.mobile.features.studio.StudioBatchItem
+import so.cap.mobile.features.studio.StudioBatchResult
 import so.cap.mobile.features.studio.StudioExportResult
+import so.cap.mobile.features.studio.startStudioBatch
 import so.cap.mobile.features.studio.startStudioExport
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
@@ -262,6 +270,125 @@ class StudioTest {
                 abs((gap shr 8 and 0xFF) - expected.green) < 40 &&
                 abs((gap and 0xFF) - expected.blue) < 40,
         )
+    }
+
+    @Test
+    fun allThreeAspectsExportInTurnEachWithItsOwnLayout() {
+        val recorded = record()
+        scenario.close()
+        val styled =
+            recorded.copy(
+                background =
+                    BackgroundConfiguration(
+                        source = BackgroundSource.Color(Rgb(255, 0, 0)),
+                        padding = 10.0,
+                        shadow = 0.0,
+                    )
+            )
+        val projects = app.services.studioProjects
+        val single = File(app.cacheDir, "single.mp4")
+        val singleStarted = SystemClock.elapsedRealtime()
+        export(styled.reframed(SocialAspect.WIDE), single.name)
+        val singleMillis = SystemClock.elapsedRealtime() - singleStarted
+        val items = SocialAspect.entries.map { StudioBatchItem(it, projects.export(styled, it)) }
+        val seen = mutableListOf<Int>()
+        val result = CompletableDeferred<StudioBatchResult>()
+        val scope = MainScope()
+        val started = SystemClock.elapsedRealtime()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            startStudioBatch(
+                app,
+                styled,
+                projects.screen(styled.id),
+                projects.camera(styled.id),
+                ExportQuality.HD,
+                items,
+                scope,
+                onProgress = { index, _ -> if (seen.lastOrNull() != index) seen += index },
+                onFinished = { result.complete(it) },
+            )
+        }
+        val finished = runBlocking { result.await() }
+        val batchMillis = SystemClock.elapsedRealtime() - started
+        scope.cancel()
+        Log.i("CapReframe", "single 16:9 export ${singleMillis}ms, all three ${batchMillis}ms")
+
+        assertEquals(StudioBatchResult.Done(items.map { it.out }), finished)
+        assertEquals(listOf(0, 1, 2), seen)
+        assertEquals(
+            listOf("9x16.mp4", "1x1.mp4", "16x9.mp4"),
+            items.map { it.out.name.substringAfterLast(' ') },
+        )
+        for (item in items) {
+            val project = styled.reframed(item.aspect)
+            val (width, height) =
+                StudioLayout.exportSize(
+                    StudioLayout.baseSize(project),
+                    ExportQuality.HD.longEdge,
+                    ExportQuality.HD.shortEdge,
+                )
+            val layout =
+                StudioLayout.frame(project, StudioSize(width.toDouble(), height.toDouble()))
+            val retriever = MediaMetadataRetriever()
+            retriever.setDataSource(item.out.path)
+            val image = frame(retriever, 0.5)
+            retriever.release()
+            assertEquals(item.aspect.toString(), width to height, image.width to image.height)
+            val screen = layout.display
+            val middle = (screen.y + screen.height / 2).toInt()
+            assertTrue(
+                item.aspect.toString(),
+                isRed(image.getPixel((screen.x / 2).toInt(), middle)),
+            )
+            assertFalse(
+                item.aspect.toString(),
+                isRed(image.getPixel((screen.x + screen.width / 2).toInt(), middle)),
+            )
+            val camera = checkNotNull(layout.camera)
+            assertFalse(
+                item.aspect.toString(),
+                isRed(
+                    image.getPixel(
+                        (camera.x + camera.width / 2).toInt(),
+                        (camera.y + camera.height / 2).toInt(),
+                    )
+                ),
+            )
+        }
+        val wide = StudioLayout.frame(styled.reframed(SocialAspect.WIDE), StudioSize(1280.0, 720.0))
+        assertTrue(checkNotNull(wide.camera).x > wide.display.right)
+    }
+
+    @Test
+    fun cancellingABatchPartWayLeavesNoFilesBehind() {
+        val recorded = record()
+        scenario.close()
+        val projects = app.services.studioProjects
+        val items = SocialAspect.entries.map { StudioBatchItem(it, projects.export(recorded, it)) }
+        val second = CompletableDeferred<Unit>()
+        val scope = MainScope()
+        lateinit var batch: StudioBatch
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            batch =
+                startStudioBatch(
+                    app,
+                    recorded,
+                    projects.screen(recorded.id),
+                    projects.camera(recorded.id),
+                    ExportQuality.HD,
+                    items,
+                    scope,
+                    onProgress = { index, _ -> if (index == 1) second.complete(Unit) },
+                    onFinished = {},
+                )
+        }
+        runBlocking { second.await() }
+        assertTrue(items[0].out.isFile)
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { batch.cancel() }
+        scope.cancel()
+
+        items.forEach { assertFalse(it.out.name, it.out.exists()) }
+        assertTrue(projects.screen(recorded.id).isFile)
     }
 
     @Test

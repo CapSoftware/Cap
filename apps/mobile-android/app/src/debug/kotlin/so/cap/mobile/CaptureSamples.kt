@@ -56,6 +56,8 @@ import so.cap.mobile.features.screenshot.ScreenshotEditorScreen
 import so.cap.mobile.features.screenshot.ScreenshotImages
 import so.cap.mobile.features.screenshot.ScreenshotShareContent
 import so.cap.mobile.features.screenshot.textSize
+import so.cap.mobile.features.studio.ExportFormat
+import so.cap.mobile.features.studio.ExportProgress
 import so.cap.mobile.features.studio.ExportQuality
 import so.cap.mobile.features.studio.StudioExportContent
 
@@ -286,18 +288,25 @@ fun ScreenshotShareSample() {
 }
 
 @Composable
-fun StudioExportSample(progress: Float?) {
+fun StudioExportSample(
+    format: ExportFormat = ExportFormat.ORIGINAL,
+    progress: ExportProgress? = null,
+) {
     CapTheme(darkTheme = true) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            StudioEditorSample(so.cap.mobile.features.studio.StudioEditorModel.Tool.BACKGROUND)
+            StudioEditorSample(so.cap.mobile.features.studio.StudioEditorModel.Tool.BACKGROUND) {
+                if (format != ExportFormat.ALL) it.showReframe(format.aspects.single())
+            }
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)))
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom) {
                 StudioExportContent(
                     quality = ExportQuality.FULL_HD,
+                    format = format,
                     progress = progress,
                     duration = "0:42",
                     onQuality = {},
-                    onUpload = {},
+                    onFormat = {},
+                    onUpload = {}.takeIf { format != ExportFormat.ALL },
                     onShare = {},
                     onSave = {},
                     onCancel = {},

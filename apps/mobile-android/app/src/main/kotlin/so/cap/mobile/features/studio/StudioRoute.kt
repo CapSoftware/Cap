@@ -135,35 +135,39 @@ private fun StudioSession(
     }
     var exportOpen by remember { mutableStateOf(false) }
     var quality by remember { mutableStateOf(ExportQuality.FULL_HD) }
-    var progress by remember { mutableStateOf<Float?>(null) }
-    var running by remember { mutableStateOf<StudioExport?>(null) }
+    var format by remember { mutableStateOf(ExportFormat.ORIGINAL) }
+    var progress by remember { mutableStateOf<ExportProgress?>(null) }
+    var running by remember { mutableStateOf<StudioBatch?>(null) }
     val export: (ExportAction) -> Unit = { action ->
         model.pause()
-        progress = 0f
-        val out = projects.export(model.project)
+        val project = model.project
+        val aspects = format.aspects
+        progress = ExportProgress(aspects, 0, 0f)
         running =
-            startStudioExport(
+            startStudioBatch(
                 context,
-                model.project,
+                project,
                 projects.screen(initial.id),
                 camera,
                 quality,
-                out,
+                aspects.map { StudioBatchItem(it, projects.export(project, it)) },
                 scope,
-                onProgress = { progress = it },
+                onProgress = { index, fraction ->
+                    progress = ExportProgress(aspects, index, fraction)
+                },
                 onFinished = { result ->
                     running = null
                     progress = null
                     when (result) {
-                        is StudioExportResult.Failed ->
+                        is StudioBatchResult.Failed ->
                             toasts.show(
                                 resources.getString(result.message),
                                 R.drawable.ic_warning,
                                 Toast.Style.Error,
                             )
-                        is StudioExportResult.Done -> {
+                        is StudioBatchResult.Done -> {
                             exportOpen = false
-                            deliver(context, action, result.file, uploads, toasts, scope)
+                            deliver(context, action, result.files, uploads, toasts, scope)
                         }
                     }
                 },
@@ -175,6 +179,7 @@ private fun StudioSession(
         onClose = onClose,
         onExport = {
             model.pause()
+            format = ExportFormat.of(model.reframe)
             exportOpen = true
         },
         camera =
@@ -219,10 +224,15 @@ private fun StudioSession(
         ) {
             StudioExportContent(
                 quality = quality,
+                format = format,
                 progress = progress,
                 duration = formatDuration(model.timeline.outputDuration),
                 onQuality = { quality = it },
-                onUpload = { export(ExportAction.UPLOAD) },
+                onFormat = {
+                    format = it
+                    if (it != ExportFormat.ALL) model.showReframe(it.aspects.single())
+                },
+                onUpload = { export(ExportAction.UPLOAD) }.takeIf { format != ExportFormat.ALL },
                 onShare = { export(ExportAction.SHARE) },
                 onSave = { export(ExportAction.SAVE) },
                 onCancel = {
@@ -241,24 +251,29 @@ private fun StudioSession(
 private fun deliver(
     context: Context,
     action: ExportAction,
-    file: File,
+    files: List<File>,
     uploads: UploadCenter,
     toasts: ToastCenter,
     scope: CoroutineScope,
 ) {
     when (action) {
         ExportAction.UPLOAD -> {
-            uploads.enqueue(Uri.fromFile(file), UploadSource.Files, null)
+            files.forEach { uploads.enqueue(Uri.fromFile(it), UploadSource.Files, null) }
             toasts.show(context.getString(R.string.export_uploading), R.drawable.ic_arrow_upward)
         }
         ExportAction.SHARE -> {
-            val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
+            val uris = files.map {
+                FileProvider.getUriForFile(context, context.packageName + ".files", it)
+            }
+            val send =
+                if (uris.size == 1)
+                    Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+                else
+                    Intent(Intent.ACTION_SEND_MULTIPLE)
+                        .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
             context.startActivity(
                 Intent.createChooser(
-                        Intent(Intent.ACTION_SEND)
-                            .setType("video/mp4")
-                            .putExtra(Intent.EXTRA_STREAM, uri)
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                        send.setType("video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
                         null,
                     )
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -266,7 +281,10 @@ private fun deliver(
         }
         ExportAction.SAVE ->
             scope.launch {
-                val saved = withContext(Dispatchers.IO) { saveToMovies(context, file) }
+                val saved =
+                    withContext(Dispatchers.IO) {
+                        files.map { saveToMovies(context, it) }.all { it }
+                    }
                 if (saved) toasts.show(context.getString(R.string.export_saved))
                 else
                     toasts.show(

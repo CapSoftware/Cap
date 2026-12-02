@@ -52,6 +52,7 @@ import so.cap.kit.CapApiError
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CapSummary
 import so.cap.kit.DeviceStyle
+import so.cap.kit.SocialAspect
 import so.cap.kit.UploadPhase
 import so.cap.kit.UploadProgress
 import so.cap.mobile.app.ImageRequestInterceptor
@@ -81,6 +82,8 @@ import so.cap.mobile.designsystem.shimmering
 import so.cap.mobile.features.analytics.TrendCard
 import so.cap.mobile.features.record.CaptureMode
 import so.cap.mobile.features.screenshot.ScreenshotEditorModel
+import so.cap.mobile.features.studio.ExportFormat
+import so.cap.mobile.features.studio.ExportProgress
 import so.cap.mobile.features.studio.StudioEditorModel
 
 class GalleryActivity : ComponentActivity() {
@@ -160,8 +163,23 @@ enum class GallerySection(
     Charts("Trend chart", content = { ChartSamples() }),
     RecordStudio("Record, Studio mode", true, { RecordModeSample(CaptureMode.STUDIO) }),
     RecordScreenshot("Record, Screenshot mode", true, { RecordModeSample(CaptureMode.SCREENSHOT) }),
-    StudioExport("Studio export", true, { StudioExportSample(null) }),
-    StudioExporting("Studio exporting", true, { StudioExportSample(0.62f) }),
+    StudioExport("Studio export", true, { StudioExportSample() }),
+    StudioExporting(
+        "Studio exporting",
+        true,
+        { StudioExportSample(progress = ExportProgress(listOf(null), 0, 0.62f)) },
+    ),
+    StudioExportAll("Studio export, all three", true, { StudioExportSample(ExportFormat.ALL) }),
+    StudioExportingAll(
+        "Studio exporting all three",
+        true,
+        {
+            StudioExportSample(
+                ExportFormat.ALL,
+                ExportProgress(ExportFormat.ALL.aspects, 1, 0.38f),
+            )
+        },
+    ),
     ScreenshotEditor(
         "Screenshot editor",
         true,
@@ -234,6 +252,13 @@ enum class GallerySection(
             )
         },
     ),
+    StudioReframeVertical(
+        "Studio editor, 9:16",
+        true,
+        { ReframeSample(SocialAspect.VERTICAL) },
+    ),
+    StudioReframeSquare("Studio editor, 1:1", true, { ReframeSample(SocialAspect.SQUARE) }),
+    StudioReframeWide("Studio editor, 16:9", true, { ReframeSample(SocialAspect.WIDE) }),
     StudioCamera(
         "Studio editor, camera",
         true,

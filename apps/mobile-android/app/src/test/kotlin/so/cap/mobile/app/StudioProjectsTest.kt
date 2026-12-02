@@ -12,6 +12,7 @@ import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import so.cap.kit.SocialAspect
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
@@ -79,11 +80,34 @@ class StudioProjectsTest {
         val projects = StudioProjects(folder.newFolder("studio"), folder.newFolder("exports"))
         val id = projects.create().also { projects.save(project(it, 1)) }
         val export = projects.export(project(id, 1)).apply { writeText("export") }
+        val reframed =
+            SocialAspect.entries.map {
+                projects.export(project(id, 1), it).apply { writeText("export") }
+            }
 
         projects.removeAll()
 
         assertFalse(export.exists())
+        reframed.forEach { assertFalse(it.exists()) }
         assertEquals(emptyList<StudioProject>(), projects.all())
+    }
+
+    @Test
+    fun everyAspectExportsToItsOwnNamedFileBesideTheOriginal() {
+        val projects = StudioProjects(folder.newFolder("studio"), folder.newFolder("exports"))
+        val project = project(projects.create(), 1).copy(title = "Demo: launch/plan")
+
+        val names = (listOf(null) + SocialAspect.entries).map { projects.export(project, it).name }
+
+        assertEquals(
+            listOf(
+                "Demo  launch plan.mp4",
+                "Demo  launch plan 9x16.mp4",
+                "Demo  launch plan 1x1.mp4",
+                "Demo  launch plan 16x9.mp4",
+            ),
+            names,
+        )
     }
 
     @Test
