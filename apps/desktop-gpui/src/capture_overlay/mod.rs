@@ -787,16 +787,6 @@ mod windows_pointer {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
 
-    pub fn warp_to(point: (f64, f64)) {
-        unsafe {
-            CGWarpMouseCursorPosition(CGPoint {
-                x: point.0,
-                y: point.1,
-            });
-            CGAssociateMouseAndMouseCursorPosition(1);
-        }
-    }
-
     pub fn move_by(delta: (f32, f32)) -> bool {
         let mut point = POINT { x: 0, y: 0 };
         unsafe {
