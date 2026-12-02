@@ -13,6 +13,7 @@ import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.percentOffset
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -198,6 +199,23 @@ class EditorTest {
     }
 
     @Test
+    fun theLibraryKeepsItsPlaceAfterTheEditorInTwoPanes() {
+        val window = app.resources.configuration
+        assumeTrue(window.screenWidthDp >= 600 && window.screenHeightDp >= 480)
+        openEditor()
+        compose.onNode(hasText("Cancel") and hasClickAction()).performClick()
+        compose.onNode(hasTestTag("library")).performScrollToNode(hasText(FAR_DOWN))
+        compose.onNode(hasText(FAR_DOWN)).assertIsDisplayed()
+
+        compose.onNode(hasContentDescription("More") and hasClickAction()).performClick()
+        compose.onNode(hasText("Edit") and hasClickAction()).performClick()
+        compose.onNode(hasText("My Caps") and isHeading()).assertDoesNotExist()
+        compose.onNode(hasText("Cancel") and hasClickAction()).performClick()
+
+        compose.onNode(hasText(FAR_DOWN)).assertIsDisplayed()
+    }
+
+    @Test
     fun saveSendsTheKeptRanges() {
         val editor = openEditor()
         split(editor)
@@ -292,6 +310,7 @@ class EditorTest {
 
     private companion object {
         const val DEMO_SECONDS = 12.0
+        const val FAR_DOWN = "Bug report: export stalls at 99%"
         const val SAVING = "Saving your edit. Your Cap updates in a moment."
     }
 }

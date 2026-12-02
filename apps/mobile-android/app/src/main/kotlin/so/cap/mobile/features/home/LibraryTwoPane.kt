@@ -20,6 +20,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.NavKey
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import androidx.window.core.layout.WindowSizeClass
 import so.cap.mobile.R
@@ -79,11 +80,13 @@ fun LibraryDisplay(
     onBack: () -> Unit,
     entryProvider: (NavKey) -> NavEntry<NavKey>,
 ) {
+    val entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator<NavKey>())
     val path = CapsPath(backStack)
     if (!twoPane || path.trailing.any { it is Route.Edit }) {
         NavDisplay(
             backStack = backStack,
             modifier = modifier,
+            entryDecorators = entryDecorators,
             onBack = onBack,
             entryProvider = entryProvider,
         )
@@ -99,6 +102,7 @@ fun LibraryDisplay(
                 NavDisplay(
                     backStack = path.library,
                     modifier = Modifier.width(sidebar).fillMaxHeight(),
+                    entryDecorators = entryDecorators,
                     onBack = { backStack.removeAt(path.library.lastIndex) },
                     entryProvider = entryProvider,
                 )
@@ -110,6 +114,7 @@ fun LibraryDisplay(
                     NavDisplay(
                         backStack = listOf(cap) + path.trailing,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
+                        entryDecorators = entryDecorators,
                         onBack = { backStack.removeLastOrNull() },
                         entryProvider = entryProvider,
                     )
