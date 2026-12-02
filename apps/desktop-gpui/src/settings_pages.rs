@@ -1694,7 +1694,7 @@ impl SettingsWindow {
         let moved_from = assign_shortcut(&mut self.pages.hotkeys, action, &hotkey);
         self.pages.listening = None;
         if !self.shortcuts_commit(action, cx) {
-            return true;
+            return;
         }
         self.pages.shortcut_saved = Some(SavedShortcut { action, moved_from });
         self.pages.shortcut_saved_reset = Some(cx.spawn(async move |this, cx| {
