@@ -42,7 +42,7 @@ class AppModel(
     private val state =
         MutableStateFlow(
             vault.credentials?.let(Phase::SignedIn)
-                ?: signedOut(notice = null, pendingProvider = restoredProvider())
+                ?: signedOut(notice = null, pending = restoredProvider())
         )
 
     val phase: StateFlow<Phase> = state.asStateFlow()
@@ -54,35 +54,43 @@ class AppModel(
         scope.launch { unauthorized.collect(::handleUnauthorized) }
     }
 
-    private fun signedOut(notice: String?, pendingProvider: String? = null): Phase =
+    private fun signedOut(notice: String?, pending: SignInModel.Pending? = null): Phase =
         Phase.SignedOut(
             SignInModel(
                 api,
                 scope,
-                pendingProvider = pendingProvider,
+                pending = pending,
                 onProviderPending = ::rememberProvider,
                 onSession = ::completeSignIn,
             ),
             notice,
         )
 
-    private fun restoredProvider(): String? {
+    private fun restoredProvider(): SignInModel.Pending? {
         val provider = saved.get<String>(PENDING_PROVIDER)
+        val state = saved.get<String>(PENDING_STATE)
         val age = saved.get<Long>(PENDING_SINCE)?.let { now() - it }
-        if (provider != null && age != null && age in 0..PENDING_LIFETIME.inWholeMilliseconds) {
-            return provider
+        if (
+            provider != null &&
+                state != null &&
+                age != null &&
+                age in 0..PENDING_LIFETIME.inWholeMilliseconds
+        ) {
+            return SignInModel.Pending(provider, state)
         }
         rememberProvider(null)
         return null
     }
 
-    private fun rememberProvider(provider: String?) {
-        if (provider == null) {
+    private fun rememberProvider(pending: SignInModel.Pending?) {
+        if (pending == null) {
             saved.remove<String>(PENDING_PROVIDER)
+            saved.remove<String>(PENDING_STATE)
             saved.remove<Long>(PENDING_SINCE)
             return
         }
-        saved[PENDING_PROVIDER] = provider
+        saved[PENDING_PROVIDER] = pending.provider
+        saved[PENDING_STATE] = pending.state
         saved[PENDING_SINCE] = now()
     }
 
@@ -114,9 +122,13 @@ class AppModel(
         }
     }
 
-    fun open(url: String): Job? {
+    fun open(url: String): Job? = finishProvider(url, fromAuthTab = false)
+
+    fun finishAuthTab(url: String): Job? = finishProvider(url, fromAuthTab = true)
+
+    private fun finishProvider(url: String, fromAuthTab: Boolean): Job? {
         if (DeepLink.parse(url) !is DeepLink.AuthCallback) return null
-        return (state.value as? Phase.SignedOut)?.signIn?.finishProvider(url)
+        return (state.value as? Phase.SignedOut)?.signIn?.finishProvider(url, fromAuthTab)
     }
 
     suspend fun completeSignIn(session: ApiKeySession) {
@@ -130,6 +142,7 @@ class AppModel(
         val PENDING_LIFETIME = 10.minutes
         const val PENDING_PROVIDER = "pendingProvider"
         const val PENDING_SINCE = "pendingProviderSince"
+        const val PENDING_STATE = "pendingProviderState"
         const val SESSION_EXPIRED = "Your session expired. Sign in again."
     }
 }

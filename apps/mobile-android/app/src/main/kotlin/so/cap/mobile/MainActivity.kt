@@ -65,7 +65,7 @@ class MainActivity : ComponentActivity() {
         AuthTabIntent.registerActivityResultLauncher(this) { result ->
             val callback = result.resultUri?.takeIf { result.resultCode == AuthTabIntent.RESULT_OK }
             when {
-                callback != null -> model.open(callback.toString())
+                callback != null -> model.finishAuthTab(callback.toString())
                 result.resultCode == AuthTabIntent.RESULT_CANCELED -> browserClosed = true
                 else -> signIn?.failProvider()
             }
