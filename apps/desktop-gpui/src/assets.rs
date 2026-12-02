@@ -384,6 +384,9 @@ mod tests {
         // The export page's destination cards and share-status glyphs.
         include_str!("editor_export.rs"),
         include_str!("editor_audio_only.rs"),
+        // The screenshot card and the preview beside it.
+        include_str!("screenshot_card/view.rs"),
+        include_str!("screenshot_card/preview.rs"),
         // The screenshot editor's toolbar, popovers and zoom HUD; the
         // annotation module names the tool and layer glyphs.
         include_str!("screenshot_editor.rs"),

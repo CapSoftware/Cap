@@ -939,6 +939,7 @@ impl Stack {
         };
         let card = self.cards.remove(index);
         if card.visible {
+            tracing::info!(id, "screenshot card closed");
             self.closed.push(card.png.clone());
         }
         forget_thumbnails(&card);
@@ -1365,6 +1366,12 @@ impl Stack {
                 }
                 card.swiping = false;
                 let outcome = layout::swipe(card.swipe_dx, card.swipe_dy, side);
+                tracing::info!(
+                    dx = card.swipe_dx,
+                    dy = card.swipe_dy,
+                    ?outcome,
+                    "screenshot card swipe"
+                );
                 card.swipe_dx = 0.;
                 card.swipe_dy = 0.;
                 match outcome {
