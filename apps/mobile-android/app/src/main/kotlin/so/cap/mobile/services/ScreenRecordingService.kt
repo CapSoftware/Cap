@@ -27,7 +27,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import so.cap.kit.CapApiException
 import so.cap.kit.RecordedSegment
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingTrack
@@ -200,9 +199,11 @@ class ScreenRecordingService : Service() {
         )
         state.value = ScreenRecordingState.Recording(startedAt)
         scope.launch {
-            try {
-                if (services.api.plan().upgraded) stops.lift()
-            } catch (_: CapApiException) {}
+            val unlimited =
+                screenRecordingIsUnlimited(services.api) {
+                    services.recordingCoordinator.session?.plan
+                }
+            if (unlimited) stops.lift()
         }
     }
 

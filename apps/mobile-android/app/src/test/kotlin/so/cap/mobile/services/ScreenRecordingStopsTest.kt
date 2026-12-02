@@ -28,6 +28,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import so.cap.kit.CapApi
+import so.cap.kit.PlanStatus
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingUploadEvent
 import so.cap.kit.RecordingUploads
@@ -84,6 +85,17 @@ class ScreenRecordingStopsTest {
         assertTrue(stopped.isEmpty())
         stops.stop(ScreenRecordingStop.APP)
         assertEquals(listOf(ScreenRecordingStop.APP), stopped)
+    }
+
+    @Test
+    fun aSavedProPlanLiftsTheLimitWhenThePlanCannotBeFetched() = runBlocking {
+        ApiServer({ Reply(503) }).use { server ->
+            val api =
+                CapApi(server.environment, "Cap-Android/test", credentials = { Samples.richie })
+            assertTrue(screenRecordingIsUnlimited(api) { PlanStatus(true, "active") })
+            assertFalse(screenRecordingIsUnlimited(api) { PlanStatus(false, null) })
+            assertFalse(screenRecordingIsUnlimited(api) { null })
+        }
     }
 
     @Test
