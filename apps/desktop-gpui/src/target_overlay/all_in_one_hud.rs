@@ -352,7 +352,7 @@ impl OverlayWindow {
     ) -> Option<gpui::AnyElement> {
         if let Some(state) = self.hud.ratio_menu.as_ref() {
             return Some(
-                crate::ui::Menu::plain(&self.theme, "aio-ratio-menu", self.hud_ratio_items(), state)
+                crate::ui::Menu::plain(&Theme::dark(), "aio-ratio-menu", self.hud_ratio_items(), state)
                     .on_select(cx.listener(|this, index: &usize, _, cx| {
                         this.hud_choose_ratio(*index, cx);
                     }))
@@ -373,7 +373,7 @@ impl OverlayWindow {
                 .inset_0()
                 .opacity(opacity)
                 .child(crate::ui::Menu::plain(
-                    &self.theme,
+                    &Theme::dark(),
                     "aio-ratio-menu-closing",
                     self.hud_ratio_items(),
                     state,

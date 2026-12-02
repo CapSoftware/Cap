@@ -278,8 +278,10 @@ pub struct Hints {
     serial: u64,
     showings: u64,
     side: Cell<Option<Side>>,
-    /// Native-style hints: their own delay, shown and taken down in one frame.
+    /// Native-style hints: their own delay, shown and taken down in one frame,
+    /// as a small label under the pointer where it rested.
     native: Option<Duration>,
+    native_at: Cell<Option<(u64, Point<Pixels>)>>,
 }
 
 impl Hints {
@@ -385,6 +387,42 @@ impl Hints {
         cx.notify();
     }
 
+    fn render_native(&self, window: &Window, showing: u64, hint: &Hint) -> AnyElement {
+        let at = match self.native_at.get() {
+            Some((shown, at)) if shown == showing => at,
+            _ => {
+                let at = window.mouse_position();
+                self.native_at.set(Some((showing, at)));
+                at
+            }
+        };
+        let mut label = div()
+            .px(px(7.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(gpui::rgb(0x353434))
+            .border_1()
+            .border_color(gpui::hsla(0., 0., 1., 0.12))
+            .text_size(px(12.5))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(gpui::rgb(0xe9e8e9))
+            .whitespace_nowrap()
+            .child(hint.title.clone());
+        if let Some(body) = hint.body.clone() {
+            label = label.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(gpui::hsla(0., 0., 1., 0.6))
+                    .child(body),
+            );
+        }
+        gpui::anchored()
+            .position(point(at.x - px(3.), at.y + px(18.)))
+            .snap_to_window_with_margin(px(MARGIN))
+            .child(label)
+            .into_any_element()
+    }
+
     /// Takes the hint down at once: its control was clicked.
     pub fn dismiss(&mut self) {
         self.serial += 1;
@@ -421,6 +459,9 @@ impl Hints {
                 .filter(|anchor| anchor.frame + 1 >= self.frame)?;
             (anchor.bounds, anchor.hint.clone())
         };
+        if self.native.is_some() {
+            return Some(self.render_native(window, active.showing, &hint));
+        }
 
         let dark = theme.is_dark();
         let (fill, edge, title_color, body_color): (Hsla, Hsla, Hsla, Hsla) = if dark {
