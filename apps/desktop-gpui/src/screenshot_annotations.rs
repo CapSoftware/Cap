@@ -1356,6 +1356,13 @@ pub struct AnnotationState {
 #[path = "screenshot_annotations/tool_bar.rs"]
 mod tool_bar;
 
+impl AnnotationState {
+    /// A draw, move or resize is in progress.
+    pub(crate) fn gesture_active(&self) -> bool {
+        self.gesture.is_some()
+    }
+}
+
 /// One paint of the layer, copied out of the window so the closure owns it.
 /// Cloning the list is the cost of a `'static` paint closure; a screenshot
 /// carries a handful of annotations, not a timeline's worth.

@@ -115,6 +115,7 @@ mod recordings_overlay;
 mod screenshot;
 mod screenshot_annotations;
 mod screenshot_card;
+mod screenshot_canvas;
 mod screenshot_crop;
 mod screenshot_editor;
 mod screenshot_entry;

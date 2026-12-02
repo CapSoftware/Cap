@@ -2438,6 +2438,7 @@ fn keep_arranged_windows(cx: &mut App) {
 /// comes back if it was on screen when the picker opened.
 pub fn dismiss_target_overlays(cx: &mut App) {
     crate::scrolling_capture::disarm_picker();
+    crate::screenshot_canvas::combine::cancel_pending_capture(cx);
     restore_arranged_windows(cx);
     if RecordingSession::global(cx).read(cx).phase == Phase::Idle
         && RecordingSession::global(cx)
@@ -8140,6 +8141,9 @@ pub fn screenshot_finished(
         "screenshot finished"
     );
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+    if crate::screenshot_canvas::combine::claim_capture(captured.as_deref(), cx) {
+        return;
+    }
     let Some(png) = captured else {
         crate::recordings_overlay::screenshot_captured(None, cx);
         let hidden = std::mem::take(&mut cx.global_mut::<AppWindows>().main_hidden_for_picker);
@@ -8302,10 +8306,12 @@ pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
     }
 
     let (bounds, display_id) = opening_window_placement(
-        size(
-            px(screenshot_editor::SCREENSHOT_EDITOR_WIDTH),
-            px(screenshot_editor::SCREENSHOT_EDITOR_HEIGHT),
-        ),
+        crate::screenshot_canvas::window::opening_size_for(&key).unwrap_or_else(|| {
+            size(
+                px(screenshot_editor::SCREENSHOT_EDITOR_WIDTH),
+                px(screenshot_editor::SCREENSHOT_EDITOR_HEIGHT),
+            )
+        }),
         cx,
     );
 

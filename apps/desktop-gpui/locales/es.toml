@@ -1895,7 +1895,6 @@ upload_task = "La tarea de subida falló: {error}"
 [screenshot_editor.header]
 aspect_ratio = "Relación de aspecto"
 copy = "Copiar al portapapeles"
-crop_image = "Recortar imagen"
 more_actions = "Más acciones"
 
 [screenshot_editor.layers]
@@ -5256,3 +5255,88 @@ rectangle = "Rectángulo"
 redact = "Ocultar"
 spotlight = "Foco"
 text_tool = "Texto"
+
+
+[screenshot_canvas.add]
+choose_file = "Elegir desde archivo…"
+move_bottom = "Mover abajo"
+move_image = "Mover imagen añadida"
+move_left = "Mover a la izquierda"
+move_right = "Mover a la derecha"
+move_top = "Mover arriba"
+take_screenshot = "Hacer captura"
+
+[screenshot_canvas.background]
+add_preset = "Añadir preajuste"
+alignment = "Alineación"
+auto_balance = "Equilibrio automático"
+blurred = "Desenfocado"
+corners = "Esquinas"
+gradients = "Degradados"
+inset = "Margen interior"
+none = "Ninguno"
+plain_color = "Color sólido"
+preset_base = "Preajuste"
+presets = "Preajustes…"
+ratio = "Proporción"
+remove_presets = "Quitar todos los preajustes"
+show_less = "Mostrar menos"
+show_more = "Mostrar más"
+wallpapers = "Fondos de pantalla"
+
+[screenshot_canvas.bottom]
+drag_me = "Arrástrame"
+pin = "Fijar en la pantalla"
+share = "Compartir"
+
+[screenshot_canvas.close]
+detail = "Tus cambios se quedan en tu biblioteca de Cap de todos modos."
+title = "¿Guardar la captura antes de cerrar?"
+
+[screenshot_canvas.crop]
+crop = "Recortar"
+custom_ratio = "Proporción personalizada"
+fill = "Color de relleno"
+flip_horizontal = "Voltear horizontalmente"
+freeform = "Libre"
+height = "Alto"
+image_size = "{width} × {height} px"
+image_size_label = "Tamaño de imagen:"
+keeps_ratio = "El ancho y el alto mantienen las proporciones de la imagen."
+original_ratio = "Proporción original"
+original_size = "Original"
+revert = "Volver al original"
+rotate = "Girar"
+snap_hint = "Mantén Comando ⌘ para desactivar el ajuste."
+snap_to_edges = "Ajustar a los bordes"
+square = "Cuadrado"
+width = "Ancho"
+
+[screenshot_canvas.fill]
+auto = "Automático"
+black = "Negro"
+custom = "Color personalizado…"
+gray = "Gris"
+transparent = "Transparente"
+white = "Blanco"
+
+[screenshot_canvas.header]
+add_screenshot = "Añadir captura"
+background = "Añadir fondo (B)"
+crop_resize = "Recortar y redimensionar (K)"
+
+[screenshot_canvas.save]
+project = "Proyecto de Cap"
+save_as = "Guardar como…"
+save_as_tooltip = "Elegir ubicación de exportación (⇧⌘S)"
+
+[screenshot_canvas.settings]
+always_on_top = "Siempre visible"
+auto_expand = "Ampliar el lienzo automáticamente"
+auto_expand_help = "Ajusta el lienzo para que quepan todas las anotaciones."
+dock_icon = "Mostrar icono en el Dock"
+remember_background = "Recordar si la herramienta de fondo estaba abierta"
+title = "Editor de capturas"
+
+[screenshot_canvas.zoom]
+fit = "Ajustar al lienzo"
