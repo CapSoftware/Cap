@@ -1,0 +1,614 @@
+package so.cap.mobile
+
+import android.Manifest
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Point
+import android.media.MediaMetadataRetriever
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import androidx.compose.ui.test.IdlingResource
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import java.io.File
+import java.util.regex.Pattern
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import so.cap.kit.BubbleSpot
+import so.cap.mobile.services.RecordingOverlay
+import so.cap.mobile.services.ScreenRecordingService
+import so.cap.mobile.services.ScreenRecordingState
+import so.cap.mobile.services.StudioRecordingService
+import so.cap.mobile.services.StudioRecordingState
+
+@RunWith(AndroidJUnit4::class)
+class OverlayTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val app = ApplicationProvider.getApplicationContext<CapApplication>()
+    private val device = UiDevice.getInstance(instrumentation)
+    private val relay =
+        FixtureRelay(
+            InstrumentationRegistry.getArguments().getString("capFixtureUrl")
+                ?: "http://localhost:4310"
+        )
+    private lateinit var scenario: ActivityScenario<MainActivity>
+
+    @Before
+    fun openRecorder() {
+        val automation = instrumentation.uiAutomation
+        automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
+        automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            automation.grantRuntimePermission(
+                app.packageName,
+                Manifest.permission.POST_NOTIFICATIONS,
+            )
+        }
+        app.services.capture.setOverlayDeclined(false)
+        waitFor {
+            app.services.capture.setBubble(BubbleSpot.DEFAULT)
+            app.services.capture.overlayDeclined.first { !it }
+        }
+        relay.createsRecordings = true
+        app.services.studioProjects.removeAll()
+        RecordingOverlay.foldAfterMillis = null
+    }
+
+    @After
+    fun close() {
+        ScreenRecordingService.stop(app)
+        StudioRecordingService.stop(app)
+        waitFor {
+            ScreenRecordingService.current.first { it == ScreenRecordingState.Idle }
+            StudioRecordingService.current.first {
+                it == StudioRecordingState.Idle || it is StudioRecordingState.Saved
+            }
+        }
+        (StudioRecordingService.current.value as? StudioRecordingState.Saved)?.let {
+            StudioRecordingService.opened(it.projectId)
+        }
+        overlay(allowed = true)
+        app.services.capture.setMode("INSTANT")
+        app.services.studioProjects.removeAll()
+        if (::scenario.isInitialized) scenario.close()
+        RecordingOverlay.foldAfterMillis = AUTO_HIDE_MILLIS
+        relay.close()
+        app.services.vault.clear()
+    }
+
+    @Test
+    fun anInstantRecordingFloatsTheCameraBubbleAndControlsOverOtherApps() {
+        overlay(allowed = true)
+        RecordingOverlay.foldAfterMillis = AUTO_HIDE_MILLIS
+        startInstant()
+        device.pressHome()
+
+        val bubble = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)
+        assertNotNull(bubble)
+        assertTrue(device.wait(Until.gone(By.desc(PAUSE)), WAIT_MILLIS))
+        assertNotNull(device.findObject(By.desc(BUBBLE)))
+        RecordingOverlay.foldAfterMillis = null
+        bubble.click()
+        assertNotNull(device.wait(Until.findObject(By.desc(PAUSE)), WAIT_MILLIS))
+        assertNotNull(device.findObject(By.desc(STOP)))
+        save("overlay-instant")
+    }
+
+    @Test
+    fun theInstantRecordingCarriesTheBubbleInItsFrames() {
+        overlay(allowed = true)
+        startInstant()
+        device.pressHome()
+        val bubble = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)
+        assertNotNull(bubble)
+        val bounds = bubble.visibleBounds
+        await { relay.stored.containsKey("segments/video/segment_004.m4s") }
+
+        val frame =
+            frame("segments/video/init.mp4", "segments/video/segment_004.m4s") {
+                relay.stored.getValue(it)
+            }
+        File(app.getExternalFilesDir(null), "frame-instant-${Build.VERSION.SDK_INT}.png")
+            .outputStream()
+            .use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val scale = frame.width.toFloat() / device.displayWidth
+        val ring =
+            frame.getPixel(
+                ((bounds.left + RING_INSET * app.resources.displayMetrics.density) * scale).toInt(),
+                (bounds.centerY() * scale).toInt(),
+            )
+        assertTrue(Color.red(ring) > 180 && Color.green(ring) > 180 && Color.blue(ring) > 180)
+    }
+
+    @Test
+    fun thePillPausesResumesAndStopsTheRecordingAndThePauseIsLeftOut() {
+        overlay(allowed = true)
+        startInstant()
+        val started = SystemClock.elapsedRealtime()
+        device.pressHome()
+
+        RecordingOverlay.foldAfterMillis = AUTO_HIDE_MILLIS
+        tap(PAUSE)
+        waitFor {
+            ScreenRecordingService.current.first {
+                it is ScreenRecordingState.Recording && it.paused
+            }
+        }
+        val pausedAt = SystemClock.elapsedRealtime()
+        assertTrue(device.wait(Until.gone(By.desc(RESUME)), WAIT_MILLIS))
+        RecordingOverlay.foldAfterMillis = null
+        tap(RESUME)
+        waitFor {
+            ScreenRecordingService.current.first {
+                it is ScreenRecordingState.Recording && !it.paused
+            }
+        }
+        val paused = SystemClock.elapsedRealtime() - pausedAt
+        tap(STOP)
+        waitFor { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
+        val total = SystemClock.elapsedRealtime() - started
+
+        assertNull(device.findObject(By.desc(BUBBLE)))
+        val completion =
+            relay.bodies.entries.single { it.key.endsWith("/complete") }.value.let(::JSONObject)
+        val recorded = completion.getDouble("durationSeconds")
+        assertTrue("paused $paused ms", paused >= AUTO_HIDE_MILLIS)
+        assertTrue("recorded $recorded s", recorded > 0.5)
+        assertTrue(
+            "recorded $recorded s of $total ms with $paused ms paused",
+            recorded * 1000 < total - paused + SLACK_MILLIS,
+        )
+    }
+
+    @Test
+    fun aStudioRecordingFloatsOnlyTheControlsAndFoldsThemIntoAnEdgeHandle() {
+        overlay(allowed = true)
+        RecordingOverlay.foldAfterMillis = AUTO_HIDE_MILLIS
+        startStudio()
+        device.pressHome()
+
+        val handle = device.wait(Until.findObject(By.desc(HANDLE)), WAIT_MILLIS)
+        assertNotNull(handle)
+        assertNull(device.findObject(By.desc(PAUSE)))
+        assertNull(device.findObject(By.desc(BUBBLE)))
+        save("overlay-studio-handle")
+        RecordingOverlay.foldAfterMillis = null
+        handle.click()
+        assertNotNull(device.wait(Until.findObject(By.desc(PAUSE)), WAIT_MILLIS))
+        assertNull(device.findObject(By.desc(HANDLE)))
+        save("overlay-studio-pill")
+        val segments = studioSegments()
+        await { File(segments, "video_000004.m4s").exists() }
+        val frame = frame("video_init.mp4", "video_000004.m4s") { File(segments, it).readBytes() }
+        File(app.getExternalFilesDir(null), "frame-studio-${Build.VERSION.SDK_INT}.png")
+            .outputStream()
+            .use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test
+    fun aPausedStudioRecordingLeavesThePauseOutOfItsProject() {
+        overlay(allowed = true)
+        startStudio()
+        val started = SystemClock.elapsedRealtime()
+        device.pressHome()
+
+        RecordingOverlay.foldAfterMillis = AUTO_HIDE_MILLIS
+        tap(PAUSE)
+        waitFor {
+            StudioRecordingService.current.first {
+                it is StudioRecordingState.Recording && it.paused
+            }
+        }
+        val pausedAt = SystemClock.elapsedRealtime()
+        assertNotNull(device.wait(Until.findObject(By.desc(HANDLE)), WAIT_MILLIS))
+        RecordingOverlay.foldAfterMillis = null
+        tap(RESUME)
+        waitFor {
+            StudioRecordingService.current.first {
+                it is StudioRecordingState.Recording && !it.paused
+            }
+        }
+        val paused = SystemClock.elapsedRealtime() - pausedAt
+        tap(STOP)
+        val saved = waitFor {
+            StudioRecordingService.current.first { it is StudioRecordingState.Saved }
+                as StudioRecordingState.Saved
+        }
+        val total = SystemClock.elapsedRealtime() - started
+
+        val project = app.services.studioProjects.load(saved.projectId)
+        assertNotNull(project)
+        val recorded = project!!.recording.duration
+        assertTrue("paused $paused ms", paused >= AUTO_HIDE_MILLIS)
+        assertTrue("recorded $recorded s", recorded > 0.5)
+        assertTrue(
+            "recorded $recorded s of $total ms with $paused ms paused",
+            recorded * 1000 < total - paused + SLACK_MILLIS,
+        )
+        assertNotNull(project.recording.camera)
+    }
+
+    @Test
+    fun aDraggedBubbleSnapsToTheNearerEdgeAndIsThereNextTime() {
+        overlay(allowed = true)
+        startInstant()
+        device.pressHome()
+        val bubble = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)
+        assertNotNull(bubble)
+        val before = bubble.visibleBounds
+        assertTrue(before.centerX() > device.displayWidth / 2)
+
+        bubble.drag(Point(device.displayWidth / 3, device.displayHeight / 3), DRAG_SPEED)
+
+        val margin = (12 * app.resources.displayMetrics.density).roundToInt()
+        await { device.findObject(By.desc(BUBBLE))?.visibleBounds?.left == margin }
+        val snapped = device.findObject(By.desc(BUBBLE)).visibleBounds
+        tap(STOP)
+        waitFor { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
+        scenario.close()
+
+        startInstant()
+        device.pressHome()
+        assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+        await { device.findObject(By.desc(BUBBLE))?.visibleBounds == snapped }
+    }
+
+    @Test
+    fun pinchingTheBubbleResizesItAndTheSizeIsKept() {
+        overlay(allowed = true)
+        startInstant()
+        device.pressHome()
+        val bubble = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)
+        assertNotNull(bubble)
+        val before = bubble.visibleBounds.width()
+
+        bubble.pinchOpen(1f, 2_000)
+
+        await { (device.findObject(By.desc(BUBBLE))?.visibleBounds?.width() ?: 0) > before }
+        val grown = device.findObject(By.desc(BUBBLE)).visibleBounds
+        assertEquals(grown.width(), grown.height())
+        val kept = waitFor { app.services.capture.bubble() }
+        assertEquals(
+            grown.width() / app.resources.displayMetrics.density.toDouble(),
+            kept.size,
+            1.0,
+        )
+    }
+
+    @Test
+    fun turningTheScreenKeepsTheBubbleOnItsEdgeAndInsideTheScreen() {
+        overlay(allowed = true)
+        startInstant()
+        assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+        try {
+            device.setOrientationLandscape()
+            device.waitForIdle()
+            val turned = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)!!.visibleBounds
+            assertTrue(turned.right <= device.displayWidth && turned.bottom <= device.displayHeight)
+            assertTrue(turned.centerX() > device.displayWidth / 2)
+            save("overlay-landscape")
+        } finally {
+            device.setOrientationNatural()
+        }
+        val back = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)!!.visibleBounds
+        assertTrue(back.right <= device.displayWidth && back.centerX() > device.displayWidth / 2)
+    }
+
+    @Test
+    fun aDisplaySizeChangeWhileRecordingMovesTheBubbleBackInside() {
+        overlay(allowed = true)
+        startInstant()
+        device.pressHome()
+        assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+        val width = device.displayWidth
+        try {
+            shell("wm size ${width}x${width}")
+            val folded = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)!!.visibleBounds
+            assertTrue(folded.bottom <= width)
+            assertTrue(folded.centerX() > width / 2)
+            save("overlay-small-display")
+        } finally {
+            shell("wm size reset")
+        }
+    }
+
+    @Test
+    fun theCameraKeepsRecordingWhileCapIsInTheBackground() {
+        overlay(allowed = true)
+        startStudio()
+        device.pressHome()
+        val root = app.services.studioProjects.directory("x").parentFile!!
+        val camera = File(root.listFiles()!!.single { it.isDirectory }, "camera-segments")
+        val atHome = camera.list().orEmpty().count { it.endsWith(".m4s") }
+
+        await { camera.list().orEmpty().count { it.endsWith(".m4s") } >= atHome + 3 }
+
+        assertTrue(StudioRecordingService.current.value is StudioRecordingState.Recording)
+    }
+
+    @Test
+    fun withoutThePermissionCapExplainsAndNotNowRecordsAsBefore() {
+        overlay(allowed = false)
+        openRecorderScreen()
+        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasText(OFF)).assertExists()
+        save("overlay-off-chip")
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+
+        compose.onNode(hasText(SHEET_TITLE)).assertExists()
+        save("overlay-sheet")
+        compose.onNode(hasText("Not now")).performClick()
+        acceptCaptureConsent()
+        waitFor {
+            ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+        }
+        device.pressHome()
+
+        assertFalse(device.wait(Until.hasObject(By.desc(PAUSE)), ABSENT_MILLIS))
+        assertNull(device.findObject(By.desc(BUBBLE)))
+        save("overlay-fallback")
+        assertTrue(waitFor { app.services.capture.overlayDeclined.first { it } })
+    }
+
+    @Test
+    fun onceDeclinedARecordingStartsWithoutTheSheet() {
+        overlay(allowed = false)
+        app.services.capture.setOverlayDeclined(true)
+        waitFor { app.services.capture.overlayDeclined.first { it } }
+        openRecorderScreen()
+        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+
+        acceptCaptureConsent()
+        waitFor {
+            ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+        }
+        compose.onNode(hasText(SHEET_TITLE)).assertDoesNotExist()
+    }
+
+    @Test
+    fun continuingOpensSettingsAndRecordingStartsWithTheOverlayOnReturn() {
+        overlay(allowed = false)
+        openRecorderScreen()
+        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        compose.onNode(hasText("Continue")).performClick()
+
+        assertTrue(device.wait(Until.hasObject(By.pkg(SETTINGS)), WAIT_MILLIS))
+        overlay(allowed = true)
+        device.pressBack()
+        acceptCaptureConsent()
+        waitFor {
+            ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+        }
+        device.pressHome()
+
+        assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+    }
+
+    @Test
+    fun comingBackFromSettingsWithoutThePermissionRecordsWithoutTheOverlay() {
+        overlay(allowed = false)
+        openRecorderScreen()
+        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        compose.onNode(hasText("Continue")).performClick()
+
+        assertTrue(device.wait(Until.hasObject(By.pkg(SETTINGS)), WAIT_MILLIS))
+        device.pressBack()
+        acceptCaptureConsent()
+        waitFor {
+            ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+        }
+        device.pressHome()
+
+        assertFalse(device.wait(Until.hasObject(By.desc(PAUSE)), ABSENT_MILLIS))
+    }
+
+    @Test
+    fun revokingThePermissionMidRecordingRemovesTheOverlayAndKeepsRecording() {
+        overlay(allowed = true)
+        startInstant()
+        device.pressHome()
+        assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+
+        overlay(allowed = false)
+
+        assertTrue(device.wait(Until.gone(By.desc(BUBBLE)), WAIT_MILLIS))
+        assertTrue(ScreenRecordingService.current.value is ScreenRecordingState.Recording)
+    }
+
+    @Test
+    fun signingOutDuringARecordingTakesTheOverlayDown() {
+        overlay(allowed = true)
+        startInstant()
+        device.pressHome()
+        assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+
+        waitFor { app.services.removeLocalData() }
+
+        assertTrue(device.wait(Until.gone(By.desc(BUBBLE)), WAIT_MILLIS))
+        assertTrue(device.wait(Until.gone(By.desc(PAUSE)), WAIT_MILLIS))
+    }
+
+    @Test
+    fun theOverlayNeverTakesFocusOrTouchesOutsideItsOwnWindows() {
+        overlay(allowed = true)
+        startInstant()
+        device.pressHome()
+        assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+
+        val windows = shell("dumpsys window windows").split(Regex("\\n  Window #"))
+        for (title in listOf(BUBBLE_WINDOW, CONTROLS_WINDOW)) {
+            val window = windows.singleOrNull { it.lineSequence().first().contains(title) }
+            assertNotNull(title, window)
+            val flags = Regex("fl=([A-Z_ ]+)").find(window!!)!!.groupValues[1].split(" ")
+            assertTrue(title, "NOT_FOCUSABLE" in flags)
+            assertTrue(title, "NOT_TOUCH_MODAL" in flags)
+            assertFalse(title, "WATCH_OUTSIDE_TOUCH" in flags)
+            assertFalse(title, "SECURE" in flags)
+        }
+    }
+
+    private fun overlay(allowed: Boolean) {
+        shell(
+            "appops set ${app.packageName} SYSTEM_ALERT_WINDOW ${if (allowed) "allow" else "deny"}"
+        )
+    }
+
+    private fun openRecorderScreen() {
+        scenario =
+            ActivityScenario.launch(
+                Intent(app, MainActivity::class.java)
+                    .putExtra(LaunchArguments.API_BASE_URL, relay.origin)
+                    .putExtra(
+                        LaunchArguments.DEBUG_SESSION,
+                        "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie",
+                    )
+            )
+        compose.onNode(hasText("Record") and isSelectable()).performClick()
+    }
+
+    private fun startInstant() {
+        openRecorderScreen()
+        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        waitFor {
+            ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+        }
+    }
+
+    private fun startStudio() {
+        openRecorderScreen()
+        compose.onNode(hasContentDescription("Studio Mode")).performClick()
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        waitFor {
+            StudioRecordingService.current.first { it is StudioRecordingState.Recording }
+        }
+    }
+
+    private fun <T> waitFor(block: suspend () -> T): T = runBlocking {
+        withTimeout(WAIT_MILLIS) { block() }
+    }
+
+    private fun tap(description: String) {
+        if (!device.hasObject(By.desc(description))) {
+            (device.findObject(By.desc(BUBBLE)) ?: device.findObject(By.desc(HANDLE)))?.click()
+        }
+        val target = device.wait(Until.findObject(By.desc(description)), WAIT_MILLIS)
+        assertNotNull(description, target)
+        target.click()
+    }
+
+    private fun studioSegments(): File {
+        val root = app.services.studioProjects.directory("x").parentFile!!
+        return File(root.listFiles()!!.single { it.isDirectory }, "screen-segments")
+    }
+
+    private fun frame(init: String, segment: String, read: (String) -> ByteArray): Bitmap {
+        val joined = File(app.cacheDir, "overlay-frame.mp4")
+        joined.outputStream().use { out ->
+            out.write(read(init))
+            out.write(read(segment))
+        }
+        val frame =
+            MediaMetadataRetriever().run {
+                setDataSource(joined.path)
+                getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC).also { release() }
+            }
+        assertNotNull(frame)
+        return frame!!
+    }
+
+    private fun save(name: String) {
+        device.takeScreenshot(
+            File(app.getExternalFilesDir(null), "$name-${Build.VERSION.SDK_INT}.png")
+        )
+    }
+
+    private fun acceptCaptureConsent() {
+        val spinner =
+            device.wait(Until.findObject(By.clazz("android.widget.Spinner")), CHOICE_MILLIS)
+        if (spinner != null) {
+            spinner.click()
+            device.wait(Until.findObject(By.text(ENTIRE_SCREEN)), WAIT_MILLIS)?.click()
+        }
+        val start = device.wait(Until.findObject(By.text(START)), WAIT_MILLIS)
+        assertNotNull(start)
+        start.click()
+    }
+
+    private fun await(signal: () -> Boolean) {
+        val resource =
+            object : IdlingResource {
+                override val isIdleNow: Boolean
+                    get() = signal()
+            }
+        compose.registerIdlingResource(resource)
+        try {
+            compose.waitForIdle()
+        } finally {
+            compose.unregisterIdlingResource(resource)
+        }
+    }
+
+    private fun shell(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(
+                instrumentation.uiAutomation.executeShellCommand(command)
+            )
+            .use { it.readBytes().decodeToString() }
+
+    private companion object {
+        const val BUBBLE = "Camera bubble. Drag to move, pinch to resize, tap for controls."
+        const val PAUSE = "Pause recording"
+        const val RESUME = "Resume recording"
+        const val STOP = "Stop recording"
+        const val HANDLE = "Show recording controls"
+        const val OFF = "Floating controls off"
+        const val SHEET_TITLE = "Keep Cap on top while you record"
+        const val SETTINGS = "com.android.settings"
+        const val WAIT_MILLIS = 10_000L
+        const val SHORT_MILLIS = 1_000L
+        const val ABSENT_MILLIS = 3_000L
+        const val CHOICE_MILLIS = 3_000L
+        const val AUTO_HIDE_MILLIS = 3_000L
+        const val SLACK_MILLIS = 1_500L
+        const val RING_INSET = 1.5f
+        const val DRAG_SPEED = 400
+        const val BUBBLE_WINDOW = "Cap camera bubble"
+        const val CONTROLS_WINDOW = "Cap recording controls"
+        val ENTIRE_SCREEN: Pattern =
+            Pattern.compile("(Share )?(Entire|Full) screen", Pattern.CASE_INSENSITIVE)
+        val START: Pattern =
+            Pattern.compile("Start( now| recording)?|Share screen|Next", Pattern.CASE_INSENSITIVE)
+    }
+}

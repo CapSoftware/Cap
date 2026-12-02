@@ -37,6 +37,7 @@ import android.widget.Chronometer
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import androidx.annotation.VisibleForTesting
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -209,7 +210,7 @@ class RecordingOverlay(
         controls?.expanded(true)
         relayout()
         main.removeCallbacks(hide)
-        main.postDelayed(hide, AUTO_HIDE_MILLIS)
+        foldAfterMillis?.let { main.postDelayed(hide, it) }
     }
 
     private fun collapse() {
@@ -220,7 +221,7 @@ class RecordingOverlay(
 
     private fun touched() {
         main.removeCallbacks(hide)
-        if (expanded) main.postDelayed(hide, AUTO_HIDE_MILLIS)
+        if (expanded) foldAfterMillis?.let { main.postDelayed(hide, it) }
     }
 
     private fun dp(value: Int): Int = (value * density).roundToInt()
@@ -519,19 +520,20 @@ class RecordingOverlay(
         }
     }
 
-    private companion object {
-        const val BUBBLE_TITLE = "Cap camera bubble"
-        const val CONTROLS_TITLE = "Cap recording controls"
-        const val AUTO_HIDE_MILLIS = 3_000L
-        const val LEGACY_STATUS_BAR = 24
-        const val PILL_HEIGHT = 48
-        const val HANDLE_WIDTH = 24
-        const val HANDLE_HEIGHT = 56
-        const val HANDLE_BAR_WIDTH = 6
-        const val HANDLE_BAR_HEIGHT = 40
-        const val PILL_COLOUR = 0xE6161618.toInt()
-        const val HANDLE_COLOUR = 0xB3FFFFFF.toInt()
-        const val STOP_COLOUR = 0xFFFF453A.toInt()
+    companion object {
+        @Volatile @VisibleForTesting var foldAfterMillis: Long? = 3_000L
+
+        private const val BUBBLE_TITLE = "Cap camera bubble"
+        private const val CONTROLS_TITLE = "Cap recording controls"
+        private const val LEGACY_STATUS_BAR = 24
+        private const val PILL_HEIGHT = 48
+        private const val HANDLE_WIDTH = 24
+        private const val HANDLE_HEIGHT = 56
+        private const val HANDLE_BAR_WIDTH = 6
+        private const val HANDLE_BAR_HEIGHT = 40
+        private const val PILL_COLOUR = 0xE6161618.toInt()
+        private const val HANDLE_COLOUR = 0xB3FFFFFF.toInt()
+        private const val STOP_COLOUR = 0xFFFF453A.toInt()
     }
 }
 
