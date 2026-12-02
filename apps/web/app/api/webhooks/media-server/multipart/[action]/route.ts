@@ -9,6 +9,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getProcessingState } from "@/lib/desktop-recording-jobs";
 import { getDesktopRecordingOutputKey } from "@/lib/desktop-recording-source";
+import { recordingObjectIdentitySchema } from "@/lib/desktop-recording-verification";
 import {
 	LOOM_IMPORT_MAX_BYTES,
 	LOOM_IMPORT_PART_BYTES,
@@ -286,10 +287,32 @@ export async function POST(
 				)
 				.pipe(runPromise);
 
+			let objectIdentity = result.ETag;
+			// Some S3-compatible storage leaves the ETag out of the completion
+			// response or returns it unquoted; read it back from the object.
+			if (
+				multipartContext.fenced &&
+				!recordingObjectIdentitySchema.safeParse(objectIdentity).success
+			) {
+				const size = payload.data.parts.reduce(
+					(total, part) => total + part.size,
+					0,
+				);
+				const head = await multipartContext.bucket
+					.headObject(payload.data.key)
+					.pipe(runPromise)
+					.catch(() => null);
+				if (
+					head?.ContentLength === size &&
+					recordingObjectIdentitySchema.safeParse(head.ETag).success
+				)
+					objectIdentity = head.ETag;
+			}
+
 			return NextResponse.json({
 				success: true,
 				location: result.Location,
-				objectIdentity: result.ETag,
+				objectIdentity,
 			});
 		}
 
