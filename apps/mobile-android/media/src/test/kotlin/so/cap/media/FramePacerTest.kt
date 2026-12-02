@@ -111,6 +111,21 @@ class FramePacerTest {
     }
 
     @Test
+    fun aRepeatingPacerWaitsForAFirstFrameThatArrivesLate() = runTest {
+        val pacer = FramePacer(30, repeatsStillFrames = true)
+        val screen = Screen(pacer)
+        delay(10_000)
+        assertEquals(FramePacer.IDLE_MILLIS, pacer.holdDelayMillis(nowNs()))
+        screen.hold({ nowNs() }, 11_000 * MS)
+        assertEquals(emptyList<Long>(), screen.encoded)
+        screen.frame(nowNs())
+        screen.hold({ nowNs() }, 12_000 * MS)
+        assertEquals(11_000 * MS, screen.encoded.first())
+        assertTrue(screen.encoded.zipWithNext { a, b -> b - a }.all { it in 25 * MS..34 * MS })
+        assertEquals(30, screen.encoded.size)
+    }
+
+    @Test
     fun withoutARateEveryFrameIsKept() {
         val pacer = FramePacer(null)
         assertTrue((0 until 120).all { pacer.admit(it * 8 * MS) })

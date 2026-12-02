@@ -69,6 +69,7 @@ internal class FramePacer(fps: Int?, repeatsStillFrames: Boolean = false) {
 
     fun held(nowNs: Long): Long? {
         val late = lateNs ?: return nowNs.takeIf(::idle)
+        if (lastNs == null) return null
         val slot = nextNs
         if (nowNs < slot + late) return null
         admit(slot)
@@ -77,7 +78,8 @@ internal class FramePacer(fps: Int?, repeatsStillFrames: Boolean = false) {
 
     fun holdDelayMillis(nowNs: Long): Long {
         val late = lateNs
-        if (late != null) return max(0, (nextNs + late - nowNs + 999_999) / 1_000_000)
+        if (late != null && lastNs != null)
+            return max(0, (nextNs + late - nowNs + 999_999) / 1_000_000)
         return lastNs?.let { max(0, (it + IDLE_NS - nowNs + 999_999) / 1_000_000) } ?: IDLE_MILLIS
     }
 
