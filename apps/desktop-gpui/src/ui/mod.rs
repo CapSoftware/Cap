@@ -49,6 +49,7 @@ pub mod glass;
 mod glass_switch;
 mod hint;
 mod hover_fade;
+pub mod hover_label;
 mod kbd;
 mod kept_text;
 pub mod keyboard_nav;

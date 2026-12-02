@@ -33,7 +33,6 @@ use crate::{
 };
 use gpui::{Entity, Task};
 
-
 /// How long the mode panel's doodles take to draw in. After this they render
 /// still, so an open panel stops asking for frames.
 const MODE_INFO_DRAW_DURATION: std::time::Duration = std::time::Duration::from_millis(1900);
@@ -48,6 +47,80 @@ const MODE_HOVER_CARD_OFFSET: f32 = 3. + 4. + 11. + 8.;
 
 /// `h-[42px]` in deviceRowStyles.ts.
 const DEVICE_ROW_HEIGHT: f32 = 42.;
+/// The chevron on the Display, Window and Camera tiles. Three tiles share a
+/// row, so it is narrower than a two-column tile's.
+const TILE_CHEVRON_WIDTH: f32 = 20.;
+const HEADER_BUTTON_SIZE: f32 = 20.;
+const HEADER_ICON_SIZE: f32 = 16.;
+const HEADER_BUTTON_GAP: f32 = 4.;
+/// The label tooltip under a header button, in the app tooltip's look.
+const HEADER_TOOLTIP_TEXT: f32 = 12.;
+const HEADER_TOOLTIP_PAD_X: f32 = 6.;
+const HEADER_TOOLTIP_HEIGHT: f32 = 24.;
+const HEADER_TOOLTIP_ARROW_WIDTH: f32 = 12.;
+const HEADER_TOOLTIP_ARROW_HEIGHT: f32 = 6.;
+/// Between the button and the arrow's tip.
+const HEADER_TOOLTIP_OFFSET: f32 = 3.;
+/// How far the tooltip slides down from under its button as it opens.
+const HEADER_TOOLTIP_SLIDE: f32 = 4.;
+/// The closest the bubble comes to a window edge.
+const HEADER_TOOLTIP_MARGIN: f32 = 6.;
+/// Help first, then the right-hand actions in order. Slots index the label
+/// tooltip's state.
+const HEADER_SLOTS: [(&str, &str); 5] = [
+    ("help", "icons/circle-help.svg"),
+    ("teleprompter", "icons/scan-text.svg"),
+    ("library", "icons/header-library.svg"),
+    ("editor", "icons/header-editor.svg"),
+    ("settings", "icons/settings.svg"),
+];
+
+fn header_label(slot: usize) -> &'static str {
+    match slot {
+        0 => tr::main::header::help(),
+        1 => tr::main::header::teleprompter(),
+        2 => tr::main::header::library(),
+        3 => tr::main::header::editor(),
+        _ => tr::main::header::settings(),
+    }
+}
+const TILE_LABEL_INSET: f32 = 2.;
+/// A tile row: 1px border and 8px padding each side, the 20px icon, 4px gap
+/// and the 16px label. Rows lay out at their own height; this is only how
+/// far the second row folds.
+const TILE_ROW_HEIGHT: f32 = 58.;
+/// The device block until its first layout: an 18px heading, three 42px rows
+/// and the 8px gaps between them.
+const BASE_CONTROLS_HEIGHT: f32 = 168.;
+/// The screenshot shortcuts in tile order, by their hotkey store names.
+const SCREENSHOT_SHORTCUT_ACTIONS: [&str; 3] =
+    ["screenshotDisplay", "screenshotWindow", "screenshotArea"];
+
+/// What the two "After a screenshot" switches add up to.
+fn after_screenshot_behaviour(copy: bool, editor: bool) -> crate::store::PostScreenshotBehaviour {
+    match (copy, editor) {
+        (true, true) => crate::store::PostScreenshotBehaviour::CopyAndOpenEditor,
+        (true, false) => crate::store::PostScreenshotBehaviour::Copy,
+        (false, true) => crate::store::PostScreenshotBehaviour::OpenEditor,
+        (false, false) => crate::store::PostScreenshotBehaviour::Save,
+    }
+}
+
+/// The screenshot shortcut the "Keyboard shortcuts" row starts recording:
+/// the first one unbound in tile order, else Area.
+fn first_unbound_screenshot_action(bound: [bool; 3]) -> &'static str {
+    SCREENSHOT_SHORTCUT_ACTIONS
+        .into_iter()
+        .zip(bound)
+        .find(|(_, bound)| !bound)
+        .map_or("screenshotArea", |(action, _)| action)
+}
+
+fn load_screenshot_hotkeys() -> [Option<crate::store::Hotkey>; 3] {
+    let raw = crate::store::hotkeys_raw();
+    SCREENSHOT_SHORTCUT_ACTIONS
+        .map(|action| raw.get(action).and_then(crate::store::hotkey_from_value))
+}
 
 fn remembered_camera(id: &recording::DeviceOrModelID, cameras: &[CameraOption]) -> CameraOption {
     cameras
@@ -505,11 +578,7 @@ impl gpui::RenderOnce for ModeHoverCard {
             .bg(theme.gray_12)
             .text_color(theme.gray_1)
             .shadow_lg()
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .child(mode.hover_title()),
-            )
+            .child(div().text_size(px(12.)).child(mode.hover_title()))
             .child(
                 div()
                     .text_size(px(10.))
@@ -517,41 +586,38 @@ impl gpui::RenderOnce for ModeHoverCard {
                     .text_color(theme.gray_4)
                     .child(description),
             )
-            .when_some(
-                (mode != Mode::Screenshot).then_some(mode),
-                |this, mode| {
-                    this.child(
-                        div()
-                            .id("mode-quality-settings")
-                            .group("mode-quality-settings")
-                            .tab_index(0)
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .mx(px(-4.))
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(6.))
-                            .text_size(px(11.))
-                            .text_color(theme.gray_4)
-                            .hover(|style| style.bg(theme.gray_11).text_color(theme.gray_1))
-                            .child(
-                                svg()
-                                    .path("icons/settings.svg")
-                                    .size(px(12.))
-                                    .text_color(theme.gray_4)
-                                    .group_hover("mode-quality-settings", |style| {
-                                        style.text_color(theme.gray_1)
-                                    }),
-                            )
-                            .child(tr::main::mode::hover::quality_settings())
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                cx.defer(move |cx| app_windows::open_quality_settings(mode, cx));
-                            }),
-                    )
-                },
-            )
+            .when_some((mode != Mode::Screenshot).then_some(mode), |this, mode| {
+                this.child(
+                    div()
+                        .id("mode-quality-settings")
+                        .group("mode-quality-settings")
+                        .tab_index(0)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .mx(px(-4.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .text_size(px(11.))
+                        .text_color(theme.gray_4)
+                        .hover(|style| style.bg(theme.gray_11).text_color(theme.gray_1))
+                        .child(
+                            svg()
+                                .path("icons/settings.svg")
+                                .size(px(12.))
+                                .text_color(theme.gray_4)
+                                .group_hover("mode-quality-settings", |style| {
+                                    style.text_color(theme.gray_1)
+                                }),
+                        )
+                        .child(tr::main::mode::hover::quality_settings())
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            cx.defer(move |cx| app_windows::open_quality_settings(mode, cx));
+                        }),
+                )
+            })
     }
 }
 
@@ -562,6 +628,118 @@ pub enum TargetType {
     Area,
     CameraOnly,
     AudioOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceTile {
+    Display,
+    Window,
+    Area,
+    Camera,
+    Audio,
+    Notes,
+}
+
+impl SourceTile {
+    const ALL: [Self; 6] = [
+        Self::Display,
+        Self::Window,
+        Self::Area,
+        Self::Camera,
+        Self::Audio,
+        Self::Notes,
+    ];
+
+    fn target(self) -> Option<TargetType> {
+        match self {
+            Self::Display => Some(TargetType::Display),
+            Self::Window => Some(TargetType::Window),
+            Self::Area => Some(TargetType::Area),
+            Self::Camera => Some(TargetType::CameraOnly),
+            Self::Audio => Some(TargetType::AudioOnly),
+            Self::Notes => None,
+        }
+    }
+
+    fn number_label(self) -> &'static str {
+        match self {
+            Self::Display => "1",
+            Self::Window => "2",
+            Self::Area => "3",
+            Self::Camera => "4",
+            Self::Audio => "5",
+            Self::Notes => "6",
+        }
+    }
+
+    fn for_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|tile| tile.number_label() == key)
+    }
+
+    /// Screenshots capture a display, a window or an area; camera-only and
+    /// audio-only have nothing to capture as an image.
+    fn in_screenshot_mode(self) -> bool {
+        matches!(self, Self::Display | Self::Window | Self::Area)
+    }
+
+    fn shown(self, screenshot: bool) -> bool {
+        !screenshot || self.in_screenshot_mode()
+    }
+}
+
+/// How long the tile grid takes to change between the full grid and the
+/// screenshot row.
+const TILE_MORPH: std::time::Duration = std::time::Duration::from_millis(180);
+
+/// 0 is the two-row grid, 1 the single screenshot row.
+#[derive(Clone, Copy)]
+struct TileMorph {
+    from: f32,
+    to: f32,
+    since: Option<std::time::Instant>,
+}
+
+impl TileMorph {
+    fn level(&self, now: std::time::Instant) -> (f32, bool) {
+        let Some(since) = self.since else {
+            return (self.to, false);
+        };
+        let t = (now.saturating_duration_since(since).as_secs_f32() / TILE_MORPH.as_secs_f32())
+            .clamp(0., 1.);
+        let eased = 1. - (1. - t).powi(3);
+        (self.from + (self.to - self.from) * eased, t < 1.)
+    }
+
+    fn aim(&mut self, to: f32, now: std::time::Instant, animate: bool) {
+        if self.to == to {
+            return;
+        }
+        self.from = if animate { self.level(now).0 } else { to };
+        self.to = to;
+        self.since = animate.then_some(now);
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct TileKeyBlockers {
+    text_focused: bool,
+    menu_open: bool,
+    prompt_open: bool,
+    recording: bool,
+}
+
+fn tile_for_key(
+    keystroke: &gpui::Keystroke,
+    held: bool,
+    blockers: TileKeyBlockers,
+    screenshot: bool,
+) -> Option<SourceTile> {
+    if held || keystroke.modifiers.modified() || blockers != TileKeyBlockers::default() {
+        return None;
+    }
+    SourceTile::for_key(&keystroke.key).filter(|tile| tile.shown(screenshot))
 }
 
 impl TargetType {
@@ -582,8 +760,8 @@ impl TargetType {
             Self::Display => tr::main::target::display(),
             Self::Window => tr::main::target::window(),
             Self::Area => tr::main::target::area(),
-            Self::CameraOnly => tr::main::target::camera_only(),
-            Self::AudioOnly => tr::main::target::audio_only(),
+            Self::CameraOnly => tr::main::target::camera(),
+            Self::AudioOnly => tr::main::target::audio(),
         }
     }
 
@@ -593,7 +771,7 @@ impl TargetType {
             Self::Window => "icons/window.svg",
             Self::Area => "icons/area.svg",
             Self::CameraOnly => "icons/camera.svg",
-            Self::AudioOnly => "icons/microphone.svg",
+            Self::AudioOnly => "icons/tile-audio.svg",
         }
     }
 }
@@ -849,7 +1027,7 @@ impl DeviceMenu {
     fn icon(self) -> &'static str {
         match self {
             Self::Camera => "icons/camera.svg",
-            Self::Microphone => "icons/microphone.svg",
+            Self::Microphone => "icons/tile-audio.svg",
         }
     }
 
@@ -875,8 +1053,6 @@ pub enum Panel {
     Device(DeviceMenu),
     /// Pick which display or which window to capture.
     Target(TargetType),
-    /// Record only the camera, or only audio.
-    Solo,
     /// What the three recording modes do.
     ModeInfo,
     /// The header recordings / screenshots library.
@@ -1151,9 +1327,23 @@ pub struct MainWindow {
     mode_hover_task: Option<Task<()>>,
     mode_hover_bounds: [Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>; 3],
     pub(crate) target: Option<TargetType>,
-    /// Which of Camera Only and Audio Only the shared tile offers: the last
-    /// one picked from its chevron.
-    solo_target: TargetType,
+    /// The camera list was opened from the Camera tile's chevron, so a
+    /// camera picked there also arms Camera, the way picking a display or a
+    /// window from theirs does.
+    arm_camera_on_pick: bool,
+    /// Camera or Audio, armed when screenshot mode hid it; armed again when
+    /// the grid comes back.
+    screenshot_hidden_target: Option<TargetType>,
+    tile_morph: TileMorph,
+    tile_morph_level: f32,
+    tile_morph_started: bool,
+    /// The camera, microphone and system audio block's laid-out height, so
+    /// screenshot mode can fold it away and shrink the window by as much.
+    base_controls_height: Rc<Cell<f32>>,
+    /// Screenshot mode's "After a screenshot" rows and tile shortcut chips,
+    /// read from the store and refreshed when Settings changes them.
+    post_screenshot: crate::store::PostScreenshotBehaviour,
+    screenshot_hotkeys: [Option<crate::store::Hotkey>; 3],
     pub(crate) devices: DeviceSnapshot,
     camera: Option<CameraOption>,
     camera_id: Option<recording::DeviceOrModelID>,
@@ -1177,6 +1367,18 @@ pub struct MainWindow {
     mode_info_opened_at: std::time::Instant,
     pub(crate) mode_info_preview: Option<Mode>,
     pub(crate) mode_info_focus: [gpui::FocusHandle; 3],
+    /// The window root. Keys only reach the root's handlers (Escape, the
+    /// tile numbers) while focus is somewhere inside it.
+    focus: gpui::FocusHandle,
+    header_label: ui::hover_label::HoverLabel,
+    header_frame: Option<ui::hover_label::Frame>,
+    header_geometry: [ui::hover_label::Geometry; 5],
+    header_pointer: Option<usize>,
+    header_reduce_motion: bool,
+    header_focus: [gpui::FocusHandle; 5],
+    header_label_widths: std::collections::HashMap<&'static str, f32>,
+    header_button_bounds: [Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>; 5],
+    window_width: f32,
     pub(crate) mode_info_focused: Option<Mode>,
     /// Live filter text for the device and target panels -- a mirror of
     /// `search_input`'s value, kept as a plain `String` because every list in
@@ -1510,6 +1712,8 @@ impl MainWindow {
 
         let keyboard_nav = ui::keyboard_nav::install(window, cx, Self::keyboard_nav_blocked);
         let meeting_row = crate::meetings_ui::main_row::MeetingRow::new(cx);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
 
         Self {
             theme,
@@ -1523,7 +1727,18 @@ impl MainWindow {
             mode_hover_task: None,
             mode_hover_bounds: std::array::from_fn(|_| Rc::new(Cell::new(None))),
             target: None,
-            solo_target: TargetType::CameraOnly,
+            arm_camera_on_pick: false,
+            screenshot_hidden_target: None,
+            tile_morph: TileMorph {
+                from: 0.,
+                to: 0.,
+                since: None,
+            },
+            tile_morph_level: 0.,
+            tile_morph_started: false,
+            base_controls_height: Rc::new(Cell::new(BASE_CONTROLS_HEIGHT)),
+            post_screenshot: crate::store::GeneralSettings::load().post_screenshot_behaviour,
+            screenshot_hotkeys: load_screenshot_hotkeys(),
             devices: DeviceSnapshot::default(),
             camera: None,
             camera_id: None,
@@ -1578,6 +1793,19 @@ impl MainWindow {
             keyboard_nav: false,
             _keyboard_nav: keyboard_nav,
             meeting_row,
+            focus,
+            header_label: ui::hover_label::HoverLabel::new(std::time::Instant::now()),
+            header_frame: None,
+            header_geometry: [ui::hover_label::Geometry {
+                center: 0.,
+                width: 0.,
+            }; 5],
+            header_pointer: None,
+            header_reduce_motion: false,
+            header_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            header_label_widths: std::collections::HashMap::new(),
+            header_button_bounds: std::array::from_fn(|_| Rc::new(Cell::new(None))),
+            window_width: 0.,
         }
     }
 
@@ -2386,6 +2614,7 @@ impl MainWindow {
             return;
         }
         self.mode = mode;
+        self.fit_target_to_mode(cx);
         // Open overlays label their start button with the mode.
         select.update(cx, |select, cx| select.set_recording_mode(mode, cx));
         tracing::info!(
@@ -2464,6 +2693,7 @@ impl MainWindow {
         let area = auto_area_rect();
 
         self.mode = mode;
+        self.screenshot_hidden_target = None;
         self.target = Some(overlay.unwrap_or(TargetType::Display));
         self.system_audio =
             std::env::var("CAP_GPUI_AUTO_SYSTEM_AUDIO").is_ok_and(|value| value == "1");
@@ -2729,6 +2959,7 @@ impl MainWindow {
                 tracing::info!(app = %window.app, title = %window.label, "auto window target");
             }
         }
+        self.screenshot_hidden_target = None;
         self.target = Some(kind);
         self.sync_overlays(cx);
         cx.notify();
@@ -3503,6 +3734,13 @@ impl Render for MainWindow {
             ui::keyboard_nav::leave(window, cx);
         }
         self.keyboard_nav = ui::keyboard_nav::active(window, cx);
+        // Nothing focused, or the search field still focused after its
+        // picker closed, would leave the root's key handlers deaf.
+        if window.focused(cx).is_none()
+            || (self.panel.is_none() && self.search_input.read(cx).is_focused(window))
+        {
+            window.focus(&self.focus, cx);
+        }
         let mode_info_focused = [Mode::Instant, Mode::Studio, Mode::Screenshot]
             .into_iter()
             .zip(&self.mode_info_focus)
@@ -3512,6 +3750,8 @@ impl Render for MainWindow {
             self.mode_info_preview = None;
         }
         self.mode_info_focused = mode_info_focused;
+        self.sync_header_label(window, cx);
+        self.sync_tile_morph(window, cx);
         let theme = self.theme;
         let meter_active = self.panel.is_none()
             && self.microphone.is_some()
@@ -3540,6 +3780,7 @@ impl Render for MainWindow {
         });
 
         div()
+            .track_focus(&self.focus)
             .size_full()
             .relative()
             .flex()
@@ -3564,6 +3805,7 @@ impl Render for MainWindow {
             .text_color(theme.text_primary)
             .child(self.render_header(window, cx))
             .child(self.render_body(cx))
+            .children(self.render_header_tooltip())
             .children(self.render_mode_hover(cx))
             .when(
                 // The controls bar owns the live-recording UI; this overlay is
@@ -3594,8 +3836,17 @@ impl Render for MainWindow {
             .when_some(self.idle_error(cx), |this, error| {
                 this.child(self.render_idle_error(error, cx))
             })
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.dismiss_main(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                let blockers = this.tile_key_blockers(window, cx);
+                let screenshot = this.effective_mode(cx) == Mode::Screenshot;
+                if let Some(tile) =
+                    tile_for_key(&event.keystroke, event.is_held, blockers, screenshot)
+                {
+                    this.activate_tile(tile, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -3997,7 +4248,10 @@ impl MainWindow {
                     .text_size(px(12.5))
                     .line_height(px(19.))
                     .text_color(theme.gray_11)
-                    .child(gpui::Text::new("sign-in-prompt-message".into(), message.into())),
+                    .child(gpui::Text::new(
+                        "sign-in-prompt-message".into(),
+                        message.into(),
+                    )),
             )
             .when_some(error, |this, error| {
                 this.child(
@@ -4349,92 +4603,69 @@ impl MainWindow {
     /// right-hand cluster. 20px hit targets (`size-5`) 4px apart (`gap-1`),
     /// 8px from the window edges (`mx-2`).
     fn render_header_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let keyboard_nav = self.keyboard_nav;
-
-        // `IconButton::header`: a 20px hit box with no fill, `text-gray-11`
-        // going to `text-gray-12` on hover.
-        let icon_button = |id: &'static str, path: &'static str, size: f32| {
-            let label = match id {
-                "help" => tr::main::header::help(),
-                "settings" => tr::main::header::settings(),
-                _ => unreachable!(),
-            };
+        let library_open = matches!(self.panel, Some(Panel::Library(_)));
+        let actions =
             div()
-                .id(id)
-                .group(id)
-                .when(cfg!(target_os = "windows"), |this| this.occlude())
-                .tab_index(0)
-                .when(keyboard_nav, ui::keyboard_nav::ring)
-                .role(gpui::Role::Button)
-                .aria_label(label)
                 .flex()
+                .flex_1()
                 .items_center()
-                .justify_center()
-                .size(px(20.))
-                .flex_shrink_0()
-                .rounded_full()
-                .text_color(theme.gray_11)
-                .hover(|style| style.text_color(theme.gray_12))
-                .tooltip(move |_, cx| ui::Tooltip::new(&theme, label).view(cx))
-                .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
-                .child(
-                    svg()
-                        .path(path)
-                        .size(px(size))
-                        .text_color(theme.gray_11)
-                        .group_hover(id, |style| style.text_color(theme.gray_12)),
-                )
-        };
-
-        let actions = div()
-            .flex()
-            .flex_1()
-            .items_center()
-            .gap(px(4.))
-            .mx(px(8.))
-            .min_w_0()
-            .child(
-                icon_button("help", "icons/circle-help.svg", 16.).on_click(cx.listener(
+                .gap(px(HEADER_BUTTON_GAP))
+                .mx(px(8.))
+                .min_w_0()
+                .child(self.header_button(0, false, cx).on_click(cx.listener(
                     |_, _, _window, cx| {
                         cx.defer(app_windows::open_onboarding);
                     },
-                )),
-            )
-            .when(
-                self.session.read(cx).editor_recording_target().is_none(),
-                |this| this.child(self.render_plan_badge()),
-            )
-            // Keep drag handlers off the header root: starting native dragging
-            // on a button's mouse-down consumes its later click.
-            .child(div().id("drag-region").flex_1().min_w_0().h_full().when(
-                !cfg!(target_os = "windows"),
-                |region| {
-                    region.on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                        window.start_window_move();
-                    })
-                },
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.))
-                    .flex_shrink_0()
-                    .child(self.render_notes_button(cx))
-                    .child(self.render_library_button(cx))
-                    .child(icon_button("settings", "icons/settings.svg", 16.).on_click(
-                        cx.listener(|_, _, _window, cx| {
-                            cx.defer(|cx: &mut gpui::App| {
-                                app_windows::open_settings(
-                                    crate::settings_window::Page::General,
-                                    cx,
-                                )
-                            });
-                        }),
-                    )),
-            );
+                )))
+                .when(
+                    self.session.read(cx).editor_recording_target().is_none(),
+                    |this| this.child(self.render_plan_badge()),
+                )
+                // Keep drag handlers off the header root: starting native dragging
+                // on a button's mouse-down consumes its later click.
+                .child(div().id("drag-region").flex_1().min_w_0().h_full().when(
+                    !cfg!(target_os = "windows"),
+                    |region| {
+                        region.on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                            window.start_window_move();
+                        })
+                    },
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(HEADER_BUTTON_GAP))
+                        .flex_shrink_0()
+                        .child(self.header_button(1, false, cx).on_click(
+                            cx.listener(|_, _, _, cx| cx.defer(app_windows::open_teleprompter)),
+                        ))
+                        .child(
+                            self.header_button(2, library_open, cx)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if crate::library_window::enabled() {
+                                        cx.defer(crate::library_window::open);
+                                        return;
+                                    }
+                                    let kind = this.library_kind;
+                                    this.open_panel(Panel::Library(kind), window, cx);
+                                })),
+                        )
+                        .child(self.header_button(3, false, cx).on_click(cx.listener(
+                            |_, _, _, cx| cx.defer(crate::audio_project::open_blank_in_editor),
+                        )))
+                        .child(self.header_button(4, false, cx).on_click(cx.listener(
+                            |_, _, _window, cx| {
+                                cx.defer(|cx: &mut gpui::App| {
+                                    app_windows::open_settings(
+                                        crate::settings_window::Page::General,
+                                        cx,
+                                    )
+                                });
+                            },
+                        ))),
+                );
 
         #[cfg(target_os = "windows")]
         let actions = actions.h_full();
@@ -4442,91 +4673,208 @@ impl MainWindow {
         actions
     }
 
-    /// Notes, labelled like Library beside it. Opens the note being
-    /// recorded when there is one, else the notes home.
-    fn render_notes_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Every header action is the same icon button. Its name shows in the
+    /// label tooltip on hover or keyboard focus. `active` keeps the fill on
+    /// while the thing it opens is open.
+    fn header_button(
+        &self,
+        slot: usize,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
-        let label = tr::main::header::notes();
+        let (id, icon) = HEADER_SLOTS[slot];
+        let bounds = self.header_button_bounds[slot].clone();
         div()
-            .id("notes")
-            .group("notes")
+            .id(id)
+            .group(id)
+            .relative()
             .when(cfg!(target_os = "windows"), |this| this.occlude())
-            .tab_index(0)
+            .track_focus(&self.header_focus[slot])
             .when(self.keyboard_nav, ui::keyboard_nav::ring)
             .role(gpui::Role::Button)
-            .aria_label(label)
+            .aria_label(header_label(slot))
             .flex()
-            .flex_row()
             .items_center()
-            .gap(px(5.))
-            .h(px(20.))
-            .px(px(6.))
+            .justify_center()
+            .size(px(HEADER_BUTTON_SIZE))
             .flex_shrink_0()
-            .rounded(px(6.))
-            .text_size(px(11.))
-            .line_height(px(14.))
-            .text_color(theme.gray_11)
-            .hover(move |style| style.bg(theme.body_hover_fill(3)).text_color(theme.gray_12))
+            .rounded_full()
+            .when(active, |this| this.bg(theme.body_hover_fill(3)))
+            .hover(move |style| style.bg(theme.body_hover_fill(3)))
+            // The next render feeds this to the label tooltip: animation
+            // frames can only be requested while rendering.
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.header_pointer = Some(slot);
+                } else if this.header_pointer == Some(slot) {
+                    this.header_pointer = None;
+                }
+                cx.notify();
+            }))
             .child(
                 svg()
-                    .path("icons/notebook.svg")
-                    .size(px(13.))
-                    .text_color(theme.gray_11)
-                    .group_hover("notes", |style| style.text_color(theme.gray_12)),
+                    .path(icon)
+                    .size(px(HEADER_ICON_SIZE))
+                    .text_color(if active { theme.gray_12 } else { theme.gray_11 })
+                    .group_hover(id, |style| style.text_color(theme.gray_12)),
             )
-            .child(label)
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.defer(|cx| crate::meetings_ui::documents::open(None, cx));
-            }))
+            .child(
+                gpui::canvas(move |value, _, _| bounds.set(Some(value)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
     }
 
-    /// Recordings, screenshots and notes behind one labelled button, so the
-    /// header reads as words rather than a row of glyphs.
-    fn render_library_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header_label_width(&mut self, label: &'static str, window: &Window) -> f32 {
+        if let Some(width) = self.header_label_widths.get(label) {
+            return *width;
+        }
+        let mut font = gpui::font(crate::theme::UI_FONT);
+        font.weight = FontWeight::MEDIUM;
+        font.fallbacks = crate::theme::locale_font_fallbacks(crate::i18n::current());
+        let run = gpui::TextRun {
+            len: label.len(),
+            font,
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let width = f32::from(
+            window
+                .text_system()
+                .shape_line(label.into(), px(HEADER_TOOLTIP_TEXT), &[run], None)
+                .width,
+        )
+        .ceil();
+        self.header_label_widths.insert(label, width);
+        width
+    }
+
+    fn measure_header_geometry(&mut self, window: &Window) -> [ui::hover_label::Geometry; 5] {
+        let widths: [f32; 5] =
+            std::array::from_fn(|slot| self.header_label_width(header_label(slot), window));
+        std::array::from_fn(|slot| ui::hover_label::Geometry {
+            center: self.header_button_bounds[slot]
+                .get()
+                .map_or(0., |bounds| f32::from(bounds.center().x)),
+            width: widths[slot] + HEADER_TOOLTIP_PAD_X * 2. + 2.,
+        })
+    }
+
+    /// The pointer wins over keyboard focus; focus opens without the
+    /// hover delay.
+    fn sync_header_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_width = f32::from(window.viewport_size().width);
+        let focused = if self.keyboard_nav {
+            self.header_focus
+                .iter()
+                .position(|focus| focus.is_focused(window))
+        } else {
+            None
+        };
+        let target = self.header_pointer.or(focused);
+        let immediate = self.header_pointer.is_none() && focused.is_some();
+        let geometry = self.measure_header_geometry(window);
+        self.header_geometry = geometry;
+        let now = std::time::Instant::now();
+        self.header_reduce_motion = cx.reduce_motion();
+        self.header_label
+            .set_reduce_motion(self.header_reduce_motion);
+        self.header_label
+            .set_target(target, immediate, now, |slot| geometry[slot]);
+        self.header_frame = self.header_label.frame(now);
+        if self.header_frame.is_some_and(|frame| frame.animating) {
+            window.request_animation_frame();
+        }
+    }
+
+    /// The label tooltip: a bubble under the hovered button with an arrow up
+    /// at its icon, drawn over the window so it covers nothing in the header.
+    /// Near a window edge the bubble shifts inward and the arrow stays on the
+    /// icon.
+    fn render_header_tooltip(&self) -> Option<impl IntoElement> {
+        let frame = self.header_frame.filter(|frame| frame.open > 0.)?;
+        let button = self.header_button_bounds[frame.shown].get()?;
         let theme = self.theme;
-        let label = tr::main::header::library();
-        let open = matches!(self.panel, Some(Panel::Library(_)));
-        div()
-            .id("library")
-            .group("library")
-            .when(cfg!(target_os = "windows"), |this| this.occlude())
-            .tab_index(0)
-            .when(self.keyboard_nav, ui::keyboard_nav::ring)
-            .role(gpui::Role::Button)
-            .aria_label(label)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(5.))
-            .h(px(20.))
-            .px(px(6.))
-            .flex_shrink_0()
-            .rounded(px(6.))
-            .text_size(px(11.))
-            .line_height(px(14.))
-            .text_color(if open { theme.gray_12 } else { theme.gray_11 })
-            .when(open, |this| this.bg(theme.body_hover_fill(3)))
-            .hover(move |style| style.bg(theme.body_hover_fill(3)).text_color(theme.gray_12))
-            .child(
-                svg()
-                    .path(if open {
-                        "icons/folder-open.svg"
-                    } else {
-                        "icons/folder.svg"
-                    })
-                    .size(px(13.))
-                    .text_color(theme.gray_11)
-                    .group_hover("library", |style| style.text_color(theme.gray_12)),
-            )
-            .child(label)
-            .on_click(cx.listener(|this, _, window, cx| {
-                if crate::library_window::enabled() {
-                    cx.defer(crate::library_window::open);
-                    return;
-                }
-                let kind = this.library_kind;
-                this.open_panel(Panel::Library(kind), window, cx);
-            }))
+        let (bg, text, border) = (theme.gray(12), theme.gray(1), theme.gray(3));
+        let slide = if self.header_reduce_motion {
+            0.
+        } else {
+            HEADER_TOOLTIP_SLIDE * (1. - frame.open)
+        };
+        let arrow_top = f32::from(button.bottom()) + HEADER_TOOLTIP_OFFSET - slide;
+        let bubble_top = arrow_top + HEADER_TOOLTIP_ARROW_HEIGHT - 1.;
+        let left_limit = HEADER_TOOLTIP_MARGIN;
+        let right_limit = (self.window_width - HEADER_TOOLTIP_MARGIN - frame.width).max(left_limit);
+        let bubble_left = (frame.center - frame.width / 2.).clamp(left_limit, right_limit);
+        let arrow_left = frame.center - HEADER_TOOLTIP_ARROW_WIDTH / 2.;
+        let label = |slot: usize, opacity: f32| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .whitespace_nowrap()
+                .opacity(opacity)
+                .child(header_label(slot))
+        };
+        let fade_in = frame.previous.map_or(1., |(_, fade)| 1. - fade);
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .opacity(frame.open)
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(bubble_top))
+                        .left(px(bubble_left))
+                        .w(px(frame.width))
+                        .h(px(HEADER_TOOLTIP_HEIGHT))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(border)
+                        .bg(bg)
+                        .shadow_lg()
+                        .overflow_hidden()
+                        .text_size(px(HEADER_TOOLTIP_TEXT))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(text)
+                        .when_some(frame.previous, |this, (slot, fade)| {
+                            this.child(label(slot, fade))
+                        })
+                        .child(label(frame.shown, fade_in)),
+                )
+                // The arrow's outline, then its fill one pixel inside and
+                // overlapping the bubble's top border, so the two read as one
+                // shape with no seam.
+                .child(
+                    svg()
+                        .path("icons/tooltip-arrow.svg")
+                        .absolute()
+                        .top(px(arrow_top))
+                        .left(px(arrow_left))
+                        .w(px(HEADER_TOOLTIP_ARROW_WIDTH))
+                        .h(px(HEADER_TOOLTIP_ARROW_HEIGHT))
+                        .text_color(border),
+                )
+                .child(
+                    svg()
+                        .path("icons/tooltip-arrow.svg")
+                        .absolute()
+                        .top(px(arrow_top + 1.5))
+                        .left(px(arrow_left + 1.))
+                        .w(px(HEADER_TOOLTIP_ARROW_WIDTH - 2.))
+                        .h(px(HEADER_TOOLTIP_ARROW_HEIGHT))
+                        .text_color(bg),
+                ),
+        )
     }
 
     /// The library's three shelves, drawn in the mode pill's grammar: a glass
@@ -4828,7 +5176,35 @@ impl MainWindow {
                     // meeting is close; it leads so it is never below the fold.
                     .children(self.render_meeting_row(cx))
                     .child(self.render_targets(cx))
-                    .child(self.render_base_controls(cx)),
+                    .when(self.tile_morph_level < 1., |this| {
+                        // Screenshot mode folds the device block away with the
+                        // second tile row; the column's 8px gap goes with it.
+                        let fold = self.tile_morph_level;
+                        let natural = self.base_controls_height.get();
+                        this.child(
+                            div()
+                                .w_full()
+                                .flex_shrink_0()
+                                .when(fold > 0., |this| {
+                                    this.h(px(natural * (1. - fold)))
+                                        .mt(px(-8. * fold))
+                                        .overflow_hidden()
+                                        .opacity(1. - fold)
+                                })
+                                .child(self.render_base_controls(cx)),
+                        )
+                    })
+                    .when(self.tile_morph_level > 0., |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .w_full()
+                                .opacity(self.tile_morph_level)
+                                .child(self.render_after_screenshot(cx)),
+                        )
+                    }),
             ),
         }
     }
@@ -4989,14 +5365,6 @@ impl MainWindow {
                 .child(tr::main::mode::info::title())
                 .into_any_element(),
             Panel::Library(kind) => self.render_library_header(kind, cx).into_any_element(),
-            Panel::Solo => div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.gray_11)
-                .child(tr::main::target::solo_title())
-                .into_any_element(),
             Panel::Device(_) if self.device_format_target.is_some() => div()
                 .flex_1()
                 .min_w_0()
@@ -5093,7 +5461,6 @@ impl MainWindow {
                                     self.render_target_grid(target, cx).into_any_element()
                                 }
                                 Panel::ModeInfo => self.render_mode_info(cx).into_any_element(),
-                                Panel::Solo => self.render_solo_choices(cx).into_any_element(),
                                 Panel::Library(kind) => {
                                     self.render_library_grid(kind, cx).into_any_element()
                                 }
@@ -5103,6 +5470,7 @@ impl MainWindow {
     }
 
     pub(crate) fn close_panel(&mut self, cx: &mut Context<Self>) {
+        self.arm_camera_on_pick = false;
         self.input_poll_task = None;
         self.input_poll_generation = self.input_poll_generation.wrapping_add(1);
         self.device_format_target = None;
@@ -5164,6 +5532,7 @@ impl MainWindow {
     }
 
     pub fn open_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        self.arm_camera_on_pick = false;
         self.input_poll_task = None;
         self.input_poll_generation = self.input_poll_generation.wrapping_add(1);
         self.clear_mode_hover();
@@ -6314,7 +6683,11 @@ impl MainWindow {
                                         }
                                         this.ensure_media_access(OSPermission::Camera, cx);
                                         this.set_camera_selection(Some(chosen.clone()), cx);
+                                        let arm = this.arm_camera_on_pick;
                                         this.close_panel(cx);
+                                        if arm {
+                                            this.arm_target(TargetType::CameraOnly, cx);
+                                        }
                                     }),
                                 )
                                 .flex_1()
@@ -6984,6 +7357,7 @@ impl MainWindow {
                             selected,
                             cx.listener(move |this, _, _window, cx| {
                                 this.selected_display = Some(chosen.clone());
+                                this.screenshot_hidden_target = None;
                                 this.target = Some(TargetType::Display);
                                 this.end_capture_mode(cx);
                                 this.close_panel(cx);
@@ -7018,6 +7392,7 @@ impl MainWindow {
                             selected,
                             cx.listener(move |this, _, _window, cx| {
                                 this.selected_window = Some(chosen.clone());
+                                this.screenshot_hidden_target = None;
                                 this.target = Some(TargetType::Window);
                                 this.end_capture_mode(cx);
                                 this.close_panel(cx);
@@ -7616,13 +7991,7 @@ impl MainWindow {
         self.mode_hover = ModeHoverState::default();
     }
 
-    fn update_mode_hover(
-        &mut self,
-        mode: Mode,
-        card: bool,
-        hovered: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn update_mode_hover(&mut self, mode: Mode, card: bool, hovered: bool, cx: &mut Context<Self>) {
         let previous = self.mode_hover.target();
         self.mode_hover.update(mode, card, hovered);
         let target = self.mode_hover.target();
@@ -7807,52 +8176,275 @@ impl MainWindow {
     }
 
     fn render_targets(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // Screenshot mode folds the second row away.
+        let morph = self.tile_morph_level;
         div()
             .flex()
             .flex_col()
-            .gap(px(8.))
             .w_full()
             .flex_shrink_0()
             .child(
                 div()
                     .px(px(4.))
+                    .mb(px(8.))
                     .text_size(px(10.))
                     .line_height(px(14.))
                     .text_color(self.theme.gray_11)
                     .child(tr::main::target::heading()),
             )
+            .child(self.render_source_row(
+                [SourceTile::Display, SourceTile::Window, SourceTile::Area],
+                cx,
+            ))
+            .when(morph < 1., |this| {
+                this.child(
+                    div()
+                        .mt(px(8. * (1. - morph)))
+                        .when(morph > 0., |this| {
+                            this.h(px(TILE_ROW_HEIGHT * (1. - morph)))
+                                .overflow_hidden()
+                                .opacity(1. - morph)
+                        })
+                        .child(self.render_source_row(
+                            [SourceTile::Camera, SourceTile::Audio, SourceTile::Notes],
+                            cx,
+                        )),
+                )
+            })
+    }
+
+    fn render_source_row(&self, tiles: [SourceTile; 3], cx: &mut Context<Self>) -> gpui::Div {
+        let mut row = div().flex().flex_row().gap(px(8.)).items_stretch().w_full();
+        for tile in tiles {
+            row = row.child(self.render_source_tile(tile, cx));
+        }
+        row
+    }
+
+    /// Screenshot mode shows only the tiles a screenshot can capture. The
+    /// grid eases between the two layouts, or switches at once under reduced
+    /// motion.
+    fn sync_tile_morph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let want = if self.effective_mode(cx) == Mode::Screenshot {
+            1.
+        } else {
+            0.
+        };
+        let now = std::time::Instant::now();
+        let first = self.tile_morph.since.is_none()
+            && self.tile_morph_level == 0.
+            && want == 1.
+            && !self.tile_morph_started;
+        self.tile_morph_started = true;
+        let animate = !first && !cx.reduce_motion();
+        if self.tile_morph.to != want && want == 1. {
+            self.reload_screenshot_prefs(cx);
+        }
+        self.tile_morph.aim(want, now, animate);
+        let (level, animating) = self.tile_morph.level(now);
+        self.tile_morph_level = level;
+        if animating {
+            window.request_animation_frame();
+        }
+    }
+
+    /// Settings' "After a screenshot" choice and the screenshot shortcuts,
+    /// read again whenever either may have changed.
+    pub(crate) fn reload_screenshot_prefs(&mut self, cx: &mut Context<Self>) {
+        self.post_screenshot = crate::store::GeneralSettings::load().post_screenshot_behaviour;
+        self.screenshot_hotkeys = load_screenshot_hotkeys();
+        cx.notify();
+    }
+
+    fn set_after_screenshot(&mut self, copy: bool, editor: bool, cx: &mut Context<Self>) {
+        use crate::store::SettingsEnum as _;
+        let behaviour = after_screenshot_behaviour(copy, editor);
+        self.post_screenshot = behaviour;
+        crate::store::set_store_setting(
+            crate::store::GENERAL_SETTINGS,
+            "postScreenshotBehaviour",
+            serde_json::Value::String(behaviour.as_json().to_string()),
+        );
+        cx.defer(app_windows::reload_open_settings);
+        cx.notify();
+    }
+
+    /// Where the device rows sit in the other modes: what happens after a
+    /// capture, and the way to its shortcuts, in the same row style.
+    fn render_after_screenshot(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let copies = self.post_screenshot.copies();
+        let opens = self.post_screenshot.opens_editor();
+        let bound = self
+            .screenshot_hotkeys
+            .iter()
+            .filter(|hotkey| hotkey.is_some())
+            .count();
+        let pill = |on: bool| if on { PillState::On } else { PillState::Off };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .w_full()
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .gap(px(8.))
-                    .items_stretch()
-                    .w_full()
-                    .child(self.render_split_target(TargetType::Display, cx))
-                    .child(self.render_split_target(TargetType::Window, cx)),
+                    .items_center()
+                    .h(px(18.))
+                    .px(px(4.))
+                    .text_size(px(10.))
+                    .line_height(px(14.))
+                    .text_color(self.theme.gray_11)
+                    .child(tr::main::after_shot::heading()),
             )
             .child(
                 div()
                     .flex()
-                    .flex_row()
+                    .flex_col()
                     .gap(px(8.))
-                    .items_stretch()
-                    .w_full()
-                    .child(self.render_target_tile(TargetType::Area, cx))
-                    .child(self.render_split_target(self.shown_solo_target(), cx)),
+                    .child(
+                        self.render_device_row(
+                            "after-shot-copy",
+                            "icons/row-copy.svg",
+                            tr::main::after_shot::copy().to_string(),
+                            pill(copies),
+                            None,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_after_screenshot(!copies, opens, cx);
+                        })),
+                    )
+                    .child(
+                        self.render_device_row(
+                            "after-shot-editor",
+                            "icons/header-editor.svg",
+                            tr::main::after_shot::editor().to_string(),
+                            pill(opens),
+                            None,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_after_screenshot(copies, !opens, cx);
+                        })),
+                    )
+                    .child(
+                        self.render_device_row(
+                            "after-shot-shortcuts",
+                            "icons/hotkeys.svg",
+                            tr::main::after_shot::shortcuts().to_string(),
+                            if bound == 0 {
+                                PillState::Accent(tr::main::after_shot::set_up())
+                            } else {
+                                PillState::Label(tr::main::after_shot::edit())
+                            },
+                            None,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let bound = this.screenshot_hotkeys.each_ref().map(Option::is_some);
+                            let action = first_unbound_screenshot_action(bound);
+                            cx.defer(move |cx| app_windows::open_settings_listening(action, cx));
+                        })),
+                    ),
             )
     }
 
-    /// Display and Window are split controls: the tile plus a 28px
-    /// (`w-7`) chevron button, sharing one rounded border.
-    fn render_split_target(&self, target: TargetType, cx: &mut Context<Self>) -> impl IntoElement {
+    /// A tile's screenshot shortcut, as Settings writes it, in the corner
+    /// across from its number. Screenshot mode only.
+    fn render_tile_shortcut(&self, tile: SourceTile, split: bool) -> Option<gpui::Div> {
+        let index = match tile {
+            SourceTile::Display => 0,
+            SourceTile::Window => 1,
+            SourceTile::Area => 2,
+            _ => return None,
+        };
+        if self.tile_morph_level <= 0. {
+            return None;
+        }
+        let hotkey = self.screenshot_hotkeys[index].as_ref()?;
+        let theme = self.theme;
+        Some(
+            div()
+                .absolute()
+                .top(px(4.))
+                .right(px(if split { TILE_CHEVRON_WIDTH + 4. } else { 5. }))
+                .h(px(13.))
+                .px(px(3.))
+                .flex()
+                .items_center()
+                .rounded(px(3.))
+                .border_1()
+                .border_color(Theme::with_alpha(theme.gray_9, 0.35))
+                .text_size(px(9.))
+                .line_height(px(11.))
+                .text_color(theme.gray_10)
+                .opacity(self.tile_morph_level)
+                .child(crate::settings_pages::hotkey_inline_text(hotkey)),
+        )
+    }
+
+    /// Screenshot mode cannot use Camera or Audio: put either aside while it
+    /// is on, and arm it again when a recording mode comes back, unless
+    /// another tile was picked meanwhile.
+    fn fit_target_to_mode(&mut self, cx: &mut Context<Self>) {
+        if self.mode == Mode::Screenshot {
+            if let Some(target @ (TargetType::CameraOnly | TargetType::AudioOnly)) = self.target {
+                self.screenshot_hidden_target = Some(target);
+                self.target = None;
+                self.sync_overlays(cx);
+            }
+        } else if let Some(target) = self.screenshot_hidden_target.take()
+            && self.target.is_none()
+        {
+            self.target = Some(target);
+            self.sync_overlays(cx);
+        }
+    }
+
+    fn render_source_tile(&self, tile: SourceTile, cx: &mut Context<Self>) -> gpui::AnyElement {
+        match tile.target() {
+            Some(target @ (TargetType::Display | TargetType::Window | TargetType::CameraOnly)) => {
+                self.render_split_target(target, tile, cx)
+                    .into_any_element()
+            }
+            Some(target) => self.render_target_tile(target, tile, cx).into_any_element(),
+            None => self.render_notes_tile(cx).into_any_element(),
+        }
+    }
+
+    fn render_tile_number(&self, tile: SourceTile, selected: bool) -> gpui::Div {
+        let theme = self.theme;
+        div()
+            .absolute()
+            .top(px(4.))
+            .left(px(7.))
+            .text_size(px(9.5))
+            .line_height(px(12.))
+            .text_color(if selected {
+                Theme::with_alpha(theme.blue_10, 0.7)
+            } else {
+                theme.gray_9.into()
+            })
+            .child(tile.number_label())
+    }
+
+    /// Display, Window and Camera are split controls: the tile plus a 20px
+    /// chevron button, sharing one rounded border.
+    fn render_split_target(
+        &self,
+        target: TargetType,
+        tile: SourceTile,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = self.theme;
         let selected = self.target == Some(target);
         let dropdown_id = SharedString::from(format!("{}-dropdown", target.label()));
 
         div()
+            .relative()
             .flex()
             .flex_1()
+            .min_w_0()
             .overflow_hidden()
             .rounded(px(10.))
             .map(|this| glass_button(this, theme, selected))
@@ -7865,10 +8457,10 @@ impl MainWindow {
                     .aria_label(match target {
                         TargetType::Display => "Choose a display",
                         TargetType::Window => "Choose a window",
-                        _ => "Camera or audio only",
+                        _ => "Choose a camera",
                     })
                     .flex()
-                    .w(px(28.))
+                    .w(px(TILE_CHEVRON_WIDTH))
                     .rounded_r(px(9.))
                     .flex_shrink_0()
                     .items_center()
@@ -7889,7 +8481,7 @@ impl MainWindow {
                     .relative()
                     .child(
                         svg()
-                            .path("icons/chevron-down.svg")
+                            .path("icons/tile-chevron.svg")
                             .size(px(14.))
                             .text_color(if selected {
                                 theme.blue_10
@@ -7905,114 +8497,77 @@ impl MainWindow {
                             match target {
                                 TargetType::Display => tr::main::target::choose_display(),
                                 TargetType::Window => tr::main::target::choose_window(),
-                                _ => tr::main::target::solo_title(),
+                                _ => tr::main::target::choose_camera(),
                             },
                         )
                         .view(cx)
                     })
                     .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let panel = match target {
-                            TargetType::Display | TargetType::Window => Panel::Target(target),
-                            _ => Panel::Solo,
-                        };
-                        this.open_panel(panel, window, cx);
+                    .on_click(cx.listener(move |this, _, window, cx| match target {
+                        TargetType::Display | TargetType::Window => {
+                            this.open_panel(Panel::Target(target), window, cx);
+                        }
+                        _ => {
+                            this.open_panel(Panel::Device(DeviceMenu::Camera), window, cx);
+                            this.arm_camera_on_pick = true;
+                        }
                     })),
             )
+            .child(self.render_tile_number(tile, selected))
+            .children(self.render_tile_shortcut(tile, true))
     }
 
-    /// Camera Only or Audio Only, whichever the shared tile shows: the one
-    /// armed, else the last one picked.
-    fn shown_solo_target(&self) -> TargetType {
-        match self.target {
-            Some(target @ (TargetType::CameraOnly | TargetType::AudioOnly)) => target,
-            _ => self.solo_target,
-        }
-    }
-
-    /// The chevron's choices: the camera alone, or audio alone, as the same
-    /// tiles the capture sources use.
-    fn render_solo_choices(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = self.theme;
-        div().flex().flex_row().gap(px(8.)).w_full().children(
-            [TargetType::CameraOnly, TargetType::AudioOnly]
-                .into_iter()
-                .map(|kind| {
-                    let selected = self.target == Some(kind);
-                    div()
-                        .id(SharedString::from(format!("solo-{}", kind.label())))
-                        .when(self.keyboard_nav, ui::keyboard_nav::stop)
-                        .role(gpui::Role::Button)
-                        .aria_label(kind.label())
-                        .aria_selected(selected)
-                        .flex()
-                        .flex_1()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6.))
-                        .h(px(96.))
-                        .rounded(px(10.))
-                        .map(|this| glass_button(this, theme, selected))
-                        .hover(move |style| style.bg(capture_hover_fill(theme, selected)))
-                        .active(move |style| style.bg(capture_press_fill(theme, selected)))
-                        .child(
-                            svg()
-                                .path(kind.icon())
-                                .size(px(22.))
-                                .text_color(if selected {
-                                    theme.blue_10
-                                } else {
-                                    theme.gray_10
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .text_color(if selected {
-                                    theme.blue_11
-                                } else {
-                                    theme.gray_12
-                                })
-                                .child(kind.display_label()),
-                        )
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            // Picking one arms it, the way clicking its tile
-                            // does.
-                            this.solo_target = kind;
-                            this.target = Some(kind);
-                            this.close_panel(cx);
-                            this.end_capture_mode(cx);
-                            this.sync_overlays(cx);
-                            cx.notify();
-                        }))
-                }),
-        )
-    }
-
-    /// Area is a plain tile with its own border.
-    fn render_target_tile(&self, target: TargetType, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let selected = self.target == Some(target);
-
-        div()
-            .flex()
-            .flex_1()
-            .overflow_hidden()
-            .rounded(px(10.))
-            .map(|this| glass_button(this, theme, selected))
-            .child(self.target_button_inner(target, false, cx))
-    }
-
-    fn target_button_inner(
+    /// Area and Audio are plain tiles with their own border.
+    fn render_target_tile(
         &self,
         target: TargetType,
-        split: bool,
+        tile: SourceTile,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
         let selected = self.target == Some(target);
+
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .rounded(px(10.))
+            .map(|this| glass_button(this, theme, selected))
+            .child(self.target_button_inner(target, false, cx))
+            .child(self.render_tile_number(tile, selected))
+            .children(self.render_tile_shortcut(tile, false))
+    }
+
+    fn render_notes_tile(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let label = tr::main::target::notes();
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .rounded(px(10.))
+            .map(|this| glass_button(this, theme, false))
+            .child(
+                self.tile_body("notes-tile", "icons/tile-notes.svg", label, false, false)
+                    .aria_label(label)
+                    .on_click(cx.listener(|_, _, _, cx| Self::open_notes(cx))),
+            )
+            .child(self.render_tile_number(SourceTile::Notes, false))
+    }
+
+    fn tile_body(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        icon: &'static str,
+        label: &'static str,
+        selected: bool,
+        split: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
         let icon_color = if selected {
             theme.blue_10
         } else {
@@ -8023,110 +8578,131 @@ impl MainWindow {
         } else {
             theme.gray_12
         };
-
-        let icon = svg()
-            .path(target.icon())
-            .size(px(20.))
-            .flex_shrink_0()
-            .text_color(icon_color);
-
-        let base = div()
-            .id(SharedString::from(target.label()))
+        div()
+            .id(id)
             .when(self.keyboard_nav, ui::keyboard_nav::stop)
             .role(gpui::Role::Button)
-            .aria_label(target.label())
             .aria_selected(selected)
             .flex()
             .flex_1()
+            .min_w_0()
+            .flex_col()
+            .items_center()
+            .justify_end()
+            .gap(px(4.))
             .py(px(8.))
+            .px(px(TILE_LABEL_INSET))
             .when(split, |this| this.rounded_l(px(9.)))
             .when(!split, |this| this.rounded(px(9.)))
             .hover(move |style| style.bg(capture_hover_fill(theme, selected)))
             .active(move |style| style.bg(capture_press_fill(theme, selected)))
-            .on_click(cx.listener(move |this, _, _window, cx| {
-                // `toggleTargetMode`: clicking the armed tile again is a
-                // cancel, which takes the overlays down with it.
-                this.target = if this.target == Some(target) {
-                    None
-                } else {
-                    Some(target)
-                };
-                if matches!(target, TargetType::CameraOnly | TargetType::AudioOnly) {
-                    this.solo_target = target;
-                }
-                // The tile picks by hovering: a window chosen from its
-                // dropdown earlier would otherwise stay locked in, and the
-                // highlight would ignore the window under the pointer.
-                if target == TargetType::Window {
-                    this.selected_window = None;
-                }
-                this.end_capture_mode(cx);
-                this.sync_overlays(cx);
-                cx.notify();
-            }));
-
-        base.flex_col()
-            .items_center()
-            .justify_end()
-            .gap(px(4.))
-            // `pl-5` on the split controls when compact, to keep the icon
-            // optically centred against the chevron on the right.
-            .when(split, |this| this.pl(px(20.)))
-            .child(icon)
+            .child(
+                svg()
+                    .path(icon)
+                    .size(px(20.))
+                    .flex_shrink_0()
+                    .text_color(icon_color),
+            )
             .child(
                 div()
+                    .max_w_full()
+                    .truncate()
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(label_color)
-                    .child(target.display_label()),
+                    .child(label),
             )
     }
 
-    /// The teleprompter sits with the camera and microphone because that is
-    /// when you reach for it: setting up to talk to camera.
-    fn render_teleprompter_link(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let label = tr::main::header::teleprompter();
-        div()
-            .id("teleprompter")
-            .group("teleprompter")
-            .tab_index(0)
-            .when(self.keyboard_nav, ui::keyboard_nav::ring)
-            .role(gpui::Role::Button)
-            .aria_label(label)
-            .flex()
-            .flex_row()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(4.))
-            .mr(px(-4.))
-            .px(px(4.))
-            .h(px(18.))
-            .rounded(px(5.))
-            .text_size(px(10.))
-            .line_height(px(14.))
-            .text_color(theme.gray_11)
-            .hover(move |style| style.bg(glass_hover(theme)).text_color(theme.gray_12))
-            .child(
-                svg()
-                    .path("icons/scan-text.svg")
-                    .size(px(11.))
-                    .text_color(theme.gray_11)
-                    .group_hover("teleprompter", |style| style.text_color(theme.gray_12)),
-            )
-            .child(label)
-            .on_click(cx.listener(|_, _, _window, cx| {
-                cx.defer(app_windows::open_teleprompter);
-            }))
+    fn target_button_inner(
+        &self,
+        target: TargetType,
+        split: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let selected = self.target == Some(target);
+        self.tile_body(
+            SharedString::from(target.label()),
+            target.icon(),
+            target.display_label(),
+            selected,
+            split,
+        )
+        .aria_label(target.label())
+        .on_click(cx.listener(move |this, _, _window, cx| {
+            this.toggle_target(target, cx);
+        }))
+    }
+
+    /// A tile click. `toggleTargetMode`: clicking the armed tile again is a
+    /// cancel, which takes the overlays down with it.
+    fn toggle_target(&mut self, target: TargetType, cx: &mut Context<Self>) {
+        self.screenshot_hidden_target = None;
+        self.target = if self.target == Some(target) {
+            None
+        } else {
+            Some(target)
+        };
+        // The tile picks by hovering: a window chosen from its dropdown
+        // earlier would otherwise stay locked in, and the highlight would
+        // ignore the window under the pointer.
+        if target == TargetType::Window {
+            self.selected_window = None;
+        }
+        self.end_capture_mode(cx);
+        self.sync_overlays(cx);
+        cx.notify();
+    }
+
+    fn arm_target(&mut self, target: TargetType, cx: &mut Context<Self>) {
+        self.screenshot_hidden_target = None;
+        self.target = Some(target);
+        self.end_capture_mode(cx);
+        self.sync_overlays(cx);
+        cx.notify();
+    }
+
+    fn open_notes(cx: &mut Context<Self>) {
+        cx.defer(|cx| crate::meetings_ui::documents::open(None, cx));
+    }
+
+    fn activate_tile(&mut self, tile: SourceTile, cx: &mut Context<Self>) {
+        match tile.target() {
+            Some(target) => self.toggle_target(target, cx),
+            None => Self::open_notes(cx),
+        }
+    }
+
+    fn tile_key_blockers(&self, window: &Window, cx: &gpui::App) -> TileKeyBlockers {
+        TileKeyBlockers {
+            text_focused: self.search_input.read(cx).is_focused(window),
+            menu_open: self.panel.is_some() || self.mode_hover.visible.is_some(),
+            prompt_open: self.microphone_warning.is_some()
+                || self.sign_in_prompt.is_some()
+                || self.idle_error(cx).is_some()
+                || app_windows::clean_capture_pending(cx),
+            recording: self.session.read(cx).phase != Phase::Idle,
+        }
     }
 
     /// `BaseControls`: camera, microphone, system audio.
     fn render_base_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let measured = self.base_controls_height.clone();
         div()
+            .relative()
             .flex()
             .flex_col()
             .gap(px(8.))
             .w_full()
+            .flex_shrink_0()
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| measured.set(bounds.size.height.as_f32()),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(
                 div()
                     .flex()
@@ -8134,6 +8710,7 @@ impl MainWindow {
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
+                    .h(px(18.))
                     .px(px(4.))
                     .child(
                         div()
@@ -8143,8 +8720,7 @@ impl MainWindow {
                             .line_height(px(14.))
                             .text_color(self.theme.gray_11)
                             .child(tr::main::device::heading()),
-                    )
-                    .child(self.render_teleprompter_link(cx)),
+                    ),
             )
             .child(
                 div().flex().flex_col().child(
@@ -8195,7 +8771,7 @@ impl MainWindow {
                 div().flex().flex_col().child(
                     self.render_device_row(
                         "microphone-row",
-                        "icons/microphone.svg",
+                        "icons/tile-audio.svg",
                         self.microphone
                             .as_ref()
                             .map(|mic| mic.name.clone())
@@ -9184,5 +9760,189 @@ mod library_notes_tests {
         );
         assert!(LibraryKind::Notes.settings_page().is_none());
         assert!(LibraryKind::Recordings.settings_page().is_some());
+    }
+}
+
+#[cfg(test)]
+mod tile_key_tests {
+    use super::*;
+
+    fn press(key: &str) -> gpui::Keystroke {
+        gpui::Keystroke::parse(key).unwrap()
+    }
+
+    #[test]
+    fn number_keys_follow_the_tile_order() {
+        let tiles: Vec<_> = ["1", "2", "3", "4", "5", "6"]
+            .into_iter()
+            .map(|key| tile_for_key(&press(key), false, TileKeyBlockers::default(), false))
+            .collect();
+        assert_eq!(
+            tiles,
+            SourceTile::ALL.map(Some).to_vec(),
+            "1 Display, 2 Window, 3 Area, 4 Camera, 5 Audio, 6 Notes"
+        );
+        assert_eq!(SourceTile::Camera.target(), Some(TargetType::CameraOnly));
+        assert_eq!(SourceTile::Audio.target(), Some(TargetType::AudioOnly));
+        assert_eq!(SourceTile::Notes.target(), None);
+        for key in ["0", "7", "9", "a", "space"] {
+            assert_eq!(
+                tile_for_key(&press(key), false, TileKeyBlockers::default(), false),
+                None,
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn modified_or_repeated_presses_are_not_tile_clicks() {
+        for key in ["cmd-1", "ctrl-2", "alt-3", "shift-4", "fn-5", "secondary-6"] {
+            assert_eq!(
+                tile_for_key(&press(key), false, TileKeyBlockers::default(), false),
+                None,
+                "{key}"
+            );
+        }
+        assert_eq!(
+            tile_for_key(&press("1"), true, TileKeyBlockers::default(), false),
+            None
+        );
+    }
+
+    #[test]
+    fn screenshot_mode_keeps_display_window_and_area_on_their_numbers() {
+        let shown: Vec<_> = SourceTile::ALL
+            .into_iter()
+            .filter(|tile| tile.shown(true))
+            .collect();
+        assert_eq!(
+            shown,
+            [SourceTile::Display, SourceTile::Window, SourceTile::Area]
+        );
+        for (key, tile) in [
+            ("1", SourceTile::Display),
+            ("2", SourceTile::Window),
+            ("3", SourceTile::Area),
+        ] {
+            assert_eq!(
+                tile_for_key(&press(key), false, TileKeyBlockers::default(), true),
+                Some(tile)
+            );
+        }
+        for key in ["4", "5", "6"] {
+            assert_eq!(
+                tile_for_key(&press(key), false, TileKeyBlockers::default(), true),
+                None,
+                "{key} has no tile in screenshot mode"
+            );
+        }
+        assert!(SourceTile::ALL.into_iter().all(|tile| tile.shown(false)));
+    }
+
+    #[test]
+    fn the_tile_grid_eases_between_layouts_and_reverses_from_where_it_is() {
+        let start = std::time::Instant::now();
+        let mut morph = TileMorph {
+            from: 0.,
+            to: 0.,
+            since: None,
+        };
+        morph.aim(1., start, true);
+        let (mid, moving) = morph.level(start + TILE_MORPH / 2);
+        assert!(mid > 0. && mid < 1. && moving);
+        morph.aim(0., start + TILE_MORPH / 2, true);
+        assert!((morph.level(start + TILE_MORPH / 2).0 - mid).abs() < 1e-5);
+        assert_eq!(morph.level(start + TILE_MORPH * 3), (0., false));
+        morph.aim(1., start, false);
+        assert_eq!(morph.level(start), (1., false));
+    }
+
+    #[test]
+    fn a_focused_field_menu_prompt_or_recording_blocks_the_keys() {
+        let blocked = [
+            TileKeyBlockers {
+                text_focused: true,
+                ..Default::default()
+            },
+            TileKeyBlockers {
+                menu_open: true,
+                ..Default::default()
+            },
+            TileKeyBlockers {
+                prompt_open: true,
+                ..Default::default()
+            },
+            TileKeyBlockers {
+                recording: true,
+                ..Default::default()
+            },
+        ];
+        for blockers in blocked {
+            for tile in SourceTile::ALL {
+                assert_eq!(
+                    tile_for_key(&press(tile.number_label()), false, blockers, false),
+                    None,
+                    "{tile:?} with {blockers:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod after_screenshot_tests {
+    use super::*;
+    use crate::store::PostScreenshotBehaviour;
+
+    #[test]
+    fn the_two_switches_map_onto_every_behaviour_and_back() {
+        for (copy, editor, behaviour) in [
+            (true, true, PostScreenshotBehaviour::CopyAndOpenEditor),
+            (true, false, PostScreenshotBehaviour::Copy),
+            (false, true, PostScreenshotBehaviour::OpenEditor),
+            (false, false, PostScreenshotBehaviour::Save),
+        ] {
+            assert_eq!(after_screenshot_behaviour(copy, editor), behaviour);
+            assert_eq!(
+                (behaviour.copies(), behaviour.opens_editor()),
+                (copy, editor)
+            );
+        }
+    }
+
+    #[test]
+    fn shortcut_setup_starts_on_the_first_unbound_screenshot_action() {
+        assert_eq!(
+            first_unbound_screenshot_action([false; 3]),
+            "screenshotDisplay"
+        );
+        assert_eq!(
+            first_unbound_screenshot_action([true, false, false]),
+            "screenshotWindow"
+        );
+        assert_eq!(
+            first_unbound_screenshot_action([true, true, false]),
+            "screenshotArea"
+        );
+        assert_eq!(
+            first_unbound_screenshot_action([false, true, true]),
+            "screenshotDisplay"
+        );
+        assert_eq!(first_unbound_screenshot_action([true; 3]), "screenshotArea");
+    }
+
+    #[test]
+    fn tile_chips_read_like_the_shortcuts_page() {
+        let hotkey = crate::store::Hotkey {
+            code: "Digit4".to_string(),
+            meta: false,
+            ctrl: false,
+            alt: true,
+            shift: true,
+        };
+        let chip = crate::settings_pages::hotkey_inline_text(&hotkey);
+        #[cfg(target_os = "macos")]
+        assert_eq!(chip, "\u{2325}\u{21e7}4");
+        assert!(chip.ends_with('4'));
     }
 }
