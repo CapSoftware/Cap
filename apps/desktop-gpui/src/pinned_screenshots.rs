@@ -96,7 +96,7 @@ mod curves {
     const CSS_EASE: Easing = Easing::CubicBezier(0.25, 0.1, 0.25, 1.);
     pub const APPEAR_FROM_SCALE: f32 = 0.7;
     pub const APPEAR_SCALE: Curve = Curve::new(225, Easing::CubicBezier(0., 0.8, 0.05, 0.9));
-    pub const APPEAR_ALPHA: Curve = Curve::new(225, Easing::CubicBezier(0., 0.5, 0.07, 0.84));
+    pub const APPEAR_ALPHA: Curve = Curve::new(250, Easing::CubicBezier(0., 0.5, 0.07, 0.84));
     pub const CHROME_IN: Curve = Curve::new(211, CSS_EASE);
     pub const CHROME_OUT: Curve = Curve::new(164, Easing::CubicBezier(0.4, 0.43, 0.29, 0.89));
     pub const LOCKED_FADE: Curve = Curve::new(188, CSS_EASE);
@@ -1318,7 +1318,10 @@ impl PinView {
         retarget(&mut self.scale, curves::CLOSE_TO_SCALE, curves::CLOSE_SCALE, now);
         retarget(&mut self.alpha, 0., curves::CLOSE_ALPHA, now);
         self.sync_transitions(cx);
-        let done = curves::CLOSE_SCALE.total().max(curves::CLOSE_ALPHA.total());
+        // The close starts on its first drawn frame, a few frames from now;
+        // the window goes once that last frame has been shown.
+        let done = curves::CLOSE_SCALE.total().max(curves::CLOSE_ALPHA.total())
+            + Duration::from_millis(60);
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(done).await;
             this.update_in(cx, |_, window, _| window.remove_window()).ok();
