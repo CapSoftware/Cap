@@ -221,7 +221,9 @@ export const getVideosByFolderId = Effect.fn(function* (
 					: db
 							.select({ id: videos.id })
 							.from(videos)
-							.where(eq(videos.folderId, folderId))
+							.where(
+								and(eq(videos.folderId, folderId), isNull(videos.archivedAt)),
+							)
 							.orderBy(desc(videos.effectiveCreatedAt), desc(videos.id))
 							.as("folder_videos_page");
 
@@ -238,8 +240,8 @@ export const getVideosByFolderId = Effect.fn(function* (
 				duration: videos.duration,
 				settings: videos.settings,
 				orgId: videos.orgId,
-				totalComments: sql<number>`COUNT(DISTINCT CASE WHEN ${comments.type} = 'text' THEN ${comments.id} END)`,
-				totalReactions: sql<number>`COUNT(DISTINCT CASE WHEN ${comments.type} = 'emoji' THEN ${comments.id} END)`,
+				totalComments: sql<number>`(SELECT COUNT(*) FROM ${comments} WHERE ${comments.videoId} = ${videos.id} AND ${comments.type} = 'text')`,
+				totalReactions: sql<number>`(SELECT COUNT(*) FROM ${comments} WHERE ${comments.videoId} = ${videos.id} AND ${comments.type} = 'emoji')`,
 				sharedOrganizations: sql<
 					{
 						id: string;
@@ -269,7 +271,6 @@ export const getVideosByFolderId = Effect.fn(function* (
 			})
 			.from(videos)
 			.innerJoin(folderVideosPage, eq(videos.id, folderVideosPage.id))
-			.leftJoin(comments, eq(videos.id, comments.videoId))
 			.leftJoin(sharedVideos, eq(videos.id, sharedVideos.videoId))
 			.leftJoin(
 				organizations,
@@ -419,6 +420,7 @@ export const getChildFolders = Effect.fn(function* (
 				: sql<number>`(
 						SELECT COUNT(*) FROM ${videos}
 						WHERE ${videos.folderId} = ${folders.id}
+							AND ${videos.archivedAt} IS NULL
 					)`;
 
 	const childFolders = yield* db.use((db) =>
