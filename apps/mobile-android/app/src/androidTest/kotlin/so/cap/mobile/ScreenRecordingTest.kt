@@ -11,6 +11,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -19,6 +20,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.util.regex.Pattern
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -33,6 +35,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.DeepLink
+import so.cap.mobile.app.AppModel
 import so.cap.mobile.app.LiveKind
 import so.cap.mobile.app.LivePhase
 import so.cap.mobile.app.LiveState
@@ -206,6 +209,27 @@ class ScreenRecordingTest {
         }
 
         runBlocking { app.services.removeLocalData() }
+
+        assertEquals(ScreenRecordingState.Idle, ScreenRecordingService.current.value)
+        assertFalse(app.packageName in shell("dumpsys media_projection"))
+        assertEquals(
+            emptyList<String>(),
+            app.services.recordingUploads.root.list().orEmpty().toList(),
+        )
+    }
+
+    @Test
+    fun signingOutFromCapDuringARecordingStopsItBeforeRemovingItsFiles() {
+        relay.createsRecordings = true
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        runBlocking {
+            ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+        }
+        var signOut: Job? = null
+        scenario.onActivity { signOut = ViewModelProvider(it)[AppModel::class.java].signOut() }
+
+        runBlocking { checkNotNull(signOut).join() }
 
         assertEquals(ScreenRecordingState.Idle, ScreenRecordingService.current.value)
         assertFalse(app.packageName in shell("dumpsys media_projection"))
