@@ -443,6 +443,9 @@ pub struct TargetSelect {
     pub recording_mode: Mode,
     pub cursor_display: Option<DisplayId>,
     pub hovered_window: Option<HoveredWindow>,
+    /// The window probe has run since the window picker was armed, so a
+    /// `None` hover means "no window there" rather than "not looked yet".
+    pub window_probed: bool,
     /// A window locked in by a click (or seeded from the main window's picker),
     /// which the highlight sticks to until another window is clicked.
     pub pinned_window: Option<HoveredWindow>,
@@ -531,6 +534,7 @@ impl TargetSelect {
             recording_mode: Mode::Instant,
             cursor_display: None,
             hovered_window: None,
+            window_probed: false,
             pinned_window: None,
             microphone_fill: 0.,
             icons: HashMap::new(),
@@ -574,6 +578,7 @@ impl TargetSelect {
         }
         self.mode = mode;
         self.hovered_window = None;
+        self.window_probed = false;
         if mode.is_some() {
             self.start_polling(cx);
         } else {
@@ -702,6 +707,9 @@ impl TargetSelect {
                         this.microphone_fill = microphone_fill;
                         this.cursor_display = display;
                         this.hovered_window = window;
+                        if want_window {
+                            this.window_probed = true;
+                        }
                         if changed {
                             cx.notify();
                         }
@@ -2985,6 +2993,7 @@ impl OverlayWindow {
         // picker's poll and the stack stays empty.
         let listed = self.window_stack_loaded && cfg!(target_os = "macos");
         let select = self.select.read(cx);
+        let looked = listed || (!cfg!(target_os = "macos") && select.window_probed);
         let hovered = if listed {
             self.window_hover.clone()
         } else {
@@ -3014,7 +3023,7 @@ impl OverlayWindow {
                 crate::capture_overlay::visible_parts(as_tuple(active), &front)
             }
             // Over the desktop the whole display is what a click takes.
-            None if (listed || !cfg!(target_os = "macos")) && self.pointer.is_some() => {
+            None if looked && self.pointer.is_some() => {
                 let all: Vec<_> = stack.iter().map(as_tuple).collect();
                 crate::capture_overlay::visible_parts(
                     (0., 0., self.display_size.0, self.display_size.1),
@@ -3051,11 +3060,13 @@ impl OverlayWindow {
                             .update(cx, |select, cx| select.set_pinned(picked, cx));
                         this.capture_screenshot(ScreenCaptureTarget::Window { id }, modifiers, cx);
                     }
-                    // The desktop: the display is what it shows.
-                    None => {
+                    // The desktop: the display is what it shows. Only once the
+                    // lookup has run; before that a click takes nothing.
+                    None if listed || this.select.read(cx).window_probed => {
                         let id = this.display_id.clone();
                         this.capture_screenshot(ScreenCaptureTarget::Display { id }, modifiers, cx);
                     }
+                    None => {}
                 }
             }))
             .children(tint.into_iter().map(|(x, y, width, height)| {
