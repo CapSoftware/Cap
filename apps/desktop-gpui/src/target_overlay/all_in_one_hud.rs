@@ -6,16 +6,19 @@
 use super::*;
 use crate::all_in_one::{self, HudKey, HudMode, RememberedArea, SizeEdit, SizeField};
 
-const BUTTON_WIDTH: f32 = 68.;
-const BUTTON_HEIGHT: f32 = 52.;
+// The measured reference: 64 x 48 buttons, 42 x 24 size fields, the pair of
+// pills about 694 pt wide.
+const BUTTON_WIDTH: f32 = 64.;
+const BUTTON_HEIGHT: f32 = 48.;
 const PILL_PADDING: f32 = 6.;
 const PILL_HEIGHT: f32 = BUTTON_HEIGHT + PILL_PADDING * 2.;
-const PILL_RADIUS: f32 = 18.;
-const PILL_GAP: f32 = 12.;
+const PILL_RADIUS: f32 = 16.;
+const PILL_GAP: f32 = 10.;
 const DIVIDER_WIDTH: f32 = 9.;
 const MODE_BAR_WIDTH: f32 = BUTTON_WIDTH * 7. + DIVIDER_WIDTH * 2. + PILL_PADDING * 2.;
-const FIELD_WIDTH: f32 = 64.;
-const SIZE_PILL_WIDTH: f32 = 268.;
+const FIELD_WIDTH: f32 = 42.;
+const FIELD_HEIGHT: f32 = 24.;
+const SIZE_PILL_WIDTH: f32 = 228.;
 const HUD_WIDTH: f32 = MODE_BAR_WIDTH + PILL_GAP + SIZE_PILL_WIDTH;
 
 /// The HUD's own state on one display's overlay.
@@ -23,6 +26,8 @@ const HUD_WIDTH: f32 = MODE_BAR_WIDTH + PILL_GAP + SIZE_PILL_WIDTH;
 pub(super) struct Hud {
     edit: Option<SizeEdit>,
     ratio_menu: Option<crate::ui::MenuState>,
+    /// The selection before the fullscreen toggle grew it to the display.
+    before_fullscreen: Option<AreaRect>,
 }
 
 fn mode_id(mode: HudMode) -> &'static str {
@@ -61,6 +66,11 @@ fn mode_label(mode: HudMode) -> &'static str {
     }
 }
 
+/// The hint names the mode and its keys on one line: "Capture Area (A)".
+fn mode_hint(mode: HudMode) -> String {
+    tr::all_in_one::hint::with_key(mode_title(mode), mode.hint_keys())
+}
+
 fn mode_title(mode: HudMode) -> &'static str {
     match mode {
         HudMode::Area => tr::all_in_one::hint::area(),
@@ -75,7 +85,7 @@ fn mode_title(mode: HudMode) -> &'static str {
 
 fn ratio_label(ratio: Option<(u32, u32)>) -> String {
     match ratio {
-        Some((width, height)) => format!("{width}:{height}"),
+        Some(ratio) => all_in_one::ratio_text(ratio, tr::all_in_one::ratio::square()),
         None => tr::all_in_one::ratio::freeform().to_string(),
     }
 }
@@ -212,6 +222,15 @@ impl OverlayWindow {
             }
         }
         cx.notify();
+    }
+
+    fn hud_toggle_fullscreen(&mut self, cx: &mut Context<Self>) {
+        self.hud.ratio_menu = None;
+        self.hud_commit_edit(cx);
+        let (to, before) =
+            all_in_one::toggle_fullscreen(self.crop, self.hud.before_fullscreen, self.display_size);
+        self.hud.before_fullscreen = before;
+        self.reshape_area(to, cx);
     }
 
     fn hud_open_ratio_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
@@ -398,9 +417,9 @@ impl OverlayWindow {
             let ready = enabled && (mode != HudMode::Area || has_area);
             let id = mode_id(mode);
             let hint = if enabled {
-                Hint::new(mode_title(mode)).body(tr::all_in_one::hint::key(mode.key_label()))
+                Hint::new(mode_hint(mode))
             } else {
-                Hint::new(mode_title(mode)).body(tr::all_in_one::hint::not_available())
+                Hint::new(mode_hint(mode)).body(tr::all_in_one::hint::not_available())
             };
             let button = div()
                 .id(id)
@@ -411,8 +430,8 @@ impl OverlayWindow {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(5.))
-                .rounded(px(12.))
+                .gap(px(4.))
+                .rounded(px(10.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(ready, |button| {
                     button
@@ -427,12 +446,12 @@ impl OverlayWindow {
                 .child(
                     svg()
                         .path(mode_icon(mode))
-                        .size(px(20.))
+                        .size(px(18.))
                         .text_color(gpui::hsla(0., 0., 1., 0.92)),
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(10.5))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(gpui::hsla(0., 0., 1., 0.82))
                         .whitespace_nowrap()
@@ -461,12 +480,12 @@ impl OverlayWindow {
         div()
             .id(id)
             .w(px(FIELD_WIDTH))
-            .h(px(34.))
+            .h(px(FIELD_HEIGHT))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(10.))
+            .rounded(px(6.))
             .bg(gpui::hsla(0., 0., 1., 0.08))
             .border_1()
             .border_color(if edit.is_some() {
@@ -474,7 +493,7 @@ impl OverlayWindow {
             } else {
                 gpui::hsla(0., 0., 1., 0.)
             })
-            .text_size(px(15.))
+            .text_size(px(13.))
             .font_weight(FontWeight::NORMAL)
             .text_color(if value.is_some() {
                 gpui::hsla(0., 0., 1., 0.95)
@@ -500,20 +519,41 @@ impl OverlayWindow {
                     .child(text),
             )
             .when(edit.is_some_and(|edit| !edit.replace), |field_box| {
-                field_box.child(div().ml(px(1.)).w(px(1.5)).h(px(16.)).bg(gpui::white()))
+                field_box.child(div().ml(px(1.)).w(px(1.5)).h(px(14.)).bg(gpui::white()))
             })
     }
 
     fn render_size_pill(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locked = self.area_ratio.is_some();
-        let ratio = div()
-            .id("aio-ratio")
-            .h(px(34.))
-            .px(px(8.))
+        let toggle = div()
+            .id("aio-fullscreen-toggle")
+            .size(px(28.))
+            .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(5.))
-            .rounded(px(10.))
+            .justify_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(|style| style.bg(gpui::hsla(0., 0., 1., 0.1)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.hud_toggle_fullscreen(cx);
+            }))
+            .child(
+                svg()
+                    .path("icons/enlarge.svg")
+                    .size(px(14.))
+                    .text_color(gpui::hsla(0., 0., 1., 0.85)),
+            );
+        let ratio = div()
+            .id("aio-ratio")
+            .h(px(28.))
+            .px(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .rounded(px(8.))
             .cursor_pointer()
             .when(locked, |button| button.bg(gpui::hsla(0., 0., 1., 0.12)))
             .hover(|style| style.bg(gpui::hsla(0., 0., 1., 0.1)))
@@ -525,21 +565,13 @@ impl OverlayWindow {
             .child(
                 svg()
                     .path("icons/crop.svg")
-                    .size(px(17.))
+                    .size(px(16.))
                     .text_color(gpui::hsla(0., 0., 1., 0.92)),
             )
-            .when(locked, |button| {
-                button.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(gpui::hsla(0., 0., 1., 0.85))
-                        .child(ratio_label(self.area_ratio)),
-                )
-            })
             .child(
                 svg()
                     .path("icons/chevron-down.svg")
-                    .size(px(11.))
+                    .size(px(10.))
                     .text_color(gpui::hsla(0., 0., 1., 0.7)),
             );
         self.hud_pill()
@@ -549,11 +581,17 @@ impl OverlayWindow {
             .child(self.render_size_field(SizeField::Width, cx))
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(11.))
                     .text_color(gpui::hsla(0., 0., 1., 0.55))
-                    .child("x"),
+                    .child("×"),
             )
             .child(self.render_size_field(SizeField::Height, cx))
+            .child(self.hinted(
+                toggle,
+                "aio-fullscreen-toggle",
+                Hint::new(tr::all_in_one::hint::toggle_fullscreen()),
+                cx,
+            ))
             .child(Self::hud_divider())
             .child(self.hinted(
                 ratio,

@@ -4680,7 +4680,8 @@ window = "Ventana"
 [all_in_one.hint]
 area = "Capturar área"
 fullscreen = "Capturar pantalla completa"
-key = "Atajo: {key}"
+toggle_fullscreen = "Alternar pantalla completa"
+with_key = "{action} ({key})"
 not_available = "Aún no disponible"
 record = "Grabar pantalla"
 scrolling = "Captura con desplazamiento"
@@ -4690,6 +4691,7 @@ window = "Capturar ventana"
 
 [all_in_one.ratio]
 freeform = "Libre"
+square = "Cuadrado"
 title = "Relación de aspecto"
 
 [all_in_one.settings]

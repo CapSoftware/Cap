@@ -4680,7 +4680,8 @@ window = "窗口"
 [all_in_one.hint]
 area = "截取区域"
 fullscreen = "截取全屏"
-key = "快捷键：{key}"
+toggle_fullscreen = "切换全屏"
+with_key = "{action}（{key}）"
 not_available = "暂不可用"
 record = "录制屏幕"
 scrolling = "滚动截图"
@@ -4690,6 +4691,7 @@ window = "截取窗口"
 
 [all_in_one.ratio]
 freeform = "自由"
+square = "正方形"
 title = "宽高比"
 
 [all_in_one.settings]

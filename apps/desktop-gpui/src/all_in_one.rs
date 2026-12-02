@@ -70,6 +70,14 @@ impl HudMode {
         }
     }
 
+    /// The keys a hint names, which for Window is two.
+    pub fn hint_keys(self) -> &'static str {
+        match self {
+            Self::Window => "Space/W",
+            mode => mode.key_label(),
+        }
+    }
+
     pub fn divider_before(self) -> bool {
         matches!(self, Self::Text | Self::Record)
     }
@@ -118,15 +126,45 @@ pub fn key_action(key: &str, secondary: bool, other: bool) -> Option<HudKey> {
 // Aspect ratios
 // ---------------------------------------------------------------------------
 
-/// The ratio menu, `None` first for a free selection.
-pub const RATIOS: [Option<(u32, u32)>; 6] = [
+/// The ratio menu, `None` first for a free selection, then the landscape
+/// ratios from square up, then the portrait ones. 1.85 : 1 and 2.35 : 1 are
+/// kept as hundredths.
+pub const RATIOS: [Option<(u32, u32)>; 14] = [
     None,
-    Some((16, 9)),
-    Some((4, 3)),
-    Some((5, 4)),
-    Some((9, 16)),
     Some((1, 1)),
+    Some((5, 4)),
+    Some((4, 3)),
+    Some((7, 5)),
+    Some((3, 2)),
+    Some((16, 10)),
+    Some((16, 9)),
+    Some((185, 100)),
+    Some((235, 100)),
+    Some((4, 5)),
+    Some((3, 4)),
+    Some((2, 3)),
+    Some((9, 16)),
 ];
+
+/// A ratio as the menu writes it: `16 : 9`, `1.85 : 1`, and the 1 : 1, 5 : 4
+/// and 3 : 2 rows with their other name. `square` is the translated word.
+pub fn ratio_text((width, height): (u32, u32), square: &str) -> String {
+    let side = |value: u32| {
+        if height == 100 {
+            let text = format!("{:.2}", value as f32 / 100.);
+            text.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            value.to_string()
+        }
+    };
+    let base = format!("{} : {}", side(width), side(height));
+    match (width, height) {
+        (1, 1) => format!("{base} ({square})"),
+        (5, 4) => format!("{base} (10 : 8)"),
+        (3, 2) => format!("{base} (6 : 4)"),
+        _ => base,
+    }
+}
 
 pub fn ratio_value((width, height): (u32, u32)) -> f32 {
     width as f32 / height.max(1) as f32
@@ -284,37 +322,59 @@ fn fit(rect: AreaRect, display: (f32, f32)) -> AreaRect {
 // Placement
 // ---------------------------------------------------------------------------
 
-/// Space between the selection and the HUD, and the HUD and the screen edge.
-pub const HUD_GAP: f32 = 14.;
+/// Space between the selection and the HUD.
+pub const SELECTION_GAP: f32 = 30.;
+/// Space kept between the HUD and the edge of the work area.
+pub const EDGE_MARGIN: f32 = 14.;
 
-/// Where the HUD's top-left goes. Below the selection when there is room,
+/// Where the HUD's top-left goes. 30 pt below the selection when there is room,
 /// above it when not, inside its bottom edge when neither fits; centred on
 /// the selection and kept inside the work area. With no selection it sits
 /// centred near the bottom of the work area.
 pub fn hud_position(selection: Option<AreaRect>, hud: (f32, f32), work: AreaRect) -> (f32, f32) {
-    let left = work.x + HUD_GAP;
-    let right = (work.x + work.width - hud.0 - HUD_GAP).max(left);
+    let left = work.x + EDGE_MARGIN;
+    let right = (work.x + work.width - hud.0 - EDGE_MARGIN).max(left);
     let clamp_x = |x: f32| x.clamp(left, right);
     let bottom = work.y + work.height;
     let Some(selection) = selection else {
         return (
             clamp_x(work.x + (work.width - hud.0) / 2.),
-            (bottom - hud.1 - HUD_GAP * 4.).max(work.y),
+            (bottom - hud.1 - EDGE_MARGIN * 4.).max(work.y),
         );
     };
     let x = clamp_x(selection.x + (selection.width - hud.0) / 2.);
-    let below = selection.y + selection.height + HUD_GAP;
-    let above = selection.y - HUD_GAP - hud.1;
-    let y = if below + hud.1 <= bottom - HUD_GAP {
+    let below = selection.y + selection.height + SELECTION_GAP;
+    let above = selection.y - SELECTION_GAP - hud.1;
+    let y = if below + hud.1 <= bottom - EDGE_MARGIN {
         below
-    } else if above >= work.y + HUD_GAP {
+    } else if above >= work.y + EDGE_MARGIN {
         above
     } else {
-        (selection.y + selection.height - hud.1 - HUD_GAP)
-            .min(bottom - hud.1 - HUD_GAP)
+        (selection.y + selection.height - hud.1 - EDGE_MARGIN)
+            .min(bottom - hud.1 - EDGE_MARGIN)
             .max(work.y)
     };
     (x, y)
+}
+
+/// The size pill's fullscreen toggle: a selection that is not the whole
+/// display grows to it, remembering where it was; the whole display goes
+/// back to that. Returns the new selection and what to remember.
+pub fn toggle_fullscreen(
+    selection: Option<AreaRect>,
+    before: Option<AreaRect>,
+    display: (f32, f32),
+) -> (AreaRect, Option<AreaRect>) {
+    let full = AreaRect {
+        x: 0.,
+        y: 0.,
+        width: display.0,
+        height: display.1,
+    };
+    match (selection, before) {
+        (Some(selection), Some(before)) if selection == full => (before, None),
+        (selection, _) => (full, selection.filter(|selection| *selection != full)),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -730,9 +790,52 @@ mod tests {
     #[test]
     fn ratio_menu_lists_freeform_and_the_presets_once() {
         assert_eq!(RATIOS[0], None);
-        for wanted in [(16, 9), (4, 3), (5, 4), (9, 16), (1, 1)] {
-            assert_eq!(RATIOS.iter().filter(|r| **r == Some(wanted)).count(), 1);
+        let labels: Vec<String> = RATIOS
+            .iter()
+            .flatten()
+            .map(|ratio| ratio_text(*ratio, "Square"))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "1 : 1 (Square)",
+                "5 : 4 (10 : 8)",
+                "4 : 3",
+                "7 : 5",
+                "3 : 2 (6 : 4)",
+                "16 : 10",
+                "16 : 9",
+                "1.85 : 1",
+                "2.35 : 1",
+                "4 : 5",
+                "3 : 4",
+                "2 : 3",
+                "9 : 16",
+            ]
+        );
+        for ratio in RATIOS.iter().flatten() {
+            assert_eq!(RATIOS.iter().filter(|r| **r == Some(*ratio)).count(), 1);
         }
+        assert!((ratio_value((185, 100)) - 1.85).abs() < 1e-6);
+    }
+
+    #[test]
+    fn window_hints_name_both_keys() {
+        assert_eq!(HudMode::Window.hint_keys(), "Space/W");
+        assert_eq!(HudMode::Timer.hint_keys(), "T");
+    }
+
+    #[test]
+    fn the_fullscreen_toggle_grows_then_goes_back() {
+        let area = rect(100., 100., 600., 400.);
+        let (full, before) = toggle_fullscreen(Some(area), None, DISPLAY);
+        assert_eq!(full, rect(0., 0., 1440., 900.));
+        assert_eq!(before, Some(area));
+        let (back, before) = toggle_fullscreen(Some(full), before, DISPLAY);
+        assert_eq!((back, before), (area, None));
+        // Already whole, with nothing to go back to: it stays whole.
+        assert_eq!(toggle_fullscreen(Some(full), None, DISPLAY), (full, None));
+        assert_eq!(toggle_fullscreen(None, None, DISPLAY), (full, None));
     }
 
     #[test]
@@ -837,20 +940,20 @@ mod tests {
         let work = rect(0., 25., 1440., 800.);
         let hud = (800., 64.);
         let (x, y) = hud_position(Some(rect(320., 100., 800., 300.)), hud, work);
-        assert_eq!((x, y), (320., 400. + HUD_GAP));
+        assert_eq!((x, y), (320., 430.));
         let (_, y) = hud_position(Some(rect(320., 500., 800., 300.)), hud, work);
-        assert_eq!(y, 500. - HUD_GAP - 64.);
+        assert_eq!(y, 500. - 30. - 64.);
         let (_, y) = hud_position(Some(rect(0., 25., 1440., 800.)), hud, work);
-        assert_eq!(y, 825. - 64. - HUD_GAP);
+        assert_eq!(y, 825. - 64. - EDGE_MARGIN);
     }
 
     #[test]
     fn the_hud_stays_inside_the_work_area_horizontally() {
         let work = rect(0., 0., 1440., 900.);
         let (x, _) = hud_position(Some(rect(0., 100., 40., 40.)), (800., 64.), work);
-        assert_eq!(x, HUD_GAP);
+        assert_eq!(x, EDGE_MARGIN);
         let (x, _) = hud_position(Some(rect(1400., 100., 40., 40.)), (800., 64.), work);
-        assert_eq!(x, 1440. - 800. - HUD_GAP);
+        assert_eq!(x, 1440. - 800. - EDGE_MARGIN);
         let (x, y) = hud_position(None, (800., 64.), work);
         assert_eq!(x, 320.);
         assert!(y + 64. <= 900. && y > 700.);

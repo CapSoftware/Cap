@@ -341,15 +341,17 @@ fn english_matches_the_literals_it_replaced() {
         (tr::all_in_one::mode::text_capture(), "Text".into()),
         (tr::all_in_one::mode::timer(), "Timer".into()),
         (tr::all_in_one::mode::window(), "Window".into()),
-        (tr::all_in_one::hint::area(), "Capture area".into()),
-        (tr::all_in_one::hint::fullscreen(), "Capture fullscreen".into()),
+        (tr::all_in_one::hint::area(), "Capture Area".into()),
+        (tr::all_in_one::hint::fullscreen(), "Capture Fullscreen".into()),
+        (tr::all_in_one::hint::toggle_fullscreen(), "Toggle fullscreen".into()),
         (tr::all_in_one::hint::not_available(), "Not available yet".into()),
-        (tr::all_in_one::hint::record(), "Record screen".into()),
-        (tr::all_in_one::hint::scrolling(), "Scrolling capture".into()),
-        (tr::all_in_one::hint::text_capture(), "Capture text".into()),
-        (tr::all_in_one::hint::timer(), "Self-timer".into()),
-        (tr::all_in_one::hint::window(), "Capture window".into()),
+        (tr::all_in_one::hint::record(), "Record Screen".into()),
+        (tr::all_in_one::hint::scrolling(), "Scrolling Capture".into()),
+        (tr::all_in_one::hint::text_capture(), "Capture Text".into()),
+        (tr::all_in_one::hint::timer(), "Self-Timer".into()),
+        (tr::all_in_one::hint::window(), "Capture Window".into()),
         (tr::all_in_one::ratio::freeform(), "Freeform".into()),
+        (tr::all_in_one::ratio::square(), "Square".into()),
         (tr::all_in_one::ratio::title(), "Aspect ratio".into()),
         (
             tr::all_in_one::settings::description(),
@@ -574,7 +576,7 @@ fn english_matches_the_literals_it_replaced() {
         .count()
         // `tray.version`, `excluded_windows.missing_body`, `self_host.confirm_change`,
         // `menu.update.badge_progress`, `menu.update.badge_version` and
-        // `all_in_one.hint.key` take arguments.
+        // `all_in_one.hint.with_key` take arguments.
         - 6;
     assert_eq!(
         pairs.len(),
@@ -962,7 +964,10 @@ fn english_messages_format_like_the_literals_they_replaced() {
         "v0.4.0 · 42%"
     );
     assert_eq!(tr::menu::update::badge_version("0.4.0"), "v0.4.0");
-    assert_eq!(tr::all_in_one::hint::key("A"), "Shortcut: A");
+    assert_eq!(
+        tr::all_in_one::hint::with_key("Capture Window", "Space/W"),
+        "Capture Window (Space/W)"
+    );
 }
 
 #[test]

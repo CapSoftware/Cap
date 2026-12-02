@@ -4680,7 +4680,8 @@ window = "Fenêtre"
 [all_in_one.hint]
 area = "Capturer une zone"
 fullscreen = "Capturer le plein écran"
-key = "Raccourci : {key}"
+toggle_fullscreen = "Basculer en plein écran"
+with_key = "{action} ({key})"
 not_available = "Pas encore disponible"
 record = "Enregistrer l'écran"
 scrolling = "Capture avec défilement"
@@ -4690,6 +4691,7 @@ window = "Capturer une fenêtre"
 
 [all_in_one.ratio]
 freeform = "Libre"
+square = "Carré"
 title = "Format"
 
 [all_in_one.settings]

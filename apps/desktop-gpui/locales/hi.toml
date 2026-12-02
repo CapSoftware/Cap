@@ -4680,7 +4680,8 @@ window = "विंडो"
 [all_in_one.hint]
 area = "क्षेत्र कैप्चर करें"
 fullscreen = "फ़ुलस्क्रीन कैप्चर करें"
-key = "शॉर्टकट: {key}"
+toggle_fullscreen = "फ़ुलस्क्रीन टॉगल करें"
+with_key = "{action} ({key})"
 not_available = "अभी उपलब्ध नहीं"
 record = "स्क्रीन रिकॉर्ड करें"
 scrolling = "स्क्रॉलिंग कैप्चर"
@@ -4690,6 +4691,7 @@ window = "विंडो कैप्चर करें"
 
 [all_in_one.ratio]
 freeform = "फ़्री"
+square = "वर्ग"
 title = "आस्पेक्ट रेशियो"
 
 [all_in_one.settings]

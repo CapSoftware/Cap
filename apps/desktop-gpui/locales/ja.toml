@@ -4680,7 +4680,8 @@ window = "ウィンドウ"
 [all_in_one.hint]
 area = "範囲をキャプチャ"
 fullscreen = "全画面をキャプチャ"
-key = "ショートカット：{key}"
+toggle_fullscreen = "全画面の切り替え"
+with_key = "{action}（{key}）"
 not_available = "まだ利用できません"
 record = "画面を録画"
 scrolling = "スクロールキャプチャ"
@@ -4690,6 +4691,7 @@ window = "ウィンドウをキャプチャ"
 
 [all_in_one.ratio]
 freeform = "フリー"
+square = "正方形"
 title = "縦横比"
 
 [all_in_one.settings]

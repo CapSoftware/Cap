@@ -4680,7 +4680,8 @@ window = "Fenster"
 [all_in_one.hint]
 area = "Bereich erfassen"
 fullscreen = "Vollbild erfassen"
-key = "Tastenkürzel: {key}"
+toggle_fullscreen = "Vollbild umschalten"
+with_key = "{action} ({key})"
 not_available = "Noch nicht verfügbar"
 record = "Bildschirm aufnehmen"
 scrolling = "Scrollende Erfassung"
@@ -4690,6 +4691,7 @@ window = "Fenster erfassen"
 
 [all_in_one.ratio]
 freeform = "Frei"
+square = "Quadrat"
 title = "Seitenverhältnis"
 
 [all_in_one.settings]

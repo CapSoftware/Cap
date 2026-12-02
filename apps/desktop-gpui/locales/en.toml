@@ -4680,18 +4680,20 @@ timer = "Timer"
 window = "Window"
 
 [all_in_one.hint]
-area = "Capture area"
-fullscreen = "Capture fullscreen"
-key = { text = "Shortcut: {key}", context = "Tooltip line under a capture mode button; {key} is a single letter such as A." }
+area = "Capture Area"
+fullscreen = "Capture Fullscreen"
+toggle_fullscreen = "Toggle fullscreen"
+with_key = { text = "{action} ({key})", context = "Tooltip on a capture mode button: the action, then its keys, for example Capture Area (A) or Capture Window (Space/W)." }
 not_available = "Not available yet"
-record = "Record screen"
-scrolling = "Scrolling capture"
-text_capture = "Capture text"
-timer = "Self-timer"
-window = "Capture window"
+record = "Record Screen"
+scrolling = "Scrolling Capture"
+text_capture = "Capture Text"
+timer = "Self-Timer"
+window = "Capture Window"
 
 [all_in_one.ratio]
 freeform = { text = "Freeform", context = "Aspect ratio menu item with no ratio locked." }
+square = "Square"
 title = "Aspect ratio"
 
 [all_in_one.settings]
