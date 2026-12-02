@@ -164,6 +164,7 @@ class SessionModel(
     }
 
     fun refreshPlan(): Job = scope.launch {
+        if (plan == null) plan = cache.read(PlanStatus.serializer(), credentials.userId, PLAN_KEY)
         try {
             val fresh = api.plan()
             plan = fresh
@@ -171,8 +172,6 @@ class SessionModel(
             cache.write(PlanStatus.serializer(), fresh, credentials.userId, PLAN_KEY)
         } catch (failure: CapApiException) {
             planError = failure.error
-            if (plan == null)
-                plan = cache.read(PlanStatus.serializer(), credentials.userId, PLAN_KEY)
         }
     }
 

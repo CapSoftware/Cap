@@ -173,9 +173,9 @@ class RecordModel(
         recordings.begin(job)
         send(RecorderCommand.Start(job))
         phase = RecordPhase.Recording(timeSource.markNow())
-        val limit = limit ?: return
         limitJob = scope.launch {
-            delay(limit)
+            delay(FREE_LIMIT)
+            if (session.isPro) return@launch
             session.toasts.show(
                 "Stopped at 5 minutes, the free plan limit. Cap Pro has no limit.",
                 R.drawable.ic_schedule,

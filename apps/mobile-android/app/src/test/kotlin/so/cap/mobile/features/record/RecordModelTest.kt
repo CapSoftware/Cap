@@ -8,6 +8,7 @@ import kotlin.time.TestTimeSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -49,6 +50,7 @@ class RecordModelTest {
     private var uploadsStarted = 0
     private var server: ApiServer? = null
     private var planFails = false
+    private var planHeld: CompletableDeferred<Unit>? = null
     private val cache by lazy { folder.newFolder("cache") }
 
     @After
@@ -60,7 +62,10 @@ class RecordModelTest {
     private fun answer(pro: Boolean): (RecordedRequest) -> Reply = { request ->
         when {
             request.path == "/api/desktop/plan" && planFails -> json("{}", status = 503)
-            request.path == "/api/desktop/plan" -> json(Samples.plan(upgraded = pro))
+            request.path == "/api/desktop/plan" -> {
+                planHeld?.let { runBlocking { it.await() } }
+                json(Samples.plan(upgraded = pro))
+            }
             request.method == "POST" && request.path == "/api/mobile/recordings" -> {
                 created.complete(Unit)
                 json("""{"id":"cap_rec","shareUrl":"https://cap.so/s/cap_rec"}""")
@@ -78,6 +83,7 @@ class RecordModelTest {
         val session: SessionModel,
         val recordings: RecordingUploads,
         val coordinator: RecordingCoordinator,
+        val plan: Job,
     )
 
     private fun world(pro: Boolean = false, folderId: String? = null): World {
@@ -85,7 +91,8 @@ class RecordModelTest {
         server = started
         val api = CapApi(started.environment, "Cap-Android/test", credentials = { Samples.richie })
         val session = SessionModel(api, SnapshotCache(cache), Samples.richie, clock.scope)
-        runBlocking { session.refreshPlan().join() }
+        val plan = session.refreshPlan()
+        if (planHeld == null) runBlocking { plan.join() }
         val recordings =
             RecordingUploads(
                 root = folder.newFolder("recordings"),
@@ -114,7 +121,7 @@ class RecordModelTest {
                 now = { LocalDateTime.of(2026, 12, 1, 9, 30) },
             )
         clock.scope.launch { model.commands.collect { commands += it } }
-        return World(model, session, recordings, coordinator)
+        return World(model, session, recordings, coordinator, plan)
     }
 
     private fun World.ready() {
@@ -277,6 +284,22 @@ class RecordModelTest {
 
         assertNull(world.model.limit)
         clock.advance(10.minutes)
+        assertTrue(world.model.phase is RecordPhase.Recording)
+    }
+
+    @Test
+    fun aProPlanConfirmedDuringARecordingLiftsTheFiveMinuteStop() {
+        val held = CompletableDeferred<Unit>()
+        planHeld = held
+        val world = world(pro = true)
+        world.record()
+        assertEquals(300.seconds, world.model.limit)
+
+        held.complete(Unit)
+        runBlocking { world.plan.join() }
+        clock.advance(300.seconds)
+
+        assertNull(world.model.limit)
         assertTrue(world.model.phase is RecordPhase.Recording)
     }
 
