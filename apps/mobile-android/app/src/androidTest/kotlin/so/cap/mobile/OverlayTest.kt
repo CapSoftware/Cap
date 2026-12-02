@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Point
@@ -585,7 +586,7 @@ class OverlayTest {
         assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
         assertTrue(postedTexts().contains(WITH_CAMERA))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            assertTrue(foregroundTypes(), "camera" in foregroundTypes())
+            assertTrue(recordsCamera())
         }
 
         overlay(allowed = false)
@@ -593,7 +594,7 @@ class OverlayTest {
         assertTrue(device.wait(Until.gone(By.desc(BUBBLE)), WAIT_MILLIS))
         await { postedTexts().let { WITHOUT_CAMERA in it && WITH_CAMERA !in it } }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            assertFalse(foregroundTypes(), "camera" in foregroundTypes())
+            assertFalse(recordsCamera())
         }
         assertTrue(ScreenRecordingService.current.value is ScreenRecordingState.Recording)
     }
@@ -682,9 +683,15 @@ class OverlayTest {
             val (width, height) = displaySize()
             val margin = (12 * app.resources.displayMetrics.density).roundToInt()
             val bar = frame(NAVIGATION_BAR_WINDOW)
+            val cutout =
+                app.getSystemService(DisplayManager::class.java)
+                    .getDisplay(0)
+                    .cutout
+                    ?.safeInsetRight ?: 0
             await {
                 frame(BUBBLE_WINDOW)?.let {
-                    it.right == width - margin && (bar == null || !Rect.intersects(it, bar))
+                    it.right == width - cutout - margin &&
+                        (bar == null || !Rect.intersects(it, bar))
                 } == true
             }
             save("overlay-reverse-landscape")
@@ -744,15 +751,16 @@ class OverlayTest {
             )
         }
 
-    private fun foregroundTypes(): String =
+    private fun recordsCamera(): Boolean =
         FOREGROUND_TYPES.find(
                 shell(
-                    "dumpsys activity services ${app.packageName}/.services.ScreenRecordingService"
+                    "dumpsys activity services ${app.packageName}/${ScreenRecordingService::class.java.name}"
                 )
             )
             ?.groupValues
             ?.get(1)
-            .orEmpty()
+            ?.toInt(16)
+            ?.let { it and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA != 0 } == true
 
     private fun window(title: String): String? =
         shell("dumpsys window windows").split(Regex("\\n  Window #")).singleOrNull {
@@ -918,7 +926,7 @@ class OverlayTest {
         const val WITH_CAMERA = "Recording screen and camera"
         const val WITHOUT_CAMERA = "Recording your screen"
         val DISPLAY = Regex("cur=(\\d+)x(\\d+)")
-        val FOREGROUND_TYPES = Regex("types=(\\S+)")
+        val FOREGROUND_TYPES = Regex("types=0x(\\p{XDigit}+)")
         val FRAME = Regex("(?:mFrame| frame)=\\[(-?\\d+),(-?\\d+)\\]\\[(-?\\d+),(-?\\d+)\\]")
         val ENTIRE_SCREEN: Pattern =
             Pattern.compile("(Share )?(Entire|Full) screen", Pattern.CASE_INSENSITIVE)
