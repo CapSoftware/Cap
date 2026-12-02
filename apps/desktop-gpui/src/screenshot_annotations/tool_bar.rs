@@ -92,7 +92,10 @@ const ALL_CONTROLS: [Control; 12] = [
 ];
 
 /// One tool button plus the hairline after it.
-const TOOL_PITCH: f32 = 33.;
+const TOOL_PITCH: f32 = 36.;
+const TOOL_HEIGHT: f32 = 24.;
+/// A contextual control: 42 x 28 pt, 4 pt apart.
+const CONTROL_SIZE: (f32, f32) = (42., 28.);
 
 /// The widest control set (highlighter: colour, size, opacity, lock).
 const CONTROLS_WIDTH: f32 = 220.;
@@ -590,17 +593,19 @@ impl ScreenshotEditorWindow {
 
     pub(crate) fn render_tool_group(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        // Measured off the reference at 1x: a 24 pt pill, 35 pt cells on a
+        // 36 pt pitch with 1 x 14 pt hairlines, the armed tool a full-height
+        // pill.
         let mut group = div()
             .flex()
             .flex_row()
             .items_center()
-            .h(px(32.))
-            .px(px(2.))
-            .rounded(px(9.))
+            .h(px(TOOL_HEIGHT))
+            .rounded(px(TOOL_HEIGHT / 2.))
             .bg(theme.gray_3);
         for (index, tool) in Tool::ALL.into_iter().enumerate() {
             if index > 0 {
-                group = group.child(div().w(px(1.)).h(px(14.)).mx(px(1.)).bg(theme.gray_5));
+                group = group.child(div().w(px(1.)).h(px(14.)).flex_shrink_0().bg(theme.gray_5));
             }
             let active = self.tool == tool;
             let label = tool.label();
@@ -615,9 +620,9 @@ impl ScreenshotEditorWindow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .w(px(30.))
-                            .h(px(26.))
-                            .rounded(px(13.))
+                            .w(px(TOOL_PITCH - 1.))
+                            .h(px(TOOL_HEIGHT))
+                            .rounded(px(TOOL_HEIGHT / 2.))
                             .cursor_pointer()
                             .when(active, |this| this.bg(theme.blue_9))
                             .when(!active, |this| this.hover(|style| style.bg(theme.gray_4)))
@@ -682,7 +687,7 @@ impl ScreenshotEditorWindow {
         Some(
             div()
                 .absolute()
-                .left(group.origin.x + px(2. + index * TOOL_PITCH + 5.))
+                .left(group.origin.x + px(index * TOOL_PITCH + 7.))
                 .top(group.origin.y + group.size.height + px(4.))
                 .min_w(px(20.))
                 .h(px(18.))
@@ -761,11 +766,12 @@ impl ScreenshotEditorWindow {
                 .flex()
                 .flex_row()
                 .items_center()
+                .justify_center()
                 .gap(px(3.))
-                .h(px(28.))
-                .min_w(px(40.))
+                .h(px(CONTROL_SIZE.1))
+                .min_w(px(CONTROL_SIZE.0))
                 .px(px(7.))
-                .rounded(px(14.))
+                .rounded(px(CONTROL_SIZE.1 / 2.))
                 .cursor_pointer()
                 .bg(if open { theme.gray_5 } else { theme.gray_3 })
                 .hover(|style| style.bg(theme.gray_4))
@@ -823,7 +829,7 @@ impl ScreenshotEditorWindow {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.))
+            .gap(px(4.))
             .w(px(CONTROLS_WIDTH))
             .flex_shrink_0();
         if controls.is_empty() {
