@@ -16,6 +16,7 @@ data class Cut(
     val kind: CutKind,
     val label: String,
     val remove: Boolean,
+    val uncertain: Boolean = false,
 ) {
     val range: EditRange
         get() = EditRange(start, end)
@@ -40,8 +41,23 @@ object CutList {
             if (!word.filler) return@forEachIndexed
             val earliest = words.getOrNull(index - 1)?.end ?: 0.0
             val latest = words.getOrNull(index + 1)?.start ?: timeline.sourceDuration
-            val start = maxOf(earliest, word.start - FILLER_REACH)
-            val end = minOf(latest, word.end + FILLER_REACH)
+            val timed = word.end > word.start
+            if (!timed && latest - earliest < EditTimeline.MINIMUM_CLIP) {
+                if (timeline.clipIndex(word.start) != null) {
+                    cuts +=
+                        Cut(
+                            word.start,
+                            word.start,
+                            CutKind.FILLER,
+                            word.text,
+                            remove = false,
+                            uncertain = true,
+                        )
+                }
+                return@forEachIndexed
+            }
+            val start = if (timed) maxOf(earliest, word.start - FILLER_REACH) else earliest
+            val end = if (timed) minOf(latest, word.end + FILLER_REACH) else latest
             if (end - start < EditTimeline.MINIMUM_CLIP) return@forEachIndexed
             for (piece in kept(timeline, EditRange(start, end))) {
                 cuts += Cut(piece.start, piece.end, CutKind.FILLER, word.text, removeFillers)

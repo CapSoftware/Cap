@@ -42,6 +42,7 @@
     <string name="cuts_none">No long pauses or filler words found.</string>
     <string name="cuts_pause">Pause, %1$s</string>
     <string name="cuts_filler">“%1$s”</string>
+    <string name="cuts_filler_uncertain">“%1$s”, timing uncertain</string>
     <string name="cuts_fillers_note">Filler words are suggestions. Tick the ones you want removed.</string>
     <string name="cuts_apply">Remove selected</string>
     <string name="cuts_select_pauses">Pauses</string>

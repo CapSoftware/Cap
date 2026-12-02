@@ -224,6 +224,13 @@ private val sampleWords =
         SpokenWord("captions.", 8.9, 9.6, 0.95),
     )
 
+private val uncertainWords =
+    listOf(
+        SpokenWord("Right,", 20.0, 20.4, 0.95),
+        SpokenWord("uh,", 20.4, 20.4, 0.5),
+        SpokenWord("next", 20.4, 20.7, 0.95),
+    )
+
 private val sampleTranscript = Transcript("whisper.cpp", "base.en-q5_1", "en", sampleWords)
 
 @Composable
@@ -297,7 +304,7 @@ fun StudioTidySample(fillersUnavailable: Boolean) {
                 CutList.build(
                     EditTimeline(42.0),
                     listOf(EditRange(12.0, 14.4), EditRange(30.2, 31.6)),
-                    if (fillersUnavailable) emptyList() else sampleWords,
+                    if (fillersUnavailable) emptyList() else sampleWords + uncertainWords,
                     removeFillers = false,
                 ),
             fillersUnavailable = fillersUnavailable,

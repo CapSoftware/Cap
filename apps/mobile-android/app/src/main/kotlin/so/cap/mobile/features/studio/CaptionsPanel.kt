@@ -292,7 +292,10 @@ fun CutReview(
     onApply: (List<Cut>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val chosen = remember(cuts) { mutableStateListOf(*cuts.map { it.remove }.toTypedArray()) }
+    val chosen =
+        remember(cuts) {
+            mutableStateListOf(*cuts.map { it.remove && !it.uncertain }.toTypedArray())
+        }
     val removed = cuts.indices.filter { chosen[it] }.sumOf { cuts[it].end - cuts[it].start }
     Column(
         modifier.padding(horizontal = 20.dp),
@@ -332,7 +335,7 @@ fun CutReview(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (kind in CutKind.entries) {
-                val indices = cuts.indices.filter { cuts[it].kind == kind }
+                val indices = cuts.indices.filter { cuts[it].kind == kind && !cuts[it].uncertain }
                 if (indices.isEmpty()) continue
                 val all = indices.all { chosen[it] }
                 FilterChip(
@@ -378,23 +381,25 @@ fun CutReview(
                             stringResource(R.string.cuts_pause, seconds(cut.end - cut.start))
                         else
                             stringResource(
-                                R.string.cuts_filler,
+                                if (cut.uncertain) R.string.cuts_filler_uncertain
+                                else R.string.cuts_filler,
                                 cut.label.trim(',', '.', '!', '?'),
                             ),
                         Modifier.weight(1f),
                         color = Color.White,
                         style = MaterialTheme.typography.bodyLarge,
                     )
-                    Checkbox(
-                        checked = chosen[index],
-                        onCheckedChange = { chosen[index] = it },
-                        colors =
-                            CheckboxDefaults.colors(
-                                checkedColor = Color.White,
-                                checkmarkColor = Color.Black,
-                                uncheckedColor = Muted,
-                            ),
-                    )
+                    if (!cut.uncertain)
+                        Checkbox(
+                            checked = chosen[index],
+                            onCheckedChange = { chosen[index] = it },
+                            colors =
+                                CheckboxDefaults.colors(
+                                    checkedColor = Color.White,
+                                    checkmarkColor = Color.Black,
+                                    uncheckedColor = Muted,
+                                ),
+                        )
                 }
             }
         }

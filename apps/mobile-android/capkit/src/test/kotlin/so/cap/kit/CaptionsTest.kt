@@ -60,6 +60,15 @@ class CaptionsTest {
     }
 
     @Test
+    fun aWordWithNoDurationStaysOnScreenUntilTheNextWordStarts() {
+        val words = listOf(SpokenWord("So", 1.0, 1.0, 0.9), SpokenWord("then", 3.0, 3.3, 0.9))
+
+        val frame = checkNotNull(CaptionTrack(words, EditTimeline(10.0)).at(2.5))
+
+        assertEquals("So", frame.page.words[frame.active].text)
+    }
+
+    @Test
     fun aPageHoldsUntilTheNextPageButNotPastIt() {
         val track = CaptionTrack(words("Hello" to 0.0, "again" to 1.2), EditTimeline(10.0))
 

@@ -1,6 +1,7 @@
 package so.cap.kit
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -69,6 +70,42 @@ class CutListTest {
 
         assertEquals(0.95, cut.start, 1e-9)
         assertEquals(1.32, cut.end, 1e-9)
+    }
+
+    @Test
+    fun aFillerWithNoDurationIsWidenedToTheGapBetweenItsNeighbours() {
+        val words =
+            listOf(
+                SpokenWord("so", 33.0, 33.4, 0.9),
+                SpokenWord("um", 34.0, 34.0, 0.5),
+                SpokenWord("anyway", 34.8, 35.2, 0.9),
+            )
+
+        val cut =
+            CutList.build(EditTimeline(60.0), emptyList(), words, removeFillers = false).single()
+
+        assertEquals(33.4, cut.start, 1e-9)
+        assertEquals(34.8, cut.end, 1e-9)
+        assertFalse(cut.uncertain)
+        assertFalse(cut.remove)
+    }
+
+    @Test
+    fun aFillerWithNoDurationAndNoGapAroundItIsOnlyMarkedAsUncertain() {
+        val words =
+            listOf(
+                SpokenWord("so", 45.5, 46.0, 0.9),
+                SpokenWord("uh", 46.0, 46.0, 0.5),
+                SpokenWord("yes", 46.0, 46.4, 0.9),
+            )
+
+        val cut =
+            CutList.build(EditTimeline(60.0), emptyList(), words, removeFillers = true).single()
+
+        assertTrue(cut.uncertain)
+        assertFalse(cut.remove)
+        assertEquals(46.0, cut.start, 1e-9)
+        assertEquals(46.0, cut.end, 1e-9)
     }
 
     @Test
