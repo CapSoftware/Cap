@@ -111,6 +111,7 @@ data class StudioProject(
     val background: BackgroundConfiguration = BackgroundConfiguration(),
     val camera: CameraConfiguration = CameraConfiguration(),
     val zoomSegments: List<ZoomSegment> = emptyList(),
+    val reframes: Map<SocialAspect, ReframeOverride> = emptyMap(),
 ) {
     val timeline: EditTimeline
         get() = EditTimeline(recording.duration, clips)
