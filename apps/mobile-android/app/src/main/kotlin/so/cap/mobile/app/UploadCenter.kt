@@ -6,11 +6,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.work.Data
 import androidx.work.WorkInfo
 import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -73,6 +75,45 @@ class UploadJob(val fileName: String) {
             }
 }
 
+class UploadQueue(private val scope: CoroutineScope) {
+    private val tasks = mutableMapOf<UploadJob, Job>()
+    private var userId: String? = null
+
+    val jobs = mutableStateListOf<UploadJob>()
+
+    fun switchTo(userId: String): Boolean {
+        if (this.userId == userId) return false
+        clear()
+        this.userId = userId
+        return true
+    }
+
+    fun end() {
+        clear()
+        userId = null
+    }
+
+    fun launch(job: UploadJob, work: suspend () -> Unit) {
+        jobs += job
+        val task =
+            scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    work()
+                } finally {
+                    tasks.remove(job)
+                }
+            }
+        tasks[job] = task
+        task.start()
+    }
+
+    private fun clear() {
+        tasks.values.toList().forEach { it.cancel() }
+        tasks.clear()
+        jobs.clear()
+    }
+}
+
 enum class RestoredUpload {
     Follow,
     Finish,
@@ -90,20 +131,18 @@ class UploadCenter(private val services: AppServices, context: Context) {
     private val resolver = context.contentResolver
     private val notifications = UploadNotifications(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val tasks = mutableMapOf<UploadJob, Job>()
+    private val queue = UploadQueue(scope)
     private var session: SessionModel? = null
 
-    val jobs = mutableStateListOf<UploadJob>()
+    val jobs: SnapshotStateList<UploadJob>
+        get() = queue.jobs
 
     val visibleJob: UploadJob?
         get() = jobs.lastOrNull { it.isActive } ?: jobs.lastOrNull()
 
     fun attach(session: SessionModel) {
         val userId = session.credentials.userId
-        if (this.session?.credentials?.userId != userId) {
-            tasks.values.forEach { it.cancel() }
-            tasks.clear()
-            jobs.clear()
+        if (queue.switchTo(userId)) {
             for (record in services.pendingUploads.records.filter { it.userId == userId }) {
                 val job = UploadJob(record.title)
                 job.capId = record.capId
@@ -119,6 +158,11 @@ class UploadCenter(private val services: AppServices, context: Context) {
             }
         }
         this.session = session
+    }
+
+    fun signedOut() {
+        queue.end()
+        session = null
     }
 
     fun dismiss(job: UploadJob) {
@@ -138,8 +182,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 UploadSource.Files -> displayName(resolver, uri) ?: "Video"
             }
         val job = UploadJob(name)
-        jobs += job
-        tasks[job] = scope.launch { run(job, session, uri, folderId) }
+        queue.launch(job) { run(job, session, uri, folderId) }
     }
 
     private suspend fun run(job: UploadJob, session: SessionModel, uri: Uri, folderId: String?) {
@@ -202,7 +245,6 @@ class UploadCenter(private val services: AppServices, context: Context) {
         } catch (_: IOException) {
             job.phase = UploadPhase.Failed(NOT_SAVED)
         } finally {
-            tasks.remove(job)
             if (!handedOff) prepared?.file?.delete()
         }
     }
