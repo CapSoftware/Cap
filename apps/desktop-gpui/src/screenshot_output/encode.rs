@@ -261,6 +261,11 @@ mod mac {
         fn CGContextDrawImage(context: CFTypeRef, rect: CGRect, image: CFTypeRef);
     }
 
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(cf: CFTypeRef);
+    }
+
     /// Releases a CF object when dropped; null is allowed and ignored.
     struct Owned(CFTypeRef);
 
