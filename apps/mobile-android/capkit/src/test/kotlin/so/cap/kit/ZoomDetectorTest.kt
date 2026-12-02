@@ -155,6 +155,22 @@ class ZoomDetectorTest {
     }
 
     @Test
+    fun aTickingClockSuggestsNoZoom() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        var time = 0.0
+        for (second in 0 until 12) {
+            screen.fill(20, 100, 12, 10, if (second % 2 == 0) 30 else 235)
+            screen.fill(34, 100, 12, 10, if (second % 3 == 0) 30 else 235)
+            detector.add(screen.frame(time))
+            detector.hold(screen, time + STEP, time + 1.0)
+            time += 1.0
+        }
+
+        assertEquals(emptyList<ZoomSegment>(), detector.suggestions(time))
+    }
+
+    @Test
     fun aWholeScreenTransitionEndsAZoomAndStartsAFreshOne() {
         val screen = Screen()
         val detector = ZoomDetector()

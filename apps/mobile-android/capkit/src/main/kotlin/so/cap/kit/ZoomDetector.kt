@@ -38,7 +38,9 @@ class ZoomDetector {
 
     private class Break(override val from: Double, override val to: Double) : Change
 
-    private class Cluster(val first: Activity, var last: Activity, var region: Region)
+    private class Cluster(val first: Activity, var last: Activity, var region: Region) {
+        var count = 1
+    }
 
     private var previous: LumaFrame? = null
     private var keyboardTop: Int? = null
@@ -65,7 +67,9 @@ class ZoomDetector {
         fun close(limit: Double) {
             val closing = cluster ?: return
             cluster = null
-            if (closing.last.to - closing.first.from < MIN_ACTIVITY) return
+            val active = closing.last.to - closing.first.from
+            val rate = (closing.count - 1) / (closing.last.to - closing.first.to)
+            if (active < MIN_ACTIVITY || closing.count < 2 || rate < MIN_RATE) return
             val start = maxOf(floor, found.lastOrNull()?.end ?: 0.0, closing.first.from - LEAD)
             val end = minOf(limit, duration, closing.last.to + HOLD)
             if (end - start < MIN_LENGTH) return
@@ -99,6 +103,7 @@ class ZoomDetector {
                     ) {
                         current.last = change
                         current.region = joined
+                        current.count++
                     } else {
                         close(change.from)
                         cluster = Cluster(change, change, change.region)
@@ -296,6 +301,7 @@ class ZoomDetector {
         const val MERGE_GAP = 1.5
         const val MAX_EXTENT = 0.85
         const val MIN_ACTIVITY = 0.5
+        const val MIN_RATE = 1.5
         const val LEAD = 0.4
         const val HOLD = 1.0
         const val MIN_LENGTH = 2 * StudioLayout.ZOOM_RAMP
