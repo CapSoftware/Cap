@@ -101,7 +101,8 @@ mod curves {
     pub const LOCKED_FADE: Curve = Curve::new(188, CSS_EASE);
     pub const LOCKED_RESTORE: Curve = Curve::new(205, CSS_EASE);
     pub const CLOSE_TO_SCALE: f32 = 0.4;
-    pub const CLOSE_SCALE: Curve = Curve::new(155, Easing::CubicBezier(0.82, 0.1, 0.6, 0.2)).delayed(15);
+    pub const CLOSE_SCALE: Curve =
+        Curve::new(155, Easing::CubicBezier(0.82, 0.1, 0.6, 0.2)).delayed(22);
     pub const CLOSE_ALPHA: Curve = Curve::new(170, Easing::CubicBezier(0.91, 0.06, 0.68, 0.2));
 }
 const CORNER_RADIUS: f32 = 15.;
@@ -110,7 +111,8 @@ const BUTTON_INSET: f32 = 10.;
 const BADGE_SIZE: (f32, f32) = (35., 20.);
 const HANDLE_SIZE: (f32, f32) = (52., 22.);
 const HANDLE_INSET: f32 = 10.;
-const LOCK_GLYPH: f32 = 16.;
+/// The light, slightly see-through material of the pin's buttons and handle.
+const CONTROL_FILL: u32 = 0xE1E5ECF2;
 /// Icon sizes that draw Cap's ✕ and padlock glyphs at the reference's 8 and
 /// 12 pt.
 const CLOSE_GLYPH: f32 = 9.6;
@@ -1635,7 +1637,7 @@ impl PinView {
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(gpui::rgb(0xDEE3E7))
+            .bg(gpui::rgba(CONTROL_FILL))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -1954,15 +1956,20 @@ impl Render for PinView {
                     div()
                         .absolute()
                         .opacity(1. - chrome)
-                        .top(px(BUTTON_INSET + (BUTTON_SIZE - LOCK_GLYPH) / 2.))
-                        .right(px(BUTTON_INSET + (BUTTON_SIZE - LOCK_GLYPH) / 2.))
-                        .size(px(LOCK_GLYPH))
+                        .top(px(BUTTON_INSET))
+                        .right(px(BUTTON_INSET))
+                        .size(px(BUTTON_SIZE))
                         .flex()
                         .items_center()
                         .justify_center()
                         .rounded_full()
-                        .bg(gpui::hsla(0., 0., 0.94, 0.85))
-                        .child(svg().path("icons/lock.svg").size(px(9.)).text_color(ink)),
+                        .bg(gpui::rgba(CONTROL_FILL))
+                        .child(
+                            svg()
+                                .path("icons/lock.svg")
+                                .size(px(LOCK_GLYPH_SIZE))
+                                .text_color(ink),
+                        ),
                 )
             })
             .when(show_locked_controls, |this| {
@@ -2024,7 +2031,7 @@ impl Render for PinView {
                                         .w(px(HANDLE_SIZE.0))
                                         .h(px(HANDLE_SIZE.1))
                                         .rounded(px(6.))
-                                        .bg(gpui::rgb(0xDFDFE4))
+                                        .bg(gpui::rgba(CONTROL_FILL))
                                         .tooltip(move |_, cx| {
                                             crate::ui::Tooltip::new(
                                                 &theme,
