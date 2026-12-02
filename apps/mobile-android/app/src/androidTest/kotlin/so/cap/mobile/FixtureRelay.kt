@@ -54,6 +54,10 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var listsFolders = true
 
+    @Volatile var emptyFirstPage = false
+
+    @Volatile var refusesLaterPages = false
+
     @Volatile
     var capTitles: List<String> = emptyList()
         private set
@@ -141,6 +145,9 @@ class FixtureRelay(private val fixture: String) : Closeable {
                     .put("videoCount", 0)
             return Reply(200, "application/json", folder.toString().toByteArray())
         }
+        if (refusesLaterPages && isRootList(method, target) && pageOf(target) > 1) {
+            return Reply(500, "application/json", "{}".toByteArray())
+        }
         val forwarded =
             Request.Builder()
                 .url(fixture + target)
@@ -153,17 +160,26 @@ class FixtureRelay(private val fixture: String) : Closeable {
             val bytes = response.body.bytes()
             if (!type.startsWith("application/json")) return Reply(response.code, type, bytes)
             val text = String(bytes).replace(fixture, origin)
-            val isRootList =
-                method == "GET" &&
-                    target.substringBefore('?') == "/api/mobile/caps" &&
-                    "folderId=" !in target
             Reply(
                 response.code,
                 type,
-                (if (isRootList) paged(text, target) else text).toByteArray(),
+                (if (isRootList(method, target)) paged(text, target) else text).toByteArray(),
             )
         }
     }
+
+    private fun isRootList(method: String, target: String) =
+        method == "GET" &&
+            target.substringBefore('?') == "/api/mobile/caps" &&
+            "folderId=" !in target
+
+    private fun pageOf(target: String) =
+        target
+            .substringAfter('?', "")
+            .split('&')
+            .firstOrNull { it.startsWith("page=") }
+            ?.substringAfter('=')
+            ?.toIntOrNull() ?: 1
 
     private fun paged(list: String, target: String): String {
         val json = JSONObject(list)
@@ -171,14 +187,13 @@ class FixtureRelay(private val fixture: String) : Closeable {
         val caps = json.getJSONArray("caps")
         val all = (0 until caps.length()).map(caps::getJSONObject)
         capTitles = all.map { it.getString("title") }
+        val page = pageOf(target)
+        if (emptyFirstPage && page == 1) {
+            json.put("caps", JSONArray())
+            json.put("hasMore", true)
+            return json.toString()
+        }
         val size = pageSize ?: return json.toString()
-        val page =
-            target
-                .substringAfter('?', "")
-                .split('&')
-                .firstOrNull { it.startsWith("page=") }
-                ?.substringAfter('=')
-                ?.toIntOrNull() ?: 1
         val from = (page - 1) * size
         json.put("caps", JSONArray(all.drop(from).take(size)))
         json.put("page", page)

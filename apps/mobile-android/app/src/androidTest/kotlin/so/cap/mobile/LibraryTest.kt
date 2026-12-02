@@ -213,6 +213,29 @@ class LibraryTest {
     }
 
     @Test
+    fun aRefreshAtTheTopLoadsTheNextPageAgain() {
+        relay.pageSize = 3
+        launch()
+        val secondPages = { relay.requests.count { "page=2&" in it && "folderId=" !in it } }
+        assertEquals(1, secondPages())
+
+        compose.onNode(list).performTouchInput { swipeDown() }
+        compose.waitForIdle()
+
+        assertEquals(2, secondPages())
+    }
+
+    @Test
+    fun aFailedPageAfterAnEmptyFirstPageOffersARetry() {
+        relay.emptyFirstPage = true
+        relay.refusesLaterPages = true
+        launch()
+
+        compose.onNode(hasText("Couldn't load more. Tap to retry.")).assertIsDisplayed()
+        compose.onNode(hasText("No Caps yet")).assertDoesNotExist()
+    }
+
+    @Test
     fun choosingASpaceShowsItsCapsAndChoosingMyCapsComesBack() {
         launch()
 

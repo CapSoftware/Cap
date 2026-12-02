@@ -131,7 +131,11 @@ fun LibraryContent(
                     }
                 }
             }
-            if (status == LibraryModel.Status.Loaded && caps.isEmpty()) {
+            if (
+                status == LibraryModel.Status.Loaded &&
+                    caps.isEmpty() &&
+                    library.loadMoreError == null
+            ) {
                 item(key = "empty", contentType = "empty") {
                     EmptyState(
                         icon = R.drawable.ic_video_library,
@@ -185,7 +189,9 @@ fun LibraryContent(
                     },
                     modifier = Modifier.padding(horizontal = CapTheme.spacing),
                 )
-                LaunchedEffect(cap.id) { library.loadMoreIfNeeded(cap) }
+                LaunchedEffect(cap.id, caps, library.isLoadingMore) {
+                    library.loadMoreIfNeeded(cap)
+                }
             }
             if (library.isLoadingMore) {
                 item(key = "footer", contentType = "loading") {
@@ -193,7 +199,7 @@ fun LibraryContent(
                         CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                     }
                 }
-            } else if (library.loadMoreError != null && rows.isNotEmpty()) {
+            } else if (library.loadMoreError != null) {
                 item(key = "footer", contentType = "retry") {
                     TextButton(
                         onClick = { library.retryLoadMore() },
