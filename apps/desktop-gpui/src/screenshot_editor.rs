@@ -570,15 +570,12 @@ impl Popover {
         }
     }
 
-    /// The `kbd` chips on the trigger's tooltip -- and the bare key
-    /// `Editor.tsx:153-169` binds. `RoundingPopover` passes no `kbd`.
+    /// The `kbd` chips on the trigger's tooltip. P, H and E now pick the
+    /// redaction, spotlight and ellipse tools.
     fn keys(self) -> &'static [&'static str] {
         match self {
             Self::Background => &["B"],
-            Self::Padding => &["P"],
-            Self::Rounding => &[],
-            Self::Shadow => &["H"],
-            Self::Border => &["E"],
+            Self::Padding | Self::Rounding | Self::Shadow | Self::Border => &[],
         }
     }
 
@@ -2630,11 +2627,7 @@ impl ScreenshotEditorWindow {
     }
 
     fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
-        self.tool = tool;
-        if tool != Tool::Select {
-            self.selected_annotation = None;
-        }
-        cx.notify();
+        self.select_tool(tool, cx);
     }
 
     fn toggle_layers_panel(&mut self, cx: &mut Context<Self>) {
@@ -2674,6 +2667,10 @@ impl ScreenshotEditorWindow {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         let modified = modifiers.platform || modifiers.control;
+        if self.menu.is_none() && self.annotation_key_down(key, modifiers, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
 
         // An open menu takes its own keys -- arrows, Home/End, Enter, Escape.
         if self.menu.is_some() {
@@ -2747,15 +2744,12 @@ impl ScreenshotEditorWindow {
             return;
         }
 
+        // The tool letters, 1-6 and = / - are taken above
+        // (`annotation_key_down`); these are the keys left over.
         match key {
-            "a" => self.set_tool(Tool::Arrow, cx),
-            "r" => self.set_tool(Tool::Rectangle, cx),
-            "m" => self.set_tool(Tool::Mask, cx),
             // 'o' for oval, the same alias `Editor.tsx:134-138` carries.
-            "c" | "o" => self.set_tool(Tool::Circle, cx),
-            "d" => self.set_tool(Tool::Draw, cx),
-            "t" => self.set_tool(Tool::Text, cx),
-            "v" | "s" => {
+            "o" => self.set_tool(Tool::Circle, cx),
+            "s" => {
                 self.set_tool(Tool::Select, cx);
                 self.selected_annotation = None;
                 cx.notify();
@@ -2769,11 +2763,7 @@ impl ScreenshotEditorWindow {
                 self.selected_annotation = None;
                 cx.notify();
             }
-            "p" => self.toggle_popover(Popover::Padding, window, cx),
             "b" => self.toggle_popover(Popover::Background, window, cx),
-            "h" => self.toggle_popover(Popover::Shadow, window, cx),
-            "e" => self.toggle_popover(Popover::Border, window, cx),
-            "l" => self.toggle_layers_panel(cx),
             "backspace" | "delete" => self.delete_selected_annotation(window, cx),
             _ => {}
         }
@@ -2816,7 +2806,7 @@ impl ScreenshotEditorWindow {
                 "screenshot-layers-toggle",
                 "icons/layers.svg",
                 tr::screenshot_editor::layers::title(),
-                "L",
+                "",
                 layers_open,
                 cx.listener(|this, _, _window, cx| {
                     cx.stop_propagation();
@@ -2824,20 +2814,8 @@ impl ScreenshotEditorWindow {
                 }),
             ))
             .child(divider(&theme, 16.))
-            .children(Tool::ALL.map(|tool| {
-                tool_button(
-                    &theme,
-                    gpui::SharedString::from(format!("screenshot-tool-{}", tool.id())),
-                    tool.icon(),
-                    tool.label(),
-                    tool.shortcut(),
-                    self.tool == tool,
-                    cx.listener(move |this, _, _window, cx| {
-                        cx.stop_propagation();
-                        this.set_tool(tool, cx);
-                    }),
-                )
-            }))
+            .child(self.render_tool_group(cx))
+            .children(self.render_tool_controls(cx))
     }
 
     /// `Header.tsx:109-216`.
@@ -3137,7 +3115,9 @@ impl ScreenshotEditorWindow {
     /// `AnnotationConfig.tsx:38-168` -- Phase 1 draws the bar and its Done
     /// button; the per-type controls come with the engine.
     fn render_annotation_config_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.selected_annotation.as_ref()?;
+        if !self.annotation_config_bar_visible() {
+            return None;
+        }
         let theme = self.theme;
         Some(
             div()
@@ -5337,6 +5317,7 @@ mod tests {
             mask_type: None,
             mask_level: None,
             points: None,
+            style: None,
         }
     }
 
@@ -5609,9 +5590,15 @@ mod tests {
             });
             editor.update(cx, |editor, _| editor.export_tx = Some(export_tx));
 
-            cx.simulate_keystrokes("p");
+            cx.simulate_keystrokes("b");
             editor.read_with(cx, |editor, _| {
-                assert!(editor.active_popover == Some(Popover::Padding));
+                assert!(editor.active_popover == Some(Popover::Background));
+            });
+
+            // A tool letter arms its tool the same way.
+            cx.simulate_keystrokes("c");
+            editor.read_with(cx, |editor, _| {
+                assert!(editor.tool == Tool::Counter);
             });
 
             cx.simulate_keystrokes("cmd-c");

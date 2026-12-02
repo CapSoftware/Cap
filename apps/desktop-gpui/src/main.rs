@@ -109,6 +109,7 @@ mod screenshot_annotations;
 mod screenshot_crop;
 mod screenshot_editor;
 mod screenshot_export;
+mod screenshot_tools;
 mod script_text;
 mod session;
 mod settings_pages;

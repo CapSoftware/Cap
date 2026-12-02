@@ -1946,7 +1946,6 @@ circle = "圆形"
 draw = "绘制"
 mask = "遮罩"
 rectangle = "矩形"
-select = "选择"
 text_label = "文本"
 
 [transcription.download]
@@ -4664,3 +4663,83 @@ editor = "在编辑器中打开"
 heading = "截图之后"
 set_up = "设置"
 shortcuts = "键盘快捷键"
+
+[screenshot_tools.arrow]
+curved = "曲线"
+double = "双向"
+fancy = "花式"
+standard = "标准"
+
+[screenshot_tools.color]
+black = "黑色"
+blue = "蓝色"
+eyedropper = "从屏幕取色"
+favorites_full = "已达到保存颜色的上限。请先移除一个再添加。"
+green = "绿色"
+orange = "橙色"
+pink = "粉色"
+purple = "紫色"
+red = "红色"
+remove_hint = "按住 Option 点按以移除"
+save_color = "保存颜色"
+teal = "青色"
+white = "白色"
+yellow = "黄色"
+
+[screenshot_tools.control]
+arrow_style = "箭头样式"
+color = "颜色"
+counter_style = "计数器样式"
+lock_canvas = "锁定画布"
+points = "{size} pt"
+redact_style = "遮盖样式"
+size = "大小"
+spotlight_shape = "聚光灯形状"
+text_style = "文字样式"
+
+[screenshot_tools.counter]
+starting_number = "起始编号"
+
+[screenshot_tools.redact]
+black_out = "涂黑"
+pixelate = "像素化"
+secure_blur = "模糊（安全）"
+smooth_blur = "模糊（平滑）"
+
+[screenshot_tools.settings]
+description = "截图编辑器工具的绘制方式。"
+draw_shadow = "为对象添加阴影"
+inverse_arrow = "反转箭头方向"
+inverse_arrow_description = "绘制时按住 Option 可反转此行为。"
+show_color_names = "显示颜色名称"
+smooth_drawing = "平滑绘制"
+title = "标注"
+
+[screenshot_tools.spotlight]
+ellipse = "椭圆"
+rectangle = "矩形"
+rounded_rectangle = "圆角矩形"
+
+[screenshot_tools.text]
+boxed = "方框"
+mono = "等宽"
+mono_box = "等宽方框"
+outlined = "描边"
+rounded = "圆体"
+rounded_box = "圆角方框"
+sample = "文字"
+standard = "标准"
+
+[screenshot_tools.tool]
+arrow = "箭头"
+counter = "计数器"
+draw = "画笔"
+ellipse = "椭圆"
+filled_rectangle = "填充矩形"
+highlighter = "荧光笔"
+line = "直线"
+move_tool = "移动"
+rectangle = "矩形"
+redact = "遮盖"
+spotlight = "聚光灯"
+text = "文字"

@@ -998,7 +998,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         (tr::screenshot_editor::tool::draw(), "Draw"),
         (tr::screenshot_editor::tool::mask(), "Mask"),
         (tr::screenshot_editor::tool::rectangle(), "Rectangle"),
-        (tr::screenshot_editor::tool::select(), "Select"),
         (tr::screenshot_editor::tool::text_label(), "Text"),
         (tr::transcription::download::complete(), "Download complete"),
         (

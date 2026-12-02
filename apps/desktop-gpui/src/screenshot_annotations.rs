@@ -32,7 +32,7 @@ use cap_gpui_kernels::mask_cache::{
     MaskEntry, MaskFrame, MaskRequest, finish_mask_build, retain_masks, retired_mask_values,
     should_cancel_mask_build, update_masks,
 };
-use cap_project::{Annotation, AnnotationType, AspectRatio, Crop, MaskType};
+use cap_project::{Annotation, AnnotationKind, AnnotationType, AspectRatio, Crop, MaskType};
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Corners, CursorStyle, Entity, FontWeight,
     Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -51,92 +51,135 @@ use crate::ui;
 // Tools
 // ---------------------------------------------------------------------------
 
-/// `ScreenshotEditorTool` (`context.tsx:99`) -- the six annotation types plus
-/// the selection arrow, in the order `AnnotationTools.tsx:37-73` lays them out.
+/// The toolbar's tool group, in the order it lays them out. `Select` is the
+/// Move tool; `Circle` is the Ellipse and `Mask` the Redaction tool -- the
+/// names the saved annotation types already carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tool {
     Select,
-    Draw,
-    Arrow,
     Rectangle,
-    Mask,
+    FilledRectangle,
     Circle,
+    Line,
+    Arrow,
     Text,
+    Mask,
+    Spotlight,
+    Counter,
+    Draw,
+    Highlighter,
 }
 
 impl Tool {
-    /// Toolbar order (`AnnotationTools.tsx:37-73`).
-    pub const ALL: [Tool; 7] = [
+    pub const ALL: [Tool; 12] = [
         Tool::Select,
-        Tool::Draw,
-        Tool::Arrow,
         Tool::Rectangle,
-        Tool::Mask,
+        Tool::FilledRectangle,
         Tool::Circle,
+        Tool::Line,
+        Tool::Arrow,
         Tool::Text,
+        Tool::Mask,
+        Tool::Spotlight,
+        Tool::Counter,
+        Tool::Draw,
+        Tool::Highlighter,
     ];
 
-    /// The Lucide glyph each button draws at `size-4`.
     pub fn icon(self) -> &'static str {
         match self {
             Tool::Select => "icons/mouse-pointer-2.svg",
-            Tool::Draw => "icons/pencil.svg",
-            Tool::Arrow => "icons/arrow-up-right.svg",
             Tool::Rectangle => "icons/square.svg",
-            Tool::Mask => "icons/eye-off.svg",
+            Tool::FilledRectangle => "icons/square-filled.svg",
             Tool::Circle => "icons/circle.svg",
+            Tool::Line => "icons/slash.svg",
+            Tool::Arrow => "icons/arrow-up-right.svg",
             Tool::Text => "icons/type.svg",
+            Tool::Mask => "icons/pixelate.svg",
+            Tool::Spotlight => "icons/spotlight.svg",
+            Tool::Counter => "icons/circle-number.svg",
+            Tool::Draw => "icons/pencil.svg",
+            Tool::Highlighter => "icons/highlighter.svg",
         }
     }
 
+    /// The stable name the remembered tool is stored under.
     pub fn id(self) -> &'static str {
         match self {
             Tool::Select => "Select",
-            Tool::Draw => "Draw",
-            Tool::Arrow => "Arrow",
             Tool::Rectangle => "Rectangle",
-            Tool::Mask => "Mask",
+            Tool::FilledRectangle => "FilledRectangle",
             Tool::Circle => "Circle",
+            Tool::Line => "Line",
+            Tool::Arrow => "Arrow",
             Tool::Text => "Text",
+            Tool::Mask => "Mask",
+            Tool::Spotlight => "Spotlight",
+            Tool::Counter => "Counter",
+            Tool::Draw => "Draw",
+            Tool::Highlighter => "Highlighter",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Tool::Select => tr::screenshot_editor::tool::select(),
-            Tool::Draw => tr::screenshot_editor::tool::draw(),
-            Tool::Arrow => tr::screenshot_editor::tool::arrow(),
-            Tool::Rectangle => tr::screenshot_editor::tool::rectangle(),
-            Tool::Mask => tr::screenshot_editor::tool::mask(),
-            Tool::Circle => tr::screenshot_editor::tool::circle(),
-            Tool::Text => tr::screenshot_editor::tool::text_label(),
+            Tool::Select => tr::screenshot_tools::tool::move_tool(),
+            Tool::Rectangle => tr::screenshot_tools::tool::rectangle(),
+            Tool::FilledRectangle => tr::screenshot_tools::tool::filled_rectangle(),
+            Tool::Circle => tr::screenshot_tools::tool::ellipse(),
+            Tool::Line => tr::screenshot_tools::tool::line(),
+            Tool::Arrow => tr::screenshot_tools::tool::arrow(),
+            Tool::Text => tr::screenshot_tools::tool::text(),
+            Tool::Mask => tr::screenshot_tools::tool::redact(),
+            Tool::Spotlight => tr::screenshot_tools::tool::spotlight(),
+            Tool::Counter => tr::screenshot_tools::tool::counter(),
+            Tool::Draw => tr::screenshot_tools::tool::draw(),
+            Tool::Highlighter => tr::screenshot_tools::tool::highlighter(),
         }
     }
 
-    /// The `kbd` chip on the button's tooltip, and the bare key `Editor.tsx`
-    /// binds it to (`:120-152`).
+    /// The single key that picks the tool.
     pub fn shortcut(self) -> &'static str {
         match self {
             Tool::Select => "V",
-            Tool::Draw => "D",
-            Tool::Arrow => "A",
             Tool::Rectangle => "R",
-            Tool::Mask => "M",
-            Tool::Circle => "C",
+            Tool::FilledRectangle => "F",
+            Tool::Circle => "E",
+            Tool::Line => "L",
+            Tool::Arrow => "A",
             Tool::Text => "T",
+            Tool::Mask => "P",
+            Tool::Spotlight => "H",
+            Tool::Counter => "C",
+            Tool::Draw => "D",
+            Tool::Highlighter => "M",
         }
     }
 
-    /// The annotation this tool draws, if it draws one.
+    /// The saved type this tool draws, if it draws one.
     pub fn annotation_type(self) -> Option<AnnotationType> {
         match self {
             Tool::Select => None,
-            Tool::Draw => Some(AnnotationType::Draw),
-            Tool::Arrow => Some(AnnotationType::Arrow),
-            Tool::Rectangle => Some(AnnotationType::Rectangle),
+            Tool::Draw | Tool::Highlighter => Some(AnnotationType::Draw),
+            Tool::Arrow | Tool::Line => Some(AnnotationType::Arrow),
+            Tool::Rectangle | Tool::FilledRectangle | Tool::Spotlight => {
+                Some(AnnotationType::Rectangle)
+            }
             Tool::Mask => Some(AnnotationType::Mask),
-            Tool::Circle => Some(AnnotationType::Circle),
+            Tool::Circle | Tool::Counter => Some(AnnotationType::Circle),
             Tool::Text => Some(AnnotationType::Text),
+        }
+    }
+
+    /// What the tool adds on top of that type.
+    pub fn kind(self) -> Option<AnnotationKind> {
+        match self {
+            Tool::Line => Some(AnnotationKind::Line),
+            Tool::FilledRectangle => Some(AnnotationKind::FilledRectangle),
+            Tool::Highlighter => Some(AnnotationKind::Highlighter),
+            Tool::Spotlight => Some(AnnotationKind::Spotlight),
+            Tool::Counter => Some(AnnotationKind::Counter),
+            _ => None,
         }
     }
 }
@@ -168,6 +211,11 @@ pub fn annotation_label(annotation_type: AnnotationType) -> &'static str {
 /// `getTypeLabel` (`LayersPanel.tsx:53-60`): a text annotation shows its own
 /// content, truncated at twelve characters.
 pub fn layer_label(annotation: &Annotation) -> String {
+    if annotation.style.is_some() && annotation.annotation_type != AnnotationType::Text {
+        return crate::screenshot_tools::tool_for_annotation(annotation)
+            .label()
+            .to_string();
+    }
     if annotation.annotation_type == AnnotationType::Text
         && let Some(text) = annotation.text.as_ref().filter(|text| !text.is_empty())
     {
@@ -560,6 +608,8 @@ pub enum Handle {
     Start,
     /// An arrow's tip.
     End,
+    /// A curved arrow's bow, at the middle of the curve.
+    Bend,
 }
 
 impl Handle {
@@ -588,7 +638,7 @@ impl Handle {
             Handle::Ne | Handle::Sw => CursorStyle::ResizeUpRightDownLeft,
             Handle::N | Handle::S => CursorStyle::ResizeUpDown,
             Handle::W | Handle::E => CursorStyle::ResizeLeftRight,
-            Handle::Start | Handle::End => CursorStyle::Crosshair,
+            Handle::Start | Handle::End | Handle::Bend => CursorStyle::Crosshair,
         }
     }
 }
@@ -613,6 +663,39 @@ pub fn selection_rect(annotation: &Annotation, handle_size: f64) -> Rect {
 /// `cornerHandles` (`:958-977`) placed on the selection rect: eight for a
 /// shape, the four corners for text, and the two endpoints for an arrow.
 pub fn handles(annotation: &Annotation, handle_size: f64) -> Vec<(Handle, (f64, f64))> {
+    if crate::screenshot_tools::is_curved(annotation) {
+        let (start, end) = crate::screenshot_tools::arrow_ends(annotation);
+        let bend = crate::screenshot_tools::bend_of(annotation);
+        return vec![
+            (Handle::Start, start),
+            (Handle::End, end),
+            (
+                Handle::Bend,
+                crate::screenshot_tools::curve_midpoint(start, end, bend),
+            ),
+        ];
+    }
+    if annotation.annotation_type == AnnotationType::Text && annotation.style.is_some() {
+        let rect = selection_rect(annotation, handle_size);
+        let middle = rect.y + rect.height / 2.;
+        return vec![
+            (Handle::W, (rect.x, middle)),
+            (Handle::E, (rect.x + rect.width, middle)),
+            (Handle::Se, (rect.x + rect.width, rect.y + rect.height)),
+        ];
+    }
+    if crate::screenshot_tools::is_kind(annotation, AnnotationKind::Counter) {
+        let rect = normalized_rect(annotation);
+        return [
+            (Handle::Nw, 0., 0.),
+            (Handle::Ne, 1., 0.),
+            (Handle::Sw, 0., 1.),
+            (Handle::Se, 1., 1.),
+        ]
+        .into_iter()
+        .map(|(handle, fx, fy)| (handle, (rect.x + fx * rect.width, rect.y + fy * rect.height)))
+        .collect();
+    }
     if annotation.annotation_type == AnnotationType::Arrow {
         return vec![
             (Handle::Start, (annotation.x, annotation.y)),
@@ -676,12 +759,9 @@ pub fn hit_handle(annotation: &Annotation, point: (f64, f64), handle_size: f64) 
 /// The annotation under a pointer, topmost first -- later siblings paint over
 /// earlier ones (`:649-768`), so the hit test walks the list backwards.
 pub fn hit_test(annotations: &[Annotation], point: (f64, f64), handle_size: f64) -> Option<usize> {
-    annotations
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, annotation)| hit_annotation(annotation, point, handle_size))
-        .map(|(index, _)| index)
+    crate::screenshot_tools::hit_order(annotations)
+        .into_iter()
+        .find(|index| hit_annotation(&annotations[*index], point, handle_size))
 }
 
 /// The hit test the SVG performs. Every shape sits inside a `<g>` that sets
@@ -692,6 +772,9 @@ pub fn hit_test(annotations: &[Annotation], point: (f64, f64), handle_size: f64)
 /// its line, and the mask's invisible rect takes a press anywhere inside it.
 pub fn hit_annotation(annotation: &Annotation, point: (f64, f64), handle_size: f64) -> bool {
     let stroke = (annotation.stroke_width / 2.).max(0.);
+    if let Some(hit) = crate::screenshot_tools::hit_styled(annotation, point, stroke.max(2.)) {
+        return hit;
+    }
     match annotation.annotation_type {
         AnnotationType::Rectangle | AnnotationType::Mask => {
             let rect = normalized_rect(annotation);
@@ -946,6 +1029,40 @@ pub fn reorder_move(len: usize, dragged_reversed: usize, target: usize) -> Optio
     (from != to).then_some((from, to))
 }
 
+/// A styled text's grips scale the whole run: the side grips by the width
+/// they drag, keeping the baseline; the corner grip keeps the top-left.
+pub fn resize_text(original: &Annotation, handle: Handle, dx: f64, dy: f64) -> Rect {
+    let width = original.width.abs().max(1.);
+    let height = original.height.max(1.);
+    let new_width = match handle {
+        Handle::W => width - dx,
+        Handle::E => width + dx,
+        _ => width + dx.max(dy * width / height),
+    };
+    let factor = (new_width / width).max(6. / height);
+    let (new_width, new_height) = (width * factor, height * factor);
+    match handle {
+        Handle::W => Rect {
+            x: original.x + width - new_width,
+            y: original.y + height - new_height,
+            width: new_width,
+            height: new_height,
+        },
+        Handle::E => Rect {
+            x: original.x,
+            y: original.y + height - new_height,
+            width: new_width,
+            height: new_height,
+        },
+        _ => Rect {
+            x: original.x,
+            y: original.y,
+            width: new_width,
+            height: new_height,
+        },
+    }
+}
+
 /// Whether a drag actually moved anything -- the "only record if something
 /// changed" half of the snapshot semantics.
 fn geometry_changed(before: &Annotation, after: &Annotation) -> bool {
@@ -954,6 +1071,7 @@ fn geometry_changed(before: &Annotation, after: &Annotation) -> bool {
         || before.width != after.width
         || before.height != after.height
         || before.points != after.points
+        || before.style != after.style
 }
 
 fn distance_to_segment(point: (f64, f64), start: (f64, f64), end: (f64, f64)) -> f64 {
@@ -1220,7 +1338,26 @@ pub struct AnnotationState {
     masks: Vec<MaskEntry<MaskOverlay>>,
     mask_pending: Option<Vec<MaskRequest>>,
     mask_task: Option<gpui::Task<()>>,
+    /// The remembered tool options and the Annotate settings.
+    pub(crate) tools: crate::screenshot_tools::ToolSettings,
+    /// The toolbar popover that is open, if any.
+    tool_popover: Option<tool_bar::ToolPopover>,
+    tool_anchors: HashMap<crate::screenshot_tools::Control, BoundsCell>,
+    /// A tool button being held down, and whether its key hint shows yet.
+    held_tool: Option<(Tool, bool)>,
+    held_task: Option<gpui::Task<()>>,
+    hex_input: Option<Entity<ui::TextInputState>>,
+    favorites_full: bool,
+    /// The next press on the screenshot picks its colour.
+    picking: bool,
+    tool_slider: Option<tool_bar::ToolSlider>,
+    tool_slider_tracks: HashMap<tool_bar::ToolSlider, ui::SliderTrack>,
+    /// The emoji button's window-space rect while text is being edited.
+    emoji_button: BoundsCell,
 }
+
+#[path = "screenshot_annotations/tool_bar.rs"]
+mod tool_bar;
 
 /// One paint of the layer, copied out of the window so the closure owns it.
 /// Cloning the list is the cost of a `'static` paint closure; a screenshot
@@ -1278,6 +1415,7 @@ impl ScreenshotEditorWindow {
                 .slider_tracks
                 .insert(slider, ui::SliderTrack::default());
         }
+        self.init_tool_bar(window, cx);
     }
 
     // -- Frame-space plumbing -------------------------------------------------
@@ -1313,9 +1451,20 @@ impl ScreenshotEditorWindow {
         } else {
             text.to_string()
         };
+        let font = match crate::screenshot_tools::text_style_of(annotation) {
+            Some(style) => {
+                let look = crate::screenshot_tools::text_look(
+                    style,
+                    ([0, 0, 0], 1.),
+                    annotation.height,
+                );
+                styled_font(look.family, look.bold)
+            }
+            None => gpui::font(TEXT_FONT),
+        };
         let run = TextRun {
             len: text.len(),
-            font: gpui::font(TEXT_FONT),
+            font,
             color: gpui::black(),
             background_color: None,
             underline: None,
@@ -1363,7 +1512,7 @@ impl ScreenshotEditorWindow {
         handle_size: f64,
         window: &Window,
     ) -> Option<usize> {
-        (0..self.project.annotations.len()).rev().find(|index| {
+        crate::screenshot_tools::hit_order(&self.project.annotations).into_iter().find(|index| {
             self.hit_annotation_measured(
                 &self.project.annotations[*index],
                 point,
@@ -1498,6 +1647,11 @@ impl ScreenshotEditorWindow {
             if self
                 .text_editor_bounds()
                 .is_some_and(|bounds| bounds.contains(&event.position))
+                || self
+                    .annotation_state
+                    .emoji_button
+                    .get()
+                    .is_some_and(|bounds| bounds.contains(&event.position))
             {
                 return true;
             }
@@ -1514,11 +1668,41 @@ impl ScreenshotEditorWindow {
             return false;
         };
 
+        if self.annotation_state.picking {
+            self.pick_canvas_color(point, window, cx);
+            return true;
+        }
         if self.tool == Tool::Select {
             return self.begin_select_gesture(point, event.click_count, window, cx);
         }
+        // A drawing tool still grabs what it just drew: a press on the
+        // selection's grips or body moves it instead of starting a new one.
+        // "Lock canvas" turns that off for the pen and the highlighter.
+        let locked = self.annotation_state.tools.lock_canvas
+            && matches!(self.tool, Tool::Draw | Tool::Highlighter);
+        if !locked && self.press_on_selection(point, window) {
+            return self.begin_select_gesture(point, event.click_count, window, cx);
+        }
+        if self.tool == Tool::Text
+            && let Some(index) = self.hit_test_measured(point, self.handle_size(), window)
+            && self.project.annotations[index].annotation_type == AnnotationType::Text
+        {
+            let id = self.project.annotations[index].id.clone();
+            self.selected_annotation = Some(id.clone());
+            self.begin_text_edit(id, window, cx);
+            return true;
+        }
         self.begin_create(self.tool, point, cx);
         true
+    }
+
+    /// Whether a press lands on the selected annotation's grips or body.
+    fn press_on_selection(&self, point: (f64, f64), window: &Window) -> bool {
+        let handle_size = self.handle_size();
+        self.selected().is_some_and(|annotation| {
+            hit_handle(annotation, point, handle_size).is_some()
+                || self.hit_annotation_measured(annotation, point, handle_size, window)
+        })
     }
 
     /// `startDrag` (`:568-596`) and `handleDoubleClick` (`:598-609`).
@@ -1536,7 +1720,7 @@ impl ScreenshotEditorWindow {
         // selected annotation's own `<g>` (`:760-765`), so they paint -- and
         // therefore hit -- over its shape but under any annotation later in the
         // list. One top-down walk expresses both.
-        for index in (0..self.project.annotations.len()).rev() {
+        for index in crate::screenshot_tools::hit_order(&self.project.annotations) {
             let annotation = &self.project.annotations[index];
             if selected.as_deref() == Some(annotation.id.as_str())
                 && let Some(handle) = hit_handle(annotation, point, handle_size)
@@ -1557,12 +1741,23 @@ impl ScreenshotEditorWindow {
                 continue;
             }
 
-            let annotation = annotation.clone();
-            self.selected_annotation = Some(annotation.id.clone());
+            let mut annotation = annotation.clone();
             if click_count >= 2 && annotation.annotation_type == AnnotationType::Text {
+                self.selected_annotation = Some(annotation.id.clone());
                 self.begin_text_edit(annotation.id, window, cx);
                 return true;
             }
+            // Option-drag leaves the original where it was and drags a copy.
+            if window.modifiers().alt {
+                let copy = crate::screenshot_tools::duplicate(
+                    &annotation,
+                    crate::store::new_uuid_v4(),
+                    (0., 0.),
+                );
+                self.project.annotations.insert(index + 1, copy.clone());
+                annotation = copy;
+            }
+            self.selected_annotation = Some(annotation.id.clone());
             // Selection and the move arm in one press -- `startDrag` (`:568`):
             // a not-yet-selected shape drags in the same motion, no
             // select-then-drag two-step.
@@ -1586,14 +1781,13 @@ impl ScreenshotEditorWindow {
         false
     }
 
-    /// `handleMouseDown`'s tool branch (`:176-238`).
+    /// Start the tool's annotation at `point`: a zero-size shape the drag
+    /// grows, or a whole counter badge.
     fn begin_create(&mut self, tool: Tool, point: (f64, f64), cx: &mut Context<Self>) {
-        let Some(annotation_type) = tool.annotation_type() else {
-            return;
-        };
-        let is_mask = annotation_type == AnnotationType::Mask;
+        self.annotation_state.tools.refresh_settings();
+        let is_mask = tool == Tool::Mask;
         let rect = self.annotation_image_rect();
-        let (x, y) = if is_mask {
+        let point = if is_mask {
             (
                 clamp_value(point.0, rect.x, rect.x + rect.width),
                 clamp_value(point.1, rect.y, rect.y + rect.height),
@@ -1601,58 +1795,14 @@ impl ScreenshotEditorWindow {
         } else {
             point
         };
-
-        // `styleSource` (`:203-207`): a new stroke inherits from the selection,
-        // or else from the last stroke drawn.
-        let style =
-            (annotation_type == AnnotationType::Draw)
-                .then(|| {
-                    self.selected()
-                        .or_else(|| {
-                            self.project.annotations.iter().rev().find(|annotation| {
-                                annotation.annotation_type == AnnotationType::Draw
-                            })
-                        })
-                        .map(|annotation| {
-                            (
-                                annotation.stroke_color.clone(),
-                                annotation.stroke_width,
-                                annotation.opacity,
-                            )
-                        })
-                })
-                .flatten();
-
-        let is_text = annotation_type == AnnotationType::Text;
-        let annotation = Annotation {
-            id: crate::store::new_uuid_v4(),
-            annotation_type,
-            x,
-            y,
-            width: if is_text { TEXT_DEFAULT_WIDTH } else { 0. },
-            height: if is_text { TEXT_DEFAULT_SIZE } else { 0. },
-            stroke_color: if is_mask {
-                TRANSPARENT.to_string()
-            } else {
-                style
-                    .as_ref()
-                    .map(|(color, _, _)| color.clone())
-                    .unwrap_or_else(|| DEFAULT_STROKE.to_string())
-            },
-            stroke_width: if is_mask {
-                0.
-            } else {
-                style
-                    .as_ref()
-                    .map_or(DEFAULT_STROKE_WIDTH, |(_, width, _)| *width)
-            },
-            fill_color: TRANSPARENT.to_string(),
-            opacity: style.as_ref().map_or(1., |(_, _, opacity)| *opacity),
-            rotation: 0.,
-            text: is_text.then(|| tr::screenshot_editor::annotation::default_text().to_string()),
-            mask_type: is_mask.then_some(MaskType::Pixelate),
-            mask_level: is_mask.then_some(MASK_DEFAULT_LEVEL),
-            points: (annotation_type == AnnotationType::Draw).then(|| vec![[x, y]]),
+        let Some(annotation) = crate::screenshot_tools::new_annotation(
+            tool,
+            &self.annotation_state.tools,
+            point,
+            crate::store::new_uuid_v4(),
+            tr::screenshot_editor::annotation::default_text(),
+        ) else {
+            return;
         };
 
         if is_mask {
@@ -1687,7 +1837,7 @@ impl ScreenshotEditorWindow {
         let gesture = match gesture {
             Gesture::Create(creating) => Gesture::Create(self.drag_create(creating, point, shift)),
             Gesture::Move(mut dragging) => {
-                self.drag_move(&mut dragging, point);
+                self.drag_move(&mut dragging, point, shift);
                 Gesture::Move(dragging)
             }
             Gesture::Resize(dragging) => {
@@ -1704,7 +1854,9 @@ impl ScreenshotEditorWindow {
     /// `handleMouseMove`'s drawing branch (`:245-320`).
     fn drag_create(&mut self, mut creating: Creating, point: (f64, f64), shift: bool) -> Creating {
         let temp = &mut creating.temp;
-        if temp.annotation_type == AnnotationType::Text {
+        if temp.annotation_type == AnnotationType::Text
+            || crate::screenshot_tools::is_kind(temp, AnnotationKind::Counter)
+        {
             return creating;
         }
 
@@ -1746,7 +1898,10 @@ impl ScreenshotEditorWindow {
         let mut width = current_x - temp.x;
         let mut height = current_y - temp.y;
 
-        if temp.annotation_type == AnnotationType::Circle && !shift {
+        // The original circle is round unless Shift; the ellipse tool is free
+        // unless Shift, like every other shape.
+        let round_by_default = temp.style.is_none();
+        if temp.annotation_type == AnnotationType::Circle && round_by_default != shift {
             let size = width.abs().max(height.abs());
             width = if width < 0. { -size } else { size };
             height = if height < 0. { -size } else { size };
@@ -1781,8 +1936,13 @@ impl ScreenshotEditorWindow {
     }
 
     /// `dragState.action === "move"` (`:328-354`).
-    fn drag_move(&mut self, dragging: &mut Dragging, point: (f64, f64)) {
+    fn drag_move(&mut self, dragging: &mut Dragging, point: (f64, f64), shift: bool) {
         let (dx, dy) = (point.0 - dragging.start.0, point.1 - dragging.start.1);
+        let (dx, dy) = if shift {
+            crate::screenshot_tools::lock_axis(dx, dy)
+        } else {
+            (dx, dy)
+        };
         // The editor canvas's promote threshold (`editor_canvas.rs`, the
         // source's `if (!state.moved && Math.hypot(...) < 2)`): a click with a
         // wobble in it selects, it does not nudge. 2 screen px, in frame units
@@ -1828,6 +1988,27 @@ impl ScreenshotEditorWindow {
         let mut width = original.width;
         let mut height = original.height;
 
+        if handle == Handle::Bend {
+            let (start, end) = crate::screenshot_tools::arrow_ends(original);
+            let bend = crate::screenshot_tools::bend_from_point(start, end, point);
+            if let Some(annotation) = self.annotation_mut(&dragging.id) {
+                annotation
+                    .style
+                    .get_or_insert_with(Default::default)
+                    .bend = Some(bend);
+            }
+            return;
+        }
+        if original.annotation_type == AnnotationType::Text && original.style.is_some() {
+            let resized = resize_text(original, handle, dx, dy);
+            if let Some(annotation) = self.annotation_mut(&dragging.id) {
+                annotation.x = resized.x;
+                annotation.y = resized.y;
+                annotation.width = resized.width;
+                annotation.height = resized.height;
+            }
+            return;
+        }
         if original.annotation_type == AnnotationType::Arrow {
             match handle {
                 Handle::Start => {
@@ -1860,7 +2041,10 @@ impl ScreenshotEditorWindow {
 
             // A circle is square unless shift says otherwise; a rectangle is
             // square only while shift is held (`:386-405`).
-            let constrain = (original.annotation_type == AnnotationType::Circle && !shift)
+            let counter = crate::screenshot_tools::is_kind(original, AnnotationKind::Counter);
+            let constrain = counter
+                || (original.annotation_type == AnnotationType::Circle
+                    && (original.style.is_none() != shift))
                 || (original.annotation_type == AnnotationType::Rectangle && shift);
             if constrain {
                 let size = width.abs().max(height.abs());
@@ -1944,27 +2128,67 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) {
         let mut annotation = creating.temp;
+        let styled = annotation.style.is_some();
 
         if annotation.annotation_type == AnnotationType::Draw {
-            let raw = annotation.points.clone().unwrap_or_default();
+            let mut raw = annotation.points.clone().unwrap_or_default();
             // A tap is not a stroke (`:443-448`).
             if raw.len() < 2 {
                 cx.notify();
                 return;
             }
-            annotation.points = Some(normalize_draw_points(
-                &raw,
-                annotation.x,
-                annotation.y,
-                annotation.width,
-                annotation.height,
-            ));
+            let highlighter = crate::screenshot_tools::is_kind(&annotation, AnnotationKind::Highlighter);
+            // Holding Command (Control elsewhere) draws the highlight freehand.
+            let band = (highlighter && !window.modifiers().secondary())
+                .then(|| self.snap_band(&raw))
+                .flatten();
+            if let Some(band) = band {
+                crate::screenshot_tools::apply_band(&mut annotation, band);
+            } else {
+                if styled && self.annotation_state.tools.smooth_drawing {
+                    raw = crate::screenshot_tools::smooth_stroke(&raw);
+                    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+                    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+                    for [x, y] in &raw {
+                        min_x = min_x.min(*x);
+                        min_y = min_y.min(*y);
+                        max_x = max_x.max(*x);
+                        max_y = max_y.max(*y);
+                    }
+                    annotation.x = min_x;
+                    annotation.y = min_y;
+                    annotation.width = max_x - min_x;
+                    annotation.height = max_y - min_y;
+                }
+                annotation.points = Some(normalize_draw_points(
+                    &raw,
+                    annotation.x,
+                    annotation.y,
+                    annotation.width,
+                    annotation.height,
+                ));
+            }
             self.selected_annotation = Some(annotation.id.clone());
             self.project.annotations.push(annotation);
-            // The draw branch returns before `setActiveTool("select")`, so the
-            // pencil stays armed for the next stroke (`:460`).
+            // The pen stays armed for the next stroke (`:460`).
             self.commit_annotations(window, cx);
             return;
+        }
+
+        if styled && annotation.annotation_type == AnnotationType::Arrow {
+            if annotation.width.hypot(annotation.height) < MIN_SIZE {
+                cx.notify();
+                return;
+            }
+            let line = crate::screenshot_tools::is_kind(&annotation, AnnotationKind::Line);
+            if !line
+                && crate::screenshot_tools::arrow_inverted(
+                    self.annotation_state.tools.inverse_arrow,
+                    window.modifiers().alt,
+                )
+            {
+                crate::screenshot_tools::invert_arrow(&mut annotation);
+            }
         }
 
         if matches!(
@@ -2014,13 +2238,73 @@ impl ScreenshotEditorWindow {
         } else {
             self.project.annotations.push(annotation);
         }
-        self.tool = Tool::Select;
+        // The toolbar's tools stay armed after a shape, so the next drag
+        // draws another; only the original select-after-draw flow switched.
+        if !styled {
+            self.tool = Tool::Select;
+        }
         self.selected_annotation = Some(id.clone());
         self.commit_annotations(window, cx);
 
         if is_text && edit_text {
             self.begin_text_edit(id, window, cx);
         }
+    }
+
+    /// The text line under a highlighter stroke, read off the preview frame.
+    fn snap_band(&self, points: &[[f64; 2]]) -> Option<crate::screenshot_tools::Band> {
+        let frame = self.frame.as_ref()?;
+        let bytes = frame.as_bytes(0)?;
+        let (width, height) = (self.frame_size.0.max(0.) as i64, self.frame_size.1.max(0.) as i64);
+        if width <= 0 || height <= 0 || bytes.len() < (width * height * 4) as usize {
+            return None;
+        }
+        // Only the screenshot itself: never snap to the padding around it.
+        let rect = self.annotation_image_rect();
+        crate::screenshot_tools::snap_highlight(points, |x, y| {
+            if x < 0
+                || y < 0
+                || x >= width
+                || y >= height
+                || (x as f64) < rect.x
+                || (y as f64) < rect.y
+                || (x as f64) >= rect.x + rect.width
+                || (y as f64) >= rect.y + rect.height
+            {
+                return None;
+            }
+            let at = ((y * width + x) * 4) as usize;
+            // The atlas is BGRA.
+            let (b, g, r) = (bytes[at] as u32, bytes[at + 1] as u32, bytes[at + 2] as u32);
+            Some(((r * 299 + g * 587 + b * 114) / 1000) as u8)
+        })
+    }
+
+    /// The eyedropper's press on the screenshot: its colour becomes the
+    /// tool colour.
+    fn pick_canvas_color(
+        &mut self,
+        point: (f64, f64),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.annotation_state.picking = false;
+        let picked = self.frame.as_ref().and_then(|frame| {
+            let bytes = frame.as_bytes(0)?;
+            let width = self.frame_size.0.max(0.) as usize;
+            let height = self.frame_size.1.max(0.) as usize;
+            let (x, y) = (point.0.floor(), point.1.floor());
+            if x < 0. || y < 0. || x as usize >= width || y as usize >= height {
+                return None;
+            }
+            let at = (y as usize * width + x as usize) * 4;
+            let pixel = bytes.get(at..at + 3)?;
+            Some([pixel[2], pixel[1], pixel[0]])
+        });
+        if let Some(rgb) = picked {
+            self.set_tool_color(crate::screenshot_tools::hex(rgb), window, cx);
+        }
+        cx.notify();
     }
 
     fn finish_drag(&mut self, dragging: Dragging, window: &mut Window, cx: &mut Context<Self>) {
@@ -2067,13 +2351,25 @@ impl ScreenshotEditorWindow {
         if self.annotation_state.gesture.is_some() {
             return;
         }
-        if self.tool != Tool::Select {
-            self.clear_annotation_hover(cx);
-            return;
-        }
         let Some(point) = self.frame_point(event.position) else {
             return;
         };
+        if self.tool != Tool::Select {
+            // A drawing tool still shows the resize cursors over the grips of
+            // what it just drew.
+            let handle_size = self.handle_size();
+            let cursor = self
+                .selected()
+                .and_then(|annotation| hit_handle(annotation, point, handle_size))
+                .map(Handle::cursor);
+            let changed = self.annotation_state.hover.take().is_some()
+                || cursor != self.annotation_state.hover_cursor;
+            self.annotation_state.hover_cursor = cursor;
+            if changed {
+                cx.notify();
+            }
+            return;
+        }
         let handle_size = self.handle_size();
         let cursor = self
             .selected()
@@ -2214,6 +2510,7 @@ impl ScreenshotEditorWindow {
                 if let Some(annotation) = self.annotation_mut(&id) {
                     annotation.text = Some(text);
                 }
+                self.fit_text_width(&id, window);
                 cx.notify();
             }
             // Enter and blur both commit (`:694-720`). Escape has no meaning in
@@ -2221,6 +2518,24 @@ impl ScreenshotEditorWindow {
             ui::TextInputEvent::Confirmed
             | ui::TextInputEvent::Cancelled
             | ui::TextInputEvent::Blurred => self.commit_text_edit(window, cx),
+        }
+    }
+
+    /// A styled text's box follows its glyph run, so its grips sit on the
+    /// text. The original text keeps the width it was saved with.
+    fn fit_text_width(&mut self, id: &str, window: &Window) {
+        let Some(annotation) = self.annotation(id) else {
+            return;
+        };
+        if annotation.style.is_none() {
+            return;
+        }
+        let width = self
+            .text_extent(annotation, window)
+            .map_or(annotation.height * 0.5, |extent| extent.width)
+            .max(annotation.height * 0.5);
+        if let Some(annotation) = self.annotation_mut(id) {
+            annotation.width = width;
         }
     }
 
@@ -2262,6 +2577,24 @@ impl ScreenshotEditorWindow {
     /// from "outside it".
     fn text_editor_bounds(&self) -> Option<Bounds<Pixels>> {
         let edit = self.annotation_state.editing.as_ref()?;
+        if let Some(annotation) = self.annotation(&edit.id)
+            && annotation.style.is_some()
+        {
+            let bounds = self.annotation_state.layer.get()?;
+            let scale = self.annotation_scale()?;
+            let size = annotation.height as f32 * scale;
+            let baseline = (annotation.y + annotation.height) as f32 * scale;
+            return Some(Bounds {
+                origin: gpui::point(
+                    bounds.origin.x + px(annotation.x as f32 * scale),
+                    bounds.origin.y + px(baseline - size),
+                ),
+                size: gpui::size(
+                    px((annotation.width.abs() as f32 * scale).max(size * 2.) + size),
+                    px(size * 1.3),
+                ),
+            });
+        }
         let annotation = self.annotation(&edit.id)?;
         let bounds = self.annotation_state.layer.get()?;
         let scale = self.annotation_scale()?;
@@ -2461,28 +2794,118 @@ impl ScreenshotEditorWindow {
     /// font size and colour, sitting at the annotation's top-left the way the
     /// source's does -- which is a fifth of a line above the glyphs it replaces,
     /// because SVG anchors text on its baseline and HTML on its box.
-    fn render_text_editor(&self, scale: f32, _cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_text_editor(&self, scale: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let edit = self.annotation_state.editing.as_ref()?;
         let annotation = self.annotation(&edit.id)?;
         let input = self.annotation_state.text_input.clone()?;
         let font_size = (annotation.height as f32 * scale).max(1.);
         let color = annotation_color(&annotation.stroke_color, 1.).unwrap_or(gpui::black());
 
+        let Some(style) = crate::screenshot_tools::text_style_of(annotation) else {
+            return Some(
+                div()
+                    .absolute()
+                    .left(px(annotation.x as f32 * scale))
+                    .top(px(annotation.y as f32 * scale))
+                    .w(px((annotation.width.abs() as f32 * scale).max(100.)))
+                    .child(
+                        ui::TextInput::bare(&self.theme, "screenshot-annotation-text", &input)
+                            .text_size(px(font_size))
+                            .line_height(px(font_size))
+                            .text_color(color)
+                            .caret_color(color),
+                    )
+                    .into_any_element(),
+            );
+        };
+
+        // The field draws the glyphs while editing, in the style's face and
+        // on the same baseline the paint uses.
+        let rgba = parse_css_rgba(&annotation.stroke_color, annotation.opacity)
+            .unwrap_or(([0, 0, 0], 1.));
+        let look = crate::screenshot_tools::text_look(style, rgba, annotation.height);
+        let glyphs = op_color(look.color);
+        let baseline = (annotation.y + annotation.height) as f32 * scale;
+        let left = annotation.x as f32 * scale;
+        let width = (annotation.width.abs() as f32 * scale).max(font_size * 2.) + font_size;
+        let top = baseline - font_size * 0.87;
+
+        let emoji = cfg!(target_os = "macos").then(|| {
+            let cell = self.annotation_state.emoji_button.clone();
+            let theme = self.theme;
+            let center = left + (annotation.width.abs() as f32 * scale) / 2.;
+            div()
+                .absolute()
+                .left(px(center - 11.))
+                .top(px(top - 30.))
+                .size(px(22.))
+                .child(
+                    canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
+                        .absolute()
+                        .size_full(),
+                )
+                .child(
+                    div()
+                        .id("screenshot-text-emoji")
+                        .size(px(22.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(SELECTION_BLUE))
+                        .hover(|style| style.bg(theme.blue_10))
+                        .child(svg().path("icons/smile.svg").size(px(14.)).text_color(gpui::white()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                window.prevent_default();
+                                this.open_emoji_picker(window, cx);
+                            }),
+                        ),
+                )
+        });
+
         Some(
             div()
                 .absolute()
-                .left(px(annotation.x as f32 * scale))
-                .top(px(annotation.y as f32 * scale))
-                .w(px((annotation.width.abs() as f32 * scale).max(100.)))
+                .top_0()
+                .left_0()
+                .size_full()
                 .child(
-                    ui::TextInput::bare(&self.theme, "screenshot-annotation-text", &input)
-                        .text_size(px(font_size))
-                        .line_height(px(font_size))
-                        .text_color(color)
-                        .caret_color(color),
+                    div()
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .w(px(width))
+                        .font_family(look.family)
+                        .child(
+                            ui::TextInput::bare(&self.theme, "screenshot-annotation-text", &input)
+                                .text_size(px(font_size))
+                                .line_height(px(font_size * 1.2))
+                                .font_weight(if look.bold {
+                                    FontWeight::BOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(glyphs)
+                                .caret_color(glyphs),
+                        ),
                 )
+                .children(emoji)
                 .into_any_element(),
         )
+    }
+
+    /// The emoji button: the system character palette, typing into the text
+    /// being edited.
+    fn open_emoji_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self.annotation_state.text_input.clone() {
+            let focus = input.read(cx).focus_handle();
+            window.focus(&focus, cx);
+        }
+        crate::screenshot_annotations::tool_bar::show_character_palette();
     }
 
     /// The drag layers and the colour popover, which have to hang off the
@@ -2537,7 +2960,15 @@ impl ScreenshotEditorWindow {
             );
         }
         layers.extend(self.render_annotation_color_popover(window, cx));
+        layers.extend(self.render_tool_overlays(window, cx));
         layers
+    }
+
+    /// The second-row config bar edits annotations saved before the toolbar
+    /// tools; the toolbar's own controls edit everything drawn with them.
+    pub(crate) fn annotation_config_bar_visible(&self) -> bool {
+        self.selected()
+            .is_some_and(|annotation| annotation.style.is_none())
     }
 
     // -- The config bar --------------------------------------------------------
@@ -3608,11 +4039,55 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
         let _ = window.paint_image(region, Corners::default(), overlay.image.clone(), 0, false);
     }
 
-    for annotation in &paint.annotations {
-        if paint.editing.as_deref() == Some(annotation.id.as_str()) {
-            continue;
+    // The live drag joins the list for the two things that read across
+    // annotations: the counter numbering and the spotlight dim.
+    let mut all = paint.annotations.clone();
+    if let Some(temp) = paint.temp.as_ref().filter(|temp| temp.style.is_some()) {
+        all.push(temp.clone());
+    }
+    let labels = crate::screenshot_tools::counter_labels(&all);
+    let canvas = Rect {
+        x: 0.,
+        y: 0.,
+        width: f64::from(f32::from(bounds.size.width) / scale.max(0.001)),
+        height: f64::from(f32::from(bounds.size.height) / scale.max(0.001)),
+    };
+    let mut dimmed = false;
+    for layer in crate::screenshot_tools::paint_layers(&paint.annotations) {
+        match layer {
+            crate::screenshot_tools::Layer::At(index) => {
+                let annotation = &paint.annotations[index];
+                let editing = paint.editing.as_deref() == Some(annotation.id.as_str());
+                if annotation.style.is_some() {
+                    paint_styled(
+                        annotation,
+                        labels.get(&annotation.id).map(String::as_str),
+                        editing,
+                        origin,
+                        scale,
+                        window,
+                        cx,
+                    );
+                } else if !editing {
+                    paint_annotation(annotation, origin, scale, window, cx);
+                }
+            }
+            crate::screenshot_tools::Layer::Spotlight => {
+                dimmed = true;
+                if let Some(op) = crate::screenshot_tools::spotlight_op(&all, canvas) {
+                    paint_op(&op, origin, scale, window);
+                }
+            }
         }
-        paint_annotation(annotation, origin, scale, window, cx);
+    }
+    if !dimmed
+        && paint
+            .temp
+            .as_ref()
+            .is_some_and(|temp| crate::screenshot_tools::is_kind(temp, AnnotationKind::Spotlight))
+        && let Some(op) = crate::screenshot_tools::spotlight_op(&all, canvas)
+    {
+        paint_op(&op, origin, scale, window);
     }
 
     if paint.select_tool && paint.editing.is_none() {
@@ -3646,17 +4121,75 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
             );
         }
 
-        if let Some(selected) = paint.selected.as_deref().and_then(|id| {
+    }
+    // A toolbar tool keeps what it just drew selected, so its grips show
+    // under any tool; the editing text shows its dashed box.
+    let show_selection = paint.select_tool
+        || paint
+            .selected
+            .as_deref()
+            .and_then(|id| paint.annotations.iter().find(|annotation| annotation.id == id))
+            .is_some_and(|annotation| annotation.style.is_some());
+    if show_selection
+        && (paint.editing.is_none() || paint.editing == paint.selected)
+        && let Some(selected) = paint.selected.as_deref().and_then(|id| {
             paint
                 .annotations
                 .iter()
                 .find(|annotation| annotation.id == id)
-        }) {
-            paint_selection(selected, origin, scale, paint.handle_size, window);
-        }
+        })
+        && (paint.editing.is_none() || selected.style.is_some())
+    {
+        paint_selection(selected, origin, scale, paint.handle_size, window);
     }
 
-    if let Some(temp) = &paint.temp {
+    if let Some(temp) = paint.temp.as_ref().filter(|temp| temp.style.is_some()) {
+        if temp.annotation_type == AnnotationType::Draw {
+            let points = temp.points.clone().unwrap_or_default();
+            if points.len() >= 2
+                && let Some(color) = parse_css_rgba(&temp.stroke_color, temp.opacity)
+            {
+                let highlighter =
+                    crate::screenshot_tools::is_kind(temp, AnnotationKind::Highlighter);
+                let segments = smooth_path(&points)
+                    .into_iter()
+                    .map(|segment| match segment {
+                        PathSegment::Move { x, y } => crate::screenshot_tools::Cmd::Move(x, y),
+                        PathSegment::Line { x, y } => crate::screenshot_tools::Cmd::Line(x, y),
+                        PathSegment::Quad { cx, cy, x, y } => {
+                            crate::screenshot_tools::Cmd::Quad(cx, cy, x, y)
+                        }
+                    })
+                    .collect();
+                paint_op(
+                    &crate::screenshot_tools::Op::Stroke {
+                        path: segments,
+                        color,
+                        width: temp.stroke_width,
+                        round: !highlighter,
+                    },
+                    origin,
+                    scale,
+                    window,
+                );
+            }
+        } else if !crate::screenshot_tools::is_kind(temp, AnnotationKind::Spotlight) {
+            paint_styled(
+                temp,
+                labels.get(&temp.id).map(String::as_str),
+                false,
+                origin,
+                scale,
+                window,
+                cx,
+            );
+        } else {
+            let rect = screen_rect(origin, scale, normalized_rect(temp));
+            let mut outline = PathBuilder::stroke(px(1.)).dash_array(&[px(4.), px(3.)]);
+            push_rounded_rect(&mut outline, rect, 0.);
+            paint_fill(outline, gpui::white(), window);
+        }
+    } else if let Some(temp) = &paint.temp {
         // A stroke's samples are absolute until mouse-up normalizes them, so
         // the live preview paints them straight rather than through
         // `RenderAnnotation`'s denormalizing branch (`:769-790`). Under two
@@ -3835,6 +4368,251 @@ fn paint_stroke_path(
     }
 }
 
+fn op_color((rgb, alpha): crate::screenshot_tools::Rgba) -> Hsla {
+    Hsla::from(gpui::Rgba {
+        r: f32::from(rgb[0]) / 255.,
+        g: f32::from(rgb[1]) / 255.,
+        b: f32::from(rgb[2]) / 255.,
+        a: alpha.clamp(0., 1.),
+    })
+}
+
+/// One [`crate::screenshot_tools::Op`] through gpui. Round caps and joins
+/// come out as discs at each subpath's ends, the way the original strokes
+/// draw theirs.
+fn paint_op(
+    op: &crate::screenshot_tools::Op,
+    origin: Point<Pixels>,
+    scale: f32,
+    window: &mut Window,
+) {
+    use crate::screenshot_tools::{Cmd, Op};
+    let push = |builder: &mut PathBuilder, path: &[Cmd]| {
+        let mut ends: Vec<Point<Pixels>> = Vec::new();
+        let mut first: Option<Point<Pixels>> = None;
+        let mut last: Option<Point<Pixels>> = None;
+        for cmd in path {
+            match *cmd {
+                Cmd::Move(x, y) => {
+                    if let (Some(a), Some(b)) = (first, last) {
+                        ends.push(a);
+                        ends.push(b);
+                    }
+                    let at = map_point(origin, scale, x, y);
+                    builder.move_to(at);
+                    first = Some(at);
+                    last = Some(at);
+                }
+                Cmd::Line(x, y) => {
+                    let at = map_point(origin, scale, x, y);
+                    builder.line_to(at);
+                    last = Some(at);
+                }
+                Cmd::Quad(cx, cy, x, y) => {
+                    let at = map_point(origin, scale, x, y);
+                    builder.curve_to(at, map_point(origin, scale, cx, cy));
+                    last = Some(at);
+                }
+                Cmd::Cubic(ax, ay, bx, by, x, y) => {
+                    let at = map_point(origin, scale, x, y);
+                    builder.cubic_bezier_to(
+                        at,
+                        map_point(origin, scale, ax, ay),
+                        map_point(origin, scale, bx, by),
+                    );
+                    last = Some(at);
+                }
+                Cmd::Close => {
+                    builder.close();
+                    first = None;
+                    last = None;
+                }
+            }
+        }
+        if let (Some(a), Some(b)) = (first, last) {
+            ends.push(a);
+            ends.push(b);
+        }
+        ends
+    };
+    match op {
+        Op::Fill { path, color } => {
+            let mut builder = PathBuilder::fill();
+            push(&mut builder, path);
+            paint_fill(builder, op_color(*color), window);
+        }
+        Op::Stroke {
+            path,
+            color,
+            width,
+            round,
+        } => {
+            let width = (*width as f32 * scale).max(0.);
+            if width <= 0. {
+                return;
+            }
+            let color = op_color(*color);
+            let mut builder = PathBuilder::stroke(px(width));
+            let ends = push(&mut builder, path);
+            paint_fill(builder, color, window);
+            if *round {
+                for end in ends {
+                    paint_disc(window, end, width / 2., color);
+                }
+            }
+        }
+    }
+}
+
+/// An annotation drawn by one of the toolbar's tools.
+fn paint_styled(
+    annotation: &Annotation,
+    label: Option<&str>,
+    editing: bool,
+    origin: Point<Pixels>,
+    scale: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if annotation.annotation_type == AnnotationType::Text {
+        paint_styled_text(annotation, editing, origin, scale, window, cx);
+        return;
+    }
+    let ops = crate::screenshot_tools::shape_ops(annotation);
+    for op in crate::screenshot_tools::shadow_ops(annotation, &ops) {
+        paint_op(&op, origin, scale, window);
+    }
+    for op in &ops {
+        paint_op(op, origin, scale, window);
+    }
+    if let Some(label) = label
+        && let Some((rgb, alpha)) = parse_css_rgba(&annotation.fill_color, annotation.opacity)
+    {
+        let rect = normalized_rect(annotation);
+        let size = crate::screenshot_tools::counter_font_size(rect.width) as f32 * scale;
+        let color = op_color((crate::screenshot_tools::contrast(rgb), alpha));
+        let center = map_point(
+            origin,
+            scale,
+            rect.x + rect.width / 2.,
+            rect.y + rect.height / 2.,
+        );
+        let line = shape_run(label, crate::screenshot_annotations::TEXT_FONT, true, size, color, window);
+        let baseline = center.y + px(size * crate::screenshot_tools::COUNTER_BASELINE);
+        let _ = line.paint(
+            gpui::point(center.x - line.width / 2., baseline - line.ascent),
+            line.ascent + line.descent,
+            gpui::TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+    }
+}
+
+fn styled_font(family: &'static str, bold: bool) -> gpui::Font {
+    let mut font = gpui::font(family);
+    if bold {
+        font.weight = FontWeight::BOLD;
+    }
+    font
+}
+
+fn shape_run(
+    text: &str,
+    family: &'static str,
+    bold: bool,
+    size: f32,
+    color: Hsla,
+    window: &mut Window,
+) -> gpui::ShapedLine {
+    let text = text.replace('\n', " ");
+    let run = TextRun {
+        len: text.len(),
+        font: styled_font(family, bold),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text.into(), px(size.max(1.)), &[run], None)
+}
+
+/// A styled text: its box (when the style has one), shadow, outline ring and
+/// glyphs. While it is being edited only the box paints; the field draws the
+/// glyphs.
+fn paint_styled_text(
+    annotation: &Annotation,
+    editing: bool,
+    origin: Point<Pixels>,
+    scale: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use crate::screenshot_tools as tools;
+    let text = annotation.text.as_deref().unwrap_or_default();
+    let Some(color) = parse_css_rgba(&annotation.stroke_color, annotation.opacity) else {
+        return;
+    };
+    let style = tools::text_style_of(annotation).unwrap_or(cap_project::TextStyle::Standard);
+    let look = tools::text_look(style, color, annotation.height);
+    let size = (annotation.height as f32 * scale).max(1.);
+    let baseline_frame = annotation.y + annotation.height;
+    let shadow = annotation.style.as_ref().and_then(|style| style.shadow) == Some(true);
+    let offset = tools::shadow_offset(annotation);
+
+    let measured = if text.is_empty() {
+        0.
+    } else {
+        f64::from(f32::from(
+            shape_run(text, look.family, look.bold, size, gpui::black(), window).width,
+        )) / f64::from(scale.max(0.001))
+    };
+    if let Some((fill, radius)) = look.boxed {
+        let width = measured.max(annotation.height * 0.5);
+        let rect = tools::text_box(annotation.x, baseline_frame, width, annotation.height);
+        let path = tools::rounded_rect_path(rect, radius);
+        let fill_op = tools::Op::Fill { path, color: fill };
+        if shadow {
+            for op in tools::shadow_ops(annotation, std::slice::from_ref(&fill_op)) {
+                paint_op(&op, origin, scale, window);
+            }
+        }
+        paint_op(&fill_op, origin, scale, window);
+    }
+    if editing || text.is_empty() {
+        return;
+    }
+    let left = origin.x + px(annotation.x as f32 * scale);
+    let baseline = origin.y + px(baseline_frame as f32 * scale);
+    let mut draw = |dx: f64, dy: f64, color: Hsla, window: &mut Window, cx: &mut App| {
+        let line = shape_run(text, look.family, look.bold, size, color, window);
+        let _ = line.paint(
+            gpui::point(
+                left + px(dx as f32 * scale),
+                baseline + px(dy as f32 * scale) - line.ascent,
+            ),
+            line.ascent + line.descent,
+            gpui::TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+    };
+    if shadow && look.boxed.is_none() {
+        let alpha = 0.22 * annotation.opacity.clamp(0., 1.) as f32;
+        draw(offset * 0.35, offset, op_color(([0, 0, 0], alpha)), window, cx);
+    }
+    if let Some((ring, width)) = look.outline {
+        for (dx, dy) in tools::outline_offsets(width) {
+            draw(dx, dy, op_color(ring), window, cx);
+        }
+    }
+    draw(0., 0., op_color(look.color), window, cx);
+}
+
 /// `<text x y+height font-size=height>` (`:879-891`). SVG anchors a line on its
 /// baseline; gpui centres the glyphs in the line box it is given, so a box of
 /// exactly ascent+descent puts the baseline one ascent below the origin.
@@ -3894,6 +4672,58 @@ fn paint_selection(
     window: &mut Window,
 ) {
     let is_text = annotation.annotation_type == AnnotationType::Text;
+    if is_text && annotation.style.is_some() {
+        // A dashed box, round grips on the sides that scale the run, and a
+        // square one at the corner.
+        let rect = screen_rect(origin, scale, selection_rect(annotation, handle_size));
+        let mut dashes = PathBuilder::stroke(px(1.)).dash_array(&[px(4.), px(3.)]);
+        push_rounded_rect(&mut dashes, rect, 3.);
+        paint_fill(dashes, gpui::rgb(SELECTION_BLUE).into(), window);
+        let radius = HANDLE_SCREEN_SIZE as f32 / 2.;
+        for (handle, (x, y)) in handles(annotation, handle_size) {
+            let center = map_point(origin, scale, x, y);
+            let mut fill = PathBuilder::fill();
+            if handle == Handle::Se {
+                let side = radius * 1.4;
+                push_rounded_rect(
+                    &mut fill,
+                    Bounds {
+                        origin: gpui::point(center.x - px(side / 2.), center.y - px(side / 2.)),
+                        size: gpui::size(px(side), px(side)),
+                    },
+                    1.5,
+                );
+            } else {
+                push_circle(&mut fill, center, radius, radius);
+            }
+            paint_fill(
+                fill,
+                if handle == Handle::Se {
+                    gpui::white()
+                } else {
+                    gpui::rgb(SELECTION_BLUE).into()
+                },
+                window,
+            );
+            let mut ring = PathBuilder::stroke(px(1.5));
+            if handle == Handle::Se {
+                let side = radius * 1.4;
+                push_rounded_rect(
+                    &mut ring,
+                    Bounds {
+                        origin: gpui::point(center.x - px(side / 2.), center.y - px(side / 2.)),
+                        size: gpui::size(px(side), px(side)),
+                    },
+                    1.5,
+                );
+                paint_fill(ring, gpui::rgb(SELECTION_BLUE).into(), window);
+            } else {
+                push_circle(&mut ring, center, radius, radius);
+                paint_fill(ring, gpui::white(), window);
+            }
+        }
+        return;
+    }
     if is_text {
         let rect = screen_rect(origin, scale, selection_rect(annotation, handle_size));
         let mut fill = PathBuilder::fill();
@@ -4031,6 +4861,8 @@ fn mask_request(mask: &Annotation, frame: MaskFrame) -> Option<MaskRequest> {
     if mask.annotation_type != AnnotationType::Mask {
         return None;
     }
+    // Black Out paints a solid rect; there is nothing to filter.
+    let redaction = crate::screenshot_tools::kernel_redaction(mask)?;
     Some(MaskRequest {
         id: mask.id.clone(),
         region: cap_gpui_kernels::mask_cache::mask_region(
@@ -4045,6 +4877,8 @@ fn mask_request(mask: &Annotation, frame: MaskFrame) -> Option<MaskRequest> {
             .unwrap_or(MASK_FALLBACK_LEVEL)
             .max(1.)
             .to_bits(),
+        redaction,
+        seed: crate::screenshot_tools::redact_seed(&mask.id),
     })
 }
 
@@ -4070,14 +4904,27 @@ pub(crate) fn masked_region_image(
 
     let region = mask_region(mask, rect, (frame_width, frame_height))?;
     let level = mask.mask_level.unwrap_or(MASK_FALLBACK_LEVEL).max(1.);
-    let processed = cap_gpui_kernels::screenshot::mask_filter(
-        rgba,
-        frame_width,
-        frame_height,
-        region,
-        mask.mask_type == Some(MaskType::Pixelate),
-        level,
-    )?;
+    let redaction = crate::screenshot_tools::kernel_redaction(mask)?;
+    let processed = if redaction == cap_gpui_kernels::screenshot::Redaction::Legacy {
+        cap_gpui_kernels::screenshot::mask_filter(
+            rgba,
+            frame_width,
+            frame_height,
+            region,
+            mask.mask_type == Some(MaskType::Pixelate),
+            level,
+        )?
+    } else {
+        cap_gpui_kernels::screenshot::redact_filter(
+            rgba,
+            frame_width,
+            frame_height,
+            region,
+            redaction,
+            level,
+            crate::screenshot_tools::redact_seed(&mask.id),
+        )?
+    };
 
     Some((region.0, region.1, processed))
 }
@@ -4189,6 +5036,7 @@ mod tests {
             mask_type: None,
             mask_level: None,
             points: None,
+            style: None,
         }];
         rescale_annotations(&mut annotations, &previous, &current);
         assert_eq!((annotations[0].x, annotations[0].y), (30., 40.));
@@ -4272,6 +5120,7 @@ mod tests {
             mask_type: None,
             mask_level: None,
             points: None,
+            style: None,
         };
         assert_eq!(layer_label(&annotation), "Hello");
         annotation.text = Some("A very long caption".into());
@@ -4307,6 +5156,7 @@ mod tests {
             mask_type: None,
             mask_level: None,
             points: None,
+            style: None,
         }
     }
 

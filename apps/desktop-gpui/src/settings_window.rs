@@ -2732,6 +2732,7 @@ impl SettingsWindow {
                 children,
             )
             .into_any_element(),
+            self.render_annotate_settings(cx),
         ]
     }
 
@@ -5617,6 +5618,7 @@ fn format_project_name(template: &str) -> String {
         .replace("{time}", "09:41 AM")
 }
 
+mod annotate_page;
 #[cfg(test)]
 mod server_change_tests;
 

@@ -25,6 +25,7 @@ use cap_project::{Annotation, AnnotationType, ProjectConfiguration};
 
 use crate::i18n::tr;
 use crate::screenshot_annotations::{self as annotations, Rect};
+use crate::screenshot_tools as tools;
 use crate::screenshot_editor::has_no_visible_background;
 
 /// One export-resolution GPU render, plus the size the *preview* renders the
@@ -106,6 +107,23 @@ pub fn export_bounds(scaled: &[Annotation], canvas: (u32, u32)) -> ExportBounds 
             min_y = min_y.min(y);
             max_y = max_y.max(y + height);
         };
+        // The toolbar's tools: whatever their ops, shadow, text box or
+        // glyphs reach.
+        if annotation.style.is_some() {
+            let ops = tools::shape_ops(annotation);
+            let shadow = tools::shadow_ops(annotation, &ops);
+            if let Some(rect) = tools::ops_bounds(&[ops, shadow].concat()) {
+                include(rect.x, rect.y, rect.width, rect.height);
+            }
+            if annotation.annotation_type == AnnotationType::Text {
+                styled_text(annotation, |rect| include(rect.x, rect.y, rect.width, rect.height), |at, size, color| {
+                    if color[3] > 0 {
+                        include(at.0.round(), at.1.round(), f64::from(size.0), f64::from(size.1));
+                    }
+                });
+            }
+            continue;
+        }
         let rect = annotations::normalized_rect(annotation);
         include(rect.x, rect.y, rect.width, rect.height);
         let has_stroke = annotations::parse_css_rgba(&annotation.stroke_color, annotation.opacity)
@@ -435,26 +453,257 @@ fn skia_stroke(width: f64, round: bool) -> tiny_skia::Stroke {
     }
 }
 
-/// Draw every non-mask annotation onto the straight-alpha canvas, in list
+/// Draw every non-mask annotation onto the straight-alpha canvas, in paint
 /// order -- rect, ellipse, arrow, freehand with tiny-skia, text with
-/// cosmic-text, each under its own `globalAlpha`.
+/// cosmic-text, each under its own `globalAlpha`. A list without the
+/// toolbar's newer tools paints in plain list order, as it always has.
 fn draw_annotations_onto(canvas: &mut [u8], width: u32, height: u32, scaled: &[Annotation]) {
-    if scaled
-        .iter()
-        .all(|annotation| annotation.annotation_type == AnnotationType::Mask)
-    {
+    let painted = |annotation: &Annotation| {
+        annotation.annotation_type != AnnotationType::Mask
+            || tools::redact_style_of(annotation) == Some(cap_project::RedactStyle::BlackOut)
+    };
+    if !scaled.iter().any(painted) {
         return;
     }
+    let labels = tools::counter_labels(scaled);
     pixels::premultiply(canvas);
     if let Some(mut pixmap) = tiny_skia::PixmapMut::from_bytes(canvas, width, height) {
-        for annotation in scaled {
-            if annotation.annotation_type == AnnotationType::Mask {
-                continue;
+        for layer in tools::paint_layers(scaled) {
+            match layer {
+                tools::Layer::At(index) => {
+                    let annotation = &scaled[index];
+                    if !painted(annotation) {
+                        continue;
+                    }
+                    if annotation.style.is_some() {
+                        draw_styled(
+                            &mut pixmap,
+                            annotation,
+                            labels.get(&annotation.id).map(String::as_str),
+                        );
+                    } else {
+                        draw_one(&mut pixmap, annotation);
+                    }
+                }
+                tools::Layer::Spotlight => {
+                    let canvas = Rect {
+                        x: 0.,
+                        y: 0.,
+                        width: f64::from(width),
+                        height: f64::from(height),
+                    };
+                    if let Some(op) = tools::spotlight_op(scaled, canvas) {
+                        draw_op(&mut pixmap, &op);
+                    }
+                }
             }
-            draw_one(&mut pixmap, annotation);
         }
     }
     pixels::demultiply(canvas);
+}
+
+fn skia_path(cmds: &[tools::Cmd]) -> Option<tiny_skia::Path> {
+    let mut builder = tiny_skia::PathBuilder::new();
+    for cmd in cmds {
+        match *cmd {
+            tools::Cmd::Move(x, y) => builder.move_to(x as f32, y as f32),
+            tools::Cmd::Line(x, y) => builder.line_to(x as f32, y as f32),
+            tools::Cmd::Quad(cx, cy, x, y) => {
+                builder.quad_to(cx as f32, cy as f32, x as f32, y as f32)
+            }
+            tools::Cmd::Cubic(ax, ay, bx, by, x, y) => builder.cubic_to(
+                ax as f32, ay as f32, bx as f32, by as f32, x as f32, y as f32,
+            ),
+            tools::Cmd::Close => builder.close(),
+        }
+    }
+    builder.finish()
+}
+
+/// One op. Fills are even-odd, the rule the preview's tessellator uses.
+fn draw_op(pixmap: &mut tiny_skia::PixmapMut<'_>, op: &tools::Op) {
+    let transform = tiny_skia::Transform::identity();
+    match op {
+        tools::Op::Fill { path, color } => {
+            let (Some(path), Some(color)) = (skia_path(path), skia_color(color.0, color.1)) else {
+                return;
+            };
+            pixmap.fill_path(
+                &path,
+                &skia_paint(color),
+                tiny_skia::FillRule::EvenOdd,
+                transform,
+                None,
+            );
+        }
+        tools::Op::Stroke {
+            path,
+            color,
+            width,
+            round,
+        } => {
+            if *width <= 0. {
+                return;
+            }
+            let (Some(path), Some(color)) = (skia_path(path), skia_color(color.0, color.1)) else {
+                return;
+            };
+            pixmap.stroke_path(
+                &path,
+                &skia_paint(color),
+                &skia_stroke(*width, *round),
+                transform,
+                None,
+            );
+        }
+    }
+}
+
+fn draw_styled(pixmap: &mut tiny_skia::PixmapMut<'_>, annotation: &Annotation, label: Option<&str>) {
+    let canvas_size = (pixmap.width(), pixmap.height());
+    if annotation.annotation_type == AnnotationType::Text {
+        let mut glyphs: Vec<((f64, f64), (u32, u32), [u8; 4])> = Vec::new();
+        styled_text(annotation, |_| {}, |at, size, color| {
+            glyphs.push((at, size, color));
+        });
+        for op in styled_text_box_ops(annotation) {
+            draw_op(pixmap, &op);
+        }
+        for (at, size, color) in glyphs {
+            pixels::blend_rect_premultiplied(pixmap.data_mut(), canvas_size, at, size, color);
+        }
+        return;
+    }
+    let ops = tools::shape_ops(annotation);
+    for op in tools::shadow_ops(annotation, &ops) {
+        draw_op(pixmap, &op);
+    }
+    for op in &ops {
+        draw_op(pixmap, op);
+    }
+    if let Some(label) = label
+        && let Some((rgb, alpha)) = annotations::parse_css_rgba(&annotation.fill_color, annotation.opacity)
+    {
+        let rect = annotations::normalized_rect(annotation);
+        let size = tools::counter_font_size(rect.width) as f32;
+        let color = tools::contrast(rgb);
+        let width = measure_run(label, annotations::TEXT_FONT, true, size);
+        let center = (rect.x + rect.width / 2., rect.y + rect.height / 2.);
+        rasterize_run(
+            label,
+            annotations::TEXT_FONT,
+            true,
+            size,
+            (
+                center.0 - width / 2.,
+                center.1 + f64::from(size * tools::COUNTER_BASELINE),
+            ),
+            (color, alpha),
+            |at, size, color| {
+                pixels::blend_rect_premultiplied(pixmap.data_mut(), canvas_size, at, size, color);
+            },
+        );
+    }
+}
+
+/// A styled text's box and its shadow, as ops.
+fn styled_text_box_ops(annotation: &Annotation) -> Vec<tools::Op> {
+    let Some(text) = annotation.text.as_deref() else {
+        return Vec::new();
+    };
+    let Some(color) = annotations::parse_css_rgba(&annotation.stroke_color, annotation.opacity)
+    else {
+        return Vec::new();
+    };
+    let style = tools::text_style_of(annotation).unwrap_or(cap_project::TextStyle::Standard);
+    let look = tools::text_look(style, color, annotation.height);
+    let Some((fill, radius)) = look.boxed else {
+        return Vec::new();
+    };
+    let measured = if text.is_empty() {
+        0.
+    } else {
+        measure_run(text, look.family, look.bold, annotation.height as f32)
+    };
+    let rect = tools::text_box(
+        annotation.x,
+        annotation.y + annotation.height,
+        measured.max(annotation.height * 0.5),
+        annotation.height,
+    );
+    let fill = tools::Op::Fill {
+        path: tools::rounded_rect_path(rect, radius),
+        color: fill,
+    };
+    let mut ops = tools::shadow_ops(annotation, std::slice::from_ref(&fill));
+    ops.push(fill);
+    ops
+}
+
+/// A styled text's pieces: `boxed` gets the box rect when the style has one,
+/// `pixel` every glyph pixel run of the shadow, the outline ring and the run
+/// itself, in paint order.
+fn styled_text(
+    annotation: &Annotation,
+    mut boxed: impl FnMut(Rect),
+    mut pixel: impl FnMut((f64, f64), (u32, u32), [u8; 4]),
+) {
+    let Some(text) = annotation.text.as_deref().filter(|text| !text.is_empty()) else {
+        return;
+    };
+    let Some(color) = annotations::parse_css_rgba(&annotation.stroke_color, annotation.opacity)
+    else {
+        return;
+    };
+    let style = tools::text_style_of(annotation).unwrap_or(cap_project::TextStyle::Standard);
+    let look = tools::text_look(style, color, annotation.height);
+    let size = (annotation.height as f32).max(1.);
+    let baseline = annotation.y + annotation.height;
+    if look.boxed.is_some() {
+        let measured = measure_run(text, look.family, look.bold, size);
+        boxed(tools::text_box(
+            annotation.x,
+            baseline,
+            measured.max(annotation.height * 0.5),
+            annotation.height,
+        ));
+    }
+    let shadow = annotation.style.as_ref().and_then(|style| style.shadow) == Some(true);
+    if shadow && look.boxed.is_none() {
+        let offset = tools::shadow_offset(annotation);
+        let alpha = 0.22 * annotation.opacity.clamp(0., 1.) as f32;
+        rasterize_run(
+            text,
+            look.family,
+            look.bold,
+            size,
+            (annotation.x + offset * 0.35, baseline + offset),
+            ([0, 0, 0], alpha),
+            &mut pixel,
+        );
+    }
+    if let Some((ring, width)) = look.outline {
+        for (dx, dy) in tools::outline_offsets(width) {
+            rasterize_run(
+                text,
+                look.family,
+                look.bold,
+                size,
+                (annotation.x + dx, baseline + dy),
+                ring,
+                &mut pixel,
+            );
+        }
+    }
+    rasterize_run(
+        text,
+        look.family,
+        look.bold,
+        size,
+        (annotation.x, baseline),
+        look.color,
+        &mut pixel,
+    );
 }
 
 fn draw_one(pixmap: &mut tiny_skia::PixmapMut<'_>, annotation: &Annotation) {
@@ -687,6 +936,88 @@ fn rasterize_text(annotation: &Annotation, mut pixel: impl FnMut((f64, f64), (u3
     });
 }
 
+fn with_text_stack<R>(
+    f: impl FnOnce(&mut cosmic_text::FontSystem, &mut cosmic_text::SwashCache) -> R,
+) -> R {
+    let stack = TEXT_STACK.get_or_init(|| {
+        Mutex::new((
+            cap_rendering::new_font_system(),
+            cosmic_text::SwashCache::new(),
+        ))
+    });
+    let mut guard = match stack.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let (font_system, swash_cache) = &mut *guard;
+    f(font_system, swash_cache)
+}
+
+fn run_buffer(
+    font_system: &mut cosmic_text::FontSystem,
+    text: &str,
+    family: &str,
+    bold: bool,
+    size: f32,
+) -> cosmic_text::Buffer {
+    let size = size.max(1.);
+    let mut buffer = cosmic_text::Buffer::new(font_system, cosmic_text::Metrics::new(size, size));
+    buffer.set_size(font_system, None, None);
+    let mut attrs = cosmic_text::Attrs::new().family(cosmic_text::Family::Name(family));
+    if bold {
+        attrs = attrs.weight(cosmic_text::Weight::BOLD);
+    }
+    buffer.set_text(
+        font_system,
+        &text.replace('\n', " "),
+        &attrs,
+        cosmic_text::Shaping::Advanced,
+    );
+    buffer.shape_until_scroll(font_system, false);
+    buffer
+}
+
+/// A run's advance width, in the same units as `size`.
+fn measure_run(text: &str, family: &str, bold: bool, size: f32) -> f64 {
+    with_text_stack(|font_system, _| {
+        let buffer = run_buffer(font_system, text, family, bold, size);
+        buffer
+            .layout_runs()
+            .next()
+            .map_or(0., |run| f64::from(run.line_w))
+    })
+}
+
+/// One line of text with its baseline at `at.1`, starting at `at.0`.
+fn rasterize_run(
+    text: &str,
+    family: &str,
+    bold: bool,
+    size: f32,
+    at: (f64, f64),
+    (rgb, alpha): tools::Rgba,
+    mut pixel: impl FnMut((f64, f64), (u32, u32), [u8; 4]),
+) {
+    with_text_stack(|font_system, swash_cache| {
+        let mut buffer = run_buffer(font_system, text, family, bold, size);
+        let line_y = buffer
+            .layout_runs()
+            .next()
+            .map(|run| run.line_y)
+            .unwrap_or(size);
+        let origin = (at.0, at.1 - f64::from(line_y));
+        let color =
+            cosmic_text::Color::rgba(rgb[0], rgb[1], rgb[2], (alpha.clamp(0., 1.) * 255.).round() as u8);
+        buffer.draw(font_system, swash_cache, color, |x, y, w, h, color| {
+            pixel(
+                (origin.0 + f64::from(x), origin.1 + f64::from(y)),
+                (w, h),
+                [color.r(), color.g(), color.b(), color.a()],
+            );
+        });
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -710,6 +1041,7 @@ mod tests {
             mask_type: None,
             mask_level: None,
             points: None,
+            style: None,
         }
     }
 
