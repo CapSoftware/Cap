@@ -392,6 +392,7 @@ impl ScreenshotToolWindow {
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .text_color(text)

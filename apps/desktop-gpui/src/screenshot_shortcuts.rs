@@ -323,8 +323,9 @@ pub fn read_owned_task(cx: &App) -> Task<Vec<Hotkey>> {
     })
 }
 
-/// "Shortcuts not disabled": a warning alert over the steps. Modal, so it
-/// runs from a task with no borrow held.
+/// "Shortcuts not disabled": a caution alert attached to the steps window,
+/// which macOS draws centred over it. Falls back to an app-modal alert when
+/// no window is key. Called from a task with no borrow held.
 #[cfg(target_os = "macos")]
 pub fn warn_not_disabled() {
     use objc2::rc::Retained;
@@ -342,9 +343,25 @@ pub fn warn_not_disabled() {
         let _: () = msg_send![&*alert, setMessageText: &*title];
         let _: () = msg_send![&*alert, setInformativeText: &*message];
         let _: () = msg_send![&*alert, setAlertStyle: WARNING];
+        let caution: *mut AnyObject =
+            msg_send![class!(NSImage), imageNamed: &*NSString::from_str("NSCaution")];
+        if !caution.is_null() {
+            let _: () = msg_send![&*alert, setIcon: caution];
+        }
         let ok = NSString::from_str(tr::shot_entry::defaults::ok());
         let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*ok];
-        let _: isize = msg_send![&*alert, runModal];
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let key: *mut AnyObject = msg_send![app, keyWindow];
+        if key.is_null() {
+            let _: isize = msg_send![&*alert, runModal];
+        } else {
+            let done = block2::RcBlock::new(|_response: isize| {});
+            let _: () = msg_send![
+                &*alert,
+                beginSheetModalForWindow: key,
+                completionHandler: &*done
+            ];
+        }
     }
 }
 
