@@ -28,7 +28,23 @@ use gpui::{App, Global, PromptButton, PromptLevel};
 #[cfg(target_os = "windows")]
 mod print_screen;
 
-type HotkeyEvent = (GlobalHotKeyEvent, std::time::Instant);
+type HotkeyEvent = (GlobalHotKeyEvent, std::time::Instant, HotkeySource);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HotkeySource {
+    Manager,
+    PrintScreenHook,
+}
+
+impl HotkeySource {
+    fn for_key(key: Code) -> Self {
+        if cfg!(target_os = "windows") && key == Code::PrintScreen {
+            Self::PrintScreenHook
+        } else {
+            Self::Manager
+        }
+    }
+}
 
 use crate::{
     app_windows,
@@ -252,10 +268,10 @@ pub fn init(cx: &mut App) {
     // The press instant is taken on the OS callback, before the hop to the
     // main thread, so a recording marker lands where the key went down.
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-        let _ = tx.send((event, std::time::Instant::now()));
+        let _ = tx.send((event, std::time::Instant::now(), HotkeySource::Manager));
     }));
     cx.spawn(async move |cx| {
-        while let Ok((event, pressed_at)) = rx.recv_async().await {
+        while let Ok((event, pressed_at, source)) = rx.recv_async().await {
             #[cfg(target_os = "linux")]
             if cx.update(|cx| {
                 if cx
@@ -273,7 +289,7 @@ pub fn init(cx: &mut App) {
             }
             // Pressed only, like the Tauri handler (`hotkeys.rs:183-185`).
             if event.state == HotKeyState::Pressed {
-                cx.update(|cx| dispatch_id(event.id(), pressed_at, cx));
+                cx.update(|cx| dispatch_id(event.id(), pressed_at, source, cx));
             }
         }
     })
@@ -796,7 +812,7 @@ pub fn reserve_clean_capture_stop(
         anyhow::bail!("A recording shortcut is already reserved.");
     }
     let key = HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::F9);
-    let mut actions = actions_for(&hotkeys.bindings, key.id());
+    let mut actions = actions_for(&hotkeys.bindings, key.id(), HotkeySource::Manager);
     actions.extend(unregistered_scoped_actions(
         &store::hotkeys_raw(),
         &hotkeys.bindings,
@@ -853,7 +869,7 @@ pub fn release_clean_capture_stop(cx: &mut App) {
     let Some(key) = hotkeys.capture_stop.take() else {
         return;
     };
-    if actions_for(&hotkeys.bindings, key.id()).is_empty()
+    if actions_for(&hotkeys.bindings, key.id(), HotkeySource::Manager).is_empty()
         && let Some(manager) = &hotkeys.manager
         && let Err(error) = manager.unregister(key)
     {
@@ -937,7 +953,7 @@ fn register_hotkey(hotkeys: &mut Hotkeys, hotkey: HotKey) -> Result<(), String> 
         .register(hotkey)
         .map_err(|error| error.to_string())?;
     #[cfg(target_os = "windows")]
-    if hotkey.key == Code::PrintScreen
+    if HotkeySource::for_key(hotkey.key) == HotkeySource::PrintScreenHook
         && let Err(error) = hotkeys.print_screen.register(hotkey.mods)
     {
         if let Some(manager) = &hotkeys.manager
@@ -1040,7 +1056,7 @@ fn unregister_scoped(cx: &mut App) {
             continue;
         }
         #[cfg(target_os = "windows")]
-        if hotkey.key == Code::PrintScreen {
+        if HotkeySource::for_key(hotkey.key) == HotkeySource::PrintScreenHook {
             hotkeys.print_screen.unregister(hotkey.mods);
         }
         if let Some(manager) = &hotkeys.manager
@@ -1074,8 +1090,8 @@ pub fn dispatch_for_harness(key: &str, cx: &mut App) {
 // shortcut the handler ever sees carries META. Not reproduced -- the audit
 // keeps the *observed* behaviour, which is that a Comma binding runs its
 // action and nothing else.
-fn dispatch_id(id: u32, pressed_at: std::time::Instant, cx: &mut App) {
-    let actions = actions_for(&cx.global::<Hotkeys>().bindings, id);
+fn dispatch_id(id: u32, pressed_at: std::time::Instant, source: HotkeySource, cx: &mut App) {
+    let actions = actions_for(&cx.global::<Hotkeys>().bindings, id, source);
     for action in actions {
         dispatch(action, pressed_at, cx);
     }
@@ -1084,10 +1100,16 @@ fn dispatch_id(id: u32, pressed_at: std::time::Instant, cx: &mut App) {
 /// Every action bound to the pressed combo, in store order. The Tauri handler
 /// loops the whole map per press (`hotkeys.rs:201-205` over there), so two
 /// actions sharing one binding both fire.
-fn actions_for(bindings: &[(HotKey, HotkeyAction)], id: u32) -> Vec<HotkeyAction> {
+fn actions_for(
+    bindings: &[(HotKey, HotkeyAction)],
+    id: u32,
+    source: HotkeySource,
+) -> Vec<HotkeyAction> {
     bindings
         .iter()
-        .filter(|(hotkey, _)| hotkey.id() == id)
+        // The OS registration reserves Windows Print Screen. The keyboard
+        // hook provides reliable delivery in the background.
+        .filter(|(hotkey, _)| hotkey.id() == id && HotkeySource::for_key(hotkey.key) == source)
         .map(|(_, action)| *action)
         .collect()
 }
@@ -1796,13 +1818,29 @@ mod tests {
             (restart, HotkeyAction::RestartRecording),
         ];
         assert_eq!(
-            actions_for(&bindings, stop.id()),
+            actions_for(&bindings, stop.id(), super::HotkeySource::Manager),
             vec![HotkeyAction::StopRecording, HotkeyAction::RestartRecording]
         );
         assert_eq!(
-            actions_for(&bindings, pause.id()),
+            actions_for(&bindings, pause.id(), super::HotkeySource::Manager),
             vec![HotkeyAction::TogglePauseRecording]
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn print_screen_dispatches_once_when_both_sources_report_a_press() {
+        use super::HotkeySource::{Manager, PrintScreenHook};
+
+        for modifiers in [Modifiers::empty(), Modifiers::CONTROL | Modifiers::SHIFT] {
+            let shortcut = HotKey::new(Some(modifiers), Code::PrintScreen);
+            let bindings = [(shortcut, HotkeyAction::ScreenshotArea)];
+            assert!(actions_for(&bindings, shortcut.id(), Manager).is_empty());
+            assert_eq!(
+                actions_for(&bindings, shortcut.id(), PrintScreenHook),
+                [HotkeyAction::ScreenshotArea]
+            );
+        }
     }
 
     /// GNOME answers an approved bind with `ShortcutsChanged` carrying the

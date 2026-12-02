@@ -31,7 +31,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::HotkeyEvent;
+use super::{HotkeyEvent, HotkeySource};
 
 pub(super) struct Bindings {
     events: flume::Sender<HotkeyEvent>,
@@ -172,7 +172,10 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
                             id: HotKey::new(Some(modifiers), Code::PrintScreen).id(),
                             state: HotKeyState::Pressed,
                         };
-                        listener.events.try_send((event, Instant::now())).is_ok()
+                        listener
+                            .events
+                            .try_send((event, Instant::now(), HotkeySource::PrintScreenHook))
+                            .is_ok()
                     }
                 }
             });
