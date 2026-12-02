@@ -5137,3 +5137,41 @@ guide_trouble_fast = "Cuando te desplazas demasiado rápido."
 next = "Siguiente"
 start_capturing = "Empezar a capturar"
 grab_failed = "Cap no puede capturar esta área ahora. Haz clic en Listo para guardar lo capturado."
+
+[all_in_one]
+tray = "All-In-One"
+
+[all_in_one.mode]
+area = "Área"
+fullscreen = "Pantalla"
+record = "Grabar"
+scrolling = "Desplazar"
+text_capture = "Texto"
+timer = "Temporizador"
+window = "Ventana"
+
+[all_in_one.hint]
+area = "Capturar área"
+fullscreen = "Capturar pantalla completa"
+toggle_fullscreen = "Alternar pantalla completa"
+with_key = "{action} ({key})"
+not_available = "Aún no disponible"
+record = "Grabar pantalla"
+scrolling = "Captura con desplazamiento"
+text_capture = "Capturar texto"
+timer = "Temporizador"
+window = "Capturar ventana"
+
+[all_in_one.ratio]
+freeform = "Libre"
+square = "Cuadrado"
+title = "Relación de aspecto"
+
+[all_in_one.settings]
+description = "Un atajo abre una selección de área con todos los modos de captura al lado."
+effect = "seleccionar un área con todos los modos de captura a mano"
+remember = "Recordar la última selección"
+remember_description = "Abrir con el área de la última vez ya seleccionada."
+sentence = "Seleccionar un área con todos los modos de captura a mano."
+shortcut = "All-In-One"
+title = "All-In-One"

@@ -605,6 +605,9 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
                 if crate::live_draw::escape(cx) || crate::scrolling_capture::escape(cx) {
                     return;
                 }
+                if crate::all_in_one::escape(cx) {
+                    return;
+                }
                 if TargetSelect::global(cx).read(cx).mode.is_some() && !cancel_area_drags(cx) {
                     dismiss_target_overlays(cx);
                 }

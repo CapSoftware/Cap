@@ -5137,3 +5137,41 @@ guide_trouble_fast = "速くスクロールしすぎたとき。"
 next = "次へ"
 start_capturing = "キャプチャを開始"
 grab_failed = "現在この範囲をキャプチャできません。「完了」をクリックすると、ここまでの内容を保存します。"
+
+[all_in_one]
+tray = "All-In-One"
+
+[all_in_one.mode]
+area = "範囲"
+fullscreen = "全画面"
+record = "録画"
+scrolling = "スクロール"
+text_capture = "テキスト"
+timer = "タイマー"
+window = "ウィンドウ"
+
+[all_in_one.hint]
+area = "範囲をキャプチャ"
+fullscreen = "全画面をキャプチャ"
+toggle_fullscreen = "全画面の切り替え"
+with_key = "{action}（{key}）"
+not_available = "まだ利用できません"
+record = "画面を録画"
+scrolling = "スクロールキャプチャ"
+text_capture = "テキストをキャプチャ"
+timer = "セルフタイマー"
+window = "ウィンドウをキャプチャ"
+
+[all_in_one.ratio]
+freeform = "フリー"
+square = "正方形"
+title = "縦横比"
+
+[all_in_one.settings]
+description = "1つのショートカットで、すべてのキャプチャモードを備えた範囲選択を開きます。"
+effect = "すべてのキャプチャモードを使って範囲を選択できます"
+remember = "前回の選択を記憶"
+remember_description = "前回の範囲を選択した状態で開きます。"
+sentence = "すべてのキャプチャモードを使って範囲を選択します。"
+shortcut = "All-In-One"
+title = "All-In-One"

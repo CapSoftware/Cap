@@ -948,6 +948,8 @@ const CAPTURE_EXTRA_SHORTCUTS: &[&str] = &[
 #[cfg(not(any(target_os = "macos", windows)))]
 const CAPTURE_EXTRA_SHORTCUTS: &[&str] = &[crate::hotkeys::PREVIOUS_AREA_HOTKEY];
 
+const ALL_IN_ONE_SHORTCUTS: [&str; 1] = [crate::all_in_one::HOTKEY];
+
 const RECORDING_SHORTCUTS: [&str; 8] = [
     "startRecording",
     "startStudioRecording",
@@ -1943,6 +1945,26 @@ impl SettingsWindow {
         // After capture; this row leads there.
         let screenshot_outcome = vec![self.render_after_capture_link(cx)];
 
+        let mut all_in_one = rows_for(&ALL_IN_ONE_SHORTCUTS, cx);
+        all_in_one.push(
+            self.setting_row(
+                tr::all_in_one::settings::remember(),
+                Some(tr::all_in_one::settings::remember_description()),
+                self.toggle(
+                    "all-in-one-remember",
+                    tr::all_in_one::settings::remember(),
+                    crate::all_in_one::remember_last_selection(),
+                    cx,
+                    |_, cx| {
+                        let enabled = !crate::all_in_one::remember_last_selection();
+                        crate::all_in_one::set_remember_last_selection(enabled);
+                        cx.notify();
+                    },
+                )
+                .into_any_element(),
+            ),
+        );
+
         let mut recording = rows_for(&RECORDING_SHORTCUTS, cx);
         recording.push(
             self.render_outcome_panel(
@@ -2072,6 +2094,13 @@ impl SettingsWindow {
                     card("shortcuts-screenshot-combos", screenshot_combos, cx),
                     card("shortcuts-screenshot-outcome", screenshot_outcome, cx),
                 ],
+            )
+            .into_any_element(),
+            self.section(
+                tr::all_in_one::settings::title(),
+                Some(tr::all_in_one::settings::description()),
+                None,
+                vec![card("shortcuts-all-in-one", all_in_one, cx)],
             )
             .into_any_element(),
             self.section(

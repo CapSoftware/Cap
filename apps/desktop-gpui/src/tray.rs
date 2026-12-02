@@ -76,6 +76,7 @@ pub enum TrayItem {
     ScreenshotPreviousArea,
     ScreenshotSelfTimer,
     CaptureText,
+    AllInOne,
     ImportMedia,
     ViewAllRecordings,
     ViewAllScreenshots,
@@ -172,6 +173,10 @@ const ROW_ICON_SOURCES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/scan-text.svg") as &[u8],
     ),
     (
+        "all_in_one",
+        include_bytes!("../assets/icons/corners.svg") as &[u8],
+    ),
+    (
         "screenshot",
         include_bytes!("../assets/icons/screenshot.svg") as &[u8],
     ),
@@ -264,6 +269,7 @@ fn row_symbol(item: &TrayItem) -> Option<&'static str> {
         TrayItem::ScreenshotSelfTimer => Some("timer"),
         TrayItem::CaptureText => Some("text.viewfinder"),
         TrayItem::ScrollingCapture => Some("scroll"),
+        TrayItem::AllInOne => Some("camera.viewfinder"),
         TrayItem::ImportMedia => Some("square.and.arrow.down"),
         TrayItem::OpenSettings => Some("gear"),
         TrayItem::Shot(action) => Some(screenshots::symbol(*action, false)),
@@ -629,6 +635,11 @@ pub fn build_menu(mode: Mode, previous: &[PreviousItem], version: &str) -> Vec<E
         entries.push(Entry::Separator);
     }
 
+    entries.push(Entry::icon_item(
+        tr::all_in_one::tray(),
+        TrayItem::AllInOne,
+        "all_in_one",
+    ));
     for target in [TargetType::Display, TargetType::Window, TargetType::Area] {
         entries.push(capture_entry(target, mode));
     }
@@ -730,6 +741,7 @@ fn hotkey_action(item: &TrayItem) -> Option<HotkeyAction> {
         TrayItem::ScreenshotPreviousArea => Some(HotkeyAction::ScreenshotPreviousArea),
         TrayItem::ScreenshotSelfTimer => Some(HotkeyAction::ScreenshotSelfTimer),
         TrayItem::CaptureText => Some(HotkeyAction::CaptureText),
+        TrayItem::AllInOne => Some(HotkeyAction::AllInOne),
         TrayItem::MeetingToggle => Some(HotkeyAction::ToggleMeetingNotes),
         TrayItem::MeetingOpenNotes => Some(HotkeyAction::OpenMeetingNotes),
         TrayItem::MeetingNewNote => Some(HotkeyAction::NewNote),
@@ -929,6 +941,7 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
             crate::text_capture::start(crate::text_capture::LineBreaks::FromSettings, cx)
         }
         TrayItem::ScrollingCapture => crate::scrolling_capture::start(cx),
+        TrayItem::AllInOne => crate::all_in_one::open(cx),
         // `TrayItem::ImportVideo` (`src-tauri/src/tray.rs:839-911`): one
         // picker over both media filters, routed by extension.
         TrayItem::ImportMedia => crate::import::pick_and_import_media(cx),
@@ -1271,6 +1284,7 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "screenshot_previous_area" => TrayItem::ScreenshotPreviousArea,
         "screenshot_self_timer" => TrayItem::ScreenshotSelfTimer,
         "capture_text" => TrayItem::CaptureText,
+        "all_in_one" => TrayItem::AllInOne,
         "import_media" => TrayItem::ImportMedia,
         "recordings" => TrayItem::ViewAllRecordings,
         "screenshots" => TrayItem::ViewAllScreenshots,
@@ -2744,6 +2758,7 @@ mod tests {
         };
         let mut expected = vec!["Open Main Window", "-", mode_label, "-"];
         expected.extend([
+            "All-In-One",
             "Record Display",
             "Record Window",
             "Record Area",
@@ -2791,12 +2806,13 @@ mod tests {
             "Select Mode"
         };
         assert_eq!(
-            &titles[..6],
+            &titles[..7],
             &[
                 "Open Main Window",
                 "-",
                 mode_label,
                 "-",
+                "All-In-One",
                 "Screenshot Display",
                 "Screenshot Window",
             ]
@@ -3090,6 +3106,7 @@ mod tests {
             TrayItem::ScreenshotDisplay,
             TrayItem::ScreenshotWindow,
             TrayItem::ScreenshotArea,
+            TrayItem::AllInOne,
             TrayItem::TakeScreenshot,
             TrayItem::CaptureText,
             TrayItem::ScrollingCapture,

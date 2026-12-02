@@ -53,6 +53,8 @@ use crate::{
 #[path = "target_overlay_window_shot.rs"]
 mod window_shot_picker;
 
+mod all_in_one_hud;
+
 /// How often the cursor probe runs. The Tauri loop sleeps 50ms between
 /// `Display::get_containing_cursor` / `Window::get_topmost_at_cursor` reads;
 /// this one is a touch lazier because each probe walks the whole window list
@@ -1600,6 +1602,7 @@ pub struct OverlayWindow {
     /// under the pointer. `None` until listed.
     window_stack: Option<Vec<HoveredWindow>>,
     window_hover: Option<HoveredWindow>,
+    hud: all_in_one_hud::Hud,
     _main_subscription: Option<gpui::Subscription>,
 }
 
@@ -1734,7 +1737,7 @@ impl OverlayWindow {
             area_min_size(select.read(cx).recording_mode),
         );
 
-        Self {
+        let mut overlay = Self {
             theme,
             select,
             display_id: display.id(),
@@ -1791,8 +1794,11 @@ impl OverlayWindow {
             capture_settings: crate::capture_overlay::CaptureSettings::load(),
             window_stack: None,
             window_hover: None,
+            hud: all_in_one_hud::Hud::default(),
             _main_subscription: main_subscription,
-        }
+        };
+        overlay.seed_all_in_one(cx);
+        overlay
     }
 
     pub fn focus_handle(&self) -> gpui::FocusHandle {
@@ -2332,6 +2338,10 @@ impl Render for OverlayWindow {
                 // the overlays are up; here it is a plain key handler on the
                 // overlay that has focus (see the README deviation).
                 tracing::debug!(key = %event.keystroke.key, "overlay key");
+                if this.mode_menu.is_none() && this.all_in_one_key(&event.keystroke, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 // The mode menu takes its keys first, like the menus above.
                 if this.mode_menu.is_none() && this.area_key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
@@ -2387,6 +2397,7 @@ impl Render for OverlayWindow {
             .children(self.render_aspect_menu(cx))
             .children(self.render_window_menu(cx))
             .children(self.render_device_menu(cx))
+            .children(self.render_all_in_one_menu(window, cx))
             .children(hint)
             .into_any_element()
     }
@@ -4233,6 +4244,9 @@ impl OverlayWindow {
         if drawing_shot {
             return root;
         }
+        if self.all_in_one_shown(cx) {
+            return root.children(self.render_all_in_one(shown, cx));
+        }
         root = root.child(self.render_area_toolbar(crop, valid, cx));
         if crop.is_some() {
             root.child(self.render_area_controls(shown, valid, cx))
@@ -5725,12 +5739,18 @@ impl OverlayWindow {
             None => {
                 // A press outside the selection starts a fresh one, the way the
                 // Cropper's full-screen "Start selection" button does.
-                let previous = self.crop.replace(AreaRect {
-                    x: point.0,
-                    y: point.1,
-                    width: 0.,
-                    height: 0.,
-                });
+                // Under the All-In-One HUD a click on the dim changes nothing,
+                // so the selection only goes once the pointer drags.
+                let previous = if self.all_in_one_shown(cx) {
+                    self.crop
+                } else {
+                    self.crop.replace(AreaRect {
+                        x: point.0,
+                        y: point.1,
+                        width: 0.,
+                        height: 0.,
+                    })
+                };
                 self.area_snapped = None;
                 Some(AreaDrag::Draw {
                     anchor: point,
@@ -5979,6 +5999,14 @@ impl OverlayWindow {
             }
             _ => false,
         };
+        if clicked && self.all_in_one_shown(cx) {
+            if let AreaDrag::Draw { previous, .. } = &drag {
+                self.crop = *previous;
+            }
+            self.area_snapped = None;
+            cx.notify();
+            return;
+        }
         if let Some(crop) = self.crop {
             // A click with no drag is not a selection: it fits the area to
             // the window under it instead.
@@ -6003,6 +6031,7 @@ impl OverlayWindow {
             && !clicked
             && self.select.read(cx).recording_mode == Mode::Screenshot
             && !crate::scrolling_capture::picker_armed()
+            && !self.all_in_one_shown(cx)
             && let Some(target) = self.target(cx)
         {
             let modifiers = self.pointer_modifiers;

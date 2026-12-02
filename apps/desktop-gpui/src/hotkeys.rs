@@ -53,6 +53,7 @@ pub enum HotkeyAction {
     ScreenshotArea,
     ScreenshotPreviousArea,
     ScreenshotSelfTimer,
+    AllInOne,
     AddRecordingMarker,
     ToggleDrawing,
     ToggleMeetingNotes,
@@ -87,7 +88,7 @@ pub const CAPTURE_HISTORY_HOTKEY: &str = "openCaptureHistory";
 pub const PREVIOUS_AREA_HOTKEY: &str = "screenshotPreviousArea";
 pub const SELF_TIMER_HOTKEY: &str = "screenshotSelfTimer";
 
-const ACTION_KEYS: [(&str, HotkeyAction); 32] = [
+const ACTION_KEYS: [(&str, HotkeyAction); 33] = [
     ("startRecording", HotkeyAction::StartRecording),
     ("startStudioRecording", HotkeyAction::StartStudioRecording),
     ("startInstantRecording", HotkeyAction::StartInstantRecording),
@@ -113,6 +114,7 @@ const ACTION_KEYS: [(&str, HotkeyAction); 32] = [
     ("screenshotArea", HotkeyAction::ScreenshotArea),
     (PREVIOUS_AREA_HOTKEY, HotkeyAction::ScreenshotPreviousArea),
     (SELF_TIMER_HOTKEY, HotkeyAction::ScreenshotSelfTimer),
+    (crate::all_in_one::HOTKEY, HotkeyAction::AllInOne),
     (
         store::RECORDING_MARKER_HOTKEY,
         HotkeyAction::AddRecordingMarker,
@@ -227,6 +229,9 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
         | HotkeyAction::ScreenshotPreviousArea
         | HotkeyAction::ScreenshotSelfTimer
         | HotkeyAction::Shot(_) => ModePlan::Capture,
+        HotkeyAction::ScreenshotDisplay
+        | HotkeyAction::ScreenshotWindow
+        | HotkeyAction::AllInOne => ModePlan::Capture,
         HotkeyAction::CycleRecordingMode => ModePlan::Select(match selected {
             Mode::Studio => Mode::Instant,
             Mode::Instant => Mode::Screenshot,
@@ -1295,6 +1300,7 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
         | HotkeyAction::ScreenshotArea => {
             tracing::error!(?action, "mode shortcut reached the modeless dispatch");
         }
+        HotkeyAction::AllInOne => crate::all_in_one::open(cx),
         HotkeyAction::ToggleMeetingNotes => crate::meetings_ui::live::toggle(cx),
         // Asked for from another app: the notes come forward, not only
         // their window (macOS keeps the app that was in front otherwise).
@@ -1732,6 +1738,9 @@ mod tests {
                     | HotkeyAction::ScreenshotPreviousArea
                     | HotkeyAction::ScreenshotSelfTimer
                     | HotkeyAction::Shot(_) => ModePlan::Capture,
+                    HotkeyAction::ScreenshotWindow
+                    | HotkeyAction::ScreenshotDisplay
+                    | HotkeyAction::AllInOne => ModePlan::Capture,
                     HotkeyAction::CycleRecordingMode => ModePlan::Select(match selected {
                         Mode::Studio => Mode::Instant,
                         Mode::Instant => Mode::Screenshot,
