@@ -637,9 +637,6 @@ const SWS_CS_ITU709: i32 = 1;
 const SWS_CS_ITU601: i32 = 5;
 
 impl Nv12Converter {
-    /// Writes `decoded` into `target`, NV12 at the track's size. A frame of
-    /// another shape (a clip recorded on another display, an imported video)
-    /// keeps its aspect, centred on black.
     fn fill(&mut self, decoded: &DecodedFrame, target: &mut frame::Video) -> Result<(), String> {
         let (width, height) = (decoded.width(), decoded.height());
         if width == 0 || height == 0 {
