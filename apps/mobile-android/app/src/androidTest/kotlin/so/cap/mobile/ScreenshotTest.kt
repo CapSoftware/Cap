@@ -1,0 +1,274 @@
+package so.cap.mobile
+
+import android.Manifest
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.hardware.display.DisplayManager
+import android.net.Uri
+import android.os.Build
+import android.view.Display
+import android.view.Surface
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.get
+import androidx.core.graphics.set
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import java.io.File
+import java.util.regex.Pattern
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import so.cap.kit.Annotation
+import so.cap.kit.AnnotationType
+import so.cap.kit.BackgroundConfiguration
+import so.cap.kit.BackgroundSource
+import so.cap.kit.MaskType
+import so.cap.kit.Rgb
+import so.cap.kit.ScreenshotProject
+import so.cap.kit.StudioLayout
+import so.cap.kit.StudioSize
+import so.cap.mobile.features.screenshot.ScreenshotGeometry
+import so.cap.mobile.features.screenshot.ScreenshotImages
+import so.cap.mobile.features.screenshot.importScreenshot
+import so.cap.mobile.features.screenshot.renderScreenshot
+import so.cap.mobile.services.ScreenshotService
+import so.cap.mobile.services.ScreenshotState
+
+@RunWith(AndroidJUnit4::class)
+class ScreenshotTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private val app = ApplicationProvider.getApplicationContext<CapApplication>()
+    private val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+    private val relay =
+        FixtureRelay(
+            InstrumentationRegistry.getArguments().getString("capFixtureUrl")
+                ?: "http://localhost:4310"
+        )
+    private val shots = File(app.noBackupFilesDir, "screenshots")
+    private lateinit var scenario: ActivityScenario<MainActivity>
+
+    @Before
+    fun openScreenshotMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            InstrumentationRegistry.getInstrumentation()
+                .uiAutomation
+                .grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
+        app.services.screenshotProjects.removeAll()
+        scenario =
+            ActivityScenario.launch(
+                Intent(app, MainActivity::class.java)
+                    .putExtra(LaunchArguments.API_BASE_URL, relay.origin)
+                    .putExtra(
+                        LaunchArguments.DEBUG_SESSION,
+                        "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie",
+                    )
+            )
+        compose.onNode(hasText("Record") and isSelectable()).performClick()
+        compose.onNode(hasContentDescription("Screenshot Mode")).performClick()
+    }
+
+    @After
+    fun signOut() {
+        app.services.capture.setMode("INSTANT")
+        scenario.close()
+        relay.close()
+        app.services.vault.clear()
+        app.services.screenshotProjects.removeAll()
+    }
+
+    @Test
+    fun aScreenshotTakenAfterTheDelayOpensTheEditorAndUploadsItsExport() {
+        compose.onNode(hasContentDescription("Take screenshot")).performClick()
+        acceptCaptureConsent()
+        runBlocking {
+            ScreenshotService.current.first { it is ScreenshotState.Counting }
+            ScreenshotService.current.first {
+                it !is ScreenshotState.Counting && it !is ScreenshotState.Capturing
+            }
+        }
+        val folder = checkNotNull(shots.listFiles()).single()
+        val source = checkNotNull(BitmapFactory.decodeFile(File(folder, "source.png").path))
+        assertEquals(screenSize(), source.width to source.height)
+        assertTrue(colours(source) > 1)
+
+        device.openNotification()
+        val ready = device.wait(Until.findObject(By.text("Your screenshot is ready")), WAIT_MILLIS)
+        assertNotNull(ready)
+        ready.click()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasTestTag("screenshot-editor")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasTestTag("screenshot-done")).performClick()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasText("Upload to Cap")).fetchSemanticsNodes().isNotEmpty()
+        }
+        val export = File(app.cacheDir, "exports/screenshots/${folder.name}/Screenshot.png")
+        val rendered = checkNotNull(BitmapFactory.decodeFile(export.path))
+        assertTrue(rendered.width > source.width && rendered.height > source.height)
+        compose.onNode(hasText("Upload to Cap")).performClick()
+        compose.waitUntil(UPLOAD_MILLIS) { "POST /api/mobile/uploads" in relay.requests }
+
+        val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
+        assertTrue(created, "image/jpeg" in created)
+    }
+
+    @Test
+    fun anExportFramesTheScreenshotDrawsItsMarksAndHidesWhatIsMasked() {
+        val stripes = createBitmap(400, 800)
+        for (y in 0 until 800) for (x in 0 until 400) {
+            stripes[x, y] = if (x % 2 == 0) Color.BLACK else Color.WHITE
+        }
+        val red = Rgb(0xFF, 0x00, 0x00)
+        val project =
+            ScreenshotProject(
+                "render",
+                400,
+                800,
+                background =
+                    BackgroundConfiguration(
+                        source = BackgroundSource.Color(Rgb(0x00, 0x00, 0xFF)),
+                        padding = 10.0,
+                        rounding = 0.0,
+                        shadow = 0.0,
+                    ),
+                annotations =
+                    listOf(
+                        Annotation(
+                            "mask",
+                            AnnotationType.MASK,
+                            0.0,
+                            0.0,
+                            200.0,
+                            400.0,
+                            maskType = MaskType.BLUR,
+                        ),
+                        Annotation(
+                            "box",
+                            AnnotationType.RECTANGLE,
+                            220.0,
+                            600.0,
+                            160.0,
+                            160.0,
+                            strokeColor = red,
+                            strokeWidth = 12.0,
+                        ),
+                    ),
+            )
+
+        val output = renderScreenshot(app, project, ScreenshotImages.of(stripes))
+
+        val base =
+            StudioLayout.baseSize(project.visibleTrack, project.background, project.aspectRatio)
+        assertEquals(
+            base.width.roundToInt() to base.height.roundToInt(),
+            output.width to output.height,
+        )
+        val geometry =
+            ScreenshotGeometry.of(
+                project,
+                StudioSize(output.width.toDouble(), output.height.toDouble()),
+            )
+        fun at(x: Double, y: Double): Int =
+            geometry.toCanvas(x, y).let { output[it.x.roundToInt(), it.y.roundToInt()] }
+        assertEquals(Color.BLUE, output[2, 2])
+        assertTrue(Color.red(at(100.0, 200.0)) in 40..215)
+        assertEquals(setOf(Color.BLACK, Color.WHITE), setOf(at(300.0, 200.0), at(301.0, 200.0)))
+        val edge = at(220.0, 680.0)
+        assertTrue(Color.red(edge) > 200 && Color.green(edge) < 60 && Color.blue(edge) < 60)
+    }
+
+    @Test
+    fun anImportedImageIsKeptAtMostFourThousandPixelsLong() {
+        val file = File(app.cacheDir, "import.png")
+        file.outputStream().use {
+            createBitmap(5000, 1000).compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+
+        val id =
+            importScreenshot(
+                app.contentResolver,
+                app.services.screenshotProjects,
+                Uri.fromFile(file),
+            )
+
+        val project = checkNotNull(app.services.screenshotProjects.load(checkNotNull(id)))
+        assertEquals(4096 to 819, project.width to project.height)
+        file.writeText("not an image")
+        assertNull(
+            importScreenshot(
+                app.contentResolver,
+                app.services.screenshotProjects,
+                Uri.fromFile(file),
+            )
+        )
+        assertNotEquals(null, app.services.screenshotProjects.load(id))
+        file.delete()
+    }
+
+    private fun screenSize(): Pair<Int, Int> {
+        val display =
+            app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        val mode = display.mode
+        val turned =
+            display.rotation == Surface.ROTATION_90 || display.rotation == Surface.ROTATION_270
+        return if (turned) mode.physicalHeight to mode.physicalWidth
+        else mode.physicalWidth to mode.physicalHeight
+    }
+
+    private fun colours(bitmap: Bitmap): Int {
+        val seen = mutableSetOf<Int>()
+        for (y in 0 until bitmap.height step 40) for (x in 0 until bitmap.width step 40) {
+            seen += bitmap[x, y]
+        }
+        return seen.size
+    }
+
+    private fun acceptCaptureConsent() {
+        val entireScreen = By.text(ENTIRE_SCREEN)
+        val singleApp = device.wait(Until.findObject(By.text(SINGLE_APP)), CHOICE_MILLIS)
+        if (singleApp != null) {
+            singleApp.click()
+            device.wait(Until.findObject(entireScreen), WAIT_MILLIS)?.click()
+        }
+        val start = device.wait(Until.findObject(By.text(START)), WAIT_MILLIS)
+        assertNotNull(start)
+        start.click()
+    }
+
+    private companion object {
+        const val WAIT_MILLIS = 10_000L
+        const val UPLOAD_MILLIS = 30_000L
+        const val CHOICE_MILLIS = 3_000L
+        val SINGLE_APP: Pattern =
+            Pattern.compile("A single app|Share one app", Pattern.CASE_INSENSITIVE)
+        val ENTIRE_SCREEN: Pattern =
+            Pattern.compile("(Share )?(Entire|Full) screen", Pattern.CASE_INSENSITIVE)
+        val START: Pattern =
+            Pattern.compile("Start( now| recording)?|Share screen", Pattern.CASE_INSENSITIVE)
+    }
+}
