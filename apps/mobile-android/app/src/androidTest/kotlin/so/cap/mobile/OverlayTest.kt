@@ -8,8 +8,13 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Point
 import android.graphics.Rect
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.compose.ui.test.IdlingResource
@@ -28,6 +33,7 @@ import androidx.test.uiautomator.Until
 import java.io.File
 import java.util.regex.Pattern
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -48,6 +54,7 @@ import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
+import so.cap.mobile.services.hasFrontCamera
 
 @RunWith(AndroidJUnit4::class)
 class OverlayTest {
@@ -502,6 +509,58 @@ class OverlayTest {
 
         await { postedTexts().contains(SAVED) }
         notificationManager().cancelAll()
+    }
+
+    @Test
+    fun anotherAppTakingTheCameraTakesTheBubbleDownAndKeepsRecording() {
+        overlay(allowed = true)
+        startInstant()
+        device.pressHome()
+        assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+
+        val thread = HandlerThread("camera-taker").apply { start() }
+        val taken = takeCamera(Handler(thread.looper))
+        try {
+            assertTrue(device.wait(Until.gone(By.desc(BUBBLE)), WAIT_MILLIS))
+            assertTrue(ScreenRecordingService.current.value is ScreenRecordingState.Recording)
+            assertNotNull(device.findObject(By.desc(PAUSE)) ?: device.findObject(By.desc(HANDLE)))
+        } finally {
+            taken.close()
+            thread.quitSafely()
+        }
+    }
+
+    private fun takeCamera(handler: Handler): CameraDevice {
+        val manager = app.getSystemService(CameraManager::class.java)
+        val facing =
+            if (hasFrontCamera(app)) CameraCharacteristics.LENS_FACING_FRONT
+            else CameraCharacteristics.LENS_FACING_BACK
+        val id =
+            manager.cameraIdList.first {
+                manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) ==
+                    facing
+            }
+        val opened = CompletableDeferred<CameraDevice>()
+        manager.openCamera(
+            id,
+            object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    opened.complete(camera)
+                }
+
+                override fun onDisconnected(camera: CameraDevice) {
+                    camera.close()
+                    opened.completeExceptionally(IllegalStateException("disconnected"))
+                }
+
+                override fun onError(camera: CameraDevice, error: Int) {
+                    camera.close()
+                    opened.completeExceptionally(IllegalStateException("error $error"))
+                }
+            },
+            handler,
+        )
+        return waitFor { opened.await() }
     }
 
     private fun notificationManager(): NotificationManager =

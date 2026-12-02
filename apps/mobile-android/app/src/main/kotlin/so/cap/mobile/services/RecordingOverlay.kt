@@ -260,7 +260,11 @@ class RecordingOverlay(
             }
         private val camera = renderer?.let { frames ->
             CameraCapture(context, frames) { event ->
-                if (event is CameraCapture.Event.Failed) main.post { lose() }
+                if (
+                    event is CameraCapture.Event.Failed || event is CameraCapture.Event.Interrupted
+                ) {
+                    main.post { lose() }
+                }
             }
         }
         private var preview: Surface? = null
