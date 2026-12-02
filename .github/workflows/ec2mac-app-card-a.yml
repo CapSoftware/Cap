@@ -7,9 +7,9 @@ on:
 
 jobs:
   build:
-    name: cap-gpui macOS debug
+    name: cap-gpui macOS release
     runs-on: blacksmith-6vcpu-macos-15
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
@@ -40,7 +40,7 @@ jobs:
 
       - name: Build cap-gpui
         shell: bash
-        run: cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target aarch64-apple-darwin --bin cap-gpui
+        run: cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target aarch64-apple-darwin --bin cap-gpui --release
 
       - name: Package
         shell: bash
@@ -48,7 +48,7 @@ jobs:
           set -euo pipefail
           s="$RUNNER_TEMP/stage"
           mkdir -p "$s/bin/head" "$s/Frameworks" "$s/onnxruntime"
-          cp apps/desktop-gpui/target/aarch64-apple-darwin/debug/cap-gpui "$s/bin/head/cap-gpui"
+          cp apps/desktop-gpui/target/aarch64-apple-darwin/release/cap-gpui "$s/bin/head/cap-gpui"
           cp -R target/Frameworks/Spacedrive.framework "$s/Frameworks/"
           cp target/native-deps/onnxruntime/lib/libonnxruntime*.dylib "$s/onnxruntime/" || true
           git rev-parse HEAD > "$s/sha.txt"
