@@ -150,6 +150,7 @@ private fun StudioSession(
     }
     var exportOpen by remember { mutableStateOf(false) }
     var quality by remember { mutableStateOf(ExportQuality.FULL_HD) }
+    var motionBlur by remember { mutableStateOf(true) }
     var progress by remember { mutableStateOf<Float?>(null) }
     var running by remember { mutableStateOf<StudioExport?>(null) }
     val export: (ExportAction) -> Unit = { action ->
@@ -163,6 +164,7 @@ private fun StudioSession(
                 projects.screen(initial.id),
                 camera,
                 quality,
+                motionBlur,
                 out,
                 scope,
                 onProgress = { progress = it },
@@ -235,9 +237,11 @@ private fun StudioSession(
         ) {
             StudioExportContent(
                 quality = quality,
+                motionBlur = motionBlur.takeIf { model.project.zoomSegments.isNotEmpty() },
                 progress = progress,
                 duration = formatDuration(model.timeline.outputDuration),
                 onQuality = { quality = it },
+                onMotionBlur = { motionBlur = it },
                 onUpload = { export(ExportAction.UPLOAD) },
                 onShare = { export(ExportAction.SHARE) },
                 onSave = { export(ExportAction.SAVE) },

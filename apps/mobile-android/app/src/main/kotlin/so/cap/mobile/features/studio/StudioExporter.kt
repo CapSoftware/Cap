@@ -62,6 +62,7 @@ import kotlinx.coroutines.launch
 import so.cap.kit.BackgroundSource
 import so.cap.kit.CameraShape
 import so.cap.kit.StudioLayout
+import so.cap.kit.StudioMotion
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRect
 import so.cap.kit.StudioSize
@@ -93,6 +94,7 @@ fun startStudioExport(
     screen: File,
     camera: File?,
     quality: ExportQuality,
+    motionBlur: Boolean,
     out: File,
     scope: CoroutineScope,
     onProgress: (Float) -> Unit,
@@ -113,6 +115,7 @@ fun startStudioExport(
                 frame.display,
                 frame.displayRadius,
                 cameraRect != null,
+                motionBlur && project.zoomSegments.isNotEmpty(),
             )
         )
     if (cameraRect != null && camera != null)
@@ -194,6 +197,7 @@ private fun screenSequence(
     display: StudioRect,
     radius: Double,
     withCamera: Boolean,
+    motionBlur: Boolean,
 ): EditedMediaItemSequence {
     val width = output.width.roundToInt()
     val height = output.height.roundToInt()
@@ -218,7 +222,11 @@ private fun screenSequence(
                 MatrixTransformation { Matrix().apply { setScale(placement, placement) } },
                 OverlayEffect(listOf<TextureOverlay>(background)),
                 MatrixTransformation { timeUs -> zoomMatrix(project, output, display, timeUs) },
-            ) + listOfNotNull(CameraCutout(project, output).takeIf { withCamera }),
+            ) +
+                listOfNotNull(
+                    ZoomBlur(project, output, display).takeIf { motionBlur },
+                    CameraCutout(project, output).takeIf { withCamera },
+                ),
         )
     val items =
         project.clips.map { clip ->
@@ -452,6 +460,88 @@ private class CameraCutoutProgram(useHdr: Boolean, private val hole: (Long) -> F
         }
     }
 }
+
+@OptIn(UnstableApi::class)
+private class ZoomBlur(
+    private val project: StudioProject,
+    private val output: StudioSize,
+    private val display: StudioRect,
+) : GlEffect {
+    override fun toGlShaderProgram(context: Context, useHdr: Boolean): BaseGlShaderProgram =
+        ZoomBlurProgram(useHdr) { timeUs ->
+            StudioLayout.motion(project.zoomSegments, output, display, timeUs / MICROS, SHUTTER)
+        }
+}
+
+@OptIn(UnstableApi::class)
+private class ZoomBlurProgram(useHdr: Boolean, private val motion: (Long) -> StudioMotion) :
+    BaseGlShaderProgram(useHdr, 1) {
+    private val program =
+        try {
+            GlProgram(VERTEX_SHADER, BLUR_SHADER).apply {
+                setBufferAttribute(
+                    "aFramePosition",
+                    GlUtil.getNormalizedCoordinateBounds(),
+                    GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+                )
+            }
+        } catch (failure: GlUtil.GlException) {
+            throw VideoFrameProcessingException(failure)
+        }
+
+    override fun configure(inputWidth: Int, inputHeight: Int): MediaSize =
+        MediaSize(inputWidth, inputHeight)
+
+    override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+        val moving = motion(presentationTimeUs)
+        try {
+            program.use()
+            program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+            program.setFloatUniform("uScale", moving.scale.toFloat())
+            program.setFloatsUniform("uShift", floatArrayOf(moving.x.toFloat(), moving.y.toFloat()))
+            program.bindAttributesAndUniforms()
+            GLES20.glDisable(GLES20.GL_BLEND)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            GlUtil.checkGlError()
+        } catch (failure: GlUtil.GlException) {
+            throw VideoFrameProcessingException(failure, presentationTimeUs)
+        }
+    }
+
+    override fun release() {
+        super.release()
+        try {
+            program.delete()
+        } catch (failure: GlUtil.GlException) {
+            throw VideoFrameProcessingException(failure)
+        }
+    }
+}
+
+private const val SHUTTER = 1.0 / 30
+
+private const val BLUR_SHADER =
+    """
+precision mediump float;
+uniform sampler2D uTexSampler;
+uniform float uScale;
+uniform vec2 uShift;
+varying vec2 vTexSamplingCoord;
+void main() {
+  vec2 point = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+  vec2 shift = point * uScale + uShift;
+  shift.y = -shift.y;
+  if (length(shift) < 0.0005) {
+    gl_FragColor = texture2D(uTexSampler, vTexSamplingCoord);
+    return;
+  }
+  vec4 sum = vec4(0.0);
+  for (int tap = 0; tap < 12; tap++) {
+    sum += texture2D(uTexSampler, vTexSamplingCoord + shift * (float(tap) / 11.0 - 0.5));
+  }
+  gl_FragColor = sum / 12.0;
+}
+"""
 
 private val NO_HOLE = floatArrayOf(-1e4f, -1e4f, 0f, 0f, 0f)
 

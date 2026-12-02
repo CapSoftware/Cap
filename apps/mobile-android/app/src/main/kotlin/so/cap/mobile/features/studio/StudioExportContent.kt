@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -16,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -24,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
@@ -37,9 +40,11 @@ enum class ExportQuality(val label: Int, val longEdge: Int, val shortEdge: Int) 
 @Composable
 fun StudioExportContent(
     quality: ExportQuality,
+    motionBlur: Boolean?,
     progress: Float?,
     duration: String,
     onQuality: (ExportQuality) -> Unit,
+    onMotionBlur: (Boolean) -> Unit,
     onUpload: () -> Unit,
     onShare: () -> Unit,
     onSave: () -> Unit,
@@ -86,6 +91,25 @@ fun StudioExportContent(
                             ) {
                                 Text(stringResource(option.label))
                             }
+                        }
+                    }
+                    if (motionBlur != null) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .toggleable(
+                                    motionBlur,
+                                    role = Role.Switch,
+                                    onValueChange = onMotionBlur,
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                stringResource(R.string.export_motion_blur),
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = Color.White,
+                            )
+                            Switch(checked = motionBlur, onCheckedChange = null)
                         }
                     }
                     Button(

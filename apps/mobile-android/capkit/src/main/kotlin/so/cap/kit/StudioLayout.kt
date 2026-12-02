@@ -40,6 +40,12 @@ data class StudioZoom(
     }
 }
 
+data class StudioMotion(val scale: Double, val x: Double, val y: Double) {
+    companion object {
+        val STILL = StudioMotion(0.0, 0.0, 0.0)
+    }
+}
+
 data class StudioFrame(
     val output: StudioSize,
     val display: StudioRect,
@@ -185,6 +191,23 @@ object StudioLayout {
                 CameraYPosition.BOTTOM -> output.height - size.height - padding
             }
         return StudioRect(x, y, size.width, size.height)
+    }
+
+    fun motion(
+        segments: List<ZoomSegment>,
+        output: StudioSize,
+        display: StudioRect,
+        time: Double,
+        shutter: Double,
+    ): StudioMotion {
+        val now = zoom(segments, time)
+        val before = zoom(segments, time - shutter)
+        if (now == before) return StudioMotion.STILL
+        return StudioMotion(
+            scale = 1 - before.scale / now.scale,
+            x = (before.left(output, display) - now.left(output, display)) * before.scale,
+            y = (before.top(output, display) - now.top(output, display)) * before.scale,
+        )
     }
 
     fun zoom(segments: List<ZoomSegment>, time: Double): StudioZoom {

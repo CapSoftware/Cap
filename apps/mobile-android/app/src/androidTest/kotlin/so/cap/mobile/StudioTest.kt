@@ -207,6 +207,7 @@ class StudioTest {
                 missing,
                 null,
                 ExportQuality.HD,
+                motionBlur = true,
                 File(app.cacheDir, "failed.mp4"),
                 scope,
                 onProgress = {},
@@ -284,6 +285,27 @@ class StudioTest {
         assertNotEquals(app.getString(R.string.zoom_analysis_failed), hint)
     }
 
+    @Test
+    fun motionBlurSoftensAZoomTransitionAndLeavesHeldFramesSharp() {
+        val recorded = record()
+        scenario.close()
+        val output = recorded.timeline.outputDuration
+        val zoomed =
+            recorded.copy(
+                zoomSegments =
+                    listOf(ZoomSegment(ZOOM_START, output, amount = 3.0, x = 0.5, y = 0.5))
+            )
+        val blurred = export(zoomed, "blurred.mp4", motionBlur = true)
+        val sharp = export(zoomed, "sharp.mp4", motionBlur = false)
+        val moving = ZOOM_START + StudioLayout.ZOOM_RAMP / 2
+        val held = ZOOM_START + StudioLayout.ZOOM_RAMP + 0.3
+        assertTrue(held < output - StudioLayout.ZOOM_RAMP)
+        val softened = detail(blurred, moving) / detail(sharp, moving)
+        assertTrue("$softened", softened < 0.9)
+        val kept = detail(blurred, held) / detail(sharp, held)
+        assertEquals(1.0, kept, 0.05)
+    }
+
     private fun record(): StudioProject {
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
@@ -301,7 +323,7 @@ class StudioTest {
         return app.services.studioProjects.all().single()
     }
 
-    private fun export(project: StudioProject, name: String): File {
+    private fun export(project: StudioProject, name: String, motionBlur: Boolean = true): File {
         val projects = app.services.studioProjects
         val out = File(app.cacheDir, name)
         val result = CompletableDeferred<StudioExportResult>()
@@ -313,6 +335,7 @@ class StudioTest {
                 projects.screen(project.id),
                 projects.camera(project.id).takeIf { project.recording.camera != null },
                 ExportQuality.HD,
+                motionBlur,
                 out,
                 scope,
                 onProgress = {},
@@ -332,6 +355,25 @@ class StudioTest {
                 MediaMetadataRetriever.OPTION_CLOSEST,
             )
         )
+
+    private fun detail(file: File, seconds: Double): Double {
+        val retriever = MediaMetadataRetriever()
+        retriever.setDataSource(file.path)
+        val bitmap = frame(retriever, seconds)
+        retriever.release()
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        fun luma(pixel: Int) =
+            (pixel shr 16 and 0xFF) * 299 + (pixel shr 8 and 0xFF) * 587 + (pixel and 0xFF) * 114
+        var total = 0L
+        for (y in 0 until bitmap.height) {
+            for (x in 1 until bitmap.width) {
+                val at = y * bitmap.width + x
+                total += abs(luma(pixels[at]) - luma(pixels[at - 1]))
+            }
+        }
+        return total.toDouble() / pixels.size
+    }
 
     private fun isRed(pixel: Int): Boolean =
         (pixel shr 16 and 0xFF) > 200 && (pixel shr 8 and 0xFF) < 60 && (pixel and 0xFF) < 60
@@ -378,6 +420,7 @@ class StudioTest {
         const val METADATA_WIDTH = MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
         const val METADATA_HEIGHT = MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
         const val AUDIO_SLACK = 0.15
+        const val ZOOM_START = 0.5
         val SINGLE_APP: Pattern =
             Pattern.compile("A single app|Share one app", Pattern.CASE_INSENSITIVE)
         val ENTIRE_SCREEN: Pattern =
