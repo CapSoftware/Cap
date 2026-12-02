@@ -4463,11 +4463,9 @@ fn paint_spotlights(
             else {
                 return;
             };
-            let mut pixels = layer.data().to_vec();
-            for pixel in pixels.chunks_exact_mut(4) {
-                pixel.swap(0, 2);
-            }
-            let Some(frame) = image::RgbaImage::from_raw(width, height, pixels) else {
+            // The layer is pure black, so its RGBA bytes are already the
+            // atlas's BGRA; hand the buffer over without a copy or a swap.
+            let Some(frame) = image::RgbaImage::from_raw(width, height, layer.take()) else {
                 return;
             };
             let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(frame)]));
