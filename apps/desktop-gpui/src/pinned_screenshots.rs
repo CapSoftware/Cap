@@ -88,6 +88,24 @@ const LOCK_POLL: Duration = Duration::from_millis(33);
 const NUDGE: f32 = 1.;
 const NUDGE_FAST: f32 = 10.;
 const BADGE_LINGER: Duration = Duration::from_millis(900);
+const TOOLTIP_DELAY: Duration = Duration::from_millis(2100);
+
+/// Transitions, fitted to the reference at 60 fps.
+mod curves {
+    use crate::motion::{Curve, Easing};
+
+    const CSS_EASE: Easing = Easing::CubicBezier(0.25, 0.1, 0.25, 1.);
+    pub const APPEAR_FROM_SCALE: f32 = 0.7;
+    pub const APPEAR_SCALE: Curve = Curve::new(225, Easing::CubicBezier(0., 0.8, 0.05, 0.9));
+    pub const APPEAR_ALPHA: Curve = Curve::new(225, Easing::CubicBezier(0., 0.5, 0.07, 0.84));
+    pub const CHROME_IN: Curve = Curve::new(211, CSS_EASE);
+    pub const CHROME_OUT: Curve = Curve::new(176, Easing::CubicBezier(0.4, 0.43, 0.29, 0.89));
+    pub const LOCKED_FADE: Curve = Curve::new(203, CSS_EASE);
+    pub const LOCKED_RESTORE: Curve = Curve::new(232, CSS_EASE);
+    pub const CLOSE_TO_SCALE: f32 = 0.4;
+    pub const CLOSE_SCALE: Curve = Curve::new(155, Easing::CubicBezier(0.82, 0.1, 0.6, 0.2)).delayed(15);
+    pub const CLOSE_ALPHA: Curve = Curve::new(170, Easing::CubicBezier(0.91, 0.06, 0.68, 0.2));
+}
 const CORNER_RADIUS: f32 = 10.;
 const BUTTON_SIZE: f32 = 24.;
 const BUTTON_INSET: f32 = 9.;
@@ -1072,6 +1090,13 @@ pub struct PinView {
     /// What the native window was last told about click-through.
     click_through: bool,
     lock_poll: Option<Task<()>>,
+    /// Hover controls, 0 hidden to 1 shown.
+    chrome: crate::motion::Tween,
+    /// The locked-hover dim, 1 normal to 0.2 under the pointer.
+    locked_dim: crate::motion::Tween,
+    scale: crate::motion::Tween,
+    alpha: crate::motion::Tween,
+    closing: bool,
 }
 
 impl PinView {
@@ -1087,6 +1112,19 @@ impl PinView {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.on_release(move |_, cx| forget(id, cx)).detach();
+        // The shadow follows what the window drew when it was computed, which
+        // mid-appear is a small, faint image.
+        #[cfg(target_os = "macos")]
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(curves::APPEAR_SCALE.total() + Duration::from_millis(34))
+                .await;
+            this.update_in(cx, |this, window, _| {
+                mac::refresh_shadow(window, this.settings.shadow && !this.closing)
+            })
+            .ok();
+        })
+        .detach();
         Self {
             id,
             png,
@@ -1107,7 +1145,32 @@ impl PinView {
             locked_hover: false,
             click_through: false,
             lock_poll: None,
+            chrome: crate::motion::Tween::at(0.),
+            locked_dim: crate::motion::Tween::at(1.),
+            scale: appear_tween(curves::APPEAR_FROM_SCALE, curves::APPEAR_SCALE),
+            alpha: appear_tween(0., curves::APPEAR_ALPHA),
+            closing: false,
         }
+    }
+
+    /// Point the hover controls and the locked dim at the current state.
+    fn sync_transitions(&mut self) {
+        let now = std::time::Instant::now();
+        let shown = !self.closing && ((!self.locked && self.hovered) || (self.locked && self.locked_hover));
+        let chrome_curve = if shown {
+            curves::CHROME_IN
+        } else {
+            curves::CHROME_OUT
+        };
+        self.chrome.set(if shown { 1. } else { 0. }, chrome_curve, now);
+        let dimmed = self.locked && self.locked_hover;
+        let dim_curve = if dimmed {
+            curves::LOCKED_FADE
+        } else {
+            curves::LOCKED_RESTORE
+        };
+        self.locked_dim
+            .set(if dimmed { LOCKED_HOVER_OPACITY } else { 1. }, dim_curve, now);
     }
 
     /// Start a gesture from where the window really is, unless a frame this
@@ -1217,6 +1280,9 @@ impl PinView {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         let command = modifiers.secondary();
@@ -1253,9 +1319,32 @@ impl PinView {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        self.closing = true;
+        self.lock_poll = None;
         let id = self.id;
-        window.remove_window();
-        cx.defer(move |cx| forget(id, cx));
+        if cx.reduce_motion() {
+            window.remove_window();
+            cx.defer(move |cx| forget(id, cx));
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        mac::refresh_shadow(window, false);
+        let now = std::time::Instant::now();
+        self.scale
+            .set(curves::CLOSE_TO_SCALE, curves::CLOSE_SCALE, now);
+        self.alpha.set(0., curves::CLOSE_ALPHA, now);
+        self.sync_transitions();
+        let done = curves::CLOSE_SCALE.total().max(curves::CLOSE_ALPHA.total());
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(done).await;
+            this.update_in(cx, |_, window, _| window.remove_window()).ok();
+            cx.update(|_, cx| forget(id, cx)).ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
@@ -1358,6 +1447,7 @@ impl PinView {
                     && local.1 < f32::from(bounds.size.height)
             });
         }
+        self.sync_transitions();
         cx.defer(move |cx| mark_locked(id, locked, cx));
         tracing::info!(id, locked, "pin lock changed");
         cx.notify();
@@ -1381,6 +1471,7 @@ impl PinView {
         let inside = local.0 >= 0. && local.1 >= 0. && local.0 < size.0 && local.1 < size.1;
         if inside != self.locked_hover {
             self.locked_hover = inside;
+            self.sync_transitions();
             cx.notify();
         }
         let through = !(inside && on_control(local, size));
@@ -1570,6 +1661,7 @@ impl PinView {
             }))
             .when_some(tooltip, |this, label| {
                 this.tooltip(move |_, cx| crate::ui::Tooltip::new(&theme, label).view(cx))
+                    .tooltip_show_delay(TOOLTIP_DELAY)
             })
             .child(
                 svg()
@@ -1604,6 +1696,12 @@ impl PinView {
             )
             .into_any_element()
     }
+}
+
+fn appear_tween(from: f32, curve: crate::motion::Curve) -> crate::motion::Tween {
+    let mut tween = crate::motion::Tween::at(from);
+    tween.set(1., curve, std::time::Instant::now());
+    tween
 }
 
 fn control_shadow() -> Vec<gpui::BoxShadow> {
@@ -1691,22 +1789,35 @@ async fn choose_save_path(
 }
 
 impl Render for PinView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let radius = if self.settings.rounded_corners {
             px(CORNER_RADIUS)
         } else {
             px(0.)
         };
+        let chrome = crate::motion::level(&self.chrome, window, cx);
+        let dim = crate::motion::level(&self.locked_dim, window, cx);
+        let scale = crate::motion::level(&self.scale, window, cx);
+        let alpha = crate::motion::level(&self.alpha, window, cx);
         let locked = self.locked;
-        let show_controls = !locked && self.hovered;
-        let show_locked_controls = locked && self.locked_hover;
-        let badge = (show_controls || self.badge_visible()).then(|| zoom_percent(self.zoom));
-        let dragging_corner = self.corner_drag.is_some();
-        let opacity = if show_locked_controls {
-            self.opacity.min(LOCKED_HOVER_OPACITY)
+        let chrome_visible = chrome > 0.001;
+        let show_controls = !locked && chrome_visible;
+        let show_locked_controls = locked && chrome_visible;
+        let badge = if show_controls {
+            Some((zoom_percent(self.zoom), chrome))
         } else {
-            self.opacity
+            self.badge_visible().then(|| (zoom_percent(self.zoom), 1.))
         };
+        let dragging_corner = self.corner_drag.is_some();
+        let opacity = self.opacity.min(dim);
+        let viewport = window.viewport_size();
+        let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
+        let stage = (
+            width * (1. - scale) / 2.,
+            height * (1. - scale) / 2.,
+            width * scale,
+            height * scale,
+        );
         let theme = self.theme;
         let ink = gpui::hsla(0., 0., 0.12, 1.);
 
@@ -1733,6 +1844,7 @@ impl Render for PinView {
 
         div()
             .id("pinned-screenshot")
+            .opacity(alpha)
             .track_focus(&self.focus)
             .key_context("PinnedScreenshot")
             .relative()
@@ -1742,6 +1854,7 @@ impl Render for PinView {
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if this.hovered != *hovered {
                     this.hovered = *hovered;
+                    this.sync_transitions();
                     cx.notify();
                 }
             }))
@@ -1768,7 +1881,14 @@ impl Render for PinView {
                 MouseButton::Middle,
                 cx.listener(|this, _, window, cx| this.close(window, cx)),
             )
-            .child(image)
+            .child(
+                div()
+                    .absolute()
+                    .left(px(stage.0))
+                    .top(px(stage.1))
+                    .w(px(stage.2))
+                    .h(px(stage.3))
+                    .child(image)
             .when(dragging_corner, |this| {
                 let move_view = cx.entity().downgrade();
                 let up_view = cx.entity().downgrade();
@@ -1795,10 +1915,11 @@ impl Render for PinView {
                     },
                 ))
             })
-            .when(locked && !show_locked_controls, |this| {
+            .when(locked && chrome < 0.999, |this| {
                 this.child(
                     div()
                         .absolute()
+                        .opacity(1. - chrome)
                         .top(px(BUTTON_INSET + (BUTTON_SIZE - LOCK_GLYPH) / 2.))
                         .right(px(BUTTON_INSET + (BUTTON_SIZE - LOCK_GLYPH) / 2.))
                         .size(px(LOCK_GLYPH))
@@ -1811,7 +1932,7 @@ impl Render for PinView {
                 )
             })
             .when(show_locked_controls, |this| {
-                this.child(self.render_button(
+                this.child(div().absolute().inset_0().opacity(chrome).child(self.render_button(
                     "pin-close",
                     "icons/x.svg",
                     true,
@@ -1826,11 +1947,11 @@ impl Render for PinView {
                     Some(tr::pinned_screenshots::tooltip_unlock()),
                     cx,
                     |this, window, cx| this.set_locked(false, window, cx),
-                ))
+                )))
             })
             .when(show_controls, |this| {
                 this.children(Corner::ALL.map(|corner| self.render_corner(corner, cx)))
-                    .child(self.render_button(
+                    .child(div().absolute().inset_0().opacity(chrome).child(self.render_button(
                         "pin-close",
                         "icons/x.svg",
                         true,
@@ -1875,6 +1996,7 @@ impl Render for PinView {
                                             )
                                             .view(cx)
                                         })
+                                        .tooltip_show_delay(TOOLTIP_DELAY)
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, window, cx| {
@@ -1901,12 +2023,13 @@ impl Render for PinView {
                                         ),
                                 ),
                         )
-                    })
+                    }))
             })
-            .when_some(badge, |this, percent| {
+            .when_some(badge, |this, (percent, badge_alpha)| {
                 this.child(
                     div()
                         .absolute()
+                        .opacity(badge_alpha)
                         .top(px(BUTTON_INSET + (BUTTON_SIZE - BADGE_SIZE.1) / 2.))
                         .left_0()
                         .right_0()
@@ -1928,6 +2051,7 @@ impl Render for PinView {
                                 .child(tr::pinned_screenshots::zoom_badge(percent)),
                         ),
                 )
-            })
+            }),
+            )
     }
 }

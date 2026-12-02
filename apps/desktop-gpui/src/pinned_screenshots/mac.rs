@@ -116,6 +116,19 @@ pub fn show_menu(rows: &[MenuRow]) -> Option<u32> {
     (picked > 0).then_some(picked as u32)
 }
 
+/// Recompute the window's shadow from what it draws now, or drop it.
+pub fn refresh_shadow(window: &Window, shadow: bool) {
+    let Some(ns_window) = crate::platform::ns_window(window) else {
+        return;
+    };
+    unsafe {
+        let _: () = msg_send![&*ns_window, setHasShadow: shadow];
+        if shadow {
+            let _: () = msg_send![&*ns_window, invalidateShadow];
+        }
+    }
+}
+
 /// The pointer in gpui's global space: the primary display's top-left, y down.
 pub fn pointer() -> Option<(f32, f32)> {
     let location: NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
