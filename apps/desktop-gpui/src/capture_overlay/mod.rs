@@ -1276,7 +1276,7 @@ pub fn loupe(
                             .left(px(centre))
                             .top(px(centre))
                             .size(px(1.))
-                            .bg(gpui::hsla(0., 0., 0., 0.06)),
+                            .bg(gpui::hsla(0., 0., 0., 0.02)),
                     )
                     .child(
                         div()
