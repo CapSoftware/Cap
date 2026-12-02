@@ -17,9 +17,9 @@ use std::{
 use gpui::{
     AnyElement, App, AppContext as _, Context, FocusHandle, FontWeight, Global, Hsla,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point, Render, RenderImage,
+    MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point, Render, RenderImage, ScrollDelta,
     ScrollWheelEvent, SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _,
-    Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, img,
+    TouchPhase, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, img,
     prelude::FluentBuilder as _, px, rgba, svg,
 };
 use serde_json::{Map, Value};
@@ -290,6 +290,29 @@ pub fn max_scroll(count: usize, row: f32) -> f32 {
     ((count - 1) as f32 * CARD_STEP + CARD_W - row).max(0.)
 }
 
+/// How far the row gives when a trackpad pushes `raw` points past either end
+/// of `row`: stiff, the way the reference's row resists. Keeps the sign.
+pub fn rubber_band(raw: f32, row: f32) -> f32 {
+    let row = row.max(1.);
+    let give = (1. - 1. / (raw.abs() * RUBBER_STIFFNESS / row + 1.)) * row;
+    give.copysign(raw)
+}
+
+/// How far `raw` must push for `rubber_band` to give `shown`.
+pub fn rubber_band_raw(shown: f32, row: f32) -> f32 {
+    let row = row.max(1.);
+    let fraction = (shown.abs() / row).min(0.999);
+    ((1. / (1. - fraction) - 1.) * row / RUBBER_STIFFNESS).copysign(shown)
+}
+
+/// The spring back after an overscroll, fitted to the reference.
+pub const SPRING_BACK: Motion = Motion {
+    duration_ms: 466.,
+    distance: 0.,
+    curve: (0.33, 1.09, 0.77, 0.92),
+};
+const RUBBER_STIFFNESS: f32 = 0.065;
+
 /// Offset above the rest position and opacity of the band, `elapsed_ms` into
 /// a show or hide. Both follow one progress curve, fitted to the reference.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -501,7 +524,8 @@ struct HistoryWindows {
 impl Global for HistoryWindows {}
 
 fn band_window(cx: &App) -> Option<WindowHandle<HistoryView>> {
-    cx.try_global::<HistoryWindows>().and_then(|windows| windows.band)
+    cx.try_global::<HistoryWindows>()
+        .and_then(|windows| windows.band)
 }
 
 pub fn is_open(cx: &App) -> bool {
@@ -587,7 +611,9 @@ pub fn preview_frame(display: Frame, image_width: f64, image_height: f64) -> Fra
     let max_width = display.width * PREVIEW_SHARE;
     let max_height = display.height * PREVIEW_SHARE;
     let scale = if image_width > 0. && image_height > 0. {
-        (max_width / image_width).min(max_height / image_height).min(1.)
+        (max_width / image_width)
+            .min(max_height / image_height)
+            .min(1.)
     } else {
         1.
     };
@@ -795,7 +821,11 @@ fn open_preview(display: &scap_targets::Display, image: Arc<RenderImage>, cx: &m
         return;
     };
     let pixels = image.size(0);
-    let frame = preview_frame(screen, f64::from(pixels.width.0), f64::from(pixels.height.0));
+    let frame = preview_frame(
+        screen,
+        f64::from(pixels.width.0),
+        f64::from(pixels.height.0),
+    );
     let Some(handle) = open_panel(
         display,
         frame,
@@ -917,7 +947,11 @@ fn menu_height(rows: &[Row]) -> f32 {
 }
 
 const fn shortcut(mac: &'static str, other: &'static str) -> &'static str {
-    if cfg!(target_os = "macos") { mac } else { other }
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
 }
 
 struct Press {
@@ -940,6 +974,10 @@ pub struct HistoryView {
     scroll: f32,
     /// The width the cards scroll within, from the last layout.
     row: f32,
+    /// A trackpad push past either end, before the rubber band is applied.
+    overscroll: f32,
+    /// The give left over when the fingers lifted, easing back to rest.
+    spring: Option<(f32, std::time::Instant)>,
     /// Set once the band's native material is behind it, which replaces the
     /// plain fill.
     material: bool,
@@ -973,6 +1011,8 @@ impl HistoryView {
             selected: 0,
             scroll: 0.,
             row: 0.,
+            overscroll: 0.,
+            spring: None,
             material: false,
             thumbs: HashMap::new(),
             decoding: HashSet::new(),
@@ -1096,7 +1136,10 @@ impl HistoryView {
             Action::OpenEditor => {
                 if let Some(item) = item {
                     cx.defer(move |cx| {
-                        close_then(move |cx| crate::tray::open_previous_item(item.bundle, cx), cx)
+                        close_then(
+                            move |cx| crate::tray::open_previous_item(item.bundle, cx),
+                            cx,
+                        )
                     });
                 }
             }
@@ -1175,13 +1218,7 @@ impl HistoryView {
         }
     }
 
-    fn press_key(
-        &mut self,
-        key: &str,
-        command: bool,
-        shift: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn press_key(&mut self, key: &str, command: bool, shift: bool, cx: &mut Context<Self>) -> bool {
         if key == "escape" {
             if self.popup.is_some() {
                 self.popup = None;
@@ -1277,7 +1314,12 @@ impl HistoryView {
         }
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, _: &mut Context<Self>) {
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        _: &mut Context<Self>,
+    ) {
         let Some(press) = self.press.as_mut() else {
             return;
         };
@@ -1303,15 +1345,64 @@ impl HistoryView {
     }
 
     fn on_scroll(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let delta = event.delta.pixel_delta(px(20.));
-        let travel = f32::from(delta.x) + f32::from(delta.y);
         let _ = window;
         let limit = max_scroll(self.shown().len(), self.row);
-        let scroll = (self.scroll - travel).clamp(0., limit);
-        if scroll != self.scroll {
-            self.scroll = scroll;
-            cx.notify();
+        let gesture = matches!(event.delta, ScrollDelta::Pixels(_));
+        let delta = event.delta.pixel_delta(px(20.));
+        let travel = f32::from(delta.x) + f32::from(delta.y);
+        if gesture && event.touch_phase == TouchPhase::Started {
+            // Catch a spring back mid-way, so the row does not jump.
+            if let Some(give) = self.spring_give() {
+                self.overscroll = rubber_band_raw(give, self.row);
+            }
+            self.spring = None;
         }
+        if !gesture {
+            self.overscroll = 0.;
+            self.spring = None;
+            self.scroll = (self.scroll - travel).clamp(0., limit);
+            cx.notify();
+            return;
+        }
+        // One position past either end becomes overscroll, so pushing back
+        // unwinds the give before the row scrolls again.
+        let wanted = self.scroll + self.overscroll - travel;
+        if wanted < 0. {
+            self.scroll = 0.;
+            self.overscroll = wanted;
+        } else if wanted > limit {
+            self.scroll = limit;
+            self.overscroll = wanted - limit;
+        } else {
+            self.scroll = wanted;
+            self.overscroll = 0.;
+        }
+        if matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
+            && self.overscroll != 0.
+        {
+            self.spring = Some((
+                rubber_band(self.overscroll, self.row),
+                std::time::Instant::now(),
+            ));
+            self.overscroll = 0.;
+        }
+        cx.notify();
+    }
+
+    /// The give still showing while the row springs back to rest.
+    fn spring_give(&self) -> Option<f32> {
+        let (from, started) = self.spring?;
+        let elapsed = started.elapsed().as_secs_f64() * 1000.;
+        let p = cubic_bezier(SPRING_BACK.curve, elapsed / SPRING_BACK.duration_ms) as f32;
+        (elapsed < SPRING_BACK.duration_ms).then_some(from * (1. - p))
+    }
+
+    /// Where the row is drawn: the scroll, plus any rubber-band give.
+    fn shown_scroll(&self) -> f32 {
+        let give = self
+            .spring_give()
+            .unwrap_or_else(|| rubber_band(self.overscroll, self.row));
+        self.scroll + give
     }
 
     fn menu_rows(&self, popup: Popup, cx: &App) -> Vec<Row> {
@@ -1350,7 +1441,9 @@ impl HistoryView {
                         label: tr::capture_history::pin(),
                         shortcut: None,
                         checked: false,
-                        enabled: item.as_ref().is_some_and(|item| item.kind == Kind::Screenshot),
+                        enabled: item
+                            .as_ref()
+                            .is_some_and(|item| item.kind == Kind::Screenshot),
                         action: Action::Pin,
                     });
                 }
@@ -1424,55 +1517,53 @@ impl HistoryView {
             .text_size(px(13.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .children(rows.into_iter().enumerate().map(|(index, row)| match row {
-                Row::Header(label) => div()
-                    .h(px(MENU_ROW))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .text_color(rgba(0xffffff66))
-                    .child(label)
-                    .into_any_element(),
-                Row::Separator => div()
-                    .my(px(4.))
-                    .mx(px(10.))
-                    .h(px(1.))
-                    .bg(rgba(0xffffff1f))
-                    .into_any_element(),
-                Row::Item {
-                    label,
-                    shortcut,
-                    checked,
-                    enabled,
-                    action,
-                } => div()
-                    .id(SharedString::from(format!("history-menu-{index}")))
-                    .h(px(MENU_ROW))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .rounded(px(5.))
-                    .text_color(if enabled {
-                        rgba(0xffffffeb)
-                    } else {
-                        rgba(0xffffff4d)
-                    })
-                    .when(enabled, |row| {
-                        row.cursor_pointer()
-                            .hover(|row| row.bg(rgba(BLUE)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.run(action, cx)))
-                    })
-                    .child(
-                        div()
-                            .w(px(12.))
-                            .when(checked, |mark| mark.child("✓")),
-                    )
-                    .child(div().flex_1().child(label))
-                    .children(shortcut.map(|keys| {
-                        div().text_color(rgba(0xffffff66)).child(keys)
-                    }))
-                    .into_any_element(),
+            .children(rows.into_iter().enumerate().map(|(index, row)| {
+                match row {
+                    Row::Header(label) => div()
+                        .h(px(MENU_ROW))
+                        .px(px(10.))
+                        .flex()
+                        .items_center()
+                        .text_color(rgba(0xffffff66))
+                        .child(label)
+                        .into_any_element(),
+                    Row::Separator => div()
+                        .my(px(4.))
+                        .mx(px(10.))
+                        .h(px(1.))
+                        .bg(rgba(0xffffff1f))
+                        .into_any_element(),
+                    Row::Item {
+                        label,
+                        shortcut,
+                        checked,
+                        enabled,
+                        action,
+                    } => div()
+                        .id(SharedString::from(format!("history-menu-{index}")))
+                        .h(px(MENU_ROW))
+                        .px(px(10.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(5.))
+                        .text_color(if enabled {
+                            rgba(0xffffffeb)
+                        } else {
+                            rgba(0xffffff4d)
+                        })
+                        .when(enabled, |row| {
+                            row.cursor_pointer()
+                                .hover(|row| row.bg(rgba(BLUE)))
+                                .on_click(cx.listener(move |this, _, _, cx| this.run(action, cx)))
+                        })
+                        .child(div().w(px(12.)).when(checked, |mark| mark.child("✓")))
+                        .child(div().flex_1().child(label))
+                        .children(
+                            shortcut.map(|keys| div().text_color(rgba(0xffffff66)).child(keys)),
+                        )
+                        .into_any_element(),
+                }
             }))
             .into_any_element()
     }
@@ -1539,13 +1630,17 @@ impl HistoryView {
                             .flex()
                             .flex_row()
                             .gap(px(8.))
-                            .child(button("history-clear-cancel", tr::common::cancel(), false)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.popup = None;
-                                    cx.notify();
-                                })))
-                            .child(button("history-clear-all", tr::capture_history::clear_all(), true)
-                                .on_click(cx.listener(|this, _, _, cx| this.clear(cx)))),
+                            .child(
+                                button("history-clear-cancel", tr::common::cancel(), false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.popup = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                button("history-clear-all", tr::capture_history::clear_all(), true)
+                                    .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
+                            ),
                     ),
             )
             .into_any_element()
@@ -1569,7 +1664,9 @@ impl HistoryView {
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
-                    .when(selected, |pill| pill.bg(rgba(BLUE)).text_color(rgba(0xffffffff)))
+                    .when(selected, |pill| {
+                        pill.bg(rgba(BLUE)).text_color(rgba(0xffffffff))
+                    })
                     .when(!selected, |pill| {
                         pill.bg(rgba(PILL_FILL))
                             .text_color(rgba(PILL_TEXT))
@@ -1758,7 +1855,10 @@ impl HistoryView {
         let (title, hint) = if self.prefs.keep == Keep::Never {
             (tr::capture_history::off(), tr::capture_history::off_hint())
         } else {
-            (tr::capture_history::empty(), tr::capture_history::empty_hint())
+            (
+                tr::capture_history::empty(),
+                tr::capture_history::empty_hint(),
+            )
         };
         div()
             .absolute()
@@ -1796,6 +1896,14 @@ impl Render for HistoryView {
         let viewport = window.viewport_size();
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
         self.row = (width - SIDE_PAD * 2.).max(CARD_W);
+        if self.spring.is_some() {
+            if self.spring_give().is_some() {
+                window.request_animation_frame();
+            } else {
+                self.spring = None;
+            }
+        }
+        let shown = self.shown_scroll();
 
         let shown = self.shown();
         self.decode_around(&shown, window, cx);
@@ -1803,7 +1911,7 @@ impl Render for HistoryView {
             .iter()
             .enumerate()
             .filter_map(|(slot, index)| {
-                let x = SIDE_PAD + slot as f32 * CARD_STEP - self.scroll;
+                let x = SIDE_PAD + slot as f32 * CARD_STEP - shown;
                 (x > -CARD_STEP && x < width + CARD_STEP).then(|| {
                     let item = self.items[*index].clone();
                     self.render_card(slot, &item, x, cx)
@@ -1903,7 +2011,10 @@ pub fn drive_from_env(cx: &mut App) {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(1200);
-    let steps: Vec<String> = spec.split(',').map(|step| step.trim().to_string()).collect();
+    let steps: Vec<String> = spec
+        .split(',')
+        .map(|step| step.trim().to_string())
+        .collect();
     cx.spawn(async move |cx| {
         for name in steps {
             cx.background_executor()
@@ -2121,7 +2232,13 @@ mod tests {
     fn names(items: &[HistoryItem]) -> Vec<String> {
         items
             .iter()
-            .map(|item| item.bundle.file_stem().unwrap().to_string_lossy().into_owned())
+            .map(|item| {
+                item.bundle
+                    .file_stem()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .collect()
     }
 
@@ -2158,7 +2275,13 @@ mod tests {
             ),
             (
                 Keep::OneMonth,
-                vec!["shot-1h", "instant-5h", "studio-30h", "shot-100h", "shot-500h"],
+                vec![
+                    "shot-1h",
+                    "instant-5h",
+                    "studio-30h",
+                    "shot-100h",
+                    "shot-500h",
+                ],
             ),
         ];
         for (keep, expected) in cases {
@@ -2200,7 +2323,10 @@ mod tests {
             cleared_at: Some(NOW - 1000. * HOUR),
             hidden: Vec::new(),
         };
-        assert_eq!(names(&visible(sample(), &prefs, NOW)), ["shot-1h", "instant-5h"]);
+        assert_eq!(
+            names(&visible(sample(), &prefs, NOW)),
+            ["shot-1h", "instant-5h"]
+        );
     }
 
     #[test]
@@ -2233,9 +2359,18 @@ mod tests {
         };
         assert_eq!(
             pick(Filter::All),
-            ["shot-1h", "instant-5h", "studio-30h", "shot-100h", "shot-500h"]
+            [
+                "shot-1h",
+                "instant-5h",
+                "studio-30h",
+                "shot-100h",
+                "shot-500h"
+            ]
         );
-        assert_eq!(pick(Filter::Screenshots), ["shot-1h", "shot-100h", "shot-500h"]);
+        assert_eq!(
+            pick(Filter::Screenshots),
+            ["shot-1h", "shot-100h", "shot-500h"]
+        );
         assert_eq!(pick(Filter::Recordings), ["instant-5h", "studio-30h"]);
     }
 
@@ -2254,12 +2389,18 @@ mod tests {
         let many: Vec<_> = (0..MAX_ITEMS + 1)
             .map(|index| item(Kind::Screenshot, &format!("s{index}"), index as f64 * 0.01))
             .collect();
-        let hidden: Vec<PathBuf> = many[..MAX_ITEMS].iter().map(|item| item.bundle.clone()).collect();
+        let hidden: Vec<PathBuf> = many[..MAX_ITEMS]
+            .iter()
+            .map(|item| item.bundle.clone())
+            .collect();
         let prefs = Prefs {
             hidden,
             ..Prefs::default()
         };
-        assert_eq!(names(&visible(many, &prefs, NOW)), [format!("s{MAX_ITEMS}")]);
+        assert_eq!(
+            names(&visible(many, &prefs, NOW)),
+            [format!("s{MAX_ITEMS}")]
+        );
     }
 
     #[test]
@@ -2280,6 +2421,19 @@ mod tests {
         assert_eq!(max_scroll(0, row), 0.);
         assert_eq!(max_scroll(5, row), 0.);
         assert_eq!(max_scroll(10, row), 9. * CARD_STEP + CARD_W - row);
+    }
+
+    #[test]
+    fn the_row_gives_stiffly_past_its_ends_and_the_give_inverts() {
+        let row = 1810.;
+        assert_eq!(rubber_band(0., row), 0.);
+        // The reference gave about 39 to 61 pt for a 625 px push.
+        let give = rubber_band(-625., row);
+        assert!((-61.0..=-35.).contains(&give), "{give}");
+        assert!(rubber_band(625., row) > 0.);
+        for shown in [-50., -5., 5., 40.] {
+            assert!((rubber_band(rubber_band_raw(shown, row), row) - shown).abs() < 0.01);
+        }
     }
 
     #[test]
@@ -2363,7 +2517,10 @@ mod tests {
         let prefs = Prefs::from_section(section.as_object().unwrap());
         assert_eq!(prefs.keep, Keep::OneWeek);
         assert_eq!(prefs.cleared_at, Some(12.5));
-        assert_eq!(prefs.hidden, [PathBuf::from("/a.cap"), PathBuf::from("/b.cap")]);
+        assert_eq!(
+            prefs.hidden,
+            [PathBuf::from("/a.cap"), PathBuf::from("/b.cap")]
+        );
 
         let future = serde_json::json!({ "keep": "forever" });
         assert_eq!(
@@ -2437,7 +2594,10 @@ mod tests {
             (tr::capture_history::just_now(), "Just now"),
             (tr::capture_history::yesterday(), "Yesterday"),
             (tr::capture_history::tray_item(), "Capture History..."),
-            (tr::capture_history::shortcut_label(), "Open capture history"),
+            (
+                tr::capture_history::shortcut_label(),
+                "Open capture history",
+            ),
             (
                 tr::capture_history::shortcut_effect(),
                 "open your recent screenshots and recordings",
@@ -2463,5 +2623,4 @@ mod tests {
         let labels: Vec<_> = Keep::ALL.iter().map(|keep| keep.label()).collect();
         assert_eq!(labels, ["Never", "1 day", "3 days", "1 week", "1 month"]);
     }
-
 }
