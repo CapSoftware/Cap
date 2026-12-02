@@ -1150,14 +1150,21 @@ impl Stack {
         cx.notify();
     }
 
+    /// Whether a new job may start on the card. One showing ✓ is about to
+    /// leave or settle, and a new job would be cut off.
+    fn can_start(&self, id: u64) -> bool {
+        self.card(id).is_some_and(|card| {
+            !card.state.is_busy() && card.leaving.is_none() && card.check.is_none()
+        })
+    }
+
     fn begin(&mut self, id: u64, job: Job, cx: &mut Context<Self>) -> bool {
+        if !self.can_start(id) {
+            return false;
+        }
         let Some(card) = self.card(id) else {
             return false;
         };
-        // A card showing ✓ is about to leave; a new job would be cut off.
-        if card.state.is_busy() || card.leaving.is_some() || card.check.is_some() {
-            return false;
-        }
         if !card.png.exists() {
             self.close(id, cx);
             return false;
@@ -1384,6 +1391,11 @@ impl Stack {
     }
 
     pub fn upload(&mut self, id: u64, cx: &mut Context<Self>) {
+        // Before any sign-in or upgrade message, which would replace the
+        // card's pending timers.
+        if !self.can_start(id) {
+            return;
+        }
         let Some(card) = self.card(id) else {
             return;
         };
