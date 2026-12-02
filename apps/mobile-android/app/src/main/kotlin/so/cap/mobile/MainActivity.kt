@@ -25,6 +25,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.core.net.toUri
 import androidx.lifecycle.DEFAULT_ARGS_KEY
 import androidx.lifecycle.Lifecycle
@@ -33,6 +35,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.MutableCreationExtras
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.window.core.layout.WindowSizeClass
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -55,7 +58,6 @@ import so.cap.mobile.features.cap.LocalPictureInPicture
 import so.cap.mobile.features.cap.PictureInPicture
 import so.cap.mobile.features.cap.PictureInPictureContent
 import so.cap.mobile.features.cap.PictureInPictureParamsEffect
-import so.cap.mobile.features.home.isLargeWindow
 import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.ScreenRecordingService
 
@@ -210,16 +212,22 @@ private const val PHASE_FADE_MILLIS = 300
 
 @Composable
 private fun OrientationPolicy(activity: Activity) {
-    val large = isLargeWindow()
-    LaunchedEffect(activity, large) {
+    val size = LocalWindowInfo.current.containerSize
+    val density = LocalDensity.current.density
+    val rotates = allowsRotation(size.width / density, size.height / density)
+    LaunchedEffect(activity, rotates) {
         activity.requestedOrientation =
-            if (large) {
+            if (rotates) {
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
     }
 }
+
+internal fun allowsRotation(widthDp: Float, heightDp: Float): Boolean =
+    maxOf(widthDp, heightDp) >= WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND &&
+        minOf(widthDp, heightDp) >= WindowSizeClass.HEIGHT_DP_MEDIUM_LOWER_BOUND
 
 @Composable
 private fun Root(
