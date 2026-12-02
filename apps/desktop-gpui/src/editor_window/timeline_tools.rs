@@ -1,19 +1,6 @@
-//! The timeline tools long-form editing needs: zoom to fit, a marquee, an
-//! in/out range, ripple delete of that range, trim to playhead (Q and W), and
-//! a right-click menu that lists every one of them with its key.
-//!
-//! One drag, one rule. A marquee that touches the video selects that stretch
-//! of time: the range, which lives in output seconds like the playhead and
-//! spans every track. Deleting it cuts the footage and closes the gap, and
-//! the overlay tracks move with the cut the same way they do for any other
-//! cut. A marquee drawn over effect rows only selects the segments it touches
-//! there, across as many rows as it covers.
-
 use super::*;
 use crate::editor_edits::{OutputRangeCut, RangeCut, TrimSide};
 
-/// How far a press on bare timeline has to travel before it becomes a range
-/// drag rather than a click that seeks.
 pub(super) const RANGE_DRAG_PX: f32 = 3.;
 const TIMELINE_MENU_WIDTH: f32 = CLIP_MENU_WIDTH;
 
@@ -21,17 +8,10 @@ const TIMELINE_MENU_WIDTH: f32 = CLIP_MENU_WIDTH;
 pub(super) struct RangeState {
     pub(super) mark_in: Option<f64>,
     pub(super) mark_out: Option<f64>,
-    /// The Select tool: while it is on, a drag anywhere over the tracks marks
-    /// a range instead of moving or trimming what is under it.
     pub(super) mode: bool,
-    /// The view before zoom to fit, so pressing it again goes back.
-    pub(super) before_fit: Option<Transform>,
+    pub(super) before_fit: Option<(Transform, f64)>,
     pub(super) menu: Option<TimelineMenu>,
-    /// Segments a marquee picked up on more than one track, one selection
-    /// per track. A marquee on one track becomes the ordinary selection.
     pub(super) group: Vec<Selection>,
-    /// The box being dragged over effect rows: its time span and its window
-    /// y span. Drawn only while the drag lasts.
     marquee: Option<Marquee>,
 }
 
@@ -44,8 +24,6 @@ struct Marquee {
 }
 
 impl RangeState {
-    /// The marked range, clamped to the timeline. One mark alone runs to the
-    /// timeline's other end, as it does in every editor with In and Out.
     pub(super) fn range(&self, total: f64) -> Option<(f64, f64)> {
         if self.mark_in.is_none() && self.mark_out.is_none() {
             return None;
@@ -74,11 +52,6 @@ pub(super) struct TimelineMenu {
 }
 
 impl EditorWindow {
-    // -- Keys -----------------------------------------------------------------
-
-    /// The timeline tools' keys. Runs after the marker keys and before the
-    /// editor's own, so Backspace with a range and nothing selected deletes
-    /// the range.
     pub(super) fn timeline_tool_key(
         &mut self,
         keystroke: &gpui::Keystroke,
@@ -100,15 +73,12 @@ impl EditorWindow {
             "r" if bare => self.toggle_range_mode(window, cx),
             "q" if bare => self.trim_to_playhead(TrimSide::Start, window, cx),
             "w" if bare => self.trim_to_playhead(TrimSide::End, window, cx),
-            // Final Cut's and Resolve's spellings of the same two trims.
             "[" | "{" if alt_only || shift_only => {
                 self.trim_to_playhead(TrimSide::Start, window, cx)
             }
             "]" | "}" if alt_only || shift_only => self.trim_to_playhead(TrimSide::End, window, cx),
             "z" | "Z" if shift_only => self.zoom_to_fit(window, cx),
             "\\" if bare => self.zoom_to_fit(window, cx),
-            // Cmd+K (Premiere) and Cmd+B (Final Cut, Resolve) cut at the
-            // playhead, the same as C.
             "k" | "b" if command && !modifiers.alt && !modifiers.shift => {
                 self.split_at_playhead(window, cx);
             }
@@ -124,8 +94,6 @@ impl EditorWindow {
         }
         true
     }
-
-    // -- The range -----------------------------------------------------------
 
     pub(super) fn timeline_range(&self) -> Option<(f64, f64)> {
         self.range.range(self.total_duration())
@@ -179,8 +147,6 @@ impl EditorWindow {
         cx.notify();
     }
 
-    /// A press that started on bare timeline (or anywhere, with the Select
-    /// tool on, or on the ruler with Cmd held) has become a drag.
     pub(super) fn begin_range_drag(
         &mut self,
         anchor: f64,
@@ -193,9 +159,6 @@ impl EditorWindow {
         self.view.preview_time = None;
     }
 
-    /// The marquee moved. Touching the video row (or no row at all, or the
-    /// ruler) makes it a range of time; over effect rows only, it selects
-    /// the segments it touches there.
     pub(super) fn update_range_drag(
         &mut self,
         (anchor, anchor_y): (f64, Option<f32>),
@@ -244,8 +207,6 @@ impl EditorWindow {
                 .map(|selection| (selection.track, selection.indices.len()))
                 .collect::<Vec<_>>();
             tracing::info!(picked = ?picked, "timeline marquee selected");
-            // One track: hand it to the ordinary selection, so the sidebar
-            // and every per-segment shortcut see it.
             if self.range.group.len() == 1 {
                 let selection = self.range.group.pop();
                 self.set_selection(selection, cx);
@@ -267,7 +228,6 @@ impl EditorWindow {
         cx.notify();
     }
 
-    /// The track rows a window y span crosses, top to bottom.
     fn rows_between(&self, top: f32, bottom: f32) -> Vec<TrackRow> {
         let bounds = self.timeline_scroll.bounds();
         let origin = f32::from(bounds.top()) + f32::from(self.timeline_scroll.offset().y);
@@ -285,8 +245,6 @@ impl EditorWindow {
             .collect()
     }
 
-    /// Every segment on `rows` that overlaps `start..end`, one selection per
-    /// track, in timeline order.
     fn segments_in(&self, rows: &[TrackRow], start: f64, end: f64) -> Vec<Selection> {
         let mut group: Vec<Selection> = Vec::new();
         for row in rows {
@@ -312,8 +270,6 @@ impl EditorWindow {
         group
     }
 
-    /// Deletes every segment a marquee picked up across tracks, as one undo
-    /// step.
     pub(super) fn delete_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let group = std::mem::take(&mut self.range.group);
         let deleted = self.edit_timeline_project(
@@ -340,9 +296,6 @@ impl EditorWindow {
         self.timeline_view.update(cx, |_, cx| cx.notify());
     }
 
-    /// Cuts the range out of the video and closes the gap. All or nothing:
-    /// when one clip in the range cannot be cut, nothing is, and a notice
-    /// says why.
     pub(super) fn delete_range(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((start, end)) = self.timeline_range() else {
             return;
@@ -377,10 +330,6 @@ impl EditorWindow {
         self.range_changed(window, cx);
     }
 
-    // -- Trim to playhead ------------------------------------------------------
-
-    /// What Q or W would act on right now: a selected overlay segment the
-    /// playhead is inside, or else the clip under the playhead.
     pub(super) fn trim_target(&self) -> Option<TrackKind> {
         let time = self.playhead;
         if let Some(selection) = self.selection.as_ref()
@@ -434,9 +383,6 @@ impl EditorWindow {
         window.refresh();
     }
 
-    /// Q / W on a selected zoom, text, mask or other overlay segment: cut it
-    /// at the playhead and drop the part on the chosen side. One undo step,
-    /// and the part that stays is still selected.
     fn trim_segment_to_playhead(
         &mut self,
         kind: TrackKind,
@@ -455,60 +401,60 @@ impl EditorWindow {
         let Some(segment) = self.timeline.segments(kind).get(index) else {
             return;
         };
-        let local = self.playhead - segment.start;
-        let drop = match side {
-            TrimSide::Start => index,
-            TrimSide::End => index + 1,
+        let (start, end, lane) = (segment.start, segment.end, segment.lane);
+        let playhead = self.playhead;
+        let kept = match side {
+            TrimSide::Start => end - playhead,
+            TrimSide::End => playhead - start,
         };
-        // Both halves run on a copy, so a split that works followed by a
-        // delete that does not leaves nothing changed.
+        if kept < edits::min_split_duration(kind) {
+            return;
+        }
+        let trim = move |timeline: &mut TimelineConfiguration| match side {
+            TrimSide::Start => edits::set_segment_start(timeline, kind, index, playhead),
+            TrimSide::End => edits::set_segment_end(timeline, kind, index, playhead),
+        };
         let trimmed = if kind == TrackKind::Caption {
             let recording_durations = self.clip_display_durations.clone();
             self.edit_caption_project(
                 |project| {
-                    let mut draft = project.clone();
-                    let done =
-                        split_caption_segment(&mut draft, index, local, &recording_durations)
-                            && delete_caption_segments(&mut draft, &[drop]);
-                    if done {
-                        *project = draft;
+                    let trimmed = project.timeline.as_mut().is_some_and(trim);
+                    if trimmed {
+                        crate::transcription::write_caption_edit_to_source(
+                            project,
+                            index,
+                            &recording_durations,
+                        );
                     }
-                    done
+                    trimmed
                 },
                 window,
                 cx,
             )
         } else {
-            self.edit(
-                |timeline| {
-                    let mut draft = timeline.clone();
-                    let split = if kind == TrackKind::ThreeD {
-                        split_camera3d_segment(&mut draft, index, local)
-                    } else {
-                        edits::split_segment(&mut draft, kind, index, local)
-                    };
-                    let done = split && edits::delete_segments(&mut draft, kind, &[drop]);
-                    if done {
-                        *timeline = draft;
-                    }
-                    done
-                },
-                window,
-                cx,
-            )
+            self.edit(trim, window, cx)
         };
+        if kind == TrackKind::Caption && trimmed {
+            self.synchronize_caption_track(false);
+            self.rebuild_timeline();
+        }
         tracing::info!(track = ?kind, side = ?side, trimmed, "timeline segment trim to playhead");
         if trimmed {
-            self.set_selection(Some(Selection::single(kind, index)), cx);
+            let edge = |segment: &timeline::Segment| match side {
+                TrimSide::Start => segment.start,
+                TrimSide::End => segment.end,
+            };
+            let kept = self
+                .timeline
+                .segments(kind)
+                .iter()
+                .position(|segment| segment.lane == lane && (edge(segment) - playhead).abs() < 1e-6)
+                .unwrap_or(index);
+            self.set_selection(Some(Selection::single(kind, kept)), cx);
             self.note_edit("trim-to-playhead", Some(kind));
         }
     }
 
-    // -- Zoom -----------------------------------------------------------------
-
-    /// After a cut shortens the video, a view wider than what is left shrinks
-    /// to fit it, so a fitted timeline stays fitted instead of trailing off
-    /// into empty space.
     fn keep_view_on_timeline(&mut self) {
         let total = self.total_duration();
         let transform = &mut self.view.transform;
@@ -521,17 +467,24 @@ impl EditorWindow {
         self.note_transform("after-cut", None);
     }
 
-    /// Zoom to fit: the whole recording in view. Pressed again before the
-    /// view moves, it goes back to where it was.
     pub(super) fn zoom_to_fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fitted = Transform::fit_all(self.total_duration());
+        let total = self.total_duration();
+        let fitted = Transform::fit_all(total);
+        // The view saved before fitting only comes back while the video is
+        // the same length; after a cut it could point past the new end.
+        let before = self
+            .range
+            .before_fit
+            .take()
+            .filter(|(_, saved_total)| (saved_total - total).abs() < 1e-6)
+            .map(|(before, _)| before);
         if self.view.transform == fitted
-            && let Some(before) = self.range.before_fit.take()
+            && let Some(before) = before
         {
             self.view.transform = before;
             self.note_transform("fit-back", None);
         } else {
-            self.range.before_fit = Some(self.view.transform);
+            self.range.before_fit = Some((self.view.transform, total));
             self.view.transform = fitted;
             self.note_transform("fit", None);
         }
@@ -544,18 +497,13 @@ impl EditorWindow {
         let Some((start, end)) = self.timeline_range() else {
             return;
         };
-        self.range.before_fit = Some(self.view.transform);
+        self.range.before_fit = Some((self.view.transform, self.total_duration()));
         self.view.transform = Transform::fit_range(start, end, self.total_duration());
         self.note_transform("fit-range", None);
         cx.notify();
         window.refresh();
     }
 
-    // -- Drawing --------------------------------------------------------------
-
-    /// The range: a tint over every lane, a brighter band along the ruler's
-    /// baseline, and a line at each end. Part of the overlay layer, so it
-    /// moves with the view without rebuilding the rows.
     pub(super) fn render_range_band(&self, viewport_width: f32) -> Option<gpui::AnyElement> {
         let (start, end) = self.timeline_range()?;
         let content = timeline::content_width(viewport_width);
@@ -607,9 +555,6 @@ impl EditorWindow {
         )
     }
 
-    /// The marquee over effect rows while it is dragged: a soft accent box.
-    /// Its window y is mapped into the overlay layer, whose top sits the
-    /// ruler and the header gap above the first row.
     pub(super) fn render_marquee(&self, viewport_width: f32) -> Option<gpui::AnyElement> {
         let marquee = self.range.marquee?;
         let content = timeline::content_width(viewport_width);
@@ -643,7 +588,6 @@ impl EditorWindow {
         )
     }
 
-    /// The Select tool's toggle, next to Split in the transport bar.
     pub(super) fn render_range_tool_button(
         &self,
         compact: bool,
@@ -684,7 +628,6 @@ impl EditorWindow {
             .into_any_element()
     }
 
-    /// Zoom to fit, beside the zoom slider.
     pub(super) fn render_fit_button(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = self.theme;
         let id = "transport-zoom-fit";
@@ -720,8 +663,6 @@ impl EditorWindow {
             }))
             .into_any_element()
     }
-
-    // -- The right-click menu --------------------------------------------------
 
     pub(super) fn open_timeline_menu(
         &mut self,
@@ -1003,7 +944,6 @@ impl EditorWindow {
     }
 }
 
-/// The Timeline menu's commands, which the editor runs while it has focus.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum TimelineCommand {
     Split,
@@ -1029,10 +969,8 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A shortcut typed into a field is the field's, never the timeline's.
         if !self.visual_ready() || self.transport.is_none() || ui::text_input_has_focus(window, cx)
         {
-            // Not ours: let the action carry on to whoever else wants it.
             cx.propagate();
             return;
         }
@@ -1057,8 +995,6 @@ impl EditorWindow {
         window.refresh();
     }
 
-    /// The menu bar's Timeline items land here. With a handler on the editor
-    /// root, macOS enables them only while an editor window has focus.
     pub(super) fn with_timeline_actions(
         &self,
         root: gpui::Div,
@@ -1088,9 +1024,8 @@ impl EditorWindow {
         let root = on!(root, action::ZoomIn, TimelineCommand::ZoomIn);
         let root = on!(root, action::ZoomOut, TimelineCommand::ZoomOut);
         let root = on!(root, action::ZoomToFit, TimelineCommand::ZoomToFit);
-        // The Edit menu's Undo, Redo and Select All carry the text field's
-        // actions. A focused field handles them first; with none focused
-        // they reach the editor and act on the project and the timeline.
+        // The Edit menu's items carry the text field's actions. A focused
+        // field takes them first; with none focused they land here.
         let root = on!(root, crate::ui::text_input::Undo, TimelineCommand::Undo);
         let root = on!(root, crate::ui::text_input::Redo, TimelineCommand::Redo);
         on!(
