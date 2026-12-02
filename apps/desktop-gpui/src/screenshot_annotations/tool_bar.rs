@@ -1169,6 +1169,9 @@ impl ScreenshotEditorWindow {
             .opacity(opacity)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(content)
+            .when(opacity < 1., |panel| {
+                panel.child(div().absolute().top_0().left_0().size_full().occlude())
+            })
             .into_any_element()
     }
 
