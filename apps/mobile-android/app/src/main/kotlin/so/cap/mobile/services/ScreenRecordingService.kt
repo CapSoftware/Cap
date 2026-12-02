@@ -194,9 +194,17 @@ class ScreenRecordingService : Service() {
             } catch (_: IllegalStateException) {
                 writer.cancel {
                     main.post {
+                        releaseProjection()
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        notifications.post(
+                            SAVED_NOTIFICATION_ID,
+                            notifications.recordingFailed(
+                                getString(R.string.screen_recording_start_failed)
+                            ),
+                        )
                         scope.launch {
                             concludeScreenRecording(uploads, services.api, job.id, 0.0)
-                            fail(R.string.screen_recording_start_failed)
+                            if (projection == null) stopSelf()
                         }
                     }
                 }
