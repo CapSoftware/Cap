@@ -17,7 +17,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
@@ -180,7 +179,7 @@ suspend fun watchLoomImport(
     stopped()
 }
 
-private const val LOOM_IMPORT_CHECKS = 120
+const val LOOM_IMPORT_CHECKS = 120
 
 enum class RestoredUpload {
     Follow,
@@ -388,36 +387,17 @@ class UploadCenter(private val services: AppServices, context: Context) {
 
     private fun trackImport(capId: String) {
         queue.watch(capId, onEnd = { notifications.cancel(capId) }) {
-            coroutineScope {
-                val show: (LiveState, Boolean) -> Unit = { state, stale ->
+            followLoomImport(
+                api = services.api,
+                capId = capId,
+                show = { state, stale ->
                     notifications.post(
                         capId,
                         notifications.upload(LOOM_TITLE, LiveKind.Loom, state, stale),
                     )
-                }
-                val live = LiveUpdate(this) { state, stale -> show(state, stale) }
-                live.update(LiveState(LivePhase.Importing, capId = capId), force = true)
-                watchLoomImport(
-                    services.api,
-                    capId,
-                    progress = { live.update(LiveState(LivePhase.Importing, it, capId = capId)) },
-                    imported = {
-                        live.stop()
-                        show(LiveState(LivePhase.Done, 1.0, capId = capId), false)
-                    },
-                    failed = {
-                        live.stop()
-                        show(
-                            LiveState(LivePhase.Failed, message = IMPORT_FAILED, capId = capId),
-                            false,
-                        )
-                    },
-                    stopped = {
-                        live.stop()
-                        notifications.cancel(capId)
-                    },
-                )
-            }
+                },
+                clear = { notifications.cancel(capId) },
+            )
         }
     }
 
@@ -495,6 +475,5 @@ class UploadCenter(private val services: AppServices, context: Context) {
         const val INTERRUPTED = "The upload stopped before it could start. Try again."
         const val NOT_SAVED = "Cap couldn't save the upload on this device. Try again."
         const val LOOM_TITLE = "Loom import"
-        const val IMPORT_FAILED = "The Loom import failed."
     }
 }
