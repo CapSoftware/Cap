@@ -88,7 +88,7 @@ class RecordingUploads(
             val others = job.segments.filter { it.subpath != segment.subpath }
             saved[jobId] = job.copy(segments = others + segment)
         }
-        schedulePersist(jobId)
+        persistNow(jobId)
         pump(jobId)
     }
 
@@ -225,7 +225,11 @@ class RecordingUploads(
     }
 
     private fun create(job: RecordingJob) {
-        if (!claim(job.id, "create")) return
+        val claimed =
+            synchronized(lock) {
+                saved[job.id]?.capId == null && busy.add("${job.id}|create")
+            }
+        if (!claimed) return
         scope.launch {
             try {
                 val created =
