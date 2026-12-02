@@ -5,7 +5,7 @@
 //! onboarding; the logic lives in `screenshot_shortcuts`.
 
 use gpui::{
-    App, Bounds, Context, FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement,
+    App, AppContext as _, Bounds, Context, FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task,
     TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div,
     prelude::FluentBuilder, px, size, svg,
