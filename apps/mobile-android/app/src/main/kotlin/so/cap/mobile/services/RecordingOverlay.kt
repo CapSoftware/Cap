@@ -150,8 +150,8 @@ class RecordingOverlay(
         appOps.stopWatchingMode(revoked)
         context.unregisterComponentCallbacks(configuration)
         bubble?.let {
-            it.release()
             remove(it.root)
+            it.release()
         }
         bubble = null
         controls?.let { remove(it.root) }
@@ -338,8 +338,8 @@ class RecordingOverlay(
 
         private fun lose() {
             if (bubble !== this) return
-            release()
             remove(root)
+            release()
             bubble = null
             controls?.expanded(expanded)
             relayout()
