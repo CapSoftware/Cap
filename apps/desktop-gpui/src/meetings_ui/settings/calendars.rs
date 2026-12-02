@@ -234,12 +234,9 @@ impl SettingsWindow {
                                 .py(px(5.))
                                 .border_t_1()
                                 .border_color(palette.border)
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .truncate()
-                                        .child(calendar.title.clone()),
-                                )
+                                .child(div().text_size(px(12.)).truncate().child(
+                                    crate::streaming_mode::contact(&calendar.title).into_owned(),
+                                ))
                                 .child(self.toggle(
                                     gpui::ElementId::Name(format!("meetings-subcal-{row}").into()),
                                     calendar.title,

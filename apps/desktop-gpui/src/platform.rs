@@ -1003,6 +1003,16 @@ mod mac {
             return;
         }
 
+        if crate::streaming_mode::enabled() {
+            let hidden_item = NSMenuItem::new(main_thread);
+            hidden_item.setTitle(&NSString::from_str(
+                crate::i18n::tr::menu::file::open_recent(),
+            ));
+            hidden_item.setEnabled(false);
+            file_menu.insertItem_atIndex(&hidden_item, OPEN_RECENT_ROW);
+            return;
+        }
+
         let recent_menu = NSMenu::new(main_thread);
         recent_menu.setTitle(&NSString::from_str(
             crate::i18n::tr::menu::file::open_recent(),

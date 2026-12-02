@@ -12657,14 +12657,47 @@ impl EditorWindow {
                             } else {
                                 gpui::transparent_black()
                             })
-                            .child(
-                                ui::TextInput::bare(&theme, "editor-name", &self.name_input)
-                                    .fit_content()
-                                    .padding_x(px(1.))
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(Hsla::from(theme.editor.text_1)),
-                            ),
+                            .map(|field| {
+                                if crate::streaming_mode::enabled() {
+                                    let name = self.name_input.read(cx).text().to_string();
+                                    field.child(
+                                        div()
+                                            .id("editor-name-hidden")
+                                            .px(px(1.))
+                                            .truncate()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(Hsla::from(theme.editor.text_1))
+                                            .child(
+                                                crate::streaming_mode::title(
+                                                    crate::streaming_mode::TitleKind::Recording,
+                                                    &name,
+                                                )
+                                                .into_owned(),
+                                            )
+                                            .tooltip(move |_, cx| {
+                                                ui::Tooltip::new(
+                                                    &theme,
+                                                    tr::streaming_mode::rename_blocked(),
+                                                )
+                                                .view(cx)
+                                            }),
+                                    )
+                                } else {
+                                    field.child(
+                                        ui::TextInput::bare(
+                                            &theme,
+                                            "editor-name",
+                                            &self.name_input,
+                                        )
+                                        .fit_content()
+                                        .padding_x(px(1.))
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(Hsla::from(theme.editor.text_1)),
+                                    )
+                                }
+                            }),
                     )
                     .child(
                         div()
@@ -13221,7 +13254,10 @@ impl EditorWindow {
                     .max_w(px(520.))
                     .text_size(px(12.))
                     .text_color(Hsla::from(theme.editor.text_3))
-                    .child(SharedString::from(self.project_path.display().to_string())),
+                    .child(SharedString::from(
+                        crate::streaming_mode::text(&self.project_path.display().to_string())
+                            .into_owned(),
+                    )),
             )
     }
 
