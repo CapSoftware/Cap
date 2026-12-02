@@ -132,11 +132,7 @@ pub fn macos_owned_combos(prefs: &Value) -> Vec<Hotkey> {
             let entry = table.and_then(|table| table.get(*id));
             let enabled = entry
                 .and_then(|entry| entry.get("enabled"))
-                .is_none_or(|enabled| {
-                    enabled
-                        .as_bool()
-                        .unwrap_or_else(|| enabled.as_i64().is_some_and(|value| value != 0))
-                });
+                .is_none_or(flag);
             if !enabled {
                 return None;
             }
@@ -144,8 +140,8 @@ pub fn macos_owned_combos(prefs: &Value) -> Vec<Hotkey> {
                 .and_then(|entry| entry.pointer("/value/parameters"))
                 .and_then(Value::as_array);
             let custom = parameters.and_then(|parameters| {
-                let keycode = parameters.get(1)?.as_u64()?;
-                let flags = parameters.get(2)?.as_u64()?;
+                let keycode = number(parameters.get(1)?)?;
+                let flags = number(parameters.get(2)?)?;
                 Some(Hotkey {
                     code: code_for_mac_keycode(keycode)?.into(),
                     shift: flags & 0x2_0000 != 0,
@@ -157,6 +153,26 @@ pub fn macos_owned_combos(prefs: &Value) -> Vec<Hotkey> {
             Some(custom.unwrap_or_else(|| combo(default_code, true, *copies, false, true)))
         })
         .collect()
+}
+
+/// A plist boolean as JSON: `true`, `1`, or the string forms an old-style
+/// plist (`defaults write`) leaves behind, such as "1" or "YES".
+fn flag(value: &Value) -> bool {
+    match value {
+        Value::Bool(on) => *on,
+        Value::Number(number) => number.as_i64().is_some_and(|value| value != 0),
+        Value::String(text) => matches!(
+            text.trim().to_ascii_lowercase().as_str(),
+            "1" | "yes" | "true"
+        ),
+        _ => false,
+    }
+}
+
+fn number(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
 }
 
 static MACOS_OWNED: Mutex<Vec<Hotkey>> = Mutex::new(Vec::new());
@@ -605,6 +621,25 @@ mod tests {
             "184": {"enabled": false},
         }});
         assert!(macos_owned_combos(&prefs).is_empty());
+    }
+
+    /// `defaults write` stores old-style plist values as strings.
+    #[test]
+    fn string_valued_prefs_read_like_typed_ones() {
+        let prefs = json!({"AppleSymbolicHotKeys": {
+            "28": {
+                "enabled": "1",
+                "value": {"parameters": ["51", "20", "1179648"], "type": "standard"}
+            },
+            "29": {"enabled": "0"},
+            "30": {"enabled": "YES"},
+            "31": {"enabled": "NO"},
+            "184": {"enabled": "0"},
+        }});
+        assert_eq!(
+            macos_owned_combos(&prefs),
+            vec![shift_cmd("Digit3"), shift_cmd("Digit4")]
+        );
     }
 
     #[test]
