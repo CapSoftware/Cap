@@ -9427,7 +9427,61 @@ mod tests {
             }
         }
 
+        const CHANNEL_CLOSED: &str = "mux-video stream ended (rx closed)";
+
+        /// What the tasks of a current-thread test log while the guard lives.
+        #[derive(Clone, Default)]
+        struct CapturedLog(Arc<std::sync::Mutex<Vec<u8>>>);
+
+        impl std::io::Write for CapturedLog {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl tracing_subscriber::fmt::MakeWriter<'_> for CapturedLog {
+            type Writer = Self;
+
+            fn make_writer(&self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        impl CapturedLog {
+            fn start() -> (Self, tracing::subscriber::DefaultGuard) {
+                let log = Self::default();
+                let subscriber = tracing_subscriber::fmt().with_writer(log.clone()).finish();
+                (log, tracing::subscriber::set_default(subscriber))
+            }
+
+            fn contains(&self, needle: &str) -> bool {
+                String::from_utf8_lossy(&self.0.lock().unwrap()).contains(needle)
+            }
+        }
+
+        enum SourceEnd {
+            /// The source is still open when the stop is requested.
+            Open,
+            /// The source's frame channel closes in the same instant as the
+            /// stop request.
+            ClosedWithStop,
+            /// The source ends by itself, before any stop.
+            ClosedBeforeStop,
+        }
+
         async fn record_static_capture(startup_delay: Duration) -> (Vec<Duration>, Duration) {
+            record_static_capture_ending(startup_delay, SourceEnd::Open).await
+        }
+
+        async fn record_static_capture_ending(
+            startup_delay: Duration,
+            end: SourceEnd,
+        ) -> (Vec<Duration>, Duration) {
             let temp_dir = tempfile::tempdir().unwrap();
             let clock = Timestamps::now();
             tokio::time::sleep(startup_delay).await;
@@ -9452,6 +9506,14 @@ mod tests {
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(180)).await;
             let capture_duration = first_frame_at.elapsed();
+            match end {
+                SourceEnd::Open => {}
+                SourceEnd::ClosedWithStop => drop(sender),
+                SourceEnd::ClosedBeforeStop => {
+                    drop(sender);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
             pipeline.stop().await.unwrap();
 
             let timestamps = sent.lock().unwrap().clone();
@@ -9782,6 +9844,32 @@ mod tests {
             let final_frame = *timestamps.last().unwrap();
             assert!(final_frame > capture_duration.saturating_sub(Duration::from_millis(100)));
             assert!(final_frame < capture_duration.saturating_add(Duration::from_millis(250)));
+        }
+
+        /// The source closes its frame channel in the same instant as the
+        /// stop request, so the mux task meets the closed channel and the
+        /// cancellation together. That is still a requested stop.
+        #[tokio::test]
+        async fn static_capture_keeps_its_tail_when_the_channel_closes_with_the_stop() {
+            let (log, _guard) = CapturedLog::start();
+            let (timestamps, capture_duration) =
+                record_static_capture_ending(Duration::ZERO, SourceEnd::ClosedWithStop).await;
+            assert!(
+                log.contains(CHANNEL_CLOSED),
+                "the mux task must meet the closed channel before the cancellation"
+            );
+            assert_eq!(timestamps.len(), 3, "{timestamps:?}");
+            let final_frame = *timestamps.last().unwrap();
+            assert!(final_frame > capture_duration.saturating_sub(Duration::from_millis(100)));
+        }
+
+        #[tokio::test]
+        async fn a_source_that_ended_before_the_stop_gets_no_tail() {
+            let (log, _guard) = CapturedLog::start();
+            let (timestamps, _) =
+                record_static_capture_ending(Duration::ZERO, SourceEnd::ClosedBeforeStop).await;
+            assert!(log.contains(CHANNEL_CLOSED));
+            assert_eq!(timestamps, vec![Duration::ZERO]);
         }
     }
 
