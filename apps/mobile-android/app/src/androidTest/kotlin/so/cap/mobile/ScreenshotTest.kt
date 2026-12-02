@@ -1,6 +1,7 @@
 package so.cap.mobile
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
@@ -12,6 +13,7 @@ import android.os.Build
 import android.provider.MediaStore
 import android.view.Display
 import android.view.Surface
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -84,6 +86,7 @@ class ScreenshotTest {
                 .uiAutomation
                 .grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
         }
+        app.getSystemService(NotificationManager::class.java).cancelAll()
         app.services.screenshotProjects.removeAll()
         scenario =
             ActivityScenario.launch(
@@ -281,6 +284,40 @@ class ScreenshotTest {
             app.contentResolver.openInputStream(shared)?.close()
         }
         assertEquals(published, publicImages())
+    }
+
+    @Test
+    fun theReadyNotificationReopensTheScreenshotAfterTheEditorWasClosed() {
+        compose.onNode(hasContentDescription("Take screenshot")).performClick()
+        acceptCaptureConsent()
+        awaitCapture()
+        returnToCap()
+        awaitEditor()
+        compose
+            .onNode(
+                hasContentDescription("Close") and hasAnyAncestor(hasTestTag("screenshot-editor"))
+            )
+            .performClick()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasTestTag("screenshot-editor")).fetchSemanticsNodes().isEmpty()
+        }
+        assertEquals(ScreenshotState.Idle, ScreenshotService.current.value)
+
+        device.openNotification()
+        val ready = device.wait(Until.findObject(By.text("Your screenshot is ready")), WAIT_MILLIS)
+        assertNotNull(ready)
+        ready.click()
+
+        awaitEditor()
+    }
+
+    private fun awaitCapture() {
+        runBlocking {
+            ScreenshotService.current.first { it is ScreenshotState.Counting }
+            ScreenshotService.current.first {
+                it !is ScreenshotState.Counting && it !is ScreenshotState.Capturing
+            }
+        }
     }
 
     private fun returnToCap() {

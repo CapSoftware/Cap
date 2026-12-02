@@ -130,10 +130,19 @@ class Notifications(private val context: Context) {
             .setChronometerCountDown(true)
             .build()
 
-    fun screenshotReady(): Notification =
+    fun screenshotReady(id: String): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_ready), null)
             .setSmallIcon(R.drawable.ic_check_circle)
             .setContentText(context.getString(R.string.screenshot_ready_detail))
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    context,
+                    0,
+                    Intent(context, MainActivity::class.java)
+                        .putExtra(MainActivity.OPEN_SCREENSHOT, id),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+            )
             .setAutoCancel(true)
             .build()
 

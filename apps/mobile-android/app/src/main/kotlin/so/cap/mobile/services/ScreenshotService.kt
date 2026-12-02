@@ -21,6 +21,7 @@ import android.view.Surface
 import androidx.core.content.IntentCompat
 import androidx.core.graphics.createBitmap
 import java.io.IOException
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -154,7 +155,7 @@ class ScreenshotService : Service() {
             if (project == null) return@launch finish(failed = true)
             services.notifications.post(
                 READY_NOTIFICATION_ID,
-                services.notifications.screenshotReady(),
+                services.notifications.screenshotReady(project.id),
             )
             state.value = ScreenshotState.Captured(project.id)
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -243,6 +244,16 @@ class ScreenshotService : Service() {
 
         private fun ScreenshotState.isBusy(): Boolean =
             this is ScreenshotState.Counting || this is ScreenshotState.Capturing
+
+        fun reopen(id: String) {
+            val canonical =
+                try {
+                    UUID.fromString(id).toString() == id
+                } catch (_: IllegalArgumentException) {
+                    false
+                }
+            if (canonical) state.compareAndSet(ScreenshotState.Idle, ScreenshotState.Captured(id))
+        }
 
         fun opened(id: String) {
             state.compareAndSet(ScreenshotState.Captured(id), ScreenshotState.Idle)

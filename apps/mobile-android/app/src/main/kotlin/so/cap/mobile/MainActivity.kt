@@ -67,6 +67,7 @@ import so.cap.mobile.features.cap.PictureInPictureContent
 import so.cap.mobile.features.cap.PictureInPictureParamsEffect
 import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.ScreenRecordingService
+import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.StudioRecordingService
 
 class MainActivity : ComponentActivity() {
@@ -197,6 +198,7 @@ class MainActivity : ComponentActivity() {
             StudioRecordingService.stop(this)
         }
         intent.dataString?.let(model::open)
+        intent.getStringExtra(OPEN_SCREENSHOT)?.let(ScreenshotService::reopen)
     }
 
     // A browser without Auth Tab returns through the cap://auth intent filter, and the platform
@@ -241,6 +243,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val STOP_SCREEN_RECORDING = "so.cap.mobile.StopScreenRecording"
+        const val OPEN_SCREENSHOT = "so.cap.mobile.OpenScreenshot"
     }
 }
 
