@@ -536,6 +536,7 @@ fn english_matches_the_literals_it_replaced() {
                 && !key.starts_with("shot_entry.")
                 && !key.starts_with("screenshot_output.")
                 && !key.starts_with("capture_overlay.")
+                && !key.starts_with("screenshot_card.")
         })
         .count()
         // `tray.version`, `excluded_windows.missing_body`, `self_host.confirm_change`,

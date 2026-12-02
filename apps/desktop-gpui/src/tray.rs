@@ -92,6 +92,7 @@ pub enum TrayItem {
     MeetingNewNote,
     MeetingEvent(String),
     Shot(crate::screenshot_entry::ShotAction),
+    RestoreLastCapture,
 }
 
 /// A global hotkey as the menu renders it: the NSMenuItem key equivalent on
@@ -632,6 +633,10 @@ pub fn build_menu(mode: Mode, previous: &[PreviousItem], version: &str) -> Vec<E
         tr::tray::view_all_screenshots(),
         TrayItem::ViewAllScreenshots,
     ));
+    entries.push(Entry::item(
+        tr::screenshot_card::restore_last(),
+        TrayItem::RestoreLastCapture,
+    ));
 
     entries.push(Entry::Separator);
     entries.push(Entry::icon_item(
@@ -693,6 +698,7 @@ fn hotkey_action(item: &TrayItem) -> Option<HotkeyAction> {
         TrayItem::MeetingOpenNotes => Some(HotkeyAction::OpenMeetingNotes),
         TrayItem::MeetingNewNote => Some(HotkeyAction::NewNote),
         TrayItem::Shot(action) => Some(HotkeyAction::for_shot(*action)),
+        TrayItem::RestoreLastCapture => Some(HotkeyAction::RestoreLastCapture),
         _ => None,
     }
 }
@@ -855,6 +861,7 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
             app_windows::open_settings(Page::Screenshots, cx);
             cx.activate(true);
         }
+        TrayItem::RestoreLastCapture => crate::screenshot_card::restore_last(cx),
         TrayItem::OpenSettings => {
             app_windows::open_settings(Page::General, cx);
             cx.activate(true);
@@ -1180,6 +1187,7 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "import_media" => TrayItem::ImportMedia,
         "recordings" => TrayItem::ViewAllRecordings,
         "screenshots" => TrayItem::ViewAllScreenshots,
+        "restore_last_capture" => TrayItem::RestoreLastCapture,
         "settings" => TrayItem::OpenSettings,
         "upload_logs" => TrayItem::UploadLogs,
         "streaming_mode" => TrayItem::StreamingMode,
@@ -2596,6 +2604,7 @@ mod tests {
             "Previous",
             "View all recordings",
             "View all screenshots",
+            "Restore Last Capture",
             "-",
             "Import Media...",
             "Settings",

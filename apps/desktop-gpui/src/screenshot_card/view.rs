@@ -1,0 +1,897 @@
+//! Drawing the card stack and turning pointer input into card actions.
+
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, App, Context, Entity, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit,
+    ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, SharedString,
+    StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Window, div, img,
+    prelude::FluentBuilder as _, px, svg,
+};
+
+use super::{
+    Card, CardState, Job, Key, Stack, Then, anim, layout,
+    native::{self, MenuRow},
+    settings::{self, SaveButton},
+};
+use crate::{
+    i18n::tr,
+    theme::{LocaleFont as _, Theme},
+    ui,
+};
+
+const RADIUS: f32 = 10.;
+const CORNER_BUTTON: f32 = 24.;
+const CORNER_INSET: f32 = 5.;
+const DRAG_THRESHOLD: f32 = 4.;
+const PILL_HEIGHT: f32 = 29.;
+const PILL_GAP: f32 = 8.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuAction {
+    SaveAs,
+    Annotate,
+    Pin,
+    Upload,
+    Preview,
+    Reveal,
+    Hide,
+    Close,
+}
+
+/// The right-click menu, in the order and with the key hints of the market
+/// leader's card, keeping the rows Cap can do.
+fn menu() -> Vec<Option<(MenuAction, &'static str, Option<Key>)>> {
+    let mut rows = vec![Some((
+        MenuAction::Annotate,
+        tr::screenshot_card::menu::open_editor(),
+        Some(Key::Annotate),
+    ))];
+    if settings::PIN_AVAILABLE {
+        rows.push(Some((MenuAction::Pin, tr::screenshot_card::menu::pin(), None)));
+    }
+    rows.extend([
+        None,
+        Some((
+            MenuAction::Upload,
+            tr::screenshot_card::menu::upload(),
+            Some(Key::Upload),
+        )),
+        Some((
+            MenuAction::Preview,
+            tr::screenshot_card::menu::quick_look(),
+            Some(Key::QuickLook),
+        )),
+        Some((MenuAction::SaveAs, tr::screenshot_card::menu::save_as(), None)),
+        None,
+        Some((MenuAction::Reveal, reveal_label(), None)),
+        None,
+        Some((MenuAction::Hide, tr::screenshot_card::menu::hide(), None)),
+        Some((
+            MenuAction::Close,
+            tr::screenshot_card::menu::close(),
+            Some(Key::Close),
+        )),
+    ]);
+    rows
+}
+
+fn reveal_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tr::screenshot_card::menu::show_in_finder()
+    } else if cfg!(windows) {
+        tr::screenshot_card::menu::show_in_explorer()
+    } else {
+        tr::screenshot_card::menu::show_in_folder()
+    }
+}
+
+pub struct CardView {
+    model: Entity<Stack>,
+    theme: Theme,
+    /// Where the left button went down on a card, until it moves far enough
+    /// to become a file drag or comes back up.
+    press: Option<(u64, Point<Pixels>)>,
+    /// Set by a pill or corner button on mouse-down, before the card sees
+    /// it: a press that starts on a control never becomes a file drag.
+    control_pressed: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The card a two-finger swipe started on. The card slides away under
+    /// the pointer as it goes, so the rest of the gesture is followed from
+    /// the window, not the card.
+    swiping: Option<u64>,
+    _observe: Subscription,
+}
+
+impl CardView {
+    pub fn new(model: Entity<Stack>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::theme::bind_window(window, cx);
+        let theme = Theme::for_window(window, cx, false);
+        let observe = cx.observe(&model, |_, _, cx| cx.notify());
+        Self {
+            model,
+            theme,
+            press: None,
+            control_pressed: Default::default(),
+            swiping: None,
+            _observe: observe,
+        }
+    }
+
+    fn update_stack(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut Stack, &mut Context<Stack>)) {
+        self.model.update(cx, f);
+    }
+
+    /// Save: to the export location, or a chosen file when the setting asks
+    /// for one or ⌥ is held.
+    pub fn save(&mut self, id: u64, alt: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = alt ^ (self.model.read(cx).save_button() == SaveButton::Ask);
+        if !ask {
+            self.update_stack(cx, |stack, cx| {
+                stack.save_to_export_location(id, Then::Close, cx)
+            });
+            return;
+        }
+        self.save_as(id, window, cx);
+    }
+
+    fn save_as(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((name, png)) = self
+            .model
+            .read(cx)
+            .card(id)
+            .map(|card| (format!("{}.png", card.stem), card.png.clone()))
+        else {
+            return;
+        };
+        self.update_stack(cx, |stack, cx| stack.set_choosing(id, true, cx));
+        let model = self.model.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let chosen = crate::recordings_overlay::choose_save_path(&name, "png", cx).await;
+            let card_open = model.update(cx, |stack, cx| {
+                stack.set_choosing(id, false, cx);
+                stack.card(id).is_some()
+            });
+            match chosen {
+                Ok(Some(file)) if card_open => {
+                    model.update(cx, |stack, cx| stack.save_to_file(id, file, cx));
+                }
+                // Closed while the panel was up: the save was still asked for.
+                Ok(Some(file)) => {
+                    let copied = cx
+                        .background_executor()
+                        .spawn(async move { std::fs::copy(&png, &file).map(|_| file) })
+                        .await;
+                    match copied {
+                        Ok(file) => tracing::info!(path = %file.display(), "screenshot saved"),
+                        Err(error) => tracing::error!("saving the screenshot failed: {error}"),
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => tracing::warn!("save panel failed: {error}"),
+            }
+        })
+        .detach();
+    }
+
+    fn context_menu(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = menu();
+        let rows: Vec<MenuRow> = entries
+            .iter()
+            .map(|entry| entry.map(|(_, label, key)| (label.to_string(), key)))
+            .collect();
+        #[cfg(windows)]
+        let hwnd = native::hwnd(window);
+        cx.spawn_in(window, async move |this, cx| {
+            // The menu runs its own event loop: nothing of the app may be
+            // borrowed while it is up, so it runs here between updates.
+            #[cfg(target_os = "macos")]
+            let picked = native::context_menu(&rows);
+            #[cfg(windows)]
+            let picked = hwnd.and_then(|hwnd| native::context_menu_for(hwnd, &rows));
+            #[cfg(not(any(target_os = "macos", windows)))]
+            let picked: Option<usize> = {
+                let _ = &rows;
+                None
+            };
+            let Some(action) = picked
+                .and_then(|index| entries.get(index).copied().flatten())
+                .map(|(action, _, _)| action)
+            else {
+                return;
+            };
+            this.update_in(cx, |view, window, cx| view.menu_action(id, action, window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn menu_action(&mut self, id: u64, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            MenuAction::SaveAs => self.save_as(id, window, cx),
+            MenuAction::Annotate => self.update_stack(cx, |stack, cx| stack.annotate(id, cx)),
+            MenuAction::Pin => self.update_stack(cx, |stack, cx| stack.pin(id, cx)),
+            MenuAction::Upload => self.update_stack(cx, |stack, cx| stack.upload(id, cx)),
+            MenuAction::Preview => self.update_stack(cx, |stack, cx| stack.toggle_preview(id, cx)),
+            MenuAction::Reveal => self.update_stack(cx, |stack, cx| stack.reveal(id, cx)),
+            MenuAction::Hide => self.update_stack(cx, |stack, cx| stack.set_folded(true, cx)),
+            MenuAction::Close => self.update_stack(cx, |stack, cx| stack.close(id, cx)),
+        }
+    }
+
+    fn corner_button(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        icon: &'static str,
+        label: &'static str,
+        key: Option<Key>,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let id: gpui::ElementId = id.into();
+        let group: SharedString = format!("{id:?}").into();
+        // The disc stays put; only the glyph lightens under the pointer.
+        div()
+            .id(id)
+            .group(group.clone())
+            .size(px(CORNER_BUTTON))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            // Translucent like the reference, so the thumbnail tints it; a
+            // press darkens it about ten levels and holds while the pointer
+            // is dragged off, and releasing outside does nothing.
+            .bg(gpui::white().opacity(0.70))
+            .active(|style| style.bg(gpui::white().opacity(0.63)))
+            .on_mouse_down(MouseButton::Left, {
+                let pressed = self.control_pressed.clone();
+                move |_, _, _| pressed.set(true)
+            })
+            .cursor_pointer()
+            .child(
+                svg()
+                    .path(icon)
+                    .size(px(12.))
+                    .text_color(gpui::rgb(0x121212))
+                    .group_hover(group.clone(), |style| style.text_color(gpui::rgb(0x353535))),
+            )
+            .on_hover({
+                let model = self.model.clone();
+                let chips: &'static [&'static str] = key.map_or(&[], |key| key.chips());
+                move |hovered: &bool, _, cx| {
+                    let hovered = *hovered;
+                    let tip = (theme, label, chips);
+                    model.update(cx, |stack, cx| {
+                        stack.tip_hover(group.clone(), tip, hovered, cx)
+                    });
+                }
+            })
+            .on_click(on_click)
+            .into_any_element()
+    }
+
+    /// Copy and Save: no hover state, a darker fill while pressed, and ✓
+    /// in place of the label once done.
+    fn pill(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        label: &'static str,
+        done: bool,
+        tooltip: &'static str,
+        key: Key,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let id: gpui::ElementId = id.into();
+        div()
+            .id(id.clone())
+            .h(px(PILL_HEIGHT))
+            .px(px(11.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            // Translucent: (209,218,222) over the dimmed thumbnail, and about
+            // twenty levels darker while pressed.
+            .bg(gpui::white().opacity(0.66))
+            .text_color(gpui::black().opacity(0.88))
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .active(|style| style.bg(gpui::white().opacity(0.48)))
+            .on_mouse_down(MouseButton::Left, {
+                let pressed = self.control_pressed.clone();
+                move |_, _, _| pressed.set(true)
+            })
+            .map(|this| {
+                if done {
+                    this.child(
+                        svg()
+                            .path("icons/check.svg")
+                            .size(px(14.))
+                            .text_color(gpui::black().opacity(0.88)),
+                    )
+                } else {
+                    this.child(label)
+                }
+            })
+            .on_hover({
+                let model = self.model.clone();
+                let owner: SharedString = format!("{id:?}").into();
+                move |hovered: &bool, _, cx| {
+                    let hovered = *hovered;
+                    let tip = (theme, tooltip, key.chips());
+                    model.update(cx, |stack, cx| {
+                        stack.tip_hover(owner.clone(), tip, hovered, cx)
+                    });
+                }
+            })
+            .on_click(on_click)
+            .into_any_element()
+    }
+
+    /// One card at `now`. Returns it and whether anything on it is still
+    /// moving, so the window keeps drawing frames until it settles.
+    fn render_card(
+        &self,
+        card: &CardSnapshot,
+        newest: bool,
+        layout: (f32, f32, settings::Side),
+        motion: Motion,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, bool) {
+        let (width, height, side) = layout;
+        let Motion {
+            now,
+            reduce,
+            stack_y,
+            leave_distance,
+        } = motion;
+        let id = card.id;
+        let group: SharedString = format!("screenshot-card-{id}").into();
+        let idle = card.state == CardState::Idle;
+        let shown_hovered = self.model.read(cx).shown_hovered == Some(id);
+        let mut animating = false;
+
+        let appear = anim::progress(card.added, now, anim::APPEAR);
+        animating |= appear < 1.;
+        let appear = if reduce { 1. } else { anim::EASE_IN_OUT.at(appear) };
+
+        let since_added = now.saturating_duration_since(card.added);
+        let outline = if newest && !reduce {
+            animating |= !anim::outline_done(since_added);
+            anim::outline(since_added)
+        } else {
+            0.
+        };
+
+        animating |= !reduce && !card.hover.settled(now);
+        let hover = if shown_hovered && card.leaving.is_none() {
+            1.
+        } else if reduce {
+            // Straight to where it is going.
+            card.hover.level(now + anim::HOVER_IN)
+        } else {
+            card.hover.level(now)
+        };
+
+        let offset = match card.leaving {
+            Some((since, from)) => {
+                let p = anim::progress(since, now, anim::LEAVE);
+                animating |= p < 1.;
+                from + (leave_distance - from) * anim::EASE_IN.at(p)
+            }
+            None => layout::swipe_offset(card.swipe_dx, side),
+        };
+
+        let opacity = if reduce {
+            card.dim.map_or(1., |(_, _, to, _, _)| to)
+        } else {
+            super::dim_opacity(card.dim, now)
+        };
+        if let Some((since, _, _, length, spring)) = card.dim
+            && !reduce
+        {
+            let length = if spring { length * 2 } else { length };
+            animating |= now.saturating_duration_since(since) < length;
+        }
+        let checked = |job: Job| card.check.is_some_and(|(done, _)| done == job);
+        let thumbnail = card.sharp.clone().unwrap_or_else(|| card.png.clone());
+        let blurred = card.blurred.clone();
+
+        let image = img(thumbnail)
+            .absolute()
+            .inset_0()
+            .size_full()
+            .rounded(px(RADIUS))
+            .object_fit(ObjectFit::Cover);
+
+        let controls = div()
+            .absolute()
+            .inset_0()
+            .rounded(px(RADIUS))
+            .overflow_hidden()
+            .opacity(if idle { hover } else { 0. })
+            .when_some(blurred, |this, blurred| {
+                this.child(
+                    img(blurred)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .rounded(px(RADIUS))
+                        .object_fit(ObjectFit::Cover),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(RADIUS))
+                    .bg(gpui::black().opacity(0.52)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(PILL_GAP))
+                    .child(self.pill(
+                        ("screenshot-card-copy", id),
+                        tr::screenshot_card::copy(),
+                        checked(Job::Copy),
+                        tr::screenshot_card::copy_tooltip(),
+                        Key::Copy,
+                        cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                            let keep = event.modifiers().alt;
+                            this.update_stack(cx, |stack, cx| stack.copy(id, keep, cx));
+                        }),
+                    ))
+                    .child(self.pill(
+                        ("screenshot-card-save", id),
+                        tr::screenshot_card::save(),
+                        checked(Job::Save),
+                        tr::screenshot_card::save_tooltip(),
+                        Key::Save,
+                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                            this.save(id, event.modifiers().alt, window, cx);
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(CORNER_INSET))
+                    .left(px(CORNER_INSET))
+                    .child(self.corner_button(
+                        ("screenshot-card-close", id),
+                        "icons/x.svg",
+                        tr::screenshot_card::close_tooltip(),
+                        Some(Key::Close),
+                        cx.listener(move |this, _, _, cx| {
+                            this.update_stack(cx, |stack, cx| stack.close(id, cx));
+                        }),
+                    )),
+            )
+            .when(settings::PIN_AVAILABLE, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(CORNER_INSET))
+                        .right(px(CORNER_INSET))
+                        .child(self.corner_button(
+                            ("screenshot-card-pin", id),
+                            "icons/pin.svg",
+                            tr::screenshot_card::pin_tooltip(),
+                            None,
+                            cx.listener(move |this, _, _, cx| {
+                                this.update_stack(cx, |stack, cx| stack.pin(id, cx));
+                            }),
+                        )),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(CORNER_INSET))
+                    .left(px(CORNER_INSET))
+                    .child(self.corner_button(
+                        ("screenshot-card-annotate", id),
+                        "icons/pencil.svg",
+                        tr::screenshot_card::annotate_tooltip(),
+                        Some(Key::Annotate),
+                        cx.listener(move |this, _, _, cx| {
+                            this.update_stack(cx, |stack, cx| stack.annotate(id, cx));
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(CORNER_INSET))
+                    .right(px(CORNER_INSET))
+                    .child(self.corner_button(
+                        ("screenshot-card-upload", id),
+                        "icons/cloud-upload.svg",
+                        tr::screenshot_card::upload_tooltip(),
+                        Some(Key::Upload),
+                        cx.listener(move |this, _, _, cx| {
+                            this.update_stack(cx, |stack, cx| stack.upload(id, cx));
+                        }),
+                    )),
+            );
+
+        // Copy and Save answer in their pill; only Upload and failures take
+        // over the card.
+        let quiet = matches!(card.state, CardState::Busy(Job::Copy | Job::Save));
+        let status = card.state.title().filter(|_| !quiet).map(|title| {
+            let failed = match &card.state {
+                CardState::Failed(_, message) => Some(crate::i18n::messages::localize(message)),
+                _ => None,
+            };
+            let progress = match &card.state {
+                CardState::Busy(Job::Upload) => Some(0.6),
+                CardState::Busy(_) => Some(0.5),
+                CardState::Done(_) => Some(1.),
+                _ => None,
+            };
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .px(px(14.))
+                .rounded(px(RADIUS))
+                .bg(gpui::black().opacity(0.78))
+                .text_color(gpui::white())
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_center()
+                        .child(title),
+                )
+                .when_some(progress, |this, progress| {
+                    this.child(
+                        div()
+                            .w_full()
+                            .h(px(4.))
+                            .rounded_full()
+                            .bg(gpui::white().opacity(0.2))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(self.theme.blue_9)
+                                    .w(gpui::relative(progress)),
+                            ),
+                    )
+                })
+                .when_some(failed, |this, message| {
+                    this.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_center()
+                            .text_color(gpui::white().opacity(0.8))
+                            .line_clamp(2)
+                            .child(message),
+                    )
+                })
+        });
+
+        let card_element = div()
+            .id(("screenshot-card", id))
+            .group(group)
+            .relative()
+            .flex_shrink_0()
+            .w(px(width))
+            .h(px(height))
+            .left(px(offset))
+            .top(px(stack_y))
+            .rounded(px(RADIUS))
+            .border_1()
+            .border_color(gpui::black().opacity(0.2))
+            .bg(self.theme.gray_12)
+            .shadow_lg()
+            .cursor_pointer()
+            .opacity(appear * opacity)
+            .child(image)
+            .child(controls)
+            .when_some(status, |this, status| this.child(status))
+            .when(outline > 0., |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(RADIUS))
+                        .border_2()
+                        .border_color(Hsla::from(gpui::rgb(0x5990e6)).opacity(outline)),
+                )
+            })
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let hovered = *hovered;
+                this.update_stack(cx, |stack, cx| stack.set_hovered(id, hovered, cx));
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    if this.control_pressed.replace(false) {
+                        this.press = None;
+                        return;
+                    }
+                    this.press = Some((id, event.position));
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.press = None),
+            )
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                let Some((pressed, origin)) = this.press else {
+                    return;
+                };
+                if pressed != id || event.pressed_button != Some(MouseButton::Left) {
+                    return;
+                }
+                let moved = event.position - origin;
+                if f32::from(moved.x).hypot(f32::from(moved.y)) < DRAG_THRESHOLD {
+                    return;
+                }
+                this.press = None;
+                let Some((file, image, size)) = this.model.read(cx).drag_file(id) else {
+                    return;
+                };
+                if native::begin_file_drag(window, id, &file, &image, size) {
+                    tracing::info!("screenshot card drag started");
+                    this.update_stack(cx, |stack, cx| stack.drag_started(id, cx));
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| this.context_menu(id, window, cx)),
+            )
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                if event.click_count() >= 2 {
+                    this.update_stack(cx, |stack, cx| stack.annotate(id, cx));
+                }
+            }))
+            .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
+                if event.touch_phase != gpui::TouchPhase::Started
+                    || !matches!(event.delta, ScrollDelta::Pixels(_))
+                {
+                    return;
+                }
+                this.swiping = Some(id);
+                this.update_stack(cx, |stack, cx| {
+                    stack.swipe(id, gpui::TouchPhase::Started, 0., 0., cx)
+                });
+            }));
+
+        (card_element.into_any_element(), animating)
+    }
+
+    /// The folded stack: a strip at the bottom edge, a frosted look at the
+    /// newest card with a chevron to bring them back.
+    fn render_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let newest = self
+            .model
+            .read(cx)
+            .visible_cards()
+            .next()
+            .and_then(|card| card.blurred.clone().or_else(|| card.sharp.clone()));
+        div()
+            .id("screenshot-card-tab")
+            .relative()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_t(px(RADIUS))
+            .overflow_hidden()
+            .border_1()
+            .border_color(gpui::black().opacity(0.2))
+            .bg(theme.gray_3)
+            .cursor_pointer()
+            .when_some(newest, |this, image| {
+                this.child(
+                    img(image)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui::white().opacity(0.45)),
+            )
+            .child(
+                svg()
+                    .path("icons/chevron-up.svg")
+                    .size(px(18.))
+                    .text_color(gpui::black()),
+            )
+            .tooltip(move |_, cx| ui::Tooltip::new(&theme, tr::screenshot_card::show_tooltip()).view(cx))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.update_stack(cx, |stack, cx| stack.set_folded(false, cx));
+            }))
+            .into_any_element()
+    }
+}
+
+impl Render for CardView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme.refresh(window, cx, false);
+        let (emptied, folded, card_layout) = {
+            let stack = self.model.read(cx);
+            (
+                stack.emptied_for_screenshot,
+                stack.folded,
+                (
+                    stack.prefs.card_width(),
+                    stack.prefs.card_height(),
+                    stack.prefs.side,
+                ),
+            )
+        };
+        if emptied {
+            return div().size_full().into_any_element();
+        }
+        if folded {
+            return self.render_tab(cx);
+        }
+        let now = std::time::Instant::now();
+        let reduce = cx.reduce_motion();
+        let (cards, fold_anim, leave_distance, distance, top_anchor): (Vec<CardSnapshot>, _, _, _, _) = {
+            let stack = self.model.read(cx);
+            (
+                stack.visible_cards().map(CardSnapshot::from).collect(),
+                stack.fold_anim,
+                stack.leave_distance(),
+                stack.fold_distance,
+                stack.top_anchor,
+            )
+        };
+        // Sliding into the tab, or back out of it.
+        let mut animating = false;
+        let stack_y = match fold_anim {
+            Some((since, hiding)) => {
+                let p = if reduce {
+                    1.
+                } else {
+                    anim::progress(
+                        since,
+                        now,
+                        if hiding { anim::HIDE } else { anim::RESTORE_TIME },
+                    )
+                };
+                animating |= p < 1.;
+                if hiding {
+                    distance * anim::EASE_OUT.at(p)
+                } else {
+                    distance * (1. - anim::RESTORE.at(p))
+                }
+            }
+            None => 0.,
+        };
+        let motion = Motion {
+            now,
+            reduce,
+            stack_y,
+            leave_distance,
+        };
+        let elements: Vec<AnyElement> = cards
+            .iter()
+            .enumerate()
+            .map(|(index, card)| {
+                let (element, moving) =
+                    self.render_card(card, index == 0, card_layout, motion, cx);
+                animating |= moving;
+                element
+            })
+            .collect();
+        if animating {
+            window.request_animation_frame();
+        }
+        let (inset_left, inset_right) = match card_layout.2 {
+            settings::Side::Left => (layout::EDGE, layout::PADDING),
+            settings::Side::Right => (layout::PADDING, layout::EDGE),
+        };
+        div()
+            .id("screenshot-card-stack")
+            .size_full()
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                let at = window.bounds().origin + event.position;
+                this.model.update(cx, |stack, _| stack.pointer_moved(at));
+            }))
+            .flex()
+            .flex_col()
+            .justify_end()
+            .gap(px(layout::GAP))
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                let Some(id) = this.swiping else {
+                    return;
+                };
+                let phase = event.touch_phase;
+                if phase == gpui::TouchPhase::Started {
+                    return;
+                }
+                let (dx, dy) = match event.delta {
+                    ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
+                    ScrollDelta::Lines(_) => (0., 0.),
+                };
+                let sign = if native::scroll_inverted() { -1. } else { 1. };
+                let (dx, dy) = (dx * sign, dy * sign);
+                if matches!(phase, gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled) {
+                    this.swiping = None;
+                }
+                this.update_stack(cx, |stack, cx| stack.swipe(id, phase, dx, dy, cx));
+            }))
+            .pt(px(layout::PADDING))
+            .pb(px(layout::PADDING))
+            // While a fold has the window grown below the stack, the cards
+            // hang from the top so the resize moves nothing.
+            .when(top_anchor, |this| this.justify_start())
+            .pl(px(inset_left))
+            .pr(px(inset_right))
+            .font_family(crate::theme::UI_FONT)
+            .locale_font()
+            .font_weight(FontWeight::MEDIUM)
+            .children(elements)
+            .into_any_element()
+    }
+}
+
+/// The parts of a [`Card`] the view draws, copied out so drawing does not
+/// hold the stack borrowed.
+/// What every card on screen needs to know about this frame.
+#[derive(Clone, Copy)]
+struct Motion {
+    now: std::time::Instant,
+    reduce: bool,
+    /// The whole stack's slide into or out of the tab.
+    stack_y: f32,
+    /// Where a leaving card ends up, past the screen edge.
+    leave_distance: f32,
+}
+
+struct CardSnapshot {
+    hover: anim::Toggle,
+    leaving: Option<(std::time::Instant, f32)>,
+    check: Option<(Job, std::time::Instant)>,
+    dim: Option<(std::time::Instant, f32, f32, Duration, bool)>,
+    id: u64,
+    png: std::path::PathBuf,
+    sharp: Option<std::path::PathBuf>,
+    blurred: Option<std::path::PathBuf>,
+    state: CardState,
+    added: std::time::Instant,
+    swipe_dx: f32,
+}
+
+impl From<&Card> for CardSnapshot {
+    fn from(card: &Card) -> Self {
+        Self {
+            hover: card.hover,
+            leaving: card.leaving,
+            check: card.check,
+            dim: card.dim,
+            id: card.id,
+            png: card.png.clone(),
+            sharp: card.sharp.clone(),
+            blurred: card.blurred.clone(),
+            state: card.state.clone(),
+            added: card.added,
+            swipe_dx: card.swipe_dx,
+        }
+    }
+}

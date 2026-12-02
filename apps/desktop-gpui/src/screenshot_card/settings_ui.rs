@@ -1,0 +1,503 @@
+//! Settings › General: "After capture" and "Screenshot card".
+
+use std::{cell::Cell, rc::Rc};
+
+use gpui::{
+    Bounds, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    ScrollAnchor, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+
+use super::settings::{
+    self, Action, AfterCapture, AutoCloseAction, Change, SaveButton, Settings, Side,
+};
+use crate::{
+    i18n::tr,
+    settings_window::{MenuKind, Page, SettingsWindow},
+    ui,
+};
+
+/// The page's own state: the size slider while it is dragged, and whether
+/// the last switch was refused for turning everything off.
+#[derive(Default)]
+pub(crate) struct PageState {
+    size_track: Rc<Cell<Option<Bounds<Pixels>>>>,
+    size_dragging: bool,
+    refused: bool,
+    /// Where "After capture" sits on the General page, for the Shortcuts
+    /// page's link to scroll to.
+    anchor: Option<ScrollAnchor>,
+    scroll_request: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CardMenu {
+    Position,
+    AutoCloseAction,
+    Interval,
+    SaveButton,
+}
+
+const SIDES: [Side; 2] = [Side::Left, Side::Right];
+const AUTO_CLOSE_ACTIONS: [AutoCloseAction; 2] =
+    [AutoCloseAction::SaveAndClose, AutoCloseAction::Close];
+const SAVE_BUTTONS: [SaveButton; 2] = [SaveButton::ExportLocation, SaveButton::Ask];
+
+fn side_label(side: Side) -> &'static str {
+    match side {
+        Side::Left => tr::screenshot_card::settings::position_left(),
+        Side::Right => tr::screenshot_card::settings::position_right(),
+    }
+}
+
+fn auto_close_action_label(action: AutoCloseAction) -> &'static str {
+    match action {
+        AutoCloseAction::SaveAndClose => tr::screenshot_card::settings::save_and_close(),
+        AutoCloseAction::Close => tr::screenshot_card::settings::close(),
+    }
+}
+
+fn save_button_label(button: SaveButton) -> &'static str {
+    match button {
+        SaveButton::ExportLocation => tr::screenshot_card::settings::save_to_export_location(),
+        SaveButton::Ask => tr::screenshot_card::settings::ask_where(),
+    }
+}
+
+pub(crate) fn interval_label(secs: u32) -> String {
+    if secs < 60 {
+        tr::screenshot_card::settings::seconds(secs as usize)
+    } else {
+        tr::screenshot_card::settings::minutes((secs / 60) as usize)
+    }
+}
+
+fn action_label(action: Action) -> (&'static str, Option<&'static str>) {
+    match action {
+        Action::ShowCard => (
+            tr::screenshot_card::after_capture::show_card(),
+            Some(tr::screenshot_card::after_capture::show_card_description()),
+        ),
+        Action::Copy => (tr::screenshot_card::after_capture::copy(), None),
+        Action::Save => (
+            tr::screenshot_card::after_capture::save(),
+            Some(tr::screenshot_card::after_capture::save_description()),
+        ),
+        Action::Upload => (
+            tr::screenshot_card::after_capture::upload(),
+            Some(tr::screenshot_card::after_capture::upload_description()),
+        ),
+        Action::OpenEditor => (tr::screenshot_card::after_capture::open_editor(), None),
+        Action::Pin => (tr::screenshot_card::after_capture::pin(), None),
+    }
+}
+
+fn size_fraction(size: usize) -> f32 {
+    size as f32 / (settings::SIZE_STEPS.len() - 1) as f32
+}
+
+fn size_at(fraction: f32) -> usize {
+    ((fraction.clamp(0., 1.) * (settings::SIZE_STEPS.len() - 1) as f32).round()) as usize
+}
+
+impl SettingsWindow {
+    /// The one place After capture is set: Settings › Shortcuts links here.
+    pub(crate) fn open_after_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_page(Page::General, window, cx);
+        self.screenshot_card.anchor = Some(ScrollAnchor::for_handle(self.page_scroll.clone()));
+        self.screenshot_card.scroll_request = true;
+        cx.notify();
+    }
+
+    /// Run from the window's render, where scrolling can happen.
+    pub(crate) fn scroll_to_after_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::General || !self.screenshot_card.scroll_request {
+            return;
+        }
+        self.screenshot_card.scroll_request = false;
+        if let Some(anchor) = &self.screenshot_card.anchor {
+            anchor.scroll_to(window, cx);
+        }
+        window.request_animation_frame();
+    }
+
+    /// Settings › Shortcuts: where After capture lives now.
+    pub(crate) fn render_after_capture_link(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.setting_row(
+            tr::settings::shortcuts::after_screenshot::title(),
+            Some(tr::settings::shortcuts::after_screenshot::hint()),
+            ui::Button::settings(
+                &self.theme,
+                "after-capture-open",
+                ui::ButtonVariant::Gray,
+                ui::ButtonSize::Sm,
+            )
+            .label(tr::screenshot_card::after_capture::open())
+            .on_click(cx.listener(|this, _, window, cx| this.open_after_capture(window, cx)))
+            .into_any_element(),
+        )
+    }
+
+    pub(crate) fn render_after_capture(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let after = Settings::load().after;
+        let mut rows: Vec<gpui::AnyElement> = Action::ALL
+            .into_iter()
+            .filter(|action| action.available())
+            .map(|action| {
+                let (label, description) = action_label(action);
+                let on = after.get(action);
+                self.setting_row(
+                    label,
+                    description,
+                    self.toggle(
+                        gpui::SharedString::from(format!("after-capture-{action:?}")),
+                        label,
+                        on,
+                        cx,
+                        move |this, cx| this.set_after_capture(action, !on, cx),
+                    )
+                    .into_any_element(),
+                )
+            })
+            .collect();
+        if self.screenshot_card.refused {
+            rows.push(
+                div()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .text_size(px(12.))
+                    .text_color(self.theme.settings_muted())
+                    .child(tr::screenshot_card::after_capture::at_least_one())
+                    .into_any_element(),
+            );
+        }
+        let section = self.section(
+            tr::screenshot_card::after_capture::title(),
+            Some(tr::screenshot_card::after_capture::description()),
+            None,
+            vec![self.rows(rows).into_any_element()],
+        );
+        div()
+            .id("settings-after-capture")
+            .when_some(self.screenshot_card.anchor.clone(), |this, anchor| {
+                this.anchor_scroll(Some(anchor))
+            })
+            .child(section)
+            .into_any_element()
+    }
+
+    fn set_after_capture(&mut self, action: Action, on: bool, cx: &mut Context<Self>) {
+        let current = Settings::load().after;
+        match current.with(action, on) {
+            Some(next) => {
+                self.screenshot_card.refused = false;
+                if !settings::set_after_capture(next) {
+                    tracing::warn!("saving the after-capture settings failed");
+                }
+                cx.defer(crate::app_windows::reload_main_screenshot_prefs);
+            }
+            None => self.screenshot_card.refused = true,
+        }
+        cx.notify();
+    }
+
+    fn card_change(&mut self, change: Change, cx: &mut Context<Self>) {
+        if !settings::apply(change) {
+            tracing::warn!("saving a screenshot card setting failed");
+        }
+        cx.defer(crate::screenshot_card::settings_changed);
+        cx.notify();
+    }
+
+    pub(crate) fn render_screenshot_card(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let prefs = Settings::load().card;
+        let auto_close = prefs.auto_close;
+        let follow = prefs.follow_active_screen;
+        let close_after_drag = prefs.close_after_drag;
+        let close_after_upload = prefs.close_after_upload;
+        let mut rows = vec![
+            self.setting_row(
+                tr::screenshot_card::settings::position(),
+                None,
+                self.select(
+                    "screenshot-card-position",
+                    side_label(prefs.side),
+                    MenuKind::ScreenshotCard(CardMenu::Position),
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            self.setting_row(
+                tr::screenshot_card::settings::follow_active_screen(),
+                Some(tr::screenshot_card::settings::follow_active_screen_description()),
+                self.toggle(
+                    "screenshot-card-follow",
+                    tr::screenshot_card::settings::follow_active_screen(),
+                    follow,
+                    cx,
+                    move |this, cx| this.card_change(Change::FollowActiveScreen(!follow), cx),
+                )
+                .into_any_element(),
+            ),
+            self.render_card_size(prefs.size, cx),
+            self.setting_row(
+                tr::screenshot_card::settings::auto_close(),
+                None,
+                self.toggle(
+                    "screenshot-card-auto-close",
+                    tr::screenshot_card::settings::auto_close(),
+                    auto_close,
+                    cx,
+                    move |this, cx| this.card_change(Change::AutoClose(!auto_close), cx),
+                )
+                .into_any_element(),
+            ),
+        ];
+        // Shown either way, greyed out until auto-close is on.
+        rows.push(self.setting_row(
+            tr::screenshot_card::settings::auto_close_action(),
+            None,
+            self.select(
+                "screenshot-card-auto-close-action",
+                auto_close_action_label(prefs.auto_close_action),
+                MenuKind::ScreenshotCard(CardMenu::AutoCloseAction),
+                cx,
+            )
+            .disabled(!auto_close)
+            .into_any_element(),
+        ));
+        rows.push(self.setting_row(
+            tr::screenshot_card::settings::interval(),
+            None,
+            self.select(
+                "screenshot-card-interval",
+                interval_label(prefs.auto_close_secs),
+                MenuKind::ScreenshotCard(CardMenu::Interval),
+                cx,
+            )
+            .disabled(!auto_close)
+            .into_any_element(),
+        ));
+        if super::native::drag_supported() {
+            rows.push(self.setting_row(
+                tr::screenshot_card::settings::close_after_drag(),
+                Some(tr::screenshot_card::settings::close_after_drag_description()),
+                self.toggle(
+                    "screenshot-card-close-after-drag",
+                    tr::screenshot_card::settings::close_after_drag(),
+                    close_after_drag,
+                    cx,
+                    move |this, cx| this.card_change(Change::CloseAfterDrag(!close_after_drag), cx),
+                )
+                .into_any_element(),
+            ));
+        }
+        rows.push(self.setting_row(
+            tr::screenshot_card::settings::close_after_upload(),
+            None,
+            self.toggle(
+                "screenshot-card-close-after-upload",
+                tr::screenshot_card::settings::close_after_upload(),
+                close_after_upload,
+                cx,
+                move |this, cx| this.card_change(Change::CloseAfterUpload(!close_after_upload), cx),
+            )
+            .into_any_element(),
+        ));
+        rows.push(self.setting_row(
+            tr::screenshot_card::settings::save_button(),
+            Some(tr::screenshot_card::settings::save_button_description()),
+            self.select(
+                "screenshot-card-save-button",
+                save_button_label(prefs.save_button),
+                MenuKind::ScreenshotCard(CardMenu::SaveButton),
+                cx,
+            )
+            .into_any_element(),
+        ));
+        self.section(
+            tr::screenshot_card::settings::title(),
+            Some(tr::screenshot_card::settings::description()),
+            None,
+            vec![self.rows(rows).into_any_element()],
+        )
+        .into_any_element()
+    }
+
+    fn render_card_size(&self, size: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let slider = ui::Slider::new(
+            "screenshot-card-size",
+            size_fraction(size),
+            self.screenshot_card.size_track.clone(),
+        )
+        .flex()
+        .track(px(5.), theme.settings_fill())
+        .fill(Hsla::from(theme.blue_9))
+        .thumb(
+            px(16.),
+            if theme.is_dark() {
+                Hsla::from(theme.gray_12)
+            } else {
+                Hsla::from(theme.gray_1)
+            },
+            Some(theme.settings_border()),
+        )
+        .thumb_top(px(-6.))
+        .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+            this.screenshot_card.size_dragging = true;
+            this.set_card_size_from(event.position, cx);
+        }));
+        self.setting_row(
+            tr::screenshot_card::settings::card_size(),
+            None,
+            div()
+                .id("screenshot-card-size-row")
+                .tab_index(0)
+                .aria_label(tr::screenshot_card::settings::card_size())
+                .flex()
+                .items_center()
+                .w(px(180.))
+                .child(slider)
+                .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                    let next = match event.keystroke.key.as_str() {
+                        "left" | "down" => size.saturating_sub(1),
+                        "right" | "up" => (size + 1).min(settings::SIZE_STEPS.len() - 1),
+                        _ => return,
+                    };
+                    if next != size {
+                        this.card_change(Change::Size(next), cx);
+                    }
+                }))
+                .into_any_element(),
+        )
+    }
+
+    fn set_card_size_from(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(track) = self.screenshot_card.size_track.get() else {
+            return;
+        };
+        let Some(fraction) = ui::fraction_from_x(position.x, track) else {
+            return;
+        };
+        let size = size_at(fraction);
+        if size != Settings::load().card.size {
+            self.card_change(Change::Size(size), cx);
+        }
+    }
+
+    pub(crate) fn render_card_size_drag_layer(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if !self.screenshot_card.size_dragging {
+            return None;
+        }
+        Some(
+            ui::Slider::drag_layer(
+                "screenshot-card-size-drag",
+                cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                    this.set_card_size_from(event.position, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.screenshot_card.size_dragging = false;
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        )
+    }
+
+    pub(crate) fn screenshot_card_menu_items(&self, menu: CardMenu) -> Vec<ui::MenuItem> {
+        let prefs = Settings::load().card;
+        match menu {
+            CardMenu::Position => SIDES
+                .iter()
+                .map(|side| ui::MenuItem::new(side_label(*side), *side == prefs.side))
+                .collect(),
+            CardMenu::AutoCloseAction => AUTO_CLOSE_ACTIONS
+                .iter()
+                .map(|action| {
+                    ui::MenuItem::new(
+                        auto_close_action_label(*action),
+                        *action == prefs.auto_close_action,
+                    )
+                })
+                .collect(),
+            CardMenu::Interval => settings::AUTO_CLOSE_INTERVALS
+                .iter()
+                .map(|secs| ui::MenuItem::new(interval_label(*secs), *secs == prefs.auto_close_secs))
+                .collect(),
+            CardMenu::SaveButton => SAVE_BUTTONS
+                .iter()
+                .map(|button| {
+                    ui::MenuItem::new(save_button_label(*button), *button == prefs.save_button)
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn screenshot_card_choose(
+        &mut self,
+        menu: CardMenu,
+        index: usize,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let change = match menu {
+            CardMenu::Position => SIDES.get(index).copied().map(Change::Side),
+            CardMenu::AutoCloseAction => AUTO_CLOSE_ACTIONS
+                .get(index)
+                .copied()
+                .map(Change::AutoCloseAction),
+            CardMenu::Interval => settings::AUTO_CLOSE_INTERVALS
+                .get(index)
+                .copied()
+                .map(Change::AutoCloseSeconds),
+            CardMenu::SaveButton => SAVE_BUTTONS.get(index).copied().map(Change::SaveButton),
+        };
+        if let Some(change) = change {
+            self.card_change(change, cx);
+        }
+    }
+}
+
+/// The main window's Copy and Editor switches: the same choice as the
+/// settings page, refused when it would leave nothing on.
+pub(crate) fn switch_from_main_window(action: Action, on: bool) -> Option<AfterCapture> {
+    let next = Settings::load().after.with(action, on)?;
+    settings::set_after_capture(next).then_some(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_size_slider_has_five_stops() {
+        assert_eq!(settings::SIZE_STEPS.len(), 5);
+        for size in 0..settings::SIZE_STEPS.len() {
+            assert_eq!(size_at(size_fraction(size)), size);
+        }
+        assert_eq!(size_at(-1.), 0);
+        assert_eq!(size_at(2.), 4);
+        assert_eq!(size_at(0.6), 2);
+    }
+
+    #[test]
+    fn intervals_read_as_seconds_then_minutes() {
+        assert_eq!(
+            settings::AUTO_CLOSE_INTERVALS.map(interval_label),
+            [
+                "5 seconds",
+                "10 seconds",
+                "15 seconds",
+                "30 seconds",
+                "1 minute",
+                "2 minutes",
+                "5 minutes",
+                "10 minutes",
+            ]
+        );
+    }
+}

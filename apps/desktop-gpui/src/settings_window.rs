@@ -225,6 +225,7 @@ pub(crate) enum MenuKind {
     AutomationPreset(usize, usize),
     Meetings(crate::meetings_ui::settings::MeetingsMenu),
     ScreenshotOutput(screenshot_output_page::OutputMenu),
+    ScreenshotCard(crate::screenshot_card::settings_ui::CardMenu),
 }
 
 struct OpenMenu {
@@ -930,6 +931,7 @@ pub struct SettingsWindow {
     slider_dragging: bool,
     bitrate_slider_track: Rc<Cell<Option<Bounds<Pixels>>>>,
     bitrate_slider_dragging: bool,
+    pub(crate) screenshot_card: crate::screenshot_card::settings_ui::PageState,
     /// `commands.listCaptureWindows()`, for the excluded-windows menu.
     windows: Vec<WindowOption>,
     /// Key handling for Cmd-W lives on the root, which needs a focus handle of
@@ -1094,6 +1096,7 @@ impl SettingsWindow {
             slider_dragging: false,
             bitrate_slider_track: Rc::new(Cell::new(None)),
             bitrate_slider_dragging: false,
+            screenshot_card: Default::default(),
             windows: Vec::new(),
             focus: cx.focus_handle(),
             _sign_in_subscriptions: sign_in_subscriptions,
@@ -1811,6 +1814,7 @@ impl SettingsWindow {
                 .collect(),
             MenuKind::Meetings(menu) => self.meetings_menu_items(menu),
             MenuKind::ScreenshotOutput(menu) => self.output_menu_items(menu),
+            MenuKind::ScreenshotCard(menu) => self.screenshot_card_menu_items(menu),
             kind => self.pages_menu_items(kind),
         }
     }
@@ -1877,6 +1881,7 @@ impl SettingsWindow {
             }
             MenuKind::Meetings(menu) => self.meetings_choose(menu, index, window, cx),
             MenuKind::ScreenshotOutput(menu) => self.output_choose(menu, index, cx),
+            MenuKind::ScreenshotCard(menu) => self.screenshot_card_choose(menu, index, window, cx),
             kind => self.pages_choose(kind, index, window, cx),
         }
         cx.notify();
@@ -1996,6 +2001,8 @@ impl Render for SettingsWindow {
             window.request_animation_frame();
         }
 
+        self.scroll_to_after_capture(window, cx);
+
         let shell = div()
             .track_focus(&self.focus)
             .child(ui::keyboard_nav::pointer_watcher())
@@ -2098,6 +2105,7 @@ impl Render for SettingsWindow {
             .children(self.render_slider_drag_layer(cx))
             .children(self.render_bitrate_drag_layer(cx))
             .children(self.render_output_overlays(cx))
+            .children(self.render_card_size_drag_layer(cx))
             .children(crate::keylat::probe())
     }
 }
@@ -3512,6 +3520,8 @@ impl SettingsWindow {
         sections.extend([
             self.render_app_section(cx).into_any_element(),
             self.render_recording(cx).into_any_element(),
+            self.render_after_capture(cx),
+            self.render_screenshot_card(cx),
             self.render_storage(cx).into_any_element(),
             self.render_project_name(window, cx).into_any_element(),
             self.render_excluded_windows(cx).into_any_element(),

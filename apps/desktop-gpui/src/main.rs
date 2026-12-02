@@ -108,6 +108,7 @@ mod recording;
 mod recordings_overlay;
 mod capture_overlay;
 mod screenshot;
+mod screenshot_card;
 mod screenshot_annotations;
 mod screenshot_crop;
 mod screenshot_editor;
@@ -462,6 +463,7 @@ fn main() {
         ui::bind_text_input_keys(cx);
         cap_notes_ui::bind_keys(cx);
         crate::meetings_ui::documents::bind_keys(cx);
+        crate::screenshot_card::settings::migrate();
         let general_settings = crate::store::GeneralSettings::load();
         crate::i18n::init(general_settings.ui_language.as_deref());
         crate::streaming_mode::init(general_settings.streaming_mode);

@@ -428,6 +428,15 @@ pub fn project_changed(project: &Path, cx: &mut App) {
     });
 }
 
+/// The Studio stack's height while it is on screen, so the screenshot cards
+/// can sit above it in the same corner.
+pub fn visible_height(cx: &App) -> Option<f32> {
+    let model = existing_model(cx)?;
+    let overlay = model.read(cx);
+    overlay.window?;
+    Some(stack_height(overlay.shown_cards.max(1)))
+}
+
 pub fn work_in_flight(cx: &App) -> bool {
     existing_model(cx).is_some_and(|model| {
         model
@@ -492,6 +501,7 @@ fn sync_window(model: &Entity<Overlay>, cx: &mut App) {
         }
         _ => {}
     }
+    crate::screenshot_card::relayout(cx);
 }
 
 fn overlay_level() -> isize {
@@ -1031,7 +1041,7 @@ impl Overlay {
     }
 }
 
-enum ShareOutcome {
+pub(crate) enum ShareOutcome {
     Link(String),
     SignIn,
     Upgrade,
@@ -1288,7 +1298,7 @@ async fn share_recording(
 /// file itself. The link is saved on the bundle without a content hash, so a
 /// later share from the screenshot editor re-uploads its render under the
 /// same record and link.
-async fn share_screenshot(
+pub(crate) async fn share_screenshot(
     png: PathBuf,
     bundle: PathBuf,
     cx: &mut AsyncApp,
@@ -1821,7 +1831,7 @@ impl OverlayView {
     }
 }
 
-async fn choose_save_path(
+pub(crate) async fn choose_save_path(
     suggested: &str,
     extension: &str,
     cx: &mut gpui::AsyncWindowContext,

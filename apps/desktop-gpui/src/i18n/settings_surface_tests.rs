@@ -404,31 +404,6 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             "The share link is always copied",
         ),
         (
-            tr::settings::shortcuts::outcome::screenshot_open_editor(),
-            "Open editor",
-        ),
-        (
-            tr::settings::shortcuts::outcome::screenshot_open_editor_hint(),
-            "Annotate first",
-        ),
-        (tr::settings::shortcuts::outcome::screenshot_copy(), "Copy"),
-        (
-            tr::settings::shortcuts::outcome::screenshot_copy_hint(),
-            "Paste anywhere",
-        ),
-        (
-            tr::settings::shortcuts::outcome::screenshot_copy_and_edit(),
-            "Copy and edit",
-        ),
-        (
-            tr::settings::shortcuts::outcome::screenshot_copy_and_edit_hint(),
-            "Both at once",
-        ),
-        (
-            tr::settings::shortcuts::outcome::screenshot_do_nothing(),
-            "Do nothing",
-        ),
-        (
             tr::settings::shortcuts::outcome::saved_to_library(),
             "Saved to library",
         ),

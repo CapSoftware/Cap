@@ -1091,41 +1091,6 @@ struct OutcomeOption {
     hint: fn() -> &'static str,
 }
 
-const SCREENSHOT_OUTCOMES: [(store::PostScreenshotBehaviour, OutcomeOption); 4] = [
-    (
-        store::PostScreenshotBehaviour::OpenEditor,
-        OutcomeOption {
-            icon: "icons/edit.svg",
-            label: tr::settings::shortcuts::outcome::screenshot_open_editor,
-            hint: tr::settings::shortcuts::outcome::screenshot_open_editor_hint,
-        },
-    ),
-    (
-        store::PostScreenshotBehaviour::Copy,
-        OutcomeOption {
-            icon: "icons/copy.svg",
-            label: tr::settings::shortcuts::outcome::screenshot_copy,
-            hint: tr::settings::shortcuts::outcome::screenshot_copy_hint,
-        },
-    ),
-    (
-        store::PostScreenshotBehaviour::CopyAndOpenEditor,
-        OutcomeOption {
-            icon: "icons/layers.svg",
-            label: tr::settings::shortcuts::outcome::screenshot_copy_and_edit,
-            hint: tr::settings::shortcuts::outcome::screenshot_copy_and_edit_hint,
-        },
-    ),
-    (
-        store::PostScreenshotBehaviour::Save,
-        OutcomeOption {
-            icon: "icons/folder-down.svg",
-            label: tr::settings::shortcuts::outcome::screenshot_do_nothing,
-            hint: tr::settings::shortcuts::outcome::saved_to_library,
-        },
-    ),
-];
-
 const STUDIO_OUTCOMES: [(store::PostStudioBehaviour, OutcomeOption); 3] = [
     (
         store::PostStudioBehaviour::OpenEditor,
@@ -1913,27 +1878,9 @@ impl SettingsWindow {
             }
             return self.render_shortcut_search_results(rows, cx);
         }
-        let screenshot_outcome = vec![
-            self.render_outcome_panel(
-                "outcome-screenshot",
-                tr::settings::shortcuts::after_screenshot::title(),
-                tr::settings::shortcuts::after_screenshot::hint(),
-                &SCREENSHOT_OUTCOMES
-                    .iter()
-                    .map(|(value, option)| {
-                        (*option, *value == self.settings.post_screenshot_behaviour)
-                    })
-                    .collect::<Vec<_>>(),
-                |this, index, cx| {
-                    if let Some((value, _)) = SCREENSHOT_OUTCOMES.get(index) {
-                        this.settings.post_screenshot_behaviour = *value;
-                        this.write_enum("postScreenshotBehaviour", *value, cx);
-                        cx.defer(crate::app_windows::reload_main_screenshot_prefs);
-                    }
-                },
-                cx,
-            ),
-        ];
+        // What happens after a screenshot is set in one place, General ›
+        // After capture; this row leads there.
+        let screenshot_outcome = vec![self.render_after_capture_link(cx)];
 
         let mut recording = rows_for(&RECORDING_SHORTCUTS, cx);
         recording.push(
@@ -9040,15 +8987,6 @@ mod tests {
     #[test]
     fn every_after_capture_value_has_exactly_one_card() {
         use store::SettingsEnum as _;
-        for value in store::PostScreenshotBehaviour::ALL {
-            assert_eq!(
-                SCREENSHOT_OUTCOMES
-                    .iter()
-                    .filter(|(v, _)| v == value)
-                    .count(),
-                1
-            );
-        }
         for value in store::PostStudioBehaviour::ALL {
             assert_eq!(
                 STUDIO_OUTCOMES.iter().filter(|(v, _)| v == value).count(),

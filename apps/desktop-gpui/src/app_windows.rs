@@ -648,6 +648,7 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
         }
         if phase != Phase::Idle && last_phase == Phase::Idle {
             crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Recording, cx);
+            crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Recording, cx);
         }
         if phase == Phase::Idle && last_phase != Phase::Idle {
             #[cfg(target_os = "linux")]
@@ -792,6 +793,7 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
                 crate::recordings_overlay::Capture::Recording,
                 cx,
             );
+            crate::screenshot_card::show_after(crate::screenshot_card::Capture::Recording, cx);
         }
         last_phase = phase;
     })
@@ -8021,6 +8023,10 @@ fn open_controls(
 pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
     let overlay_was_visible =
         crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Screenshot, cx);
+    let overlay_was_visible = crate::screenshot_card::hide_for(
+        crate::screenshot_card::Capture::Screenshot,
+        cx,
+    ) || overlay_was_visible;
     if cx.global::<AppWindows>().overlays.is_empty() {
         return overlay_was_visible;
     }
@@ -8055,10 +8061,11 @@ pub fn empty_overlays_for_screenshot(cx: &mut App) -> Option<impl Future<Output 
         .map(|(_, handle)| *handle)
         .collect();
     let recordings = crate::recordings_overlay::empty_for_screenshot(cx);
-    if overlays.is_empty() && recordings.is_none() {
+    let cards = crate::screenshot_card::empty_for_screenshot(cx);
+    if overlays.is_empty() && recordings.is_none() && cards.is_empty() {
         return None;
     }
-    let mut shown: Vec<_> = recordings.into_iter().collect();
+    let mut shown: Vec<_> = recordings.into_iter().chain(cards).collect();
     for handle in overlays {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let scheduled = handle.update(cx, |view, window, cx| {
@@ -8119,6 +8126,7 @@ pub fn screenshot_finished(
         skip_preset = options.skip_preset,
         "screenshot finished"
     );
+    crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
     let Some(png) = captured else {
         crate::recordings_overlay::screenshot_captured(None, cx);
         let hidden = std::mem::take(&mut cx.global_mut::<AppWindows>().main_hidden_for_picker);
@@ -8128,7 +8136,15 @@ pub fn screenshot_finished(
         return;
     };
 
-    crate::recordings_overlay::screenshot_captured((!rule_deletes).then_some(png.as_path()), cx);
+    // A "Capture Area & ..." shortcut decides this one capture's actions
+    // instead of the after-capture settings.
+    let mut card_settings = crate::screenshot_card::settings::Settings::load();
+    if let Some(after) = after_capture {
+        card_settings.after = after.card_actions();
+    }
+    // With its own card on, a screenshot no longer joins the Studio stack.
+    let studio_card = !rule_deletes && !card_settings.after.show_card;
+    crate::recordings_overlay::screenshot_captured(studio_card.then_some(png.as_path()), cx);
     crate::tray::refresh_previous(cx);
     if let Some(settings) = cx.global::<AppWindows>().settings {
         settings
@@ -8139,17 +8155,16 @@ pub fn screenshot_finished(
     main.update(cx, |view, window, cx| view.refresh_open_library(window, cx))
         .ok();
 
-    let behaviour = after_capture.map_or_else(
-        || crate::store::GeneralSettings::load().post_screenshot_behaviour,
-        |after| after.behaviour(),
-    );
     let editor_choice = editor_choice.filter(|_| after_capture.is_none());
     if let Some(after) = after_capture {
         crate::screenshot_entry::after_capture_extras(after, &png, cx);
     }
+    if !rule_deletes {
+        crate::screenshot_card::captured(&png, &card_settings, cx);
+    }
     // ⌃ held as the screenshot was taken: copy it whatever the after-capture
     // setting says.
-    if behaviour.copies() || options.copy_to_clipboard {
+    if card_settings.after.copy || options.copy_to_clipboard {
         let bundle = png.parent().map_or_else(|| png.clone(), Path::to_path_buf);
         let copied = crate::screenshot_output::copy_bundle(bundle, cx);
         cx.spawn(async move |_| {
@@ -8160,7 +8175,7 @@ pub fn screenshot_finished(
         .detach();
     }
 
-    if editor_choice.unwrap_or_else(|| behaviour.opens_editor()) {
+    if editor_choice.unwrap_or(card_settings.after.open_editor) {
         // The editor owns the foreground now, the way a stopped studio
         // recording hands off to the video editor; `screenshot_editor_closed`
         // brings the main window back.
