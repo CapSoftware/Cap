@@ -4693,7 +4693,7 @@ pin_image = "画像を画面にピン留め"
 previous_area = "前回の範囲を撮影"
 scrolling = "スクロールスクリーンショット"
 self_timer = "タイマーで撮影"
-text = "範囲内のテキストをコピー"
+copy_text = "範囲内のテキストをコピー"
 
 [shot_entry.effect]
 all_in_one = "範囲・ウインドウ・ディスプレイと、その後の操作を選ぶ"
@@ -4708,7 +4708,7 @@ pin_image = "画像を選んでウインドウの最前面にピン留めする"
 previous_area = "前回選択した範囲を撮影する"
 scrolling = "画面より長いページを撮影する"
 self_timer = "短いカウントダウンの後に画面を撮影する"
-text = "範囲を選択して中のテキストをコピーする"
+copy_text = "範囲を選択して中のテキストをコピーする"
 
 [shot_entry.sentence]
 all_in_one = "範囲・ウインドウ・ディスプレイと、その後の操作を選ぶ。"
@@ -4723,7 +4723,7 @@ pin_image = "画像を選んでウインドウの最前面にピン留めする�
 previous_area = "前回選択した範囲を撮影する。"
 scrolling = "画面より長いページを撮影する。"
 self_timer = "短いカウントダウンの後に画面を撮影する。"
-text = "範囲を選択して中のテキストをコピーする。"
+copy_text = "範囲を選択して中のテキストをコピーする。"
 
 [shot_entry.shortcuts]
 no_results = "一致するショートカットはありません。"

@@ -4693,7 +4693,7 @@ pin_image = "Fijar una imagen en la pantalla"
 previous_area = "Capturar el área anterior"
 scrolling = "Captura con desplazamiento"
 self_timer = "Captura con temporizador"
-text = "Copiar texto de un área"
+copy_text = "Copiar texto de un área"
 
 [shot_entry.effect]
 all_in_one = "elegir un área, una ventana o una pantalla y qué hacer con ella"
@@ -4708,7 +4708,7 @@ pin_image = "elegir una imagen y fijarla sobre tus ventanas"
 previous_area = "capturar el área que seleccionaste la última vez"
 scrolling = "capturar una página más larga que tu pantalla"
 self_timer = "capturar tu pantalla tras una breve cuenta atrás"
-text = "seleccionar un área y copiar el texto que contiene"
+copy_text = "seleccionar un área y copiar el texto que contiene"
 
 [shot_entry.sentence]
 all_in_one = "Elegir un área, una ventana o una pantalla y qué hacer con ella."
@@ -4723,7 +4723,7 @@ pin_image = "Elegir una imagen y fijarla sobre tus ventanas."
 previous_area = "Capturar el área que seleccionaste la última vez."
 scrolling = "Capturar una página más larga que tu pantalla."
 self_timer = "Capturar tu pantalla tras una breve cuenta atrás."
-text = "Seleccionar un área y copiar el texto que contiene."
+copy_text = "Seleccionar un área y copiar el texto que contiene."
 
 [shot_entry.shortcuts]
 no_results = "Ningún atajo coincide."

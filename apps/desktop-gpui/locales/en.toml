@@ -4695,7 +4695,7 @@ pin_image = "Pin an image to the screen"
 previous_area = "Screenshot the previous area"
 scrolling = "Scrolling screenshot"
 self_timer = "Screenshot after a timer"
-text = "Copy text from an area"
+copy_text = "Copy text from an area"
 
 [shot_entry.effect]
 all_in_one = { text = "choose an area, window or display and what to do with it", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
@@ -4710,7 +4710,7 @@ pin_image = "choose an image and pin it above your windows"
 previous_area = "capture the area you selected last time"
 scrolling = "capture a page longer than your screen"
 self_timer = "capture your screen after a short countdown"
-text = "select an area and copy the text in it"
+copy_text = "select an area and copy the text in it"
 
 [shot_entry.sentence]
 all_in_one = "Choose an area, window or display and what to do with it."
@@ -4725,7 +4725,7 @@ pin_image = "Choose an image and pin it above your windows."
 previous_area = "Capture the area you selected last time."
 scrolling = "Capture a page longer than your screen."
 self_timer = "Capture your screen after a short countdown."
-text = "Select an area and copy the text in it."
+copy_text = "Select an area and copy the text in it."
 
 [shot_entry.shortcuts]
 no_results = "No shortcuts match."

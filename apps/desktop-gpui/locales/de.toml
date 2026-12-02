@@ -4693,7 +4693,7 @@ pin_image = "Bild am Bildschirm anheften"
 previous_area = "Vorherigen Bereich aufnehmen"
 scrolling = "Scrollendes Bildschirmfoto"
 self_timer = "Bildschirmfoto mit Selbstauslöser"
-text = "Text aus einem Bereich kopieren"
+copy_text = "Text aus einem Bereich kopieren"
 
 [shot_entry.effect]
 all_in_one = "einen Bereich, ein Fenster oder einen Bildschirm zu wählen und was damit passiert"
@@ -4708,7 +4708,7 @@ pin_image = "ein Bild zu wählen und über deinen Fenstern anzuheften"
 previous_area = "den zuletzt gewählten Bereich aufzunehmen"
 scrolling = "eine Seite aufzunehmen, die länger als dein Bildschirm ist"
 self_timer = "deinen Bildschirm nach einem kurzen Countdown aufzunehmen"
-text = "einen Bereich auszuwählen und den Text darin zu kopieren"
+copy_text = "einen Bereich auszuwählen und den Text darin zu kopieren"
 
 [shot_entry.sentence]
 all_in_one = "Einen Bereich, ein Fenster oder einen Bildschirm wählen und was damit passiert."
@@ -4723,7 +4723,7 @@ pin_image = "Ein Bild wählen und über deinen Fenstern anheften."
 previous_area = "Den zuletzt gewählten Bereich aufnehmen."
 scrolling = "Eine Seite aufnehmen, die länger als dein Bildschirm ist."
 self_timer = "Deinen Bildschirm nach einem kurzen Countdown aufnehmen."
-text = "Einen Bereich auswählen und den Text darin kopieren."
+copy_text = "Einen Bereich auswählen und den Text darin kopieren."
 
 [shot_entry.shortcuts]
 no_results = "Keine passenden Kurzbefehle."

@@ -4693,7 +4693,7 @@ pin_image = "将图片固定到屏幕"
 previous_area = "截取上次的区域"
 scrolling = "滚动截图"
 self_timer = "定时截图"
-text = "复制区域中的文字"
+copy_text = "复制区域中的文字"
 
 [shot_entry.effect]
 all_in_one = "选择区域、窗口或显示器以及接下来的操作"
@@ -4708,7 +4708,7 @@ pin_image = "选择一张图片并固定在所有窗口上方"
 previous_area = "截取上次选择的区域"
 scrolling = "截取比屏幕更长的页面"
 self_timer = "短暂倒计时后截取屏幕"
-text = "选择一个区域并复制其中的文字"
+copy_text = "选择一个区域并复制其中的文字"
 
 [shot_entry.sentence]
 all_in_one = "选择区域、窗口或显示器以及接下来的操作。"
@@ -4723,7 +4723,7 @@ pin_image = "选择一张图片并固定在所有窗口上方。"
 previous_area = "截取上次选择的区域。"
 scrolling = "截取比屏幕更长的页面。"
 self_timer = "短暂倒计时后截取屏幕。"
-text = "选择一个区域并复制其中的文字。"
+copy_text = "选择一个区域并复制其中的文字。"
 
 [shot_entry.shortcuts]
 no_results = "没有匹配的快捷键。"

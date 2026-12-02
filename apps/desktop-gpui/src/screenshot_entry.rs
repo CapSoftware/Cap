@@ -176,7 +176,7 @@ impl ShotAction {
             Self::PreviousArea => tr::shot_entry::label::previous_area(),
             Self::Scrolling => tr::shot_entry::label::scrolling(),
             Self::SelfTimer => tr::shot_entry::label::self_timer(),
-            Self::Text => tr::shot_entry::label::text(),
+            Self::Text => tr::shot_entry::label::copy_text(),
             Self::AreaCopy => tr::shot_entry::label::area_copy(),
             Self::AreaSave => tr::shot_entry::label::area_save(),
             Self::AreaAnnotate => tr::shot_entry::label::area_annotate(),
@@ -209,7 +209,10 @@ impl ShotAction {
                 tr::shot_entry::effect::self_timer,
                 tr::shot_entry::sentence::self_timer,
             ),
-            Self::Text => (tr::shot_entry::effect::text, tr::shot_entry::sentence::text),
+            Self::Text => (
+                tr::shot_entry::effect::copy_text,
+                tr::shot_entry::sentence::copy_text,
+            ),
             Self::AreaCopy => (
                 tr::shot_entry::effect::area_copy,
                 tr::shot_entry::sentence::area_copy,
