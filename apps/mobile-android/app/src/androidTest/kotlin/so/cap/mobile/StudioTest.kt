@@ -288,17 +288,7 @@ class StudioTest {
     @Test
     fun aStudioRecordingKeepsASteadyFrameCadenceWhileTheScreenIsStill() {
         val project = record()
-        val extractor = MediaExtractor()
-        extractor.setDataSource(app.services.studioProjects.screen(project.id).path)
-        extractor.selectTrack(
-            (0 until extractor.trackCount).first {
-                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("video")
-            }
-        )
-        val times = mutableListOf<Long>()
-        do times += extractor.sampleTime while (extractor.advance())
-        extractor.release()
-
+        val times = videoSampleTimes(app.services.studioProjects.screen(project.id))
         val widest = times.zipWithNext { earlier, later -> later - earlier }.max()
         assertTrue(
             "The widest gap between screen frames was $widest µs",
@@ -318,8 +308,16 @@ class StudioTest {
             )
         val blurred = export(zoomed, "blurred.mp4", motionBlur = true)
         val sharp = export(zoomed, "sharp.mp4", motionBlur = false)
-        val moving = ZOOM_START + StudioLayout.ZOOM_RAMP / 2
-        val held = ZOOM_START + StudioLayout.ZOOM_RAMP + 0.3
+        val times = videoSampleTimes(sharp)
+        assertEquals(times, videoSampleTimes(blurred))
+        fun frameNear(seconds: Double) =
+            times
+                .minBy { abs(it - seconds * 1_000_000) }
+                .also {
+                    assertEquals(seconds, it / 1_000_000.0, 1.0 / 30)
+                } / 1_000_000.0
+        val moving = frameNear(ZOOM_START + StudioLayout.ZOOM_RAMP / 2)
+        val held = frameNear(ZOOM_START + StudioLayout.ZOOM_RAMP + 0.3)
         assertTrue(held < output - StudioLayout.ZOOM_RAMP)
         val softened = detail(blurred, moving) / detail(sharp, moving)
         assertTrue("$softened", softened < 0.9)
@@ -367,6 +365,20 @@ class StudioTest {
         scope.cancel()
         assertTrue(finished.toString(), finished is StudioExportResult.Done)
         return out
+    }
+
+    private fun videoSampleTimes(file: File): List<Long> {
+        val extractor = MediaExtractor()
+        extractor.setDataSource(file.path)
+        extractor.selectTrack(
+            (0 until extractor.trackCount).first {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("video")
+            }
+        )
+        val times = mutableListOf<Long>()
+        do times += extractor.sampleTime while (extractor.advance())
+        extractor.release()
+        return times
     }
 
     private fun frame(retriever: MediaMetadataRetriever, seconds: Double): Bitmap =
