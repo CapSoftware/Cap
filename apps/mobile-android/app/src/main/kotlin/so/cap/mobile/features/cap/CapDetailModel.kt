@@ -2,6 +2,7 @@ package so.cap.mobile.features.cap
 
 import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.IOException
@@ -69,6 +70,9 @@ class CapDetailModel(
         private set
 
     var mediaKind by mutableStateOf(PlaybackKind.MP4)
+        private set
+
+    var playbackAttempt by mutableIntStateOf(0)
         private set
 
     var playbackFailed by mutableStateOf(false)
@@ -207,6 +211,7 @@ class CapDetailModel(
                 mediaKind = playback.kind
                 mediaUrl = url
                 playbackFailed = false
+                playbackAttempt += 1
             }
         } catch (_: CapApiException) {
             playbackFailed = !detail.cap.isProcessing
@@ -292,6 +297,7 @@ class CapDetailModel(
                 session.toasts.show(failure.error)
                 return@launch
             }
+        if (playbackFailed) mediaUrl = null
         val attached = mediaUrl != null
         apply(fresh)
         attachPlaybackIfNeeded(fresh)

@@ -10,7 +10,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -55,29 +56,40 @@ class CapDetailModels(
         val entry = Entry(model, scope)
         entries[route] = entry
         scope.launch {
-            val url = snapshotFlow { model.mediaUrl }.filterNotNull().first()
-            val speed = preferences.speed()
-            val captions = preferences.captionsEnabled()
-            val cap = model.detail?.cap
-            val player =
-                CapPlayer(
-                    application,
-                    media,
-                    url,
-                    model.mediaKind,
-                    speed,
-                    captions,
-                    preferences,
-                    title = cap?.title ?: "Cap",
-                    artist = cap?.ownerName?.ifEmpty { null },
-                    knownDuration = cap?.durationSeconds,
-                    pendingStart = target.startTime,
-                    onFailed = model::reportPlaybackFailure,
-                )
-            entry.player = player
-            nowPlaying.attach(application, player)
-            snapshotFlow { player.isPlaying }.first { it }
-            model.playbackStarted()
+            snapshotFlow { model.playbackAttempt }
+                .filter { it > 0 }
+                .collectLatest {
+                    val url = model.mediaUrl ?: return@collectLatest
+                    val failed = entry.player
+                    entry.player = null
+                    failed?.let { old ->
+                        nowPlaying.detach(old)
+                        old.release()
+                    }
+                    val speed = preferences.speed()
+                    val captions = preferences.captionsEnabled()
+                    val cap = model.detail?.cap
+                    val player =
+                        CapPlayer(
+                            application,
+                            media,
+                            url,
+                            model.mediaKind,
+                            speed,
+                            captions,
+                            preferences,
+                            title = cap?.title ?: "Cap",
+                            artist = cap?.ownerName?.ifEmpty { null },
+                            knownDuration = cap?.durationSeconds,
+                            pendingStart =
+                                failed?.currentTime?.takeIf { it > 0 } ?: target.startTime,
+                            onFailed = model::reportPlaybackFailure,
+                        )
+                    entry.player = player
+                    nowPlaying.attach(application, player)
+                    snapshotFlow { player.isPlaying }.first { it }
+                    model.playbackStarted()
+                }
         }
         return model
     }

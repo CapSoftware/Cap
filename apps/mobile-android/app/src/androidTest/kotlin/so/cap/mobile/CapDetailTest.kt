@@ -17,9 +17,11 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -158,6 +160,26 @@ class CapDetailTest {
         await { model.content is CapDetailModel.Content.Loaded }
 
         compose.onNode(hasText("Board update (password protected)")).assertIsDisplayed()
+    }
+
+    @Test
+    fun aRefreshAfterTheVideoFailsPlaysItAgain() {
+        val route = Route.Cap("cap_stress")
+        open("cap://s/cap_stress")
+        val failed = player(route)
+        val model = model(route)
+        checkNotNull(scenario).onActivity { model.reportPlaybackFailure() }
+        compose.onNode(hasText("This video can't play right now.")).assertIsDisplayed()
+
+        lateinit var refresh: Job
+        checkNotNull(scenario).onActivity { refresh = model.refresh() }
+        runBlocking { refresh.join() }
+        assertFalse(model.playbackFailed)
+        await { models.player(route).let { it != null && it !== failed && it.duration != null } }
+
+        compose.onNode(hasContentDescription("Play")).performClick()
+        await { checkNotNull(models.player(route)).isPlaying }
+        compose.onNode(hasText("This video can't play right now.")).assertDoesNotExist()
     }
 
     @Test

@@ -609,6 +609,19 @@ class CapDetailModelTest {
     }
 
     @Test
+    fun aRefreshAfterThePlayerFailsAttachesTheVideoAgain() = runBlocking {
+        val model = model(handler = serving())
+        model.load().join()
+        model.reportPlaybackFailure()
+
+        model.refresh().join()
+
+        assertEquals(2, requests("GET", "/api/mobile/caps/cap_a/playback"))
+        assertEquals("${checkNotNull(server).environment.baseUrl}/media/demo.mp4", model.mediaUrl)
+        assertFalse(model.playbackFailed)
+    }
+
+    @Test
     fun refreshingAttachesTheVideoOnce() = runBlocking {
         val model = model(handler = serving())
         model.load().join()
