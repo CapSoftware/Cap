@@ -199,6 +199,7 @@ class CapDetailModel(
     internal fun capUpdated(change: (CapSummary) -> CapSummary) {
         if (!scope.isActive) return
         val current = detail ?: return
+        edits.recordCapEdit()
         content = Content.Loaded(current.copy(cap = change(current.cap)))
     }
 
@@ -320,8 +321,9 @@ class CapDetailModel(
             (fresh.comments + createdSince + pending).filter {
                 it.id !in deleted && it.parentCommentId !in deleted
             }
-        content = Content.Loaded(fresh.copy(comments = comments))
-        if (fresh.cap.isOwned(session.credentials.userId))
+        val cap = if (edits.capEditedAt > asked) detail?.cap ?: fresh.cap else fresh.cap
+        content = Content.Loaded(fresh.copy(cap = cap, comments = comments))
+        if (cap === fresh.cap && fresh.cap.isOwned(session.credentials.userId))
             session.capChanged(fresh.cap.id) { fresh.cap }
     }
 
@@ -399,6 +401,14 @@ class CapDetailModel(
     suspend fun loadTranscriptIfNeeded() {
         val detail = detail
         if (transcript != Transcript.Idle || detail == null) return
+        if (detail.viewer.overShareLimit) {
+            transcript =
+                Transcript.Unavailable(
+                    if (isOwner) R.string.cap_over_share_limit_owner
+                    else R.string.cap_over_share_limit
+                )
+            return
+        }
         when (detail.transcriptionStatus) {
             TranscriptionStatus.PROCESSING ->
                 transcript = Transcript.Unavailable(R.string.transcript_processing)
