@@ -182,7 +182,6 @@ fn capture_without_overlays(
             after,
             options: finish,
             ends_icon_capture: true,
-            fits_editor: true,
         },
         cx,
     );
@@ -190,8 +189,6 @@ fn capture_without_overlays(
 
 pub(crate) fn save_captured(image: image::DynamicImage, target: ScreenCaptureTarget, cx: &mut App) {
     let automation_target = crate::automation::screenshot_target(&target);
-    let fits_editor =
-        image.width().max(image.height()) <= crate::scrolling_capture::EDITOR_MAX_SIDE;
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
         crate::screenshot_output::play_capture_sound();
         let capture_info = crate::screenshot_output::capture_info(&target);
@@ -204,7 +201,6 @@ pub(crate) fn save_captured(image: image::DynamicImage, target: ScreenCaptureTar
             after: None,
             options: CaptureOptions::default(),
             ends_icon_capture: false,
-            fits_editor,
         },
         cx,
     );
@@ -216,9 +212,6 @@ struct Finish {
     options: CaptureOptions,
     /// Pairs the desktop-icons `begin_capture` this capture made.
     ends_icon_capture: bool,
-    /// Whether the editor can open the image; a taller scrolling capture
-    /// opens in the system viewer instead.
-    fits_editor: bool,
 }
 
 fn deliver(
@@ -252,39 +245,18 @@ fn deliver(
                 after,
                 options,
                 ends_icon_capture,
-                fits_editor,
             } = finish;
             if ends_icon_capture {
                 crate::desktop_icons::end_capture(cx);
             }
-            let opens_editor = editor_choice.unwrap_or_else(|| {
-                crate::screenshot_card::settings::Settings::load()
-                    .after
-                    .open_editor
-            });
-            if fits_editor || !opens_editor {
-                app_windows::screenshot_finished(
-                    captured,
-                    editor_choice,
-                    rule_deletes,
-                    after,
-                    options,
-                    cx,
-                );
-                return;
-            }
-            let png = captured.clone();
             app_windows::screenshot_finished(
                 captured,
-                Some(false),
+                editor_choice,
                 rule_deletes,
                 after,
                 options,
                 cx,
             );
-            if let Some(png) = png {
-                crate::library::open_with_system(&png, cx);
-            }
         });
     })
     .detach();
