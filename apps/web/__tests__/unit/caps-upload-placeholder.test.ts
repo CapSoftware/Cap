@@ -52,7 +52,8 @@ vi.mock(
 		},
 	}),
 );
-vi.mock("@cap/ui", () => ({
+vi.mock("@cap/ui", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@cap/ui")>()),
 	Button: () => null,
 	LogoSpinner: () => null,
 }));
