@@ -27,6 +27,9 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
 /// [`take_screenshot`] with what this one capture adds: the keys held, a
 /// frozen frame to cut it from, the cursor.
 pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions, cx: &mut App) {
+    if crate::scrolling_capture::claim(&target, cx) {
+        return;
+    }
     if matches!(
         target,
         ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly
@@ -167,7 +170,58 @@ fn capture_without_overlays(
         }
         capture_and_write(target, frozen, cursor, window_shot).await
     });
+    deliver(
+        task,
+        automation_target,
+        Finish {
+            after,
+            options: finish,
+            ends_icon_capture: true,
+            fits_editor: true,
+        },
+        cx,
+    );
+}
 
+pub(crate) fn save_captured(image: image::DynamicImage, target: ScreenCaptureTarget, cx: &mut App) {
+    let automation_target = crate::automation::screenshot_target(&target);
+    let fits_editor =
+        image.width().max(image.height()) <= crate::scrolling_capture::EDITOR_MAX_SIDE;
+    let task = gpui_tokio::Tokio::spawn_result(cx, async move {
+        crate::screenshot_output::play_capture_sound();
+        let capture_info = crate::screenshot_output::capture_info(&target);
+        write_bundle(&target, image, capture_info, None).await
+    });
+    deliver(
+        task,
+        automation_target,
+        Finish {
+            after: None,
+            options: CaptureOptions::default(),
+            ends_icon_capture: false,
+            fits_editor,
+        },
+        cx,
+    );
+}
+
+/// How a finished capture is handed on.
+struct Finish {
+    after: Option<crate::screenshot_entry::AfterCapture>,
+    options: CaptureOptions,
+    /// Pairs the desktop-icons `begin_capture` this capture made.
+    ends_icon_capture: bool,
+    /// Whether the editor can open the image; a taller scrolling capture
+    /// opens in the system viewer instead.
+    fits_editor: bool,
+}
+
+fn deliver(
+    task: gpui::Task<anyhow::Result<PathBuf>>,
+    automation_target: Option<crate::automation::ScreenshotTarget>,
+    finish: Finish,
+    cx: &mut App,
+) {
     cx.spawn(async move |cx| {
         let captured = match task.await {
             Ok(png) => {
@@ -189,15 +243,43 @@ fn capture_without_overlays(
             _ => (None, false),
         };
         cx.update(|cx| {
-            crate::desktop_icons::end_capture(cx);
+            let Finish {
+                after,
+                options,
+                ends_icon_capture,
+                fits_editor,
+            } = finish;
+            if ends_icon_capture {
+                crate::desktop_icons::end_capture(cx);
+            }
+            let opens_editor = editor_choice.unwrap_or_else(|| {
+                crate::screenshot_card::settings::Settings::load()
+                    .after
+                    .open_editor
+            });
+            if fits_editor || !opens_editor {
+                app_windows::screenshot_finished(
+                    captured,
+                    editor_choice,
+                    rule_deletes,
+                    after,
+                    options,
+                    cx,
+                );
+                return;
+            }
+            let png = captured.clone();
             app_windows::screenshot_finished(
                 captured,
-                editor_choice,
+                Some(false),
                 rule_deletes,
                 after,
-                finish,
+                options,
                 cx,
-            )
+            );
+            if let Some(png) = png {
+                crate::library::open_with_system(&png, cx);
+            }
         });
     })
     .detach();
@@ -246,7 +328,15 @@ async fn capture_and_write(
 
     crate::screenshot_output::play_capture_sound();
     let capture_info = crate::screenshot_output::capture_info(&target);
+    write_bundle(&target, image, capture_info, bare_window).await
+}
 
+async fn write_bundle(
+    target: &ScreenCaptureTarget,
+    image: image::DynamicImage,
+    capture_info: crate::screenshot_output::CaptureInfo,
+    bare_window: Option<(image::RgbaImage, crate::window_shot::SidecarMeta)>,
+) -> anyhow::Result<PathBuf> {
     let base = crate::library::screenshots_dir();
     std::fs::create_dir_all(&base)
         .with_context(|| format!("creating screenshots dir {}", base.display()))?;

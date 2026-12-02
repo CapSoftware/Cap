@@ -71,6 +71,7 @@ pub enum HotkeyAction {
     TogglePinsVisibility,
     CloseAllPins,
     OpenCaptureHistory,
+    ScrollingCapture,
 }
 
 pub const MEETING_TOGGLE_HOTKEY: &str = "toggleMeetingNotes";
@@ -86,7 +87,7 @@ pub const CAPTURE_HISTORY_HOTKEY: &str = "openCaptureHistory";
 pub const PREVIOUS_AREA_HOTKEY: &str = "screenshotPreviousArea";
 pub const SELF_TIMER_HOTKEY: &str = "screenshotSelfTimer";
 
-const ACTION_KEYS: [(&str, HotkeyAction); 31] = [
+const ACTION_KEYS: [(&str, HotkeyAction); 32] = [
     ("startRecording", HotkeyAction::StartRecording),
     ("startStudioRecording", HotkeyAction::StartStudioRecording),
     ("startInstantRecording", HotkeyAction::StartInstantRecording),
@@ -151,6 +152,10 @@ const ACTION_KEYS: [(&str, HotkeyAction); 31] = [
         HotkeyAction::CloseAllPins,
     ),
     (CAPTURE_HISTORY_HOTKEY, HotkeyAction::OpenCaptureHistory),
+    (
+        crate::scrolling_capture::HOTKEY,
+        HotkeyAction::ScrollingCapture,
+    ),
 ];
 
 impl HotkeyAction {
@@ -245,7 +250,8 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
         | HotkeyAction::PinLastScreenshot
         | HotkeyAction::TogglePinsVisibility
         | HotkeyAction::CloseAllPins
-        | HotkeyAction::OpenCaptureHistory => ModePlan::Unrelated,
+        | HotkeyAction::OpenCaptureHistory
+        | HotkeyAction::ScrollingCapture => ModePlan::Unrelated,
     }
 }
 
@@ -1317,6 +1323,7 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
         HotkeyAction::TogglePinsVisibility => crate::pinned_screenshots::toggle_visibility(cx),
         HotkeyAction::CloseAllPins => crate::pinned_screenshots::close_all(cx),
         HotkeyAction::OpenCaptureHistory => crate::capture_history::toggle(cx),
+        HotkeyAction::ScrollingCapture => crate::scrolling_capture::start(cx),
     }
 }
 
@@ -1748,7 +1755,8 @@ mod tests {
                     | HotkeyAction::PinLastScreenshot
                     | HotkeyAction::TogglePinsVisibility
                     | HotkeyAction::CloseAllPins
-                    | HotkeyAction::OpenCaptureHistory => ModePlan::Unrelated,
+                    | HotkeyAction::OpenCaptureHistory
+                    | HotkeyAction::ScrollingCapture => ModePlan::Unrelated,
                 };
                 assert_eq!(
                     mode_plan(action, selected),

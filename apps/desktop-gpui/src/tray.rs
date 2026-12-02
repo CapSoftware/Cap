@@ -101,6 +101,7 @@ pub enum TrayItem {
     TogglePins,
     UnlockPins,
     CloseAllPins,
+    ScrollingCapture,
 }
 
 /// A global hotkey as the menu renders it: the NSMenuItem key equivalent on
@@ -262,6 +263,7 @@ fn row_symbol(item: &TrayItem) -> Option<&'static str> {
         TrayItem::ScreenshotPreviousArea => Some("arrow.counterclockwise"),
         TrayItem::ScreenshotSelfTimer => Some("timer"),
         TrayItem::CaptureText => Some("text.viewfinder"),
+        TrayItem::ScrollingCapture => Some("scroll"),
         TrayItem::ImportMedia => Some("square.and.arrow.down"),
         TrayItem::OpenSettings => Some("gear"),
         TrayItem::Shot(action) => Some(screenshots::symbol(*action, false)),
@@ -644,6 +646,13 @@ pub fn build_menu(mode: Mode, previous: &[PreviousItem], version: &str) -> Vec<E
             "text",
         ));
     }
+    if crate::scrolling_capture::supported() {
+        entries.push(Entry::icon_item(
+            tr::scrolling_capture::menu(),
+            TrayItem::ScrollingCapture,
+            "area",
+        ));
+    }
 
     entries.push(Entry::Separator);
     entries.push(previous_submenu(previous));
@@ -732,6 +741,7 @@ fn hotkey_action(item: &TrayItem) -> Option<HotkeyAction> {
         TrayItem::TogglePins => Some(HotkeyAction::TogglePinsVisibility),
         TrayItem::CloseAllPins => Some(HotkeyAction::CloseAllPins),
         TrayItem::CaptureHistory => Some(HotkeyAction::OpenCaptureHistory),
+        TrayItem::ScrollingCapture => Some(HotkeyAction::ScrollingCapture),
         _ => None,
     }
 }
@@ -918,6 +928,7 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
         TrayItem::CaptureText => {
             crate::text_capture::start(crate::text_capture::LineBreaks::FromSettings, cx)
         }
+        TrayItem::ScrollingCapture => crate::scrolling_capture::start(cx),
         // `TrayItem::ImportVideo` (`src-tauri/src/tray.rs:839-911`): one
         // picker over both media filters, routed by extension.
         TrayItem::ImportMedia => crate::import::pick_and_import_media(cx),
@@ -1281,6 +1292,7 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "toggle_pins" => TrayItem::TogglePins,
         "unlock_pins" => TrayItem::UnlockPins,
         "close_pins" => TrayItem::CloseAllPins,
+        "scrolling_capture" => TrayItem::ScrollingCapture,
         _ => return None,
     })
 }
@@ -2740,6 +2752,9 @@ mod tests {
         if crate::text_capture::SUPPORTED {
             expected.push("Capture Text (OCR)");
         }
+        if crate::scrolling_capture::supported() {
+            expected.push("Scrolling Capture");
+        }
         expected.extend([
             "-",
             "Previous",
@@ -3077,6 +3092,7 @@ mod tests {
             TrayItem::ScreenshotArea,
             TrayItem::TakeScreenshot,
             TrayItem::CaptureText,
+            TrayItem::ScrollingCapture,
             TrayItem::ImportMedia,
             TrayItem::OpenSettings,
         ] {

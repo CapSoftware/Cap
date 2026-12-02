@@ -4074,7 +4074,13 @@ impl OverlayWindow {
             .size_full()
             .relative()
             .when(interactive, |this| {
-                this.when(editable, |this| this.cursor(gpui::CursorStyle::Crosshair))
+                this.when(editable, |this| {
+                    this.cursor(if crate::scrolling_capture::picker_armed() {
+                        gpui::CursorStyle::Arrow
+                    } else {
+                        gpui::CursorStyle::Crosshair
+                    })
+                })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
@@ -4113,10 +4119,17 @@ impl OverlayWindow {
 
         // The occluder: four `bg-black/45` rectangles around the crop (one
         // full-screen rectangle while nothing is drawn). The screenshot
-        // picker leaves the screen undimmed.
-        let shot = self.screenshot_aids(cx);
+        // picker leaves the screen undimmed; scrolling capture has its own
+        // wash.
+        let shot = self.screenshot_aids(cx) && !crate::scrolling_capture::picker_armed();
         let drawing_shot = shot && matches!(self.drag, Some(AreaDrag::Draw { .. }));
-        let dim: Hsla = if shot {
+        let dim: Hsla = if crate::scrolling_capture::picker_armed() {
+            let fade = crate::scrolling_capture::picker_dim_progress();
+            if fade.is_some() {
+                window.request_animation_frame();
+            }
+            crate::scrolling_capture::DIM.opacity(fade.unwrap_or(1.))
+        } else if shot {
             gpui::transparent_black()
         } else {
             gpui::hsla(0., 0., 0., 0.45)
@@ -4192,12 +4205,28 @@ impl OverlayWindow {
         if self.recording_area {
             return root;
         }
-        if self.screenshot_aids(cx) {
+        let scrolling = crate::scrolling_capture::picker_armed();
+        if self.screenshot_aids(cx) && !scrolling {
             self.show_picker_cursor(cx);
             root = root.children(self.render_capture_aids(window, cx));
         }
-        if crop.is_none() && !interacting && !shot {
-            root = root.child(self.render_selection_hint(hint_started, window, cx));
+        if crop.is_none() && !interacting && (scrolling || !shot) {
+            root = if scrolling {
+                root.child(crate::scrolling_capture::picker_prompt())
+            } else {
+                root.child(self.render_selection_hint(hint_started, window, cx))
+            };
+        }
+        if scrolling {
+            if let Some(shown) = shown.filter(|_| !interacting) {
+                root = root.child(crate::scrolling_capture::picker_controls(
+                    (shown.x, shown.y, shown.width, shown.height),
+                    self.display_size,
+                    self.display_id.clone(),
+                    cx.listener(|this, _, window, cx| this.start_recording(window, cx)),
+                ));
+            }
+            return root;
         }
         // The reference draws nothing but the wash and the size while an
         // area is being drawn.
@@ -4225,14 +4254,21 @@ impl OverlayWindow {
             Some(AreaDrag::Resize { handle, .. }) => Some(handle),
             _ => None,
         };
+        let scrolling = crate::scrolling_capture::picker_armed();
         let mut region = div()
             .absolute()
             .left(px(crop.x))
             .top(px(crop.y))
             .w(px(crop.width))
             .h(px(crop.height))
-            .border_2()
-            .border_color(gpui::hsla(0., 0., 1., if interactive { 0.95 } else { 0.7 }))
+            .when(!scrolling, |this| {
+                this.border_2().border_color(gpui::hsla(
+                    0.,
+                    0.,
+                    1.,
+                    if interactive { 0.95 } else { 0.7 },
+                ))
+            })
             .when(hover == Some(AreaZone::Inside) || moving, |this| {
                 this.bg(gpui::hsla(0., 0., 1., 0.06))
             })
@@ -4243,18 +4279,24 @@ impl OverlayWindow {
                     gpui::CursorStyle::OpenHand
                 })
             })
-            .child(
-                div()
-                    .absolute()
-                    .top(px(-3.))
-                    .left(px(-3.))
-                    .right(px(-3.))
-                    .bottom(px(-3.))
-                    .border_1()
-                    .border_color(gpui::hsla(0., 0., 0., 0.45)),
-            );
+            .when(!scrolling, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(-3.))
+                        .left(px(-3.))
+                        .right(px(-3.))
+                        .bottom(px(-3.))
+                        .border_1()
+                        .border_color(gpui::hsla(0., 0., 0., 0.45)),
+                )
+            });
 
-        if hover == Some(AreaZone::Inside) && crop.width >= 220. && crop.height >= 120. {
+        if !scrolling
+            && hover == Some(AreaZone::Inside)
+            && crop.width >= 220.
+            && crop.height >= 120.
+        {
             region = region.child(
                 div()
                     .absolute()
@@ -4342,7 +4384,15 @@ impl OverlayWindow {
             } else {
                 None
             };
-            if let Some(knob) = knob {
+            if scrolling {
+                zone = zone.child(crate::scrolling_capture::handle_knob(
+                    handle.is_corner(),
+                    horizontal,
+                    handle.west(),
+                    handle.north(),
+                    AREA_HANDLE_GRAB,
+                ));
+            } else if let Some(knob) = knob {
                 zone = zone.flex().items_center().justify_center().child(
                     knob.rounded_full()
                         .bg(gpui::white())
@@ -5952,6 +6002,7 @@ impl OverlayWindow {
         if matches!(drag, AreaDrag::Draw { .. })
             && !clicked
             && self.select.read(cx).recording_mode == Mode::Screenshot
+            && !crate::scrolling_capture::picker_armed()
             && let Some(target) = self.target(cx)
         {
             let modifiers = self.pointer_modifiers;

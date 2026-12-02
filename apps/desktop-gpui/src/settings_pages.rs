@@ -932,7 +932,12 @@ impl SettingsWindow {
 // Shortcuts
 // ---------------------------------------------------------------------------
 
-const SCREENSHOT_SHORTCUTS: [&str; 3] = ["screenshotArea", "screenshotWindow", "screenshotDisplay"];
+const SCREENSHOT_SHORTCUTS: [&str; 4] = [
+    "screenshotArea",
+    "screenshotWindow",
+    "screenshotDisplay",
+    crate::scrolling_capture::HOTKEY,
+];
 
 #[cfg(any(target_os = "macos", windows))]
 const CAPTURE_EXTRA_SHORTCUTS: &[&str] = &[
@@ -1474,7 +1479,7 @@ fn instant_start_effect(settings: &store::GeneralSettings) -> ShortcutEffect {
 }
 
 fn description_follows_outcome(action: &str) -> bool {
-    SCREENSHOT_SHORTCUTS.contains(&action)
+    (SCREENSHOT_SHORTCUTS.contains(&action) && action != crate::scrolling_capture::HOTKEY)
         || matches!(action, "startStudioRecording" | "startInstantRecording")
 }
 
@@ -9202,6 +9207,9 @@ mod tests {
             "restartRecording" => "throw away the current take and start again".into(),
             "addRecordingMarker" => "mark this moment in a Studio recording".into(),
             "toggleDrawing" => "start or stop drawing on screen while recording".into(),
+            "scrollingCapture" => {
+                "select an area, scroll through it and save it as one long image".into()
+            }
             _ => String::new(),
         }
     }
@@ -9343,7 +9351,7 @@ mod tests {
         }
         assert_eq!(
             checked.len(),
-            29 + usize::from(crate::live_draw::SUPPORTED),
+            30 + usize::from(crate::live_draw::SUPPORTED),
             "every effect message is reachable"
         );
         assert!(shortcut_effect("nope", &settings, Mode::Studio).is_none());

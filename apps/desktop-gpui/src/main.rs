@@ -122,6 +122,8 @@ mod screenshot_output;
 mod screenshot_shortcuts;
 mod screenshot_tool_window;
 mod script_text;
+mod scroll_stitch;
+mod scrolling_capture;
 mod session;
 mod settings_capture_output;
 mod settings_pages;
@@ -636,6 +638,7 @@ fn main() {
         pinned_screenshots::drive_from_env(cx);
         #[cfg(debug_assertions)]
         capture_history::drive_from_env(cx);
+        scrolling_capture::drive_from_env(cx);
         // `CAP_GPUI_AUTO_CLOSE=settings|main:<secs>`: run the ⌘W body against
         // that window after a delay -- exercises the exact deferred close path
         // without synthetic keypresses (which race whatever the user has
