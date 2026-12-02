@@ -188,11 +188,13 @@ class RecordingOverlay(
             )
         }
         val metrics = context.resources.displayMetrics
-        return OverlayArea(
-            0,
-            dp(LEGACY_STATUS_BAR),
+        val cutout = display.cutout
+        return BubbleLayout.legacyArea(
             metrics.widthPixels,
             metrics.heightPixels,
+            cutout?.safeInsetLeft ?: 0,
+            cutout?.safeInsetTop ?: 0,
+            dp(LEGACY_STATUS_BAR),
             density.toDouble(),
         )
     }

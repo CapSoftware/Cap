@@ -94,6 +94,22 @@ object BubbleLayout {
             y.coerceIn(area.top, max(area.top, area.bottom - height))
     }
 
+    fun legacyArea(
+        appWidth: Int,
+        appHeight: Int,
+        cutoutLeft: Int,
+        cutoutTop: Int,
+        statusBar: Int,
+        density: Double,
+    ): OverlayArea =
+        OverlayArea(
+            cutoutLeft,
+            max(statusBar, cutoutTop),
+            cutoutLeft + appWidth,
+            cutoutTop + appHeight,
+            density,
+        )
+
     private fun fitted(size: Double, area: OverlayArea): Double {
         val limit = (min(area.width, area.height) / area.density - 2 * MARGIN) / 2
         return min(size.coerceIn(BubbleSpot.MIN_SIZE, BubbleSpot.MAX_SIZE), max(1.0, limit))

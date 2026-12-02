@@ -11,6 +11,7 @@ import android.graphics.Rect
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.display.DisplayManager
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Handler
@@ -44,11 +45,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.BubbleSpot
+import so.cap.kit.OverlaySide
 import so.cap.mobile.services.RecordingOverlay
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
@@ -530,6 +533,57 @@ class OverlayTest {
         }
     }
 
+    @Test
+    fun aBubbleAtTheTopStaysBelowATallCutout() {
+        val cutouts = shell("cmd overlay list android")
+        assumeTrue(TALL_CUTOUT in cutouts)
+        overlay(allowed = true)
+        waitFor {
+            app.services.capture.setBubble(
+                BubbleSpot(OverlaySide.RIGHT, 0.0, BubbleSpot.DEFAULT.size)
+            )
+        }
+        shell("cmd overlay enable $TALL_CUTOUT")
+        try {
+            val display = app.getSystemService(DisplayManager::class.java).getDisplay(0)
+            await { display.cutout != null }
+            startInstant()
+            device.pressHome()
+            assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+            val cutout = display.cutout!!.safeInsetTop
+            await { frame(BUBBLE_WINDOW)?.let { it.top >= cutout } == true }
+            save("overlay-tall-cutout")
+        } finally {
+            shell("cmd overlay disable $TALL_CUTOUT")
+        }
+    }
+
+    @Test
+    fun turningTheScreenTheOtherWayKeepsTheBubbleClearOfTheSystemBars() {
+        overlay(allowed = true)
+        startInstant()
+        assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+        val browser = instrumentation.context.packageName
+        shell("am start -W -n $browser/${FakeBrowserActivity::class.java.name}")
+        try {
+            device.setOrientationRight()
+            await { displaySize().let { (width, height) -> width > height } }
+            val (width, height) = displaySize()
+            val margin = (12 * app.resources.displayMetrics.density).roundToInt()
+            val bar = frame(NAVIGATION_BAR_WINDOW)
+            await {
+                frame(BUBBLE_WINDOW)?.let {
+                    it.right == width - margin && (bar == null || !Rect.intersects(it, bar))
+                } == true
+            }
+            save("overlay-reverse-landscape")
+        } finally {
+            device.setOrientationNatural()
+            device.pressBack()
+            assertTrue(device.wait(Until.gone(By.pkg(browser)), WAIT_MILLIS))
+        }
+    }
+
     private fun takeCamera(handler: Handler): CameraDevice {
         val manager = app.getSystemService(CameraManager::class.java)
         val facing =
@@ -562,6 +616,11 @@ class OverlayTest {
         )
         return waitFor { opened.await() }
     }
+
+    private fun displaySize(): Pair<Int, Int> =
+        DISPLAY.find(shell("dumpsys window displays").substringAfter("mDisplayId=0"))!!
+            .destructured
+            .let { (width, height) -> width.toInt() to height.toInt() }
 
     private fun notificationManager(): NotificationManager =
         app.getSystemService(NotificationManager::class.java)
@@ -717,7 +776,10 @@ class OverlayTest {
         const val DRAG_SPEED = 400
         const val BUBBLE_WINDOW = "Cap camera bubble"
         const val CONTROLS_WINDOW = "Cap recording controls"
+        const val NAVIGATION_BAR_WINDOW = "NavigationBar"
+        const val TALL_CUTOUT = "com.android.internal.display.cutout.emulation.tall"
         const val SAVED = "Your recording is saved"
+        val DISPLAY = Regex("cur=(\\d+)x(\\d+)")
         val FRAME = Regex("(?:mFrame| frame)=\\[(-?\\d+),(-?\\d+)\\]\\[(-?\\d+),(-?\\d+)\\]")
         val ENTIRE_SCREEN: Pattern =
             Pattern.compile("(Share )?(Entire|Full) screen", Pattern.CASE_INSENSITIVE)

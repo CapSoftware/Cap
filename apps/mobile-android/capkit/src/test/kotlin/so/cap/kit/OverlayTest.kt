@@ -165,4 +165,22 @@ class OverlayTest {
         assertEquals(5_000L, clock.elapsed(55_000))
         assertFalse(clock.resume(56_000))
     }
+
+    @Test
+    fun onAndroid10TheAreaStartsBelowA24DpStatusBar() {
+        val area = BubbleLayout.legacyArea(1080, 2148, 0, 0, statusBar = 66, density = 2.75)
+        assertEquals(OverlayArea(0, 66, 1080, 2148, 2.75), area)
+    }
+
+    @Test
+    fun onAndroid10ATallerCutoutPushesTheTopDownAndTheBottomStaysAtTheNavigationBar() {
+        val area = BubbleLayout.legacyArea(1080, 2028, 0, 120, statusBar = 66, density = 2.75)
+        assertEquals(OverlayArea(0, 120, 1080, 2148, 2.75), area)
+    }
+
+    @Test
+    fun onAndroid10ACutoutOnTheLeftInLandscapeIsLeftOut() {
+        val area = BubbleLayout.legacyArea(2028, 1080, 120, 0, statusBar = 66, density = 2.75)
+        assertEquals(OverlayArea(120, 66, 2148, 1080, 2.75), area)
+    }
 }
