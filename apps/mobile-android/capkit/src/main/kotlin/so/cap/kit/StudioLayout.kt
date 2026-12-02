@@ -47,6 +47,7 @@ data class StudioFrame(
     val shadow: StudioShadow,
     val camera: StudioRect?,
     val cameraRadius: Double,
+    val device: DeviceGeometry? = null,
 )
 
 object StudioLayout {
@@ -67,8 +68,9 @@ object StudioLayout {
         background: BackgroundConfiguration,
         aspectRatio: AspectRatio,
     ): StudioSize {
-        val padding = max(source.width, source.height) * paddingFactor(background)
-        val padded = StudioSize(source.width + 2 * padding, source.height + 2 * padding)
+        val content = content(source, background)
+        val padding = max(content.width, content.height) * paddingFactor(background)
+        val padded = StudioSize(content.width + 2 * padding, content.height + 2 * padding)
         val ratio = aspectRatio.ratio ?: return padded
         return if (padded.width / padded.height > ratio) {
             StudioSize(padded.width, padded.width / ratio)
@@ -76,6 +78,10 @@ object StudioLayout {
             StudioSize(padded.height * ratio, padded.height)
         }
     }
+
+    private fun content(source: StudioTrack, background: BackgroundConfiguration): StudioSize =
+        if (background.device.frame) DeviceFrames.framed(source)
+        else StudioSize(source.width.toDouble(), source.height.toDouble())
 
     fun exportSize(base: StudioSize, longEdge: Int, shortEdge: Int): Pair<Int, Int> {
         val landscape = base.width >= base.height
@@ -94,26 +100,34 @@ object StudioLayout {
         output: StudioSize,
     ): StudioRect {
         val base = baseSize(source, background, aspectRatio)
+        val content = content(source, background)
         val scale = min(output.width / base.width, output.height / base.height)
         val padding =
             min(
-                max(source.width, source.height) * paddingFactor(background) * scale,
+                max(content.width, content.height) * paddingFactor(background) * scale,
                 max(0.0, min((output.width - 1) / 2, (output.height - 1) / 2)),
             )
         val available =
             StudioSize(max(1.0, output.width - 2 * padding), max(1.0, output.height - 2 * padding))
-        val aspect = source.width.toDouble() / source.height
+        val aspect = content.width / content.height
         val size =
             if (aspect <= available.width / available.height) {
                 StudioSize(available.height * aspect, available.height)
             } else {
                 StudioSize(available.width, available.width / aspect)
             }
+        val bezel =
+            if (background.device.frame) {
+                DeviceFrames.bezel(source.width.toDouble(), source.height.toDouble()) * size.width /
+                    content.width
+            } else {
+                0.0
+            }
         return StudioRect(
-            (output.width - size.width) / 2,
-            (output.height - size.height) / 2,
-            size.width,
-            size.height,
+            (output.width - size.width) / 2 + bezel,
+            (output.height - size.height) / 2 + bezel,
+            size.width - 2 * bezel,
+            size.height - 2 * bezel,
         )
     }
 
@@ -139,11 +153,13 @@ object StudioLayout {
             display(project.recording.screen, project.background, project.aspectRatio, output)
         val camera = project.recording.camera?.takeIf { !project.camera.hide }
         val cameraRect = camera?.let { camera(project.camera, it, output, zoom.progress) }
+        val radius = radius(project.background, display)
+        val device = device(project.background, display, radius)
         return StudioFrame(
             output = output,
             display = display,
-            displayRadius = radius(project.background, display),
-            shadow = shadow(project.background, display),
+            displayRadius = radius,
+            shadow = shadow(project.background, device?.body ?: display),
             camera = cameraRect,
             cameraRadius =
                 cameraRect?.let {
@@ -151,8 +167,16 @@ object StudioLayout {
                         0.5 *
                         min(it.width, it.height)
                 } ?: 0.0,
+            device = device,
         )
     }
+
+    fun device(
+        background: BackgroundConfiguration,
+        display: StudioRect,
+        radius: Double,
+    ): DeviceGeometry? =
+        if (background.device.frame) DeviceFrames.geometry(display, radius) else null
 
     fun camera(
         configuration: CameraConfiguration,

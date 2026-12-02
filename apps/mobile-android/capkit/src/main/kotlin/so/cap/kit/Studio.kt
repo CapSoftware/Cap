@@ -36,6 +36,7 @@ data class BackgroundConfiguration(
     val padding: Double = Studio.DEFAULT_PADDING,
     val rounding: Double = Studio.DEFAULT_ROUNDING,
     val shadow: Double = Studio.DEFAULT_SHADOW,
+    val device: DeviceStyle = DeviceStyle(),
 )
 
 @Serializable
@@ -96,6 +97,7 @@ data class StudioRecording(
     val camera: StudioTrack? = null,
     val microphone: Boolean = false,
     val cameraOffset: Double = 0.0,
+    val insets: List<InsetSpan> = emptyList(),
 )
 
 @Serializable
@@ -115,6 +117,11 @@ data class StudioProject(
 
     val showsCamera: Boolean
         get() = recording.camera != null && !camera.hide
+
+    fun insetsAt(output: Double): InsetSpan? {
+        val source = timeline.sourceTime(output)
+        return recording.insets.lastOrNull { it.start <= source } ?: recording.insets.firstOrNull()
+    }
 
     fun editing(timeline: EditTimeline): StudioProject {
         val length = timeline.outputDuration
