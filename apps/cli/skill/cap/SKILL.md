@@ -28,7 +28,10 @@ cap guide --json
 ```
 
 Use `--json` for machine-readable output. Treat stdout as authoritative, stderr as diagnostics, exit code
-`1` as a runtime failure, and exit code `2` as invalid usage. Do not guess output schemas that are available
+`1` as a runtime failure, exit code `2` as invalid usage, and exit code `3` as a recording refused or stopped
+early because the drive is almost full (a `stopped` event with `"reason":"lowStorage"` means it was saved), and
+exit code `4` as a Studio recording that stopped early because capture failed (`"reason":"captureFailed"`, what
+was captured is saved). Do not guess output schemas that are available
 from `cap guide --json` or `cap <command> --help`.
 
 ## Cap library
@@ -66,6 +69,16 @@ Use `cap account`, `cap organizations`, `cap library`, `cap notifications`, `cap
 and `cap jobs` for account, organization, sharing, storage, billing, analytics, developer, and asynchronous
 operation workflows. Inspect each command's current arguments with `--help`; do not reconstruct them from this
 skill.
+
+For a developer app, `cap developers transcripts create <app> --file <path>|--url <url> --wait` turns audio or
+video into text and `cap developers videos upload <app> <file>` uploads a video. Over MCP these are
+`developer_transcript_create` (with `file_path` or `url`), `developer_transcript_wait`,
+`developer_transcript_get`, and `developer_video_upload`. A transcript spends the app's prepaid credits and
+an uploaded video is billed daily for storage, so name the app, the file, and the price and get confirmation
+first. An uploaded video comes back as `processing` until its playback files are ready. A `queued` or `processing` transcript is not done:
+wait for `complete`. A `complete` transcript with empty text and a `wordCount` of 0 means the audio had no
+speech; it is still billed for its length, while a transcript that fails is not charged. `INSUFFICIENT_CREDITS` means the app needs a top-up through
+`cap developers credits purchase`.
 
 Organization invites deliver email by default. Use `cap organizations invite add ... --no-email` only when the
 user explicitly wants a link-only invite, and report the returned `emailDelivery` state.
