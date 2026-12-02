@@ -7,6 +7,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,6 +41,7 @@ class AppModel(
     private val saved: SavedStateHandle,
     private val now: () -> Long = System::currentTimeMillis,
     private val discardUnfinishedRecordings: suspend () -> Unit = {},
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel(scope) {
     private val state =
         MutableStateFlow(
@@ -53,6 +55,8 @@ class AppModel(
         private set
 
     var pendingShareLink: ShareTarget? by mutableStateOf(null)
+
+    private var removingLocalData: Job? = null
 
     init {
         scope.launch { unauthorized.collect(::handleUnauthorized) }
@@ -105,7 +109,11 @@ class AppModel(
 
     private fun finishSignOut(notice: String?) {
         state.value = signedOut(notice)
-        scope.launch { removeLocalData() }
+        val previous = removingLocalData
+        removingLocalData = scope.launch {
+            previous?.join()
+            removeLocalData()
+        }
     }
 
     fun signOut(): Job? {
@@ -145,8 +153,9 @@ class AppModel(
     }
 
     suspend fun completeSignIn(session: ApiKeySession) {
+        removingLocalData?.join()
         val credentials = CredentialSnapshot(session.apiKey, session.userId)
-        withContext(Dispatchers.IO) { vault.replace(credentials) }
+        withContext(io) { vault.replace(credentials) }
         state.value = Phase.SignedIn(credentials)
     }
 

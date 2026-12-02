@@ -12,7 +12,8 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 @OptIn(ExperimentalCoroutinesApi::class)
 class ModelClock {
     val scheduler = TestCoroutineScheduler()
-    val scope = CoroutineScope(UnconfinedTestDispatcher(scheduler))
+    val dispatcher = UnconfinedTestDispatcher(scheduler)
+    val scope = CoroutineScope(dispatcher)
 
     fun advance(duration: Duration) {
         scheduler.advanceTimeBy(duration)
