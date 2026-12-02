@@ -52,7 +52,10 @@ struct DesktopIcons {
     watching: bool,
     /// Told once the icons are gone.
     waiting: Vec<flume::Sender<()>>,
+    /// The icons are hidden, or on their way.
     shown: bool,
+    /// The covers have drawn: the icons are gone from the screen.
+    painted: bool,
     #[cfg(target_os = "macos")]
     covers: Vec<gpui::WindowHandle<IconCover>>,
     #[cfg(target_os = "macos")]
@@ -108,7 +111,7 @@ pub fn begin_capture(cx: &mut App) -> Option<flume::Receiver<()>> {
     let state = state(cx);
     state.captures_in_flight += 1;
     state.for_capture = true;
-    let pending = (!state.shown).then(|| {
+    let pending = (!state.painted).then(|| {
         let (sender, receiver) = flume::bounded(1);
         state.waiting.push(sender);
         receiver
@@ -174,9 +177,12 @@ fn apply(cx: &mut App) {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn mark_shown(cx: &mut App) {
+fn mark_painted(cx: &mut App) {
     let state = state(cx);
-    state.shown = true;
+    if !state.shown {
+        return;
+    }
+    state.painted = true;
     for waiter in state.waiting.drain(..) {
         let _ = waiter.send(());
     }
@@ -189,14 +195,17 @@ fn show(cx: &mut App) {
     if windows_listview::set_visible(false) {
         write_marker(true);
     }
-    mark_shown(cx);
+    state(cx).shown = true;
+    mark_painted(cx);
 }
 
 #[cfg(target_os = "windows")]
 fn hide(cx: &mut App) {
     windows_listview::set_visible(true);
     write_marker(false);
-    state(cx).shown = false;
+    let state = state(cx);
+    state.shown = false;
+    state.painted = false;
 }
 
 /// Puts the icons back if a previous run hid them and did not get to. Also
@@ -332,7 +341,15 @@ fn hide(_cx: &mut App) {}
 #[cfg(target_os = "macos")]
 pub struct IconCover {
     display: scap_targets::DisplayId,
-    image: Option<Arc<gpui::RenderImage>>,
+    fill: Option<CoverFill>,
+}
+
+/// What a cover shows. A plain colour is a fill, not a stretched pixel.
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+enum CoverFill {
+    Image(Arc<gpui::RenderImage>),
+    Color(u32),
 }
 
 #[cfg(target_os = "macos")]
@@ -347,11 +364,16 @@ impl gpui::Render for IconCover {
             Styled as _, StyledImage as _,
         };
 
+        let (color, image) = match self.fill.clone() {
+            Some(CoverFill::Color(color)) => (gpui::rgb(color).into(), None),
+            Some(CoverFill::Image(image)) => (gpui::black(), Some(image)),
+            None => (gpui::black(), None),
+        };
         gpui::div()
             .id("desktop-icon-cover")
             .size_full()
-            .bg(gpui::black())
-            .children(self.image.clone().map(|image| {
+            .bg(color)
+            .children(image.map(|image| {
                 gpui::img(image)
                     .size_full()
                     .object_fit(gpui::ObjectFit::Cover)
@@ -384,6 +406,7 @@ fn show(cx: &mut App) {
     use gpui::{AppContext as _, WindowBounds, WindowKind, WindowOptions};
 
     observe_spaces(cx);
+    state(cx).shown = true;
     let settings = crate::capture_wallpaper::Settings::load();
     let mut opened = Vec::new();
     for display in scap_targets::Display::list() {
@@ -418,7 +441,7 @@ fn show(cx: &mut App) {
                 move |_, cx| {
                     cx.new(|_| IconCover {
                         display: id,
-                        image: None,
+                        fill: None,
                     })
                 }
             },
@@ -431,7 +454,7 @@ fn show(cx: &mut App) {
     state(cx).covers = opened.iter().map(|(handle, _)| *handle).collect();
     if opened.is_empty() {
         // Nothing to wait for.
-        mark_shown(cx);
+        mark_painted(cx);
         return;
     }
 
@@ -442,13 +465,13 @@ fn show(cx: &mut App) {
         let placed = placed.clone();
         cx.spawn(async move |cx| {
             let display = handle.update(cx, |view, _, _| view.display.clone()).ok();
-            let image = cx
+            let fill = cx
                 .background_executor()
-                .spawn(async move { wallpaper_render_image(&source, display.as_ref()) })
+                .spawn(async move { cover_fill(&source, display.as_ref()) })
                 .await;
             let native = handle
                 .update(cx, |view, window, cx| {
-                    view.image = image;
+                    view.fill = fill;
                     cx.notify();
                     crate::platform::native_window(window)
                 })
@@ -465,13 +488,30 @@ fn show(cx: &mut App) {
                     bounds.size().height(),
                     cover_level(),
                 );
-                handle
-                    .update(cx, |_, window, _| set_desktop_behavior(window))
+                // A capture waits for the cover to be on screen, which is
+                // the second frame after it is shown: the compositor asks for
+                // that one once it has displayed the first.
+                let drawn = handle
+                    .update(cx, |_, window, _| {
+                        set_desktop_behavior(window);
+                        crate::platform::kick_display_link(window);
+                        window.refresh();
+                        let (sender, receiver) = flume::bounded::<()>(1);
+                        window.on_next_frame(move |window, _| {
+                            window.on_next_frame(move |_, _| {
+                                let _ = sender.send(());
+                            });
+                        });
+                        receiver
+                    })
                     .ok();
+                if let Some(drawn) = drawn {
+                    let _ = drawn.recv_async().await;
+                }
             }
             placed.set(placed.get() + 1);
             if placed.get() == total {
-                cx.update(mark_shown);
+                cx.update(mark_painted);
             }
         })
         .detach();
@@ -482,6 +522,7 @@ fn show(cx: &mut App) {
 fn hide(cx: &mut App) {
     let covers = std::mem::take(&mut state(cx).covers);
     state(cx).shown = false;
+    state(cx).painted = false;
     for cover in covers {
         cover.update(cx, |_, window, _| window.remove_window()).ok();
     }
@@ -505,14 +546,19 @@ fn set_desktop_behavior(window: &gpui::Window) {
 }
 
 #[cfg(target_os = "macos")]
-fn wallpaper_render_image(
+fn cover_fill(
     source: &crate::capture_wallpaper::Source,
     display: Option<&scap_targets::DisplayId>,
-) -> Option<Arc<gpui::RenderImage>> {
+) -> Option<CoverFill> {
+    if let crate::capture_wallpaper::Source::Color(color) = source {
+        return Some(CoverFill::Color(
+            (u32::from(color[0]) << 16) | (u32::from(color[1]) << 8) | u32::from(color[2]),
+        ));
+    }
     let rgb = crate::capture_wallpaper::image(source, display)?;
-    Some(Arc::new(gpui::RenderImage::new(smallvec::smallvec![
-        image::Frame::new(bgra_from_rgb(&rgb))
-    ])))
+    Some(CoverFill::Image(Arc::new(gpui::RenderImage::new(
+        smallvec::smallvec![image::Frame::new(bgra_from_rgb(&rgb))],
+    ))))
 }
 
 /// gpui's images are BGRA.
@@ -565,14 +611,14 @@ fn observe_spaces(cx: &mut App) {
             });
             for (handle, source) in refresh {
                 let display = handle.update(cx, |view, _, _| view.display.clone()).ok();
-                let image = cx
+                let fill = cx
                     .background_executor()
-                    .spawn(async move { wallpaper_render_image(&source, display.as_ref()) })
+                    .spawn(async move { cover_fill(&source, display.as_ref()) })
                     .await;
-                if image.is_some() {
+                if fill.is_some() {
                     handle
                         .update(cx, |view, _, cx| {
-                            view.image = image;
+                            view.fill = fill;
                             cx.notify();
                         })
                         .ok();
