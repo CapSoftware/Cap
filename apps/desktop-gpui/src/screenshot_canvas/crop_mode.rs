@@ -115,6 +115,19 @@ pub(crate) struct CropMode {
 }
 
 impl CropMode {
+    pub(crate) fn rect(&self) -> IRect {
+        self.rect
+    }
+
+    pub(crate) fn set_rect(&mut self, rect: IRect) {
+        self.rect = rect;
+        self.resize = None;
+    }
+
+    pub(crate) fn set_fill(&mut self, fill: CanvasFill) {
+        self.fill = fill;
+    }
+
     fn oriented_size(&self) -> (u32, u32) {
         model::turned_size(self.composed_size, self.quarter_turns)
     }
@@ -370,6 +383,15 @@ impl ScreenshotEditorWindow {
         }));
     }
 
+    /// For the probe harness: rotate left, or mirror.
+    pub(crate) fn harness_crop_action(&mut self, rotate: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if rotate {
+            self.rotate_crop(false, window, cx);
+        } else {
+            self.flip_crop(true, window, cx);
+        }
+    }
+
     fn rotate_crop(&mut self, clockwise: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mode) = self.canvas.crop.as_mut() else {
             return;
@@ -413,8 +435,6 @@ impl ScreenshotEditorWindow {
             "escape" => self.cancel_crop_mode(window, cx),
             "enter" => self.commit_crop_mode(window, cx),
             "k" if !command => self.cancel_crop_mode(window, cx),
-            "-" if !command => self.step_zoom(false, cx),
-            "=" | "+" if !command => self.step_zoom(true, cx),
             "left" | "right" | "up" | "down" => {
                 let step = if modifiers.shift { 10 } else { 1 };
                 if let Some(mode) = self.canvas.crop.as_mut() {

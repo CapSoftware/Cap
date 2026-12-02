@@ -155,8 +155,7 @@ impl ScreenshotEditorWindow {
             started: Instant::now(),
         });
         cx.defer(|cx| {
-            crate::app_windows::set_recording_mode(crate::main_window::Mode::Screenshot, cx);
-            crate::app_windows::arm_target_mode(crate::main_window::TargetType::Area, cx);
+            crate::app_windows::arm_screenshot_picker(crate::main_window::TargetType::Area, cx);
         });
     }
 

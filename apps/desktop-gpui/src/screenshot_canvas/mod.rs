@@ -11,6 +11,7 @@ mod bottom_bar;
 pub mod combine;
 mod crop_mode;
 mod expand;
+mod harness;
 pub mod model;
 pub mod output;
 pub mod settings;
@@ -271,6 +272,7 @@ impl ScreenshotEditorWindow {
             self.ensure_panel_wallpapers(cx);
         }
         window::apply_to_window(self, window, cx);
+        self.start_canvas_harness(window, cx);
     }
 
     /// Keys the canvas layer owns. Runs before the editor's own handler;
@@ -370,14 +372,6 @@ impl ScreenshotEditorWindow {
                 }
                 "b" => {
                     self.toggle_background_panel(window, cx);
-                    true
-                }
-                "-" => {
-                    self.step_zoom(false, cx);
-                    true
-                }
-                "=" | "+" => {
-                    self.step_zoom(true, cx);
                     true
                 }
                 "escape" => self.escape_to_close(window, cx),
