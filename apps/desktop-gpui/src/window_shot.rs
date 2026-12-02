@@ -112,10 +112,7 @@ impl Settings {
     pub fn default_entries() -> [(&'static str, Value); 3] {
         let defaults = Self::default();
         [
-            (
-                BACKGROUND_KEY,
-                Value::from(defaults.background.as_json()),
-            ),
+            (BACKGROUND_KEY, Value::from(defaults.background.as_json())),
             (PADDING_KEY, Value::from(defaults.padding)),
             (SHADOW_KEY, Value::from(defaults.shadow)),
         ]
@@ -186,7 +183,9 @@ pub fn held_keys() -> HeldKeys {
     }
     #[cfg(target_os = "windows")]
     {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU, VK_SHIFT};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_MENU, VK_SHIFT,
+        };
         let down = |key: u16| {
             let state = unsafe { GetAsyncKeyState(i32::from(key)) };
             (state as u16) & 0x8000 != 0
@@ -363,7 +362,11 @@ pub fn compose(
     settings: Settings,
     wallpaper: Option<&RgbImage>,
 ) -> RgbaImage {
-    let scale = if scale.is_finite() && scale > 0. { scale } else { 1. };
+    let scale = if scale.is_finite() && scale > 0. {
+        scale
+    } else {
+        1.
+    };
     let drawn_shadow =
         (settings.shadow && !has_system_shadow).then(|| ShadowStyle::POINTS.scaled(scale));
     let padding_px = (settings.padding as f32 * scale).round() as u32;
@@ -500,7 +503,8 @@ pub fn erf(x: f32) -> f32 {
     let t = 1. / (1. + 0.327_591_1 * x);
     let poly = t
         * (0.254_829_592
-            + t * (-0.284_496_736 + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+            + t * (-0.284_496_736
+                + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
     sign * (1. - poly * (-x * x).exp()) as f32
 }
 
@@ -567,8 +571,8 @@ pub async fn capture(
             settings,
             wallpaper.as_ref(),
         );
-        let drawn_shadow = (settings.shadow && !shot.has_system_shadow)
-            .then(|| ShadowStyle::POINTS.scaled(scale));
+        let drawn_shadow =
+            (settings.shadow && !shot.has_system_shadow).then(|| ShadowStyle::POINTS.scaled(scale));
         let padding_px = (settings.padding as f32 * scale).round() as u32;
         let placed = layout(window.dimensions(), padding_px, drawn_shadow);
         let meta = SidecarMeta {
@@ -704,11 +708,19 @@ mod tests {
     #[test]
     fn layout_pads_each_side_and_makes_room_for_a_drawn_shadow() {
         let bare = layout((100, 50), 0, None);
-        assert_eq!((bare.width, bare.height, bare.window_x, bare.window_y), (100, 50, 0, 0));
+        assert_eq!(
+            (bare.width, bare.height, bare.window_x, bare.window_y),
+            (100, 50, 0, 0)
+        );
 
         let padded = layout((100, 50), 30, None);
         assert_eq!(
-            (padded.width, padded.height, padded.window_x, padded.window_y),
+            (
+                padded.width,
+                padded.height,
+                padded.window_x,
+                padded.window_y
+            ),
             (160, 110, 30, 30)
         );
 
@@ -835,7 +847,10 @@ mod tests {
             padding: 5,
             shadow: false,
         };
-        assert_eq!(compose(&win, false, 2., settings, None).dimensions(), (24, 24));
+        assert_eq!(
+            compose(&win, false, 2., settings, None).dimensions(),
+            (24, 24)
+        );
     }
 
     #[test]
@@ -866,8 +881,12 @@ mod tests {
         assert!(drawn.width() > win.width());
         let layout = layout((20, 20), 0, Some(ShadowStyle::POINTS));
         // Darker below the window than above it: the shadow falls down.
-        let below = drawn.get_pixel(layout.window_x + 10, layout.window_y + 20 + 6).0[3];
-        let above = drawn.get_pixel(layout.window_x + 10, layout.window_y.saturating_sub(6)).0[3];
+        let below = drawn
+            .get_pixel(layout.window_x + 10, layout.window_y + 20 + 6)
+            .0[3];
+        let above = drawn
+            .get_pixel(layout.window_x + 10, layout.window_y.saturating_sub(6))
+            .0[3];
         assert!(below > above, "below {below}, above {above}");
         // The window itself stays opaque and unchanged.
         assert_eq!(

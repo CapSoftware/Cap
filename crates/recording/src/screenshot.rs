@@ -3357,8 +3357,7 @@ fn unpremultiply_rgba(image: &mut RgbaImage) {
 #[cfg(target_os = "macos")]
 pub fn capture_desktop_wallpaper(display: &scap_targets::DisplayId) -> Option<RgbImage> {
     use core_foundation::{
-        base::FromVoid, data::CFData, dictionary::CFDictionary, number::CFNumber,
-        string::CFString,
+        base::FromVoid, data::CFData, dictionary::CFDictionary, number::CFNumber, string::CFString,
     };
     use core_graphics::geometry::CGRect;
     use core_graphics::window::{
@@ -3393,8 +3392,9 @@ pub fn capture_desktop_wallpaper(display: &scap_targets::DisplayId) -> Option<Rg
             continue;
         }
         let bounds = unsafe {
-            dict.find(kCGWindowBounds)
-                .and_then(|value| CGRect::from_dict_representation(&CFDictionary::from_void(*value)))
+            dict.find(kCGWindowBounds).and_then(|value| {
+                CGRect::from_dict_representation(&CFDictionary::from_void(*value))
+            })
         };
         let covers = bounds.is_some_and(|bounds| {
             bounds.origin.x <= display_bounds.origin.x + 1.0

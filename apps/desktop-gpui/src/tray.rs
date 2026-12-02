@@ -2265,7 +2265,13 @@ mod tests {
             let at = entries
                 .iter()
                 .position(|entry| {
-                    matches!(entry, Entry::Item { item: Some(TrayItem::DesktopIcons), .. })
+                    matches!(
+                        entry,
+                        Entry::Item {
+                            item: Some(TrayItem::DesktopIcons),
+                            ..
+                        }
+                    )
                 })
                 .expect("the row is there");
             assert_eq!(entries[at - 1], Entry::Separator);

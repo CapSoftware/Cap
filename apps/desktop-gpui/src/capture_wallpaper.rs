@@ -260,7 +260,10 @@ mod tests {
             IMAGE_KEY: "/tmp/sea.jpg",
             FOLLOWS_SPACES_KEY: false,
         })));
-        assert_eq!(image.source, Source::Image(Some(PathBuf::from("/tmp/sea.jpg"))));
+        assert_eq!(
+            image.source,
+            Source::Image(Some(PathBuf::from("/tmp/sea.jpg")))
+        );
         assert!(!image.follows_spaces);
 
         let no_file = Settings::from_section(&section(json!({ KIND_KEY: "image", IMAGE_KEY: "" })));

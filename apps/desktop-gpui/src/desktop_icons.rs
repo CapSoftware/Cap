@@ -289,9 +289,19 @@ mod windows_listview {
                 if after.is_null() {
                     return None;
                 }
-                view = FindWindowExW(after, std::ptr::null_mut(), defview.as_ptr(), std::ptr::null());
+                view = FindWindowExW(
+                    after,
+                    std::ptr::null_mut(),
+                    defview.as_ptr(),
+                    std::ptr::null(),
+                );
             }
-            let list = FindWindowExW(view, std::ptr::null_mut(), listview.as_ptr(), std::ptr::null());
+            let list = FindWindowExW(
+                view,
+                std::ptr::null_mut(),
+                listview.as_ptr(),
+                std::ptr::null(),
+            );
             (!list.is_null()).then_some(list)
         }
     }
@@ -335,7 +345,10 @@ impl gpui::Render for IconCover {
         _window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
-        use gpui::{InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _};
+        use gpui::{
+            InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _,
+            Styled as _,
+        };
 
         gpui::div()
             .id("desktop-icon-cover")
@@ -473,9 +486,7 @@ fn hide(cx: &mut App) {
     let covers = std::mem::take(&mut state(cx).covers);
     state(cx).shown = false;
     for cover in covers {
-        cover
-            .update(cx, |_, window, _| window.remove_window())
-            .ok();
+        cover.update(cx, |_, window, _| window.remove_window()).ok();
     }
 }
 
@@ -604,7 +615,9 @@ fn move_to_desktop(paths: &[PathBuf]) {
         let destination = unique_destination(&desktop, Path::new(name));
         let moved = std::fs::rename(path, &destination).or_else(|_| {
             if path.is_dir() {
-                Err(std::io::Error::other("folders are only moved within a volume"))
+                Err(std::io::Error::other(
+                    "folders are only moved within a volume",
+                ))
             } else {
                 std::fs::copy(path, &destination).map(|_| ())
             }

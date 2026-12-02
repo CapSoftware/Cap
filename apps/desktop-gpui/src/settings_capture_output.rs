@@ -3,8 +3,8 @@
 
 use gpui::{
     AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, MouseDownEvent,
-    MouseMoveEvent, ParentElement as _, Pixels, Point, StatefulInteractiveElement as _, Styled as _,
-    div, px,
+    MouseMoveEvent, ParentElement as _, Pixels, Point, StatefulInteractiveElement as _,
+    Styled as _, div, px,
 };
 use serde_json::Value;
 
@@ -367,31 +367,36 @@ impl SettingsWindow {
             .flex()
             .items_center()
             .gap(px(8.))
-            .children(capture_wallpaper::SWATCHES.iter().enumerate().map(|(index, color)| {
-                let color = *color;
-                let selected = color == current;
-                div()
-                    .id(("capture-wallpaper-swatch", index))
-                    .size(px(20.))
-                    .rounded_full()
-                    .bg(gpui::rgb(swatch_rgb(color)))
-                    .border_2()
-                    .border_color(if selected {
-                        Hsla::from(theme.blue_9)
-                    } else {
-                        theme.settings_border()
-                    })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.capture_output.wallpaper.source = Source::Color(color);
-                        this.write(
-                            capture_wallpaper::COLOR_KEY,
-                            Value::from(capture_wallpaper::to_hex(color)),
-                            cx,
-                        );
-                        cx.defer(desktop_icons::wallpaper_changed);
-                    }))
-            }))
+            .children(
+                capture_wallpaper::SWATCHES
+                    .iter()
+                    .enumerate()
+                    .map(|(index, color)| {
+                        let color = *color;
+                        let selected = color == current;
+                        div()
+                            .id(("capture-wallpaper-swatch", index))
+                            .size(px(20.))
+                            .rounded_full()
+                            .bg(gpui::rgb(swatch_rgb(color)))
+                            .border_2()
+                            .border_color(if selected {
+                                Hsla::from(theme.blue_9)
+                            } else {
+                                theme.settings_border()
+                            })
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.capture_output.wallpaper.source = Source::Color(color);
+                                this.write(
+                                    capture_wallpaper::COLOR_KEY,
+                                    Value::from(capture_wallpaper::to_hex(color)),
+                                    cx,
+                                );
+                                cx.defer(desktop_icons::wallpaper_changed);
+                            }))
+                    }),
+            )
             .into_any_element();
         self.setting_row(tr::capture_output::color(), None, swatches)
     }

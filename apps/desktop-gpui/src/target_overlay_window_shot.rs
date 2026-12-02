@@ -28,7 +28,10 @@ const OUTLINE_ALPHA: f32 = 0.9;
 const CLICK_CATCHER_ALPHA: f32 = 0.004;
 
 impl OverlayWindow {
-    pub(super) fn render_window_shot_variant(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn render_window_shot_variant(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let bounds = self
             .select
             .read(cx)
@@ -69,5 +72,8 @@ fn highlight(bounds: AreaRect) -> impl IntoElement {
         .rounded(px(OUTLINE_RADIUS))
         .bg(Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), TINT_ALPHA))
         .border_2()
-        .border_color(Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), OUTLINE_ALPHA))
+        .border_color(Theme::with_alpha(
+            rgb(Theme::TARGET_HIGHLIGHT),
+            OUTLINE_ALPHA,
+        ))
 }
