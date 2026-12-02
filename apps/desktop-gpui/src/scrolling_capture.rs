@@ -1717,18 +1717,19 @@ impl Render for Guide {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (title, lines) = guide_page(self.page);
         let last = self.page + 1 == GUIDE_PAGES;
-        let mut body = div().flex().flex_col().gap(px(10.));
+        let mut body = div().w_full().flex().flex_col().gap(px(10.));
         for (index, line) in lines.into_iter().enumerate() {
             let bullet = self.page + 1 == GUIDE_PAGES && index > 0;
             body = body.child(
                 div()
+                    .w_full()
                     .flex()
                     .gap(px(8.))
                     .text_size(px(15.))
                     .line_height(px(22.))
                     .text_color(gpui::hsla(0., 0., 0.32, 1.))
-                    .when(bullet, |this| this.child("•"))
-                    .child(line),
+                    .when(bullet, |this| this.child(div().flex_none().child("•")))
+                    .child(div().flex_1().min_w_0().child(line)),
             );
         }
         let dots = div()
