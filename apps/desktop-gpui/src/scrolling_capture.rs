@@ -591,6 +591,8 @@ fn scroll_events_allowed() -> bool {
 mod mac {
     use std::ffi::c_void;
 
+    use core_foundation::base::TCFType;
+    use core_foundation::data::{CFData, CFDataRef};
     use scap_targets::DisplayId;
 
     use super::Rect;
@@ -617,19 +619,21 @@ mod mac {
         size: CGSize,
     }
 
+    type CGImageRef = *const c_void;
+
     const SCROLL_UNIT_PIXEL: u32 = 0;
     const HID_EVENT_TAP: u32 = 0;
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
-        fn CGDisplayCreateImageForRect(display: u32, rect: CGRect) -> *mut c_void;
-        fn CGImageGetWidth(image: *mut c_void) -> usize;
-        fn CGImageGetHeight(image: *mut c_void) -> usize;
-        fn CGImageGetBytesPerRow(image: *mut c_void) -> usize;
-        fn CGImageGetBitsPerPixel(image: *mut c_void) -> usize;
-        fn CGImageGetDataProvider(image: *mut c_void) -> *mut c_void;
-        fn CGDataProviderCopyData(provider: *mut c_void) -> *const c_void;
-        fn CGImageRelease(image: *mut c_void);
+        fn CGDisplayCreateImageForRect(display: u32, rect: CGRect) -> CGImageRef;
+        fn CGImageGetWidth(image: CGImageRef) -> usize;
+        fn CGImageGetHeight(image: CGImageRef) -> usize;
+        fn CGImageGetBytesPerRow(image: CGImageRef) -> usize;
+        fn CGImageGetBitsPerPixel(image: CGImageRef) -> usize;
+        fn CGImageGetDataProvider(image: CGImageRef) -> *const c_void;
+        fn CGDataProviderCopyData(provider: *const c_void) -> CFDataRef;
+        fn CGImageRelease(image: CGImageRef);
         fn CGEventCreate(source: *const c_void) -> *mut c_void;
         fn CGEventGetLocation(event: *mut c_void) -> CGPoint;
         fn CGEventCreateScrollWheelEvent2(
@@ -648,8 +652,6 @@ mod mac {
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
-        fn CFDataGetBytePtr(data: *const c_void) -> *const u8;
-        fn CFDataGetLength(data: *const c_void) -> isize;
         fn CFRelease(object: *const c_void);
     }
 
@@ -679,7 +681,7 @@ mod mac {
         }
     }
 
-    unsafe fn copy_bgra(image: *mut c_void) -> Option<Frame> {
+    unsafe fn copy_bgra(image: CGImageRef) -> Option<Frame> {
         let (width, height, stride, bits) = unsafe {
             (
                 CGImageGetWidth(image),
@@ -695,20 +697,17 @@ mod mac {
         if data.is_null() {
             return None;
         }
-        let bytes = unsafe {
-            let length = CFDataGetLength(data).max(0) as usize;
-            std::slice::from_raw_parts(CFDataGetBytePtr(data), length)
-        };
+        let data = unsafe { CFData::wrap_under_create_rule(data) };
+        let bytes = data.bytes();
+        if bytes.len() < stride * (height - 1) + width * 4 {
+            return None;
+        }
         let mut rgba = Vec::with_capacity(width * height * 4);
-        if bytes.len() >= stride * (height - 1) + width * 4 {
-            for row in 0..height {
-                let line = &bytes[row * stride..row * stride + width * 4];
-                for pixel in line.chunks_exact(4) {
-                    rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
-                }
+        for row in bytes.chunks(stride).take(height) {
+            for pixel in row[..width * 4].chunks_exact(4) {
+                rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
             }
         }
-        unsafe { CFRelease(data) };
         Frame::new(width as u32, height as u32, rgba)
     }
 
