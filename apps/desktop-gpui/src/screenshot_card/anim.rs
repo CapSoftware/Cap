@@ -1,0 +1,244 @@
+//! The card's motion: curves and timings measured from the reference at
+//! 60 fps. Every animated value is computed from when its change started, so
+//! a frame drawn late lands where it should and nothing drifts.
+
+use std::time::{Duration, Instant};
+
+/// A CSS cubic-bezier timing curve from (0,0) to (1,1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bezier {
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+}
+
+impl Bezier {
+    pub const fn new(x1: f32, y1: f32, x2: f32, y2: f32) -> Self {
+        Self { x1, y1, x2, y2 }
+    }
+
+    fn sample(a1: f32, a2: f32, s: f32) -> f32 {
+        let inv = 1. - s;
+        3. * inv * inv * s * a1 + 3. * inv * s * s * a2 + s * s * s
+    }
+
+    fn slope(a1: f32, a2: f32, s: f32) -> f32 {
+        let inv = 1. - s;
+        3. * inv * inv * a1 + 6. * inv * s * (a2 - a1) + 3. * s * s * (1. - a2)
+    }
+
+    /// The curve's value at time fraction `t` (clamped to 0..=1).
+    pub fn at(&self, t: f32) -> f32 {
+        let t = t.clamp(0., 1.);
+        if t == 0. || t == 1. {
+            return t;
+        }
+        // Newton on x(s) = t, falling back to bisection where the slope is flat.
+        let mut s = t;
+        for _ in 0..8 {
+            let x = Self::sample(self.x1, self.x2, s) - t;
+            if x.abs() < 1e-5 {
+                return Self::sample(self.y1, self.y2, s);
+            }
+            let d = Self::slope(self.x1, self.x2, s);
+            if d.abs() < 1e-6 {
+                break;
+            }
+            s = (s - x / d).clamp(0., 1.);
+        }
+        let (mut lo, mut hi) = (0f32, 1f32);
+        s = t;
+        for _ in 0..30 {
+            let x = Self::sample(self.x1, self.x2, s);
+            if (x - t).abs() < 1e-5 {
+                break;
+            }
+            if x < t {
+                lo = s;
+            } else {
+                hi = s;
+            }
+            s = (lo + hi) / 2.;
+        }
+        Self::sample(self.y1, self.y2, s)
+    }
+}
+
+/// CSS `ease`.
+pub const EASE: Bezier = Bezier::new(0.25, 0.1, 0.25, 1.);
+pub const EASE_IN: Bezier = Bezier::new(0.42, 0., 1., 1.);
+pub const EASE_OUT: Bezier = Bezier::new(0., 0., 0.58, 1.);
+pub const EASE_IN_OUT: Bezier = Bezier::new(0.42, 0., 0.58, 1.);
+/// The stack coming back up from the tab, with its ~3 % overshoot.
+pub const RESTORE: Bezier = Bezier::new(0.30, 0.59, 0.56, 1.17);
+
+pub const APPEAR: Duration = Duration::from_millis(280);
+pub const OUTLINE_IN: Duration = Duration::from_millis(210);
+pub const OUTLINE_HOLD: Duration = Duration::from_millis(1100);
+pub const OUTLINE_OUT: Duration = Duration::from_millis(2600);
+pub const HOVER_IN: Duration = Duration::from_millis(200);
+pub const HOVER_OUT: Duration = Duration::from_millis(190);
+/// How long Copy and Save show ✓ before the card leaves.
+pub const CHECK: Duration = Duration::from_millis(200);
+pub const LEAVE: Duration = Duration::from_millis(285);
+pub const HIDE: Duration = Duration::from_millis(300);
+pub const RESTORE_TIME: Duration = Duration::from_millis(250);
+pub const DRAG_DIM: Duration = Duration::from_millis(180);
+pub const DRAG_UNDIM: Duration = Duration::from_millis(400);
+/// The source card's opacity while it is dragged.
+pub const DRAGGED: f32 = 0.5;
+pub const TOOLTIP_DELAY: Duration = Duration::from_millis(2080);
+pub const TOOLTIP_IN: Duration = Duration::from_millis(95);
+
+/// How far through `length` the time since `since` is, 0..=1.
+pub fn progress(since: Instant, now: Instant, length: Duration) -> f32 {
+    if length.is_zero() {
+        return 1.;
+    }
+    (now.saturating_duration_since(since).as_secs_f32() / length.as_secs_f32()).clamp(0., 1.)
+}
+
+/// A critically damped spring from 0 to 1, `omega` in rad/s.
+pub fn spring(elapsed: Duration, omega: f32) -> f32 {
+    let t = elapsed.as_secs_f32();
+    (1. - (1. + omega * t) * (-omega * t).exp()).clamp(0., 1.)
+}
+
+/// The drag dim's spring, fitted at ω 33.7 (ζ ≈ 1).
+pub const DRAG_SPRING_OMEGA: f32 = 33.7;
+
+/// The newest card's outline: in, held, then a slow fade. Zero once done.
+pub fn outline(elapsed: Duration) -> f32 {
+    if elapsed < OUTLINE_IN {
+        return EASE_OUT.at(elapsed.as_secs_f32() / OUTLINE_IN.as_secs_f32());
+    }
+    let after_in = elapsed - OUTLINE_IN;
+    if after_in < OUTLINE_HOLD {
+        return 1.;
+    }
+    let fading = after_in - OUTLINE_HOLD;
+    (1. - fading.as_secs_f32() / OUTLINE_OUT.as_secs_f32()).clamp(0., 1.)
+}
+
+pub fn outline_done(elapsed: Duration) -> bool {
+    elapsed >= OUTLINE_IN + OUTLINE_HOLD + OUTLINE_OUT
+}
+
+/// A value that eases between 0 (off) and 1 (on) when it flips, starting
+/// from wherever it was.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Toggle {
+    on: bool,
+    since: Option<Instant>,
+    from: f32,
+}
+
+impl Default for Toggle {
+    fn default() -> Self {
+        Self {
+            on: false,
+            since: None,
+            from: 0.,
+        }
+    }
+}
+
+impl Toggle {
+    pub fn level(&self, now: Instant) -> f32 {
+        let Some(since) = self.since else {
+            return if self.on { 1. } else { 0. };
+        };
+        let (length, target) = if self.on {
+            (HOVER_IN, 1.)
+        } else {
+            (HOVER_OUT, 0.)
+        };
+        let p = EASE.at(progress(since, now, length));
+        self.from + (target - self.from) * p
+    }
+
+    pub fn settled(&self, now: Instant) -> bool {
+        let length = if self.on { HOVER_IN } else { HOVER_OUT };
+        self.since
+            .is_none_or(|since| now.saturating_duration_since(since) >= length)
+    }
+
+    pub fn set(&mut self, on: bool, now: Instant) {
+        if self.on == on {
+            return;
+        }
+        self.from = self.level(now);
+        self.on = on;
+        self.since = Some(now);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_curves_hit_known_points() {
+        for curve in [EASE, EASE_IN, EASE_OUT, EASE_IN_OUT, RESTORE] {
+            assert_eq!(curve.at(0.), 0.);
+            assert_eq!(curve.at(1.), 1.);
+        }
+        // CSS ease at the halfway time is ~0.802.
+        assert!((EASE.at(0.5) - 0.8024).abs() < 0.002, "{}", EASE.at(0.5));
+        assert!((EASE_IN_OUT.at(0.5) - 0.5).abs() < 0.001);
+        assert!(EASE_IN.at(0.3) < 0.3 && EASE_OUT.at(0.3) > 0.3);
+    }
+
+    #[test]
+    fn curves_rise_monotonically_except_the_restore_overshoot() {
+        for curve in [EASE, EASE_IN, EASE_OUT, EASE_IN_OUT] {
+            let mut last = 0.;
+            for i in 0..=100 {
+                let v = curve.at(i as f32 / 100.);
+                assert!(v + 1e-4 >= last, "{curve:?} at {i}");
+                last = v;
+            }
+        }
+        let peak = (0..=200)
+            .map(|i| RESTORE.at(i as f32 / 200.))
+            .fold(0f32, f32::max);
+        assert!((1.02..1.05).contains(&peak), "restore peaks at {peak}");
+    }
+
+    #[test]
+    fn the_outline_comes_in_holds_and_fades_out() {
+        assert_eq!(outline(Duration::ZERO), 0.);
+        assert!(outline(Duration::from_millis(105)) > 0.5);
+        assert_eq!(outline(Duration::from_millis(210)), 1.);
+        assert_eq!(outline(Duration::from_millis(1300)), 1.);
+        let mid = outline(Duration::from_millis(210 + 1100 + 1300));
+        assert!((mid - 0.5).abs() < 0.01, "{mid}");
+        assert_eq!(outline(Duration::from_millis(3910)), 0.);
+        assert!(outline_done(Duration::from_millis(3910)));
+        assert!(!outline_done(Duration::from_millis(3900)));
+    }
+
+    #[test]
+    fn the_drag_spring_is_nearly_settled_by_180_ms() {
+        assert_eq!(spring(Duration::ZERO, DRAG_SPRING_OMEGA), 0.);
+        assert!(spring(DRAG_DIM, DRAG_SPRING_OMEGA) > 0.9);
+    }
+
+    #[test]
+    fn hover_eases_from_wherever_it_was() {
+        let start = Instant::now();
+        let mut hover = Toggle::default();
+        assert_eq!(hover.level(start), 0.);
+        hover.set(true, start);
+        assert_eq!(hover.level(start), 0.);
+        let half = start + HOVER_IN / 2;
+        let mid = hover.level(half);
+        assert!((mid - 0.8024).abs() < 0.01, "{mid}");
+        hover.set(false, half);
+        assert!((hover.level(half) - mid).abs() < 1e-4, "no jump on reversal");
+        assert_eq!(hover.level(half + HOVER_OUT), 0.);
+        assert!(hover.settled(half + HOVER_OUT));
+        assert!(!hover.settled(half + HOVER_OUT / 2));
+    }
+}

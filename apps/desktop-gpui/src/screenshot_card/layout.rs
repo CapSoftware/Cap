@@ -50,10 +50,26 @@ pub fn max_cards(work_area: Bounds<Pixels>, screen_bottom: Pixels, card_height: 
     ((room / (card_height + GAP)).floor() as usize).max(1)
 }
 
+/// The window reaches the screen edge on its side, so a card leaving that
+/// way slides all the way off the screen instead of being cut at the window.
 fn side_left(work_area: Bounds<Pixels>, side: Side, width: Pixels) -> Pixels {
     match side {
-        Side::Left => work_area.origin.x + px(EDGE - PADDING),
-        Side::Right => work_area.origin.x + work_area.size.width - width - px(EDGE - PADDING),
+        Side::Left => work_area.origin.x,
+        Side::Right => work_area.origin.x + work_area.size.width - width,
+    }
+}
+
+/// The window's width around a card: the edge gap on the screen side,
+/// shadow room on the other.
+pub fn stack_width(card_width: f32) -> f32 {
+    card_width + EDGE + PADDING
+}
+
+/// From the window's left edge to the cards'.
+pub fn card_inset(side: Side) -> f32 {
+    match side {
+        Side::Left => EDGE,
+        Side::Right => PADDING,
     }
 }
 
@@ -68,7 +84,7 @@ pub fn stack_bounds(
     cards: usize,
     lifted: f32,
 ) -> Bounds<Pixels> {
-    let width = px(card_width + PADDING * 2.);
+    let width = px(stack_width(card_width));
     let height = px(stack_height(cards.max(1), card_height)).min(work_area.size.height);
     let bottom = first_card_bottom(work_area, screen_bottom) + px(PADDING) - px(lifted.max(0.));
     Bounds {
@@ -216,17 +232,19 @@ mod tests {
     #[test]
     fn the_first_card_sits_40_in_and_101_above_the_screen_bottom() {
         let left = stack_bounds(work_area(), px(SCREEN_BOTTOM), Side::Left, 210., 150., 1, 0.);
-        assert_eq!(left.origin.x + px(PADDING), px(EDGE));
+        assert_eq!(left.origin.x, px(0.), "the window reaches the screen edge");
+        assert_eq!(left.origin.x + px(card_inset(Side::Left)), px(EDGE));
         assert_eq!(
             left.origin.y + left.size.height - px(PADDING),
             px(SCREEN_BOTTOM - BOTTOM)
         );
-        assert_eq!(left.size.width, px(210. + PADDING * 2.));
+        assert_eq!(left.size.width, px(210. + EDGE + PADDING));
         assert_eq!(left.size.height, px(150. + PADDING * 2.));
 
         let right = stack_bounds(work_area(), px(SCREEN_BOTTOM), Side::Right, 210., 150., 1, 0.);
+        assert_eq!(right.origin.x + right.size.width, px(1440.));
         assert_eq!(
-            right.origin.x + right.size.width - px(PADDING),
+            right.origin.x + px(card_inset(Side::Right)) + px(210.),
             px(1440. - EDGE)
         );
     }

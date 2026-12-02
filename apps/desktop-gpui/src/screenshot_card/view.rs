@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Context, Entity, FontWeight, Hsla,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity, FontWeight,
+    Hsla,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit,
     ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, SharedString,
     StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Window, div, img,
@@ -11,7 +12,7 @@ use gpui::{
 };
 
 use super::{
-    Card, CardState, Job, Key, Stack, Then, layout,
+    Card, CardState, Job, Key, Stack, Then, anim, layout,
     native::{self, MenuRow},
     settings::{self, SaveButton},
 };
@@ -25,7 +26,6 @@ const RADIUS: f32 = 10.;
 const CORNER_BUTTON: f32 = 24.;
 const CORNER_INSET: f32 = 5.;
 const DRAG_THRESHOLD: f32 = 4.;
-const APPEAR: Duration = Duration::from_millis(250);
 const PILL_HEIGHT: f32 = 29.;
 const PILL_GAP: f32 = 8.;
 
@@ -225,36 +225,46 @@ impl CardView {
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let theme = self.theme;
-        let fill: Hsla = gpui::white().opacity(0.92);
-        let icon_color: Hsla = gpui::black().opacity(0.85);
+        let id: gpui::ElementId = id.into();
+        let group: SharedString = format!("{id:?}").into();
+        // The disc stays put; only the glyph lightens under the pointer.
         div()
-            .id(id.into())
+            .id(id)
+            .group(group.clone())
             .size(px(CORNER_BUTTON))
             .flex()
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(fill)
-            .shadow_sm()
+            .bg(gpui::rgb(0xd7d7d9))
             .cursor_pointer()
-            .hover(|style| style.bg(gpui::white()))
-            .active(|style| style.bg(gpui::white().opacity(0.8)))
-            .child(svg().path(icon).size(px(12.)).text_color(icon_color))
+            .child(
+                svg()
+                    .path(icon)
+                    .size(px(12.))
+                    .text_color(gpui::rgb(0x121212))
+                    .group_hover(group, |style| style.text_color(gpui::rgb(0x353535))),
+            )
+            .tooltip_show_delay(anim::TOOLTIP_DELAY)
             .tooltip(move |_, cx| {
                 let tip = ui::Tooltip::new(&theme, label);
-                match key {
-                    Some(key) => tip.keys(key.chips().iter().copied()).view(cx),
-                    None => tip.view(cx),
-                }
+                let tip = match key {
+                    Some(key) => tip.keys(key.chips().iter().copied()),
+                    None => tip,
+                };
+                fade_in(tip, cx)
             })
             .on_click(on_click)
             .into_any_element()
     }
 
+    /// Copy and Save: no hover state, a darker fill while pressed, and ✓
+    /// in place of the label once done.
     fn pill(
         &self,
         id: impl Into<gpui::ElementId>,
         label: &'static str,
+        done: bool,
         tooltip: &'static str,
         key: Key,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
@@ -268,41 +278,92 @@ impl CardView {
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(gpui::white().opacity(0.92))
+            .bg(gpui::rgb(0xd1dade))
             .text_color(gpui::black().opacity(0.88))
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
-            .shadow_sm()
             .cursor_pointer()
-            .hover(|style| style.bg(gpui::white()))
-            .active(|style| style.bg(gpui::white().opacity(0.8)))
-            .child(label)
+            .active(|style| style.bg(gpui::rgb(0xb9bec3)))
+            .map(|this| {
+                if done {
+                    this.child(
+                        svg()
+                            .path("icons/check.svg")
+                            .size(px(14.))
+                            .text_color(gpui::black().opacity(0.88)),
+                    )
+                } else {
+                    this.child(label)
+                }
+            })
+            .tooltip_show_delay(anim::TOOLTIP_DELAY)
             .tooltip(move |_, cx| {
-                ui::Tooltip::new(&theme, tooltip)
-                    .keys(key.chips().iter().copied())
-                    .view(cx)
+                fade_in(
+                    ui::Tooltip::new(&theme, tooltip).keys(key.chips().iter().copied()),
+                    cx,
+                )
             })
             .on_click(on_click)
             .into_any_element()
     }
 
+    /// One card at `now`. Returns it and whether anything on it is still
+    /// moving, so the window keeps drawing frames until it settles.
     fn render_card(
         &self,
         card: &CardSnapshot,
         newest: bool,
         layout: (f32, f32, settings::Side),
-        reduce_motion: bool,
+        motion: Motion,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (AnyElement, bool) {
         let (width, height, side) = layout;
+        let Motion {
+            now,
+            reduce,
+            stack_y,
+            leave_distance,
+        } = motion;
         let id = card.id;
         let group: SharedString = format!("screenshot-card-{id}").into();
         let idle = card.state == CardState::Idle;
-        let (shown_hovered, dragging) = {
-            let stack = self.model.read(cx);
-            (stack.shown_hovered == Some(id), stack.dragging == Some(id))
+        let shown_hovered = self.model.read(cx).shown_hovered == Some(id);
+        let mut animating = false;
+
+        let appear = anim::progress(card.added, now, anim::APPEAR);
+        animating |= appear < 1.;
+        let appear = if reduce { 1. } else { anim::EASE_IN_OUT.at(appear) };
+
+        let since_added = now.saturating_duration_since(card.added);
+        let outline = if newest && !reduce {
+            animating |= !anim::outline_done(since_added);
+            anim::outline(since_added)
+        } else {
+            0.
         };
-        let offset = layout::swipe_offset(card.swipe_dx, side);
+
+        animating |= !card.hover.settled(now);
+        let hover = if shown_hovered && card.leaving.is_none() {
+            1.
+        } else {
+            card.hover.level(now)
+        };
+
+        let offset = match card.leaving {
+            Some((since, from)) => {
+                let p = anim::progress(since, now, anim::LEAVE);
+                animating |= p < 1.;
+                from + (leave_distance - from) * anim::EASE_IN.at(p)
+            }
+            None => layout::swipe_offset(card.swipe_dx, side),
+        };
+
+        let opacity = super::dim_opacity(card.dim, now);
+        if let Some((since, _, _, length, spring)) = card.dim {
+            let length = if spring { length * 2 } else { length };
+            animating |= now.saturating_duration_since(since) < length;
+        }
+        let checked = |job: Job| card.check.is_some_and(|(done, _)| done == job);
         let thumbnail = card.sharp.clone().unwrap_or_else(|| card.png.clone());
         let blurred = card.blurred.clone();
 
@@ -318,10 +379,7 @@ impl CardView {
             .inset_0()
             .rounded(px(RADIUS))
             .overflow_hidden()
-            .opacity(if shown_hovered && idle { 1. } else { 0. })
-            .when(idle, |this| {
-                this.group_hover(group.clone(), |style| style.opacity(1.))
-            })
+            .opacity(if idle { hover } else { 0. })
             .when_some(blurred, |this, blurred| {
                 this.child(
                     img(blurred)
@@ -337,7 +395,7 @@ impl CardView {
                     .absolute()
                     .inset_0()
                     .rounded(px(RADIUS))
-                    .bg(gpui::black().opacity(0.32)),
+                    .bg(gpui::black().opacity(0.52)),
             )
             .child(
                 div()
@@ -351,6 +409,7 @@ impl CardView {
                     .child(self.pill(
                         ("screenshot-card-copy", id),
                         tr::screenshot_card::copy(),
+                        checked(Job::Copy),
                         tr::screenshot_card::copy_tooltip(),
                         Key::Copy,
                         cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
@@ -361,6 +420,7 @@ impl CardView {
                     .child(self.pill(
                         ("screenshot-card-save", id),
                         tr::screenshot_card::save(),
+                        checked(Job::Save),
                         tr::screenshot_card::save_tooltip(),
                         Key::Save,
                         cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -431,7 +491,10 @@ impl CardView {
                     )),
             );
 
-        let status = card.state.title().map(|title| {
+        // Copy and Save answer in their pill; only Upload and failures take
+        // over the card.
+        let quiet = matches!(card.state, CardState::Busy(Job::Copy | Job::Save));
+        let status = card.state.title().filter(|_| !quiet).map(|title| {
             let failed = match &card.state {
                 CardState::Failed(_, message) => Some(crate::i18n::messages::localize(message)),
                 _ => None,
@@ -497,26 +560,27 @@ impl CardView {
             .w(px(width))
             .h(px(height))
             .left(px(offset))
+            .top(px(stack_y))
             .rounded(px(RADIUS))
-            .map(|this| {
-                if newest {
-                    // The newest card's 2 pt outline.
-                    this.border_2().border_color(gpui::rgb(0x7697de))
-                } else {
-                    this.border_1().border_color(gpui::black().opacity(0.2))
-                }
-            })
+            .border_1()
+            .border_color(gpui::black().opacity(0.2))
             .bg(self.theme.gray_12)
             .shadow_lg()
             .cursor_pointer()
-            .opacity(if dragging {
-                0.5
-            } else {
-                1. - (offset.abs() / (width * 1.2)).min(0.8)
-            })
+            .opacity(appear * opacity)
             .child(image)
             .child(controls)
             .when_some(status, |this, status| this.child(status))
+            .when(outline > 0., |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(RADIUS))
+                        .border_2()
+                        .border_color(Hsla::from(gpui::rgb(0x5990e6)).opacity(outline)),
+                )
+            })
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let hovered = *hovered;
                 this.update_stack(cx, |stack, cx| stack.set_hovered(id, hovered, cx));
@@ -572,24 +636,7 @@ impl CardView {
                 });
             }));
 
-        if reduce_motion || card.added.elapsed() > APPEAR * 2 {
-            return card_element.into_any_element();
-        }
-        // In from the screen edge it sits against.
-        let travel = width + layout::EDGE + layout::PADDING;
-        let from = match side {
-            settings::Side::Left => -travel,
-            settings::Side::Right => travel,
-        };
-        card_element
-            .with_animation(
-                ("screenshot-card-appear", id),
-                Animation::new(APPEAR).with_easing(gpui::ease_out_quint()),
-                move |element, delta| {
-                    element.left(px(offset + from * (1. - delta)))
-                },
-            )
-            .into_any_element()
+        (card_element.into_any_element(), animating)
     }
 
     /// The folded stack: a strip at the bottom edge, a frosted look at the
@@ -665,22 +712,62 @@ impl Render for CardView {
         if folded {
             return self.render_tab(cx);
         }
-        let reduce_motion = cx.reduce_motion();
-        let cards: Vec<CardSnapshot> = self
-            .model
-            .read(cx)
-            .visible_cards()
-            .map(CardSnapshot::from)
-            .collect();
-        let newest_indicator = cards.len() > 1;
+        let now = std::time::Instant::now();
+        let reduce = cx.reduce_motion();
+        let (cards, fold_anim, leave_distance): (Vec<CardSnapshot>, _, _) = {
+            let stack = self.model.read(cx);
+            (
+                stack.visible_cards().map(CardSnapshot::from).collect(),
+                stack.fold_anim,
+                stack.leave_distance(),
+            )
+        };
+        // Sliding into the tab, or back out of it.
+        let height = f32::from(window.viewport_size().height);
+        let mut animating = false;
+        let stack_y = match fold_anim {
+            Some((since, hiding)) => {
+                let p = if reduce {
+                    1.
+                } else {
+                    anim::progress(
+                        since,
+                        now,
+                        if hiding { anim::HIDE } else { anim::RESTORE_TIME },
+                    )
+                };
+                animating |= p < 1.;
+                if hiding {
+                    height * anim::EASE_OUT.at(p)
+                } else {
+                    height * (1. - anim::RESTORE.at(p))
+                }
+            }
+            None => 0.,
+        };
+        let motion = Motion {
+            now,
+            reduce,
+            stack_y,
+            leave_distance,
+        };
         let elements: Vec<AnyElement> = cards
             .iter()
             .enumerate()
             .map(|(index, card)| {
-                let newest = index == 0 && newest_indicator;
-                self.render_card(card, newest, card_layout, reduce_motion, cx)
+                let (element, moving) =
+                    self.render_card(card, index == 0, card_layout, motion, cx);
+                animating |= moving;
+                element
             })
             .collect();
+        if animating {
+            window.request_animation_frame();
+        }
+        let (inset_left, inset_right) = match card_layout.2 {
+            settings::Side::Left => (layout::EDGE, layout::PADDING),
+            settings::Side::Right => (layout::PADDING, layout::EDGE),
+        };
         div()
             .id("screenshot-card-stack")
             .size_full()
@@ -705,7 +792,10 @@ impl Render for CardView {
                 }
                 this.update_stack(cx, |stack, cx| stack.swipe(id, phase, dx, dy, cx));
             }))
-            .p(px(layout::PADDING))
+            .pt(px(layout::PADDING))
+            .pb(px(layout::PADDING))
+            .pl(px(inset_left))
+            .pr(px(inset_right))
             .font_family(crate::theme::UI_FONT)
             .locale_font()
             .font_weight(FontWeight::MEDIUM)
@@ -716,7 +806,22 @@ impl Render for CardView {
 
 /// The parts of a [`Card`] the view draws, copied out so drawing does not
 /// hold the stack borrowed.
+/// What every card on screen needs to know about this frame.
+#[derive(Clone, Copy)]
+struct Motion {
+    now: std::time::Instant,
+    reduce: bool,
+    /// The whole stack's slide into or out of the tab.
+    stack_y: f32,
+    /// Where a leaving card ends up, past the screen edge.
+    leave_distance: f32,
+}
+
 struct CardSnapshot {
+    hover: anim::Toggle,
+    leaving: Option<(std::time::Instant, f32)>,
+    check: Option<(Job, std::time::Instant)>,
+    dim: Option<(std::time::Instant, f32, f32, Duration, bool)>,
     id: u64,
     png: std::path::PathBuf,
     sharp: Option<std::path::PathBuf>,
@@ -729,6 +834,10 @@ struct CardSnapshot {
 impl From<&Card> for CardSnapshot {
     fn from(card: &Card) -> Self {
         Self {
+            hover: card.hover,
+            leaving: card.leaving,
+            check: card.check,
+            dim: card.dim,
             id: card.id,
             png: card.png.clone(),
             sharp: card.sharp.clone(),
@@ -737,5 +846,31 @@ impl From<&Card> for CardSnapshot {
             added: card.added,
             swipe_dx: card.swipe_dx,
         }
+    }
+}
+
+/// A tooltip that fades in over the measured 95 ms. Each one gets its own
+/// animation id, so every showing fades in rather than only the first.
+fn fade_in(tooltip: ui::Tooltip, cx: &mut App) -> gpui::AnyView {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let inner = cx.new(|_| tooltip);
+    cx.new(|_| FadeIn { inner, id }).into()
+}
+
+struct FadeIn {
+    inner: Entity<ui::Tooltip>,
+    id: u64,
+}
+
+impl Render for FadeIn {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let ease = anim::EASE;
+        div().child(self.inner.clone()).with_animation(
+            ("screenshot-card-tooltip", self.id),
+            Animation::new(anim::TOOLTIP_IN).with_easing(move |t| ease.at(t)),
+            |element, delta| element.opacity(delta),
+        )
     }
 }

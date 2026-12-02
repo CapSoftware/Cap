@@ -12,6 +12,7 @@
 //! What happens after a capture (card, copy, save, upload, editor) is read
 //! from [`settings`].
 
+pub(crate) mod anim;
 mod hover_keys;
 mod layout;
 mod native;
@@ -117,6 +118,16 @@ pub(crate) struct Card {
     pub swipe_dx: f32,
     pub swipe_dy: f32,
     pub swiping: bool,
+    /// Pointer over it: blur, dim and the controls ease in and out together.
+    pub hover: anim::Toggle,
+    /// Sliding out after a close: when it started and the x offset it
+    /// started from.
+    pub leaving: Option<(Instant, f32)>,
+    /// Copy or Save just worked: its pill shows ✓ for a moment.
+    pub check: Option<(Job, Instant)>,
+    /// Opacity easing to a new value: start, from, to, how long, and
+    /// whether it follows the drag spring instead of CSS ease.
+    pub dim: Option<(Instant, f32, f32, Duration, bool)>,
     /// A save panel is open for it: auto-close and the stack limit leave it.
     choosing: bool,
     /// After Capture's Save is still writing; counts as work in flight.
@@ -159,6 +170,8 @@ pub(crate) struct Stack {
     pub shown_hovered: Option<u64>,
     /// The card being dragged out, drawn faded until the drag ends.
     pub dragging: Option<u64>,
+    /// The stack sliding into the tab (`true`) or back out of it.
+    pub fold_anim: Option<(Instant, bool)>,
     /// Where the open window sits, for placing the preview beside a card.
     placed: Option<Placed>,
     preview: Option<(u64, WindowHandle<preview::PreviewView>)>,
@@ -863,6 +876,10 @@ impl Stack {
                 swipe_dx: 0.,
                 swipe_dy: 0.,
                 swiping: false,
+                hover: anim::Toggle::default(),
+                leaving: None,
+                check: None,
+                dim: None,
                 choosing: false,
                 saving: false,
                 job: None,
@@ -958,7 +975,12 @@ impl Stack {
     }
 
     pub fn set_hovered(&mut self, id: u64, hovered: bool, cx: &mut Context<Self>) {
-        if hovered {
+        let now = Instant::now();
+        let leaving = self.card(id).is_some_and(|card| card.leaving.is_some());
+        if let Some(card) = self.card_mut(id) {
+            card.hover.set(hovered && !leaving, now);
+        }
+        if hovered && !leaving {
             self.hovered = Some(id);
             self.keys.hold(cx);
         } else if self.hovered == Some(id) {
@@ -966,10 +988,54 @@ impl Stack {
             self.keys.release(cx);
             self.schedule_auto_close(id, cx);
         }
+        cx.notify();
     }
 
-    /// Closes a card and remembers it for Restore Last Capture.
+    /// Closes a card: it slides out towards the screen edge, then goes, and
+    /// is remembered for Restore Last Capture.
     pub fn close(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.leave_from(id, 0., cx);
+    }
+
+    fn leave_from(&mut self, id: u64, offset: f32, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let visible = {
+            let Some(card) = self.card_mut(id) else {
+                return;
+            };
+            if card.leaving.is_some() {
+                return;
+            }
+            card.leaving = Some((now, offset));
+            card.hover.set(false, now);
+            card.auto_close = None;
+            card.visible
+        };
+        if self.hovered == Some(id) {
+            self.release_keys(cx);
+        }
+        if !visible {
+            self.remove_now(id, cx);
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(anim::LEAVE).await;
+            this.update(cx, |stack, cx| stack.remove_now(id, cx)).ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Where a leaving card ends up: just past the screen edge on its side.
+    pub fn leave_distance(&self) -> f32 {
+        let travel = layout::EDGE + self.prefs.card_width() + layout::PADDING;
+        match self.prefs.side {
+            settings::Side::Left => -travel,
+            settings::Side::Right => travel,
+        }
+    }
+
+    fn remove_now(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(index) = self.cards.iter().position(|card| card.id == id) else {
             return;
         };
@@ -988,12 +1054,50 @@ impl Stack {
         cx.notify();
     }
 
+    /// Folds the stack into the tab (sliding down first) or brings it back
+    /// (sliding up out of it).
     pub fn set_folded(&mut self, folded: bool, cx: &mut Context<Self>) {
-        if self.folded != folded {
-            self.folded = folded;
+        if folded {
+            if self.folded || self.fold_anim.is_some_and(|(_, hiding)| hiding) {
+                return;
+            }
             self.release_keys(cx);
+            let now = Instant::now();
+            self.fold_anim = Some((now, true));
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(anim::HIDE).await;
+                this.update(cx, |stack, cx| {
+                    if stack.fold_anim.is_some_and(|(at, hiding)| hiding && at == now) {
+                        stack.fold_anim = None;
+                        stack.folded = true;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
             cx.notify();
+            return;
         }
+        if !self.folded {
+            return;
+        }
+        self.folded = false;
+        self.release_keys(cx);
+        let now = Instant::now();
+        self.fold_anim = Some((now, false));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(anim::RESTORE_TIME).await;
+            this.update(cx, |stack, cx| {
+                if stack.fold_anim.is_some_and(|(at, hiding)| !hiding && at == now) {
+                    stack.fold_anim = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     fn set_state(&mut self, id: u64, state: CardState, then: Then, cx: &mut Context<Self>) {
@@ -1042,7 +1146,7 @@ impl Stack {
         let Some(card) = self.card(id) else {
             return false;
         };
-        if card.state.is_busy() {
+        if card.state.is_busy() || card.leaving.is_some() {
             return false;
         }
         if !card.png.exists() {
@@ -1054,8 +1158,40 @@ impl Stack {
     }
 
     fn finish(&mut self, id: u64, job: Job, result: Result<(), String>, then: Then, cx: &mut Context<Self>) {
-        if let Some(card) = self.card_mut(id) {
-            card.job = None;
+        let visible = match self.card_mut(id) {
+            Some(card) => {
+                card.job = None;
+                card.visible
+            }
+            None => return,
+        };
+        // Copy and Save answer in their own pill: ✓ for a moment, then the
+        // card leaves (or the label comes back).
+        if result.is_ok() && visible && matches!(job, Job::Copy | Job::Save) {
+            crate::app_sounds::play_notification();
+            let now = Instant::now();
+            if let Some(card) = self.card_mut(id) {
+                card.state = CardState::Idle;
+                card.settle = None;
+                card.check = Some((job, now));
+            }
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(anim::CHECK).await;
+                this.update(cx, |stack, cx| {
+                    if then == Then::Close {
+                        stack.close(id, cx);
+                    } else if let Some(card) = stack.card_mut(id)
+                        && card.check.is_some_and(|(_, at)| at == now)
+                    {
+                        card.check = None;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+            cx.notify();
+            return;
         }
         let state = match result {
             Ok(()) => {
@@ -1386,7 +1522,10 @@ impl Stack {
             - px(layout::PADDING)
             - px(from_bottom * (height + layout::GAP));
         Some(gpui::Bounds {
-            origin: point(window.origin.x + px(layout::PADDING), bottom - px(height)),
+            origin: point(
+                window.origin.x + px(layout::card_inset(self.prefs.side)),
+                bottom - px(height),
+            ),
             size: size(px(width), px(height)),
         })
     }
@@ -1433,12 +1572,27 @@ impl Stack {
 
     pub fn drag_started(&mut self, id: u64, cx: &mut Context<Self>) {
         self.dragging = Some(id);
+        self.ease_opacity(id, anim::DRAGGED, anim::DRAG_DIM, true);
         cx.notify();
+    }
+
+    /// The card's opacity eases from wherever it is to `to`.
+    fn ease_opacity(&mut self, id: u64, to: f32, length: Duration, spring: bool) {
+        let now = Instant::now();
+        if let Some(card) = self.card_mut(id) {
+            let from = card_opacity(card, now);
+            card.dim = Some((now, from, to, length, spring));
+        }
     }
 
     fn drag_ended(&mut self, ended: native::DragEnded, cx: &mut Context<Self>) {
         tracing::info!(?ended, "screenshot card drag ended");
         if self.dragging.take().is_some() {
+            cx.notify();
+        }
+        let closes = ended.dropped && !ended.keep && self.prefs.close_after_drag;
+        if !closes {
+            self.ease_opacity(ended.card, 1., anim::DRAG_UNDIM, false);
             cx.notify();
         }
         if ended.dropped && !ended.keep && self.prefs.close_after_drag {
@@ -1475,6 +1629,7 @@ impl Stack {
                 }
                 card.swiping = false;
                 let outcome = layout::swipe(card.swipe_dx, card.swipe_dy, side);
+                let offset = layout::swipe_offset(card.swipe_dx, side);
                 tracing::info!(
                     dx = card.swipe_dx,
                     dy = card.swipe_dy,
@@ -1484,7 +1639,7 @@ impl Stack {
                 card.swipe_dx = 0.;
                 card.swipe_dy = 0.;
                 match outcome {
-                    Some(layout::Swipe::Close) => self.close(id, cx),
+                    Some(layout::Swipe::Close) => self.leave_from(id, offset, cx),
                     Some(layout::Swipe::Hide) => self.set_folded(true, cx),
                     None => cx.notify(),
                 }
@@ -1495,6 +1650,24 @@ impl Stack {
     pub fn save_button(&self) -> SaveButton {
         self.prefs.save_button
     }
+}
+
+/// A card's opacity from its drag dim, at `now`.
+pub(crate) fn card_opacity(card: &Card, now: Instant) -> f32 {
+    dim_opacity(card.dim, now)
+}
+
+/// Where an opacity ease stands at `now`, and whether it is still moving.
+pub(crate) fn dim_opacity(dim: Option<(Instant, f32, f32, Duration, bool)>, now: Instant) -> f32 {
+    let Some((since, from, to, length, spring)) = dim else {
+        return 1.;
+    };
+    let p = if spring {
+        anim::spring(now.saturating_duration_since(since), anim::DRAG_SPRING_OMEGA)
+    } else {
+        anim::EASE.at(anim::progress(since, now, length))
+    };
+    from + (to - from) * p
 }
 
 enum SaveTarget {
