@@ -156,7 +156,8 @@ class OverlayPermissionFlow(private val declined: Boolean) {
 }
 
 class RecordingClock(startedAtMillis: Long) {
-    private var pausedAt: Long? = null
+    var pausedAt: Long? = null
+        private set
 
     var startedAt: Long = startedAtMillis
         private set

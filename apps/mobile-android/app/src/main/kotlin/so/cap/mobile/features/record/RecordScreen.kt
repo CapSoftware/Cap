@@ -571,13 +571,13 @@ private fun Controls(
                 when {
                     phase is RecordPhase.Recording -> RecordTimer(phase.startedAt, model.limit)
                     studio.state is StudioRecordingState.Recording -> {
-                        val startedAt = studio.state.startedAt
+                        val recording = studio.state
                         val mark =
-                            remember(startedAt) {
+                            remember(recording) {
                                 TimeSource.Monotonic.markNow() -
-                                    (System.currentTimeMillis() - startedAt).milliseconds
+                                    recording.elapsed(System.currentTimeMillis()).milliseconds
                             }
-                        RecordTimer(mark, model.limit)
+                        RecordTimer(mark, model.limit, paused = recording.paused)
                     }
                     studio.state == StudioRecordingState.Saving -> Unit
                     !finishing ->

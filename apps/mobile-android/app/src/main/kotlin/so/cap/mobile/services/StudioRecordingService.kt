@@ -52,7 +52,12 @@ import so.cap.mobile.app.StudioProjects
 sealed interface StudioRecordingState {
     data object Idle : StudioRecordingState
 
-    data class Recording(val startedAt: Long, val paused: Boolean = false) : StudioRecordingState
+    data class Recording(val startedAt: Long, val pausedAt: Long? = null) : StudioRecordingState {
+        val paused: Boolean
+            get() = pausedAt != null
+
+        fun elapsed(nowMillis: Long): Long = (pausedAt ?: nowMillis) - startedAt
+    }
 
     data object Saving : StudioRecordingState
 
@@ -293,7 +298,7 @@ class StudioRecordingService : Service() {
             current.camera?.writer?.pause()
             current.stops.pause()
         }
-        state.value = StudioRecordingState.Recording(clock.startedAt, clock.isPaused)
+        state.value = StudioRecordingState.Recording(clock.startedAt, clock.pausedAt)
         services.notifications.post(
             NOTIFICATION_ID,
             services.notifications.recording(
