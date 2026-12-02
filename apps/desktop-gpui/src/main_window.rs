@@ -50,7 +50,6 @@ const DEVICE_ROW_HEIGHT: f32 = 42.;
 /// The chevron on the Display, Window and Camera tiles. Three tiles share a
 /// row, so it is narrower than a two-column tile's.
 const TILE_CHEVRON_WIDTH: f32 = 20.;
-/// Space each side of a tile's label.
 const TILE_LABEL_INSET: f32 = 2.;
 
 fn remembered_camera(id: &recording::DeviceOrModelID, cameras: &[CameraOption]) -> CameraOption {
@@ -561,8 +560,6 @@ pub enum TargetType {
     AudioOnly,
 }
 
-/// The six capture tiles in reading order. A tile's number key is its
-/// position: 1 Display through 6 Notes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SourceTile {
     Display,
@@ -583,7 +580,6 @@ impl SourceTile {
         Self::Notes,
     ];
 
-    /// The capture source the tile arms. Notes opens a window instead.
     fn target(self) -> Option<TargetType> {
         match self {
             Self::Display => Some(TargetType::Display),
@@ -613,7 +609,6 @@ impl SourceTile {
     }
 }
 
-/// Whatever stops a bare number key from acting as a tile click.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct TileKeyBlockers {
     text_focused: bool,
@@ -622,8 +617,6 @@ struct TileKeyBlockers {
     recording: bool,
 }
 
-/// The tile a key press clicks, if any: an unmodified 1-6, first press
-/// only, with nothing on screen that owns the keyboard.
 fn tile_for_key(
     keystroke: &gpui::Keystroke,
     held: bool,
@@ -4515,9 +4508,6 @@ impl MainWindow {
         actions
     }
 
-    /// A header action beside Library. `labelled` draws it like Library,
-    /// icon and word; otherwise it is an icon like Help and Settings, named
-    /// by its tooltip.
     fn render_header_link(
         &self,
         id: &'static str,
@@ -7888,8 +7878,6 @@ impl MainWindow {
             )
     }
 
-    /// Six even tiles, three to a row: Display, Window, Area, then Camera,
-    /// Audio and Notes. Each carries its number key in a corner.
     fn render_targets(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
@@ -7934,8 +7922,6 @@ impl MainWindow {
         }
     }
 
-    /// The tile's number key, small and muted in its top-left corner, clear
-    /// of the chevron on the right.
     fn render_tile_number(&self, tile: SourceTile, selected: bool) -> gpui::Div {
         let theme = self.theme;
         div()
@@ -8062,7 +8048,6 @@ impl MainWindow {
             .child(self.render_tile_number(tile, selected))
     }
 
-    /// Notes looks like the capture tiles but opens the Notes window.
     fn render_notes_tile(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let label = tr::main::target::notes();
@@ -8082,7 +8067,6 @@ impl MainWindow {
             .child(self.render_tile_number(SourceTile::Notes, false))
     }
 
-    /// The clickable face shared by every tile: icon over label.
     fn tile_body(
         &self,
         id: impl Into<gpui::ElementId>,
@@ -8177,7 +8161,6 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Arms `target` without the toggle, for a pick made from a tile's menu.
     fn arm_target(&mut self, target: TargetType, cx: &mut Context<Self>) {
         self.target = Some(target);
         self.end_capture_mode(cx);
@@ -8185,12 +8168,10 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Opens the note being recorded when there is one, else the notes home.
     fn open_notes(cx: &mut Context<Self>) {
         cx.defer(|cx| crate::meetings_ui::documents::open(None, cx));
     }
 
-    /// What clicking `tile` does, for its number key.
     fn activate_tile(&mut self, tile: SourceTile, cx: &mut Context<Self>) {
         match tile.target() {
             Some(target) => self.toggle_target(target, cx),
@@ -8198,8 +8179,6 @@ impl MainWindow {
         }
     }
 
-    /// Everything that turns the number keys off: typing in a field, a
-    /// picker, menu or prompt on screen, or a recording under way.
     fn tile_key_blockers(&self, window: &Window, cx: &gpui::App) -> TileKeyBlockers {
         TileKeyBlockers {
             text_focused: self.search_input.read(cx).is_focused(window),
@@ -8226,8 +8205,6 @@ impl MainWindow {
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
-                    // The height the teleprompter link gave this row before it
-                    // moved to the header, so nothing below it shifts.
                     .h(px(18.))
                     .px(px(4.))
                     .child(
