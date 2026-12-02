@@ -4693,7 +4693,7 @@ counter_style = "Estilo del contador"
 lock_canvas = "Bloquear lienzo"
 points = "{size} pt"
 redact_style = "Estilo de ocultación"
-size = "Tamaño"
+size_label = "Tamaño"
 spotlight_shape = "Forma del foco"
 text_style = "Estilo de texto"
 
@@ -4720,7 +4720,7 @@ ellipse = "Elipse"
 rectangle = "Rectángulo"
 rounded_rectangle = "Rectángulo redondeado"
 
-[screenshot_tools.text]
+[screenshot_tools.text_styles]
 boxed = "Caja"
 mono = "Mono"
 mono_box = "Caja mono"
@@ -4742,4 +4742,4 @@ move_tool = "Mover"
 rectangle = "Rectángulo"
 redact = "Ocultar"
 spotlight = "Foco"
-text = "Texto"
+text_tool = "Texto"

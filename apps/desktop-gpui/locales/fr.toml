@@ -4693,7 +4693,7 @@ counter_style = "Style du compteur"
 lock_canvas = "Verrouiller le canevas"
 points = "{size} pt"
 redact_style = "Style de masquage"
-size = "Taille"
+size_label = "Taille"
 spotlight_shape = "Forme du projecteur"
 text_style = "Style de texte"
 
@@ -4720,7 +4720,7 @@ ellipse = "Ellipse"
 rectangle = "Rectangle"
 rounded_rectangle = "Rectangle arrondi"
 
-[screenshot_tools.text]
+[screenshot_tools.text_styles]
 boxed = "Encadré"
 mono = "Mono"
 mono_box = "Encadré mono"
@@ -4742,4 +4742,4 @@ move_tool = "Déplacer"
 rectangle = "Rectangle"
 redact = "Masquer"
 spotlight = "Projecteur"
-text = "Texte"
+text_tool = "Texte"

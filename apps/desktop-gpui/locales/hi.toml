@@ -4693,7 +4693,7 @@ counter_style = "काउंटर शैली"
 lock_canvas = "कैनवस लॉक करें"
 points = "{size} pt"
 redact_style = "छिपाने की शैली"
-size = "आकार"
+size_label = "आकार"
 spotlight_shape = "स्पॉटलाइट का आकार"
 text_style = "टेक्स्ट शैली"
 
@@ -4720,7 +4720,7 @@ ellipse = "दीर्घवृत्त"
 rectangle = "आयत"
 rounded_rectangle = "गोल कोनों वाला आयत"
 
-[screenshot_tools.text]
+[screenshot_tools.text_styles]
 boxed = "बॉक्स"
 mono = "मोनो"
 mono_box = "मोनो बॉक्स"
@@ -4742,4 +4742,4 @@ move_tool = "खिसकाएँ"
 rectangle = "आयत"
 redact = "छिपाएँ"
 spotlight = "स्पॉटलाइट"
-text = "टेक्स्ट"
+text_tool = "टेक्स्ट"

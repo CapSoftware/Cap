@@ -129,7 +129,7 @@ impl Tool {
             Tool::Circle => tr::screenshot_tools::tool::ellipse(),
             Tool::Line => tr::screenshot_tools::tool::line(),
             Tool::Arrow => tr::screenshot_tools::tool::arrow(),
-            Tool::Text => tr::screenshot_tools::tool::text(),
+            Tool::Text => tr::screenshot_tools::tool::text_tool(),
             Tool::Mask => tr::screenshot_tools::tool::redact(),
             Tool::Spotlight => tr::screenshot_tools::tool::spotlight(),
             Tool::Counter => tr::screenshot_tools::tool::counter(),

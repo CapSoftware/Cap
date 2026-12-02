@@ -4693,7 +4693,7 @@ counter_style = "计数器样式"
 lock_canvas = "锁定画布"
 points = "{size} pt"
 redact_style = "遮盖样式"
-size = "大小"
+size_label = "大小"
 spotlight_shape = "聚光灯形状"
 text_style = "文字样式"
 
@@ -4720,7 +4720,7 @@ ellipse = "椭圆"
 rectangle = "矩形"
 rounded_rectangle = "圆角矩形"
 
-[screenshot_tools.text]
+[screenshot_tools.text_styles]
 boxed = "方框"
 mono = "等宽"
 mono_box = "等宽方框"
@@ -4742,4 +4742,4 @@ move_tool = "移动"
 rectangle = "矩形"
 redact = "遮盖"
 spotlight = "聚光灯"
-text = "文字"
+text_tool = "文字"

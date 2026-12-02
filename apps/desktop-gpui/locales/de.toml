@@ -4693,7 +4693,7 @@ counter_style = "Zählerstil"
 lock_canvas = "Leinwand sperren"
 points = "{size} pt"
 redact_style = "Schwärzungsstil"
-size = "Größe"
+size_label = "Größe"
 spotlight_shape = "Spotlight-Form"
 text_style = "Textstil"
 
@@ -4720,7 +4720,7 @@ ellipse = "Ellipse"
 rectangle = "Rechteck"
 rounded_rectangle = "Abgerundetes Rechteck"
 
-[screenshot_tools.text]
+[screenshot_tools.text_styles]
 boxed = "Box"
 mono = "Mono"
 mono_box = "Mono-Box"
@@ -4742,4 +4742,4 @@ move_tool = "Bewegen"
 rectangle = "Rechteck"
 redact = "Schwärzen"
 spotlight = "Spotlight"
-text = "Text"
+text_tool = "Text"

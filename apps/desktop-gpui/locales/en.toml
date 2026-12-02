@@ -4695,7 +4695,7 @@ counter_style = "Counter style"
 lock_canvas = "Lock canvas"
 points = { text = "{size} pt", context = "A text size in the screenshot editor, for example 30 pt. {size} is a whole number." }
 redact_style = "Redaction style"
-size = "Size"
+size_label = "Size"
 spotlight_shape = "Spotlight shape"
 text_style = "Text style"
 
@@ -4722,7 +4722,7 @@ ellipse = "Ellipse"
 rectangle = "Rectangle"
 rounded_rectangle = "Rounded Rectangle"
 
-[screenshot_tools.text]
+[screenshot_tools.text_styles]
 boxed = "Box"
 mono = "Mono"
 mono_box = "Mono Box"
@@ -4744,4 +4744,4 @@ move_tool = "Move"
 rectangle = "Rectangle"
 redact = "Redact"
 spotlight = "Spotlight"
-text = "Text"
+text_tool = "Text"

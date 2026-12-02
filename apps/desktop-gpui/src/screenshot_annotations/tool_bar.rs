@@ -142,13 +142,13 @@ fn arrow_style_label(style: ArrowStyle) -> &'static str {
 
 fn text_style_label(style: TextStyle) -> &'static str {
     match style {
-        TextStyle::Standard => tr::screenshot_tools::text::standard(),
-        TextStyle::Rounded => tr::screenshot_tools::text::rounded(),
-        TextStyle::Outlined => tr::screenshot_tools::text::outlined(),
-        TextStyle::Mono => tr::screenshot_tools::text::mono(),
-        TextStyle::Box => tr::screenshot_tools::text::boxed(),
-        TextStyle::MonoBox => tr::screenshot_tools::text::mono_box(),
-        TextStyle::RoundedBox => tr::screenshot_tools::text::rounded_box(),
+        TextStyle::Standard => tr::screenshot_tools::text_styles::standard(),
+        TextStyle::Rounded => tr::screenshot_tools::text_styles::rounded(),
+        TextStyle::Outlined => tr::screenshot_tools::text_styles::outlined(),
+        TextStyle::Mono => tr::screenshot_tools::text_styles::mono(),
+        TextStyle::Box => tr::screenshot_tools::text_styles::boxed(),
+        TextStyle::MonoBox => tr::screenshot_tools::text_styles::mono_box(),
+        TextStyle::RoundedBox => tr::screenshot_tools::text_styles::rounded_box(),
     }
 }
 
@@ -820,7 +820,7 @@ impl ScreenshotEditorWindow {
                 Control::Size => self.control_button(
                     "screenshot-tool-size",
                     ToolPopover::Size,
-                    tr::screenshot_tools::control::size(),
+                    tr::screenshot_tools::control::size_label(),
                     svg()
                         .path("icons/line-weight.svg")
                         .size(px(14.))
@@ -836,7 +836,7 @@ impl ScreenshotEditorWindow {
                     self.control_button(
                         "screenshot-tool-text-size",
                         ToolPopover::Size,
-                        tr::screenshot_tools::control::size(),
+                        tr::screenshot_tools::control::size_label(),
                         div()
                             .text_size(px(12.))
                             .text_color(theme.gray_12)
@@ -1504,7 +1504,7 @@ impl ScreenshotEditorWindow {
                     .font_weight(weight)
                     .text_size(px(15.))
                     .text_color(color)
-                    .child(tr::screenshot_tools::text::sample())
+                    .child(tr::screenshot_tools::text_styles::sample())
             };
             // The outline is the same word drawn around itself, as the paint
             // does it.

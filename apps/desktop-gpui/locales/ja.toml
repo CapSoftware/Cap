@@ -4693,7 +4693,7 @@ counter_style = "カウンターのスタイル"
 lock_canvas = "キャンバスをロック"
 points = "{size} pt"
 redact_style = "墨消しのスタイル"
-size = "サイズ"
+size_label = "サイズ"
 spotlight_shape = "スポットライトの形"
 text_style = "テキストのスタイル"
 
@@ -4720,7 +4720,7 @@ ellipse = "楕円"
 rectangle = "四角形"
 rounded_rectangle = "角丸四角形"
 
-[screenshot_tools.text]
+[screenshot_tools.text_styles]
 boxed = "ボックス"
 mono = "等幅"
 mono_box = "等幅ボックス"
@@ -4742,4 +4742,4 @@ move_tool = "移動"
 rectangle = "四角形"
 redact = "墨消し"
 spotlight = "スポットライト"
-text = "テキスト"
+text_tool = "テキスト"
