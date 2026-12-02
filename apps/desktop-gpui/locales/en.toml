@@ -4675,7 +4675,7 @@ area = "Area"
 fullscreen = "Fullscreen"
 record = "Record"
 scrolling = "Scrolling"
-text = "Text"
+text_capture = "Text"
 timer = "Timer"
 window = "Window"
 
@@ -4686,7 +4686,7 @@ key = { text = "Shortcut: {key}", context = "Tooltip line under a capture mode b
 not_available = "Not available yet"
 record = "Record screen"
 scrolling = "Scrolling capture"
-text = "Capture text"
+text_capture = "Capture text"
 timer = "Self-timer"
 window = "Capture window"
 

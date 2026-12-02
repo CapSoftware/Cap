@@ -56,7 +56,7 @@ fn mode_label(mode: HudMode) -> &'static str {
         HudMode::Window => tr::all_in_one::mode::window(),
         HudMode::Scrolling => tr::all_in_one::mode::scrolling(),
         HudMode::Timer => tr::all_in_one::mode::timer(),
-        HudMode::Text => tr::all_in_one::mode::text(),
+        HudMode::Text => tr::all_in_one::mode::text_capture(),
         HudMode::Record => tr::all_in_one::mode::record(),
     }
 }
@@ -68,7 +68,7 @@ fn mode_title(mode: HudMode) -> &'static str {
         HudMode::Window => tr::all_in_one::hint::window(),
         HudMode::Scrolling => tr::all_in_one::hint::scrolling(),
         HudMode::Timer => tr::all_in_one::hint::timer(),
-        HudMode::Text => tr::all_in_one::hint::text(),
+        HudMode::Text => tr::all_in_one::hint::text_capture(),
         HudMode::Record => tr::all_in_one::hint::record(),
     }
 }
