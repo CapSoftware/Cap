@@ -39,6 +39,7 @@ class AppModel(
     private val removeLocalData: suspend () -> Unit,
     private val saved: SavedStateHandle,
     private val now: () -> Long = System::currentTimeMillis,
+    private val discardUnfinishedRecordings: suspend () -> Unit = {},
 ) : ViewModel(scope) {
     private val state =
         MutableStateFlow(
@@ -112,6 +113,7 @@ class AppModel(
         isSigningOut = true
         return scope.launch {
             try {
+                withTimeoutOrNull(DISCARD_TIMEOUT) { discardUnfinishedRecordings() }
                 withTimeoutOrNull(REVOKE_TIMEOUT) {
                     try {
                         api.revokeSession()
@@ -149,6 +151,7 @@ class AppModel(
     }
 
     private companion object {
+        val DISCARD_TIMEOUT = 2.seconds
         val REVOKE_TIMEOUT = 4.seconds
         val PENDING_LIFETIME = 10.minutes
         const val PENDING_PROVIDER = "pendingProvider"

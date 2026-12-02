@@ -50,6 +50,7 @@ class AnalyticsModel(
     private val states = mutableStateMapOf<Key, State>()
     private val refreshing = mutableStateMapOf<Key, Unit>()
     private val loads = mutableMapOf<Key, Job>()
+    private var spaceOrganizationId: String? = null
 
     val key: Key
         get() = Key(organizationId, range, spaceId)
@@ -61,11 +62,13 @@ class AnalyticsModel(
         get() = key in refreshing
 
     fun organizationChanged(id: String?) {
-        if (id != organizationId) {
-            spaceId = null
-            loads.values.toList().forEach { it.cancel() }
-        }
+        if (id == organizationId) return
+        loads.values.toList().forEach { it.cancel() }
         organizationId = id
+        if (id != null && id != spaceOrganizationId) {
+            spaceId = null
+            spaceOrganizationId = id
+        }
     }
 
     fun load(force: Boolean = false): Job? {

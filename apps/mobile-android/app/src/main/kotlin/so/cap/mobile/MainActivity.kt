@@ -70,6 +70,7 @@ class MainActivity : ComponentActivity() {
                     MutableCreationExtras(this)
                         .apply { set(DEFAULT_ARGS_KEY, Bundle.EMPTY) }
                         .createSavedStateHandle(),
+                    discardUnfinishedRecordings = services::discardUnfinishedRecordings,
                 )
             }
         }

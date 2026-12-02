@@ -229,6 +229,17 @@ class AnalyticsModelTest {
     }
 
     @Test
+    fun aSwitchThatDoesNotHappenKeepsTheSpaceFilter() = runBlocking {
+        val model = model { available(42) }
+        model.spaceId = "space_design"
+
+        model.organizationChanged(null)
+        model.organizationChanged("org_cap")
+
+        assertEquals("space_design", model.spaceId)
+    }
+
+    @Test
     fun aCapsAnalyticsAreAskedForByIdAndNeverCached() = runBlocking {
         val id = checkNotNull(CapId.parse("cap_a"))
         val model = model(AnalyticsScope.Cap(id, "Walkthrough")) { available(9) }

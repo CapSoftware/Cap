@@ -120,6 +120,16 @@ class RecordingUploads(
         for (id in synchronized(lock) { saved.keys.toList() }) discard(id)
     }
 
+    suspend fun discardUnfinished() {
+        for (job in jobs) {
+            if (job.phase == RecordingJob.Phase.COMPLETED) continue
+            val capId = discard(job.id)?.let(CapId::parse) ?: continue
+            try {
+                api.deleteCap(capId)
+            } catch (_: CapApiException) {}
+        }
+    }
+
     fun dismissFailed(jobId: String) {
         if (job(jobId)?.phase == RecordingJob.Phase.FAILED) discard(jobId)
     }
