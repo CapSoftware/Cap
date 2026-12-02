@@ -57,6 +57,11 @@ class SpeechCpuTest {
 
         assertEquals(SpeechCpu.BASELINE_LIBRARY, SpeechCpu.library("arm64-v8a", features))
         assertNull(SpeechCpu.library("armeabi-v7a", features))
-        assertNull(SpeechCpu.library("x86_64", setOf("sse4_2")))
+    }
+
+    @Test
+    fun anX86PhoneOrChromebookGetsTheBaselineBuildWhateverItsCpuinfoSays() {
+        assertEquals(SpeechCpu.LIBRARY, SpeechCpu.library("x86_64", emptySet()))
+        assertEquals(SpeechCpu.LIBRARY, SpeechCpu.library("x86_64", setOf("sse4_2", "avx2")))
     }
 }

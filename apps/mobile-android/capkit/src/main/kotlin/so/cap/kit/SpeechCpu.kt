@@ -18,6 +18,7 @@ object SpeechCpu {
         when (abi) {
             "arm64-v8a" -> if (features.containsAll(ARM64_EXTENSIONS)) LIBRARY else BASELINE_LIBRARY
             "armeabi-v7a" -> LIBRARY.takeIf { "neon" in features }
+            "x86_64" -> LIBRARY
             else -> null
         }
 }

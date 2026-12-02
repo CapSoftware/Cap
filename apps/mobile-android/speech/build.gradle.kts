@@ -11,7 +11,7 @@ android {
 
     defaultConfig {
         minSdk = 29
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         externalNativeBuild {
             cmake {
                 arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release")
@@ -29,7 +29,6 @@ android {
     lint {
         warningsAsErrors = true
         abortOnError = true
-        disable += "ChromeOsAbiSupport"
     }
 }
 
