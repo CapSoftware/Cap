@@ -612,6 +612,19 @@ fn pasting_a_url_over_a_selection_links_it() {
 }
 
 #[test]
+fn find_matches_greek_sigma_in_each_case() {
+    let editor = editor("ΟΣ ος οσ");
+    for query in ["ΟΣ", "ος", "οσ"] {
+        let ranges: Vec<_> = editor
+            .find(query, false)
+            .into_iter()
+            .map(|m| m.range)
+            .collect();
+        assert_eq!(ranges, [0..4, 5..9, 10..14]);
+    }
+}
+
+#[test]
 fn find_is_unicode_aware_and_case_folding() {
     let editor = editor("Straße STRASSE\n\nİstanbul istanbul\n\ncafe\u{301} café ÉCOLE école");
     let found = editor.find("strasse", false);
@@ -696,17 +709,4 @@ fn origin_turns_author_when_user_types_into_generated_line() {
         editor.document().blocks[1].origin,
         cap_notes::Origin::Generated
     );
-}
-
-#[test]
-fn find_matches_greek_sigma_in_each_case() {
-    let editor = editor("ΟΣ ος οσ");
-    for query in ["ΟΣ", "ος", "οσ"] {
-        let ranges: Vec<_> = editor
-            .find(query, false)
-            .into_iter()
-            .map(|m| m.range)
-            .collect();
-        assert_eq!(ranges, [0..4, 5..9, 10..14]);
-    }
 }
