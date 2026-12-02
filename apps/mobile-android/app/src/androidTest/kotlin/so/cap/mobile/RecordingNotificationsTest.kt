@@ -8,6 +8,7 @@ import android.os.Process
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
@@ -98,7 +99,11 @@ class RecordingNotificationsTest {
 
     @Test
     fun closingTheRecorderAfterARecordingAsksForNotifications() {
-        compose.onNode(hasContentDescription("Start recording")).performClick()
+        val start = hasContentDescription("Start recording") and isEnabled()
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(start).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(start).performClick()
         await { app.services.recordingUploads.jobs.any { (it.recordedDuration ?: 0.0) >= 2.0 } }
         compose.onNode(hasContentDescription("Stop recording")).performClick()
         compose.waitUntil(UI_TIMEOUT) {
