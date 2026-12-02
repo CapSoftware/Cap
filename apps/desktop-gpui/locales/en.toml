@@ -4673,6 +4673,7 @@ fancy = "Fancy"
 standard = "Standard"
 
 [screenshot_tools.color]
+custom = "Custom…"
 black = "Black"
 blue = "Blue"
 eyedropper = "Pick a color from the screen"
@@ -4700,6 +4701,7 @@ spotlight_shape = "Spotlight shape"
 text_style = "Text style"
 
 [screenshot_tools.counter]
+size_label = "Size:"
 starting_number = "Starting number"
 
 [screenshot_tools.redact]

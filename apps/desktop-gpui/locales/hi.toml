@@ -4671,6 +4671,7 @@ fancy = "सजावटी"
 standard = "मानक"
 
 [screenshot_tools.color]
+custom = "कस्टम…"
 black = "काला"
 blue = "नीला"
 eyedropper = "स्क्रीन से रंग चुनें"
@@ -4698,6 +4699,7 @@ spotlight_shape = "स्पॉटलाइट का आकार"
 text_style = "टेक्स्ट शैली"
 
 [screenshot_tools.counter]
+size_label = "आकार:"
 starting_number = "शुरुआती संख्या"
 
 [screenshot_tools.redact]

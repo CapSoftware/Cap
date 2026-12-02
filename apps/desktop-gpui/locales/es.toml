@@ -4671,6 +4671,7 @@ fancy = "Elegante"
 standard = "Estándar"
 
 [screenshot_tools.color]
+custom = "Personalizado…"
 black = "Negro"
 blue = "Azul"
 eyedropper = "Tomar un color de la pantalla"
@@ -4698,6 +4699,7 @@ spotlight_shape = "Forma del foco"
 text_style = "Estilo de texto"
 
 [screenshot_tools.counter]
+size_label = "Tamaño:"
 starting_number = "Número inicial"
 
 [screenshot_tools.redact]

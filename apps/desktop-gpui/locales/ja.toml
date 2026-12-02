@@ -4671,6 +4671,7 @@ fancy = "装飾"
 standard = "標準"
 
 [screenshot_tools.color]
+custom = "カスタム…"
 black = "黒"
 blue = "青"
 eyedropper = "画面から色を取得"
@@ -4698,6 +4699,7 @@ spotlight_shape = "スポットライトの形"
 text_style = "テキストのスタイル"
 
 [screenshot_tools.counter]
+size_label = "サイズ:"
 starting_number = "開始番号"
 
 [screenshot_tools.redact]

@@ -1356,6 +1356,8 @@ pub struct AnnotationState {
     emoji_button: BoundsCell,
     /// The tool group's window-space rect, for the held-key hint.
     tool_group: BoundsCell,
+    /// The colour panel's custom section is open.
+    custom_open: bool,
 }
 
 #[path = "screenshot_annotations/tool_bar.rs"]

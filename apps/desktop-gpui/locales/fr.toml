@@ -4671,6 +4671,7 @@ fancy = "Élégante"
 standard = "Standard"
 
 [screenshot_tools.color]
+custom = "Personnalisée…"
 black = "Noir"
 blue = "Bleu"
 eyedropper = "Prélever une couleur à l'écran"
@@ -4698,6 +4699,7 @@ spotlight_shape = "Forme du projecteur"
 text_style = "Style de texte"
 
 [screenshot_tools.counter]
+size_label = "Taille :"
 starting_number = "Numéro de départ"
 
 [screenshot_tools.redact]
