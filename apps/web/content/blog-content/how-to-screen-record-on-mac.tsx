@@ -84,7 +84,7 @@ export const howToScreenRecordOnMacContent = {
 					content: `
             <p>In Instant Mode, copy your share link and send it. In Studio Mode, the editor opens. Open <strong>Export</strong> and choose <strong>Export to File</strong>, <strong>Export to Clipboard</strong> or <strong>Create shareable link</strong>.</p>
             <ul>
-              <li>Files export as MP4 at 480p, 720p, 1080p or 4K, at 15, 30 or 60 frames per second. The free plan includes 4K export at 60 fps.</li>
+              <li>Files export as MP4 at 720p, 1080p or 4K, at 15, 30 or 60 frames per second. The free plan includes 4K export at 60 fps.</li>
               <li>You can also export a GIF, or a transparent MOV for compositing in another editor.</li>
               <li>Studio recordings can be exported as separate screen, camera, microphone and system audio files for use in other video editors.</li>
               <li>Each shared link can be public, private to signed-in viewers with access, or password protected, and viewers can leave timestamped comments and reactions.</li>
