@@ -818,8 +818,11 @@ impl ScreenshotEditorWindow {
                         .size(px(10.))
                         .text_color(theme.gray_10),
                 )
-                .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
-                .tooltip(move |_window, cx| ui::Tooltip::new(&theme, tooltip).view(cx))
+                // An open menu covers its button; no tooltip over it.
+                .when(!open, |this| {
+                    this.tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+                        .tooltip(move |_window, cx| ui::Tooltip::new(&theme, tooltip).view(cx))
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.toggle_tool_popover(popover, window, cx);
@@ -1142,7 +1145,12 @@ impl ScreenshotEditorWindow {
             )
         });
         let (left, top) = match placement {
-            Placement::Below => (anchor_x + anchor_w / 2. - width / 2., anchor_y + anchor_h + 12.),
+            // One point under the toolbar's bottom edge; the button sits on
+            // the toolbar's centre line, so that edge is twice its centre.
+            Placement::Below => (
+                anchor_x + anchor_w / 2. - width / 2.,
+                (anchor_y + anchor_h / 2.) * 2. + 1.,
+            ),
             Placement::Centered => (anchor_x + anchor_w / 2. - width / 2., anchor_y),
             Placement::Over => (anchor_x - 11., anchor_y),
         };
@@ -1306,7 +1314,15 @@ impl ScreenshotEditorWindow {
         }
         let custom_open = self.annotation_state.custom_open;
         column = column
-            .child(div().h(px(1.)).w(px(SWATCH + 2.)).bg(theme.gray_5))
+            // Measured: 8 pt from the last swatch to the hairline, 9 pt on.
+            .child(
+                div()
+                    .h(px(1.))
+                    .w(px(SWATCH + 2.))
+                    .mt(px(8. - (SWATCH_PITCH - SWATCH)))
+                    .mb(px(9. - (SWATCH_PITCH - SWATCH)))
+                    .bg(theme.gray_5),
+            )
             .child(
                 div()
                     .id("screenshot-tool-custom-color")
