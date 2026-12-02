@@ -314,6 +314,36 @@ fn split_tokens_are_glued_back() {
 }
 
 #[test]
+fn a_dotted_quad_is_never_a_phone() {
+    for ip in ["203.0.113.11", "203.0.113.119", "198.51.100.23"] {
+        none_of(ip, Phone);
+        has(ip, Ip, ip);
+    }
+}
+
+#[test]
+fn a_phone_cut_short_over_an_address_cut_short_stays_two_values() {
+    // A card's values, right-aligned and cut by the frame's right edge: the
+    // phone number above and the server address below are separate values.
+    let line = |text, x, y, w| LineContext {
+        text,
+        x,
+        y,
+        w,
+        h: 0.02,
+    };
+    let lines = [
+        line("+1 (415) 555", 0.91, 0.30, 0.09),
+        line("203.0.11", 0.93, 0.33, 0.07),
+    ];
+    let results = classify_frame(&lines);
+    assert!(
+        !results[1].iter().any(|f| f.category == Phone),
+        "{results:?}"
+    );
+}
+
+#[test]
 fn wrapped_strings_are_found_on_both_lines() {
     let line = |text, y| LineContext {
         text,
