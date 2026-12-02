@@ -2101,6 +2101,7 @@ mod colour_matrix_tests {
         Some((device, queue))
     }
 
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     #[test]
     fn gl_program_cache_reuses_matching_constants() {
         use wgpu_hal::Device as _;
