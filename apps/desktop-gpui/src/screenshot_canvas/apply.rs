@@ -108,20 +108,8 @@ impl ScreenshotEditorWindow {
             return;
         };
         let clear_project_crop = self.project.background.crop.is_some();
-        if fold_legacy_crop
-            && next.crop.is_none()
-            && let Some(crop) = self.project.background.crop.as_ref()
-            && info.edit.crop.is_none()
-            && info.edit.resize.is_none()
-            && !info.edit.auto_balance
-            && info.inset == 0
-        {
-            next.crop = Some(super::model::IRect::new(
-                i64::from(crop.position.x),
-                i64::from(crop.position.y),
-                crop.size.x,
-                crop.size.y,
-            ));
+        if fold_legacy_crop {
+            self.fold_legacy_crop(&mut next, &info);
         }
         if next == info.edit && !clear_project_crop {
             return;
@@ -139,8 +127,29 @@ impl ScreenshotEditorWindow {
             return;
         }
         let clear_project_crop = self.project.background.crop.is_some();
+        let mut next = info.edit.clone();
+        self.fold_legacy_crop(&mut next, &info);
         let before = state_key(&self.project);
-        self.reload_canvas(info.edit, inset, Reload::Edit { clear_project_crop, before }, window, cx);
+        self.reload_canvas(next, inset, Reload::Edit { clear_project_crop, before }, window, cx);
+    }
+
+    /// A crop saved by the older crop dialog lives on the project; carry it
+    /// into the canvas edit before the reload clears it.
+    fn fold_legacy_crop(&self, next: &mut CanvasEdit, info: &super::CanvasInfo) {
+        if next.crop.is_none()
+            && let Some(crop) = self.project.background.crop.as_ref()
+            && info.edit.crop.is_none()
+            && info.edit.resize.is_none()
+            && !info.edit.auto_balance
+            && info.inset == 0
+        {
+            next.crop = Some(super::model::IRect::new(
+                i64::from(crop.position.x),
+                i64::from(crop.position.y),
+                crop.size.x,
+                crop.size.y,
+            ));
+        }
     }
 
     pub(crate) fn canvas_history_applied(&mut self, window: &mut Window, cx: &mut Context<Self>) {

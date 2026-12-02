@@ -199,11 +199,16 @@ impl ScreenshotEditorWindow {
     }
 
     fn apply_preset(&mut self, preset: &BackgroundPreset, window: &mut Window, cx: &mut Context<Self>) {
+        let inset = preset.inset;
+        let current_inset = self.project.background.inset;
         let preset = preset.clone();
         let alignment = preset.alignment;
         self.edit_project(
             move |project| {
                 preset.apply(project);
+                // The inset rebuilds the source, so it goes through the
+                // canvas reload below rather than straight onto the config.
+                project.background.inset = current_inset;
                 true
             },
             window,
@@ -211,6 +216,7 @@ impl ScreenshotEditorWindow {
         );
         self.canvas.panel.alignment = alignment;
         self.canvas.panel.align_state = None;
+        self.apply_canvas_inset(inset, window, cx);
     }
 
     pub(crate) fn add_preset(&mut self, cx: &mut Context<Self>) {
