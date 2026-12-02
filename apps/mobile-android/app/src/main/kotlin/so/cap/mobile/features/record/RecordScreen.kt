@@ -73,6 +73,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -84,6 +85,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -150,10 +152,21 @@ fun RecordScreen(
     var studioCamera by rememberSaveable { mutableStateOf(true) }
     var studioMicrophone by rememberSaveable { mutableStateOf(true) }
     val studio by StudioRecordingService.current.collectAsState()
+    val view = LocalView.current
+    val statusBar = {
+        ViewCompat.getRootWindowInsets(view)?.getInsets(WindowInsetsCompat.Type.statusBars())?.top
+            ?: 0
+    }
     val studioConsent =
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
             if (granted != null) {
-                StudioRecordingService.start(context, granted, studioCamera, studioMicrophone)
+                StudioRecordingService.start(
+                    context,
+                    granted,
+                    studioCamera,
+                    studioMicrophone,
+                    statusBar(),
+                )
             }
         }
     var lastProject by remember { mutableStateOf<String?>(null) }
@@ -251,7 +264,7 @@ fun RecordScreen(
     val screenshotConsent =
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
             if (granted != null) {
-                ScreenshotService.start(context, granted, screenshotDelay.seconds)
+                ScreenshotService.start(context, granted, screenshotDelay.seconds, statusBar())
                 activity?.moveTaskToBack(true)
             }
         }

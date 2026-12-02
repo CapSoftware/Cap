@@ -1,0 +1,63 @@
+package so.cap.mobile.services
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.view.Display
+import android.view.Surface
+import android.view.WindowInsets
+import android.view.WindowManager
+import kotlin.math.roundToInt
+import so.cap.kit.InsetRect
+import so.cap.kit.Rgb
+import so.cap.kit.ScreenInsets
+import so.cap.kit.StatusBars
+import so.cap.kit.StudioRect
+
+object ScreenInsetsProbe {
+    fun measure(context: Context, fallbackStatusBar: Int): ScreenInsets? {
+        val display =
+            context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+                ?: return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val metrics =
+                context
+                    .createDisplayContext(display)
+                    .getSystemService(WindowManager::class.java)
+                    .maximumWindowMetrics
+            val insets = metrics.windowInsets
+            return ScreenInsets(
+                metrics.bounds.width(),
+                metrics.bounds.height(),
+                insets.getInsets(WindowInsets.Type.statusBars()).top,
+                insets.displayCutout?.boundingRects.orEmpty().map {
+                    InsetRect(it.left, it.top, it.right, it.bottom)
+                },
+            )
+        }
+        if (fallbackStatusBar <= 0) return null
+        val mode = display.mode
+        val turned =
+            display.rotation == Surface.ROTATION_90 || display.rotation == Surface.ROTATION_270
+        return ScreenInsets(
+            if (turned) mode.physicalHeight else mode.physicalWidth,
+            if (turned) mode.physicalWidth else mode.physicalHeight,
+            fallbackStatusBar,
+            display.cutout?.boundingRects.orEmpty().map {
+                InsetRect(it.left, it.top, it.right, it.bottom)
+            },
+        )
+    }
+
+    fun barColor(bitmap: Bitmap, bar: StudioRect): Rgb? {
+        val left = bar.x.roundToInt().coerceIn(0, bitmap.width)
+        val top = bar.y.roundToInt().coerceIn(0, bitmap.height)
+        val width = bar.width.roundToInt().coerceAtMost(bitmap.width - left)
+        val height = bar.height.roundToInt().coerceAtMost(bitmap.height - top)
+        if (width <= 0 || height <= 0) return null
+        val pixels = IntArray(width * height)
+        bitmap.getPixels(pixels, 0, width, left, top, width, height)
+        return StatusBars.backgroundColor(pixels)
+    }
+}

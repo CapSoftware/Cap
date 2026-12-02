@@ -13,12 +13,14 @@ import android.content.pm.ServiceInfo
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.view.Display
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import java.io.File
@@ -35,6 +37,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import so.cap.kit.InsetSpan
+import so.cap.kit.ScreenInsets
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
@@ -78,6 +82,8 @@ class StudioRecordingService : Service() {
         val audio: MicrophoneCapture?,
         val camera: CameraTrack?,
         val stops: ScreenRecordingStops,
+        val statusBar: Int,
+        val insets: MutableList<Pair<Long, ScreenInsets>>,
     )
 
     private val services
@@ -101,6 +107,24 @@ class StudioRecordingService : Service() {
         object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) =
                 stop(ScreenRecordingStop.LOCKED)
+        }
+
+    private val rotations =
+        object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+
+            override fun onDisplayRemoved(displayId: Int) = Unit
+
+            override fun onDisplayChanged(displayId: Int) {
+                val current = recording ?: return
+                if (displayId != Display.DEFAULT_DISPLAY) return
+                val insets =
+                    ScreenInsetsProbe.measure(this@StudioRecordingService, current.statusBar)
+                        ?: return
+                if (current.insets.lastOrNull()?.second != insets) {
+                    current.insets += CaptureClock.nowUs() to insets
+                }
+            }
         }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -200,6 +224,7 @@ class StudioRecordingService : Service() {
             else ScreenCapture.appAudio(started, writer::appendAudio)
         val camera = if (withCamera) startCamera(projects.cameraSegments(id)) else null
         val stops = ScreenRecordingStops(scope, ScreenRecordingStops.FREE_LIMIT, ::finish)
+        val statusBar = intent.getIntExtra(EXTRA_STATUS_BAR, 0)
         recording =
             Recording(
                 id,
@@ -218,7 +243,15 @@ class StudioRecordingService : Service() {
                 audio.takeIf { it.start() },
                 camera,
                 stops,
+                statusBar,
+                listOfNotNull(
+                        ScreenInsetsProbe.measure(this, statusBar)?.let {
+                            CaptureClock.nowUs() to it
+                        }
+                    )
+                    .toMutableList(),
             )
+        getSystemService(DisplayManager::class.java).registerDisplayListener(rotations, main)
         ContextCompat.registerReceiver(
             this,
             screenOff,
@@ -291,6 +324,7 @@ class StudioRecordingService : Service() {
         recording = null
         current.stops.lift()
         unregisterReceiver(screenOff)
+        getSystemService(DisplayManager::class.java).unregisterDisplayListener(rotations)
         current.audio?.stop()
         current.camera?.let { camera ->
             camera.capture.close()
@@ -313,6 +347,7 @@ class StudioRecordingService : Service() {
         recording = null
         state.value = StudioRecordingState.Saving
         unregisterReceiver(screenOff)
+        getSystemService(DisplayManager::class.java).unregisterDisplayListener(rotations)
         services.notifications.post(
             NOTIFICATION_ID,
             services.notifications.recording(
@@ -427,6 +462,13 @@ class StudioRecordingService : Service() {
                         } else {
                             0.0
                         },
+                    insets =
+                        current.insets.mapIndexed { index, (timeUs, insets) ->
+                            val start =
+                                if (index == 0 || screenOrigin == null) 0.0
+                                else maxOf(0.0, (timeUs - screenOrigin) / MICROS)
+                            InsetSpan(start, insets)
+                        },
                 ),
         )
     }
@@ -463,6 +505,7 @@ class StudioRecordingService : Service() {
         private const val EXTRA_CONSENT = "consent"
         private const val EXTRA_MICROPHONE = "microphone"
         private const val EXTRA_CAMERA = "camera"
+        private const val EXTRA_STATUS_BAR = "status-bar"
         private const val NOTIFICATION_ID = 5
         private const val SAVED_NOTIFICATION_ID = 6
         private const val FPS = 30
@@ -474,13 +517,20 @@ class StudioRecordingService : Service() {
         private val state = MutableStateFlow<StudioRecordingState>(StudioRecordingState.Idle)
         val current: StateFlow<StudioRecordingState> = state.asStateFlow()
 
-        fun start(context: Context, consent: Intent, camera: Boolean, microphone: Boolean) {
+        fun start(
+            context: Context,
+            consent: Intent,
+            camera: Boolean,
+            microphone: Boolean,
+            statusBar: Int,
+        ) {
             context.startForegroundService(
                 Intent(context, StudioRecordingService::class.java)
                     .setAction(ACTION_START)
                     .putExtra(EXTRA_CONSENT, consent)
                     .putExtra(EXTRA_CAMERA, camera)
                     .putExtra(EXTRA_MICROPHONE, microphone)
+                    .putExtra(EXTRA_STATUS_BAR, statusBar)
             )
         }
 

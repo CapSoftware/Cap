@@ -33,6 +33,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import so.cap.kit.ScreenInsets
+import so.cap.kit.StatusBars
+import so.cap.kit.StudioTrack
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 
@@ -56,6 +59,7 @@ class ScreenshotService : Service() {
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
     private var saving: Job? = null
+    private var statusBar = 0
 
     private val projectionStopped =
         object : MediaProjection.Callback() {
@@ -86,6 +90,7 @@ class ScreenshotService : Service() {
         if (projection != null) return
         val consent = IntentCompat.getParcelableExtra(intent, EXTRA_CONSENT, Intent::class.java)
         val delayMillis = intent.getIntExtra(EXTRA_DELAY, 0) * 1000L
+        statusBar = intent.getIntExtra(EXTRA_STATUS_BAR, 0)
         val captureAt = System.currentTimeMillis() + delayMillis
         startForeground(
             NOTIFICATION_ID,
@@ -107,6 +112,7 @@ class ScreenshotService : Service() {
         val started = projection ?: return
         state.value = ScreenshotState.Capturing
         val (width, height) = screenSize()
+        val insets = ScreenInsetsProbe.measure(this, statusBar)
         val images = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         reader = images
         images.setOnImageAvailableListener(
@@ -116,7 +122,7 @@ class ScreenshotService : Service() {
                 main.removeCallbacks(noFrame)
                 val bitmap = image.use(::bitmapOf)
                 release()
-                save(bitmap)
+                save(bitmap, insets)
             },
             main,
         )
@@ -138,12 +144,26 @@ class ScreenshotService : Service() {
         main.postDelayed(noFrame, FRAME_TIMEOUT_MILLIS)
     }
 
-    private fun save(bitmap: Bitmap) {
+    private fun save(bitmap: Bitmap, insets: ScreenInsets?) {
         saving = scope.launch {
             val project =
                 withContext(Dispatchers.IO) {
                     try {
-                        services.screenshotProjects.create(bitmap.width, bitmap.height) {
+                        val barColor =
+                            insets
+                                ?.let {
+                                    StatusBars.geometry(
+                                        it,
+                                        StudioTrack(bitmap.width, bitmap.height),
+                                    )
+                                }
+                                ?.let { ScreenInsetsProbe.barColor(bitmap, it.bar) }
+                        services.screenshotProjects.create(
+                            bitmap.width,
+                            bitmap.height,
+                            insets,
+                            barColor,
+                        ) {
                             bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
                         }
                     } catch (_: IOException) {
@@ -216,6 +236,7 @@ class ScreenshotService : Service() {
         private const val ACTION_DISCARD = "so.cap.mobile.screenshot.discard"
         private const val EXTRA_CONSENT = "consent"
         private const val EXTRA_DELAY = "delay"
+        private const val EXTRA_STATUS_BAR = "status-bar"
         private const val NOTIFICATION_ID = 7
         private const val READY_NOTIFICATION_ID = 8
         private const val FRAME_TIMEOUT_MILLIS = 3_000L
@@ -223,12 +244,13 @@ class ScreenshotService : Service() {
         private val state = MutableStateFlow<ScreenshotState>(ScreenshotState.Idle)
         val current: StateFlow<ScreenshotState> = state.asStateFlow()
 
-        fun start(context: Context, consent: Intent, delaySeconds: Int) {
+        fun start(context: Context, consent: Intent, delaySeconds: Int, statusBar: Int) {
             context.startForegroundService(
                 Intent(context, ScreenshotService::class.java)
                     .setAction(ACTION_START)
                     .putExtra(EXTRA_CONSENT, consent)
                     .putExtra(EXTRA_DELAY, delaySeconds)
+                    .putExtra(EXTRA_STATUS_BAR, statusBar)
             )
         }
 
