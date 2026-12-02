@@ -84,10 +84,10 @@ const KEY_ZOOM_STEP: f32 = 0.2;
 const LOCKED_HOVER_OPACITY: f32 = 0.2;
 /// How often a locked pin checks where the pointer is: it receives no mouse
 /// events of its own while clicks go through it.
-const LOCK_POLL: Duration = Duration::from_millis(16);
+const LOCK_POLL: Duration = Duration::from_millis(8);
 const NUDGE: f32 = 1.;
 const NUDGE_FAST: f32 = 10.;
-const TOOLTIP_DELAY: Duration = Duration::from_millis(2100);
+const TOOLTIP_DELAY: Duration = Duration::from_millis(2050);
 
 /// Transitions, fitted to the reference at 60 fps.
 mod curves {
@@ -1084,6 +1084,9 @@ pub struct PinView {
     theme: crate::theme::Theme,
     /// Locked and under the pointer: faded, with clicks going through.
     locked_hover: bool,
+    /// A pin locked under the pointer fades only once the pointer has left
+    /// it and come back.
+    dim_armed: bool,
     /// What the native window was last told about click-through.
     click_through: bool,
     lock_poll: Option<Task<()>>,
@@ -1129,6 +1132,7 @@ impl PinView {
             focus: cx.focus_handle(),
             theme: crate::theme::Theme::for_window(window, cx, false),
             locked_hover: false,
+            dim_armed: false,
             click_through: false,
             lock_poll: None,
             chrome: crate::motion::Tween::at(0.),
@@ -1160,7 +1164,7 @@ impl PinView {
             curves::CHROME_OUT
         };
         self.chrome.set(if shown { 1. } else { 0. }, chrome_curve, now);
-        let dimmed = self.locked && self.locked_hover;
+        let dimmed = self.locked && self.locked_hover && self.dim_armed;
         let dim_curve = if dimmed {
             curves::LOCKED_FADE
         } else {
@@ -1389,6 +1393,7 @@ impl PinView {
         let pointer_on_pin = pointer_inside(window);
         self.hovered = false;
         self.locked_hover = locked && pointer_on_pin;
+        self.dim_armed = !pointer_on_pin;
         let id = self.id;
         if locked {
             // The pointer is on the lock button that was just clicked, so the
@@ -1436,6 +1441,9 @@ impl PinView {
         let inside = local.0 >= 0. && local.1 >= 0. && local.0 < size.0 && local.1 < size.1;
         if inside != self.locked_hover {
             self.locked_hover = inside;
+            if !inside {
+                self.dim_armed = true;
+            }
             self.sync_transitions(cx);
             cx.notify();
         }
@@ -1618,7 +1626,6 @@ impl PinView {
             .rounded_full()
             .bg(gpui::rgb(0xDCDFE1))
             .shadow(control_shadow())
-            .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -1981,7 +1988,6 @@ impl Render for PinView {
                                         .rounded(px(4.))
                                         .bg(gpui::rgb(0xD9D9E1))
                                         .shadow(control_shadow())
-                                        .cursor(CursorStyle::OpenHand)
                                         .tooltip(move |_, cx| {
                                             crate::ui::Tooltip::new(
                                                 &theme,
