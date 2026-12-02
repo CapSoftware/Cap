@@ -142,7 +142,7 @@ export const openSourceScreenRecorderContent: SeoPageContent = {
 		{
 			question: "Does Cap work on Mac and Windows?",
 			answer:
-				"Yes. Cap is available as a native desktop app for macOS and Windows. Both versions are included in the same open-source repository. <a href='/screen-recorder-mac'>Learn more about screen recording on Mac</a> or <a href='/screen-recorder-windows'>learn more about screen recording on Windows</a>.",
+				"Yes. Cap is available as a native desktop app for macOS and Windows, and for 64-bit Linux as DEB, RPM, AppImage and Arch packages. Every version is included in the same open-source repository. <a href='/screen-recorder-mac'>Learn more about screen recording on Mac</a> or <a href='/screen-recorder-windows'>learn more about screen recording on Windows</a>.",
 		},
 		{
 			question: "What license does Cap use?",
