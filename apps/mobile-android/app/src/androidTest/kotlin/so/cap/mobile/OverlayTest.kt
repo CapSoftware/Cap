@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Point
+import android.graphics.Rect
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -268,16 +269,16 @@ class OverlayTest {
         bubble.drag(Point(device.displayWidth / 3, device.displayHeight / 3), DRAG_SPEED)
 
         val margin = (12 * app.resources.displayMetrics.density).roundToInt()
-        await { device.findObject(By.desc(BUBBLE))?.visibleBounds?.left == margin }
-        val snapped = device.findObject(By.desc(BUBBLE)).visibleBounds
-        tap(STOP)
+        await { frame(BUBBLE_WINDOW)?.left == margin }
+        val snapped = frame(BUBBLE_WINDOW)
+        ScreenRecordingService.stop(app)
         waitFor { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
         scenario.close()
 
         startInstant()
         device.pressHome()
         assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
-        await { device.findObject(By.desc(BUBBLE))?.visibleBounds == snapped }
+        await { frame(BUBBLE_WINDOW) == snapped }
     }
 
     @Test
@@ -477,6 +478,15 @@ class OverlayTest {
         }
     }
 
+    private fun frame(title: String): Rect? {
+        val window =
+            shell("dumpsys window windows").split(Regex("\\n  Window #")).singleOrNull {
+                it.lineSequence().first().contains(title)
+            } ?: return null
+        val (left, top, right, bottom) = FRAME.find(window)?.destructured ?: return null
+        return Rect(left.toInt(), top.toInt(), right.toInt(), bottom.toInt())
+    }
+
     private fun overlay(allowed: Boolean) {
         shell(
             "appops set ${app.packageName} SYSTEM_ALERT_WINDOW ${if (allowed) "allow" else "deny"}"
@@ -606,6 +616,7 @@ class OverlayTest {
         const val DRAG_SPEED = 400
         const val BUBBLE_WINDOW = "Cap camera bubble"
         const val CONTROLS_WINDOW = "Cap recording controls"
+        val FRAME = Regex("(?:mFrame| frame)=\\[(-?\\d+),(-?\\d+)\\]\\[(-?\\d+),(-?\\d+)\\]")
         val ENTIRE_SCREEN: Pattern =
             Pattern.compile("(Share )?(Entire|Full) screen", Pattern.CASE_INSENSITIVE)
         val START: Pattern =
