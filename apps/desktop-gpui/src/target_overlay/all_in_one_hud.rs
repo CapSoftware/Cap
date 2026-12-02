@@ -250,6 +250,18 @@ impl OverlayWindow {
         cx.notify();
     }
 
+    pub(crate) fn all_in_one_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.hud.ratio_menu.is_some() {
+            self.hud_close_menu(cx);
+            return true;
+        }
+        if self.hud.edit.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     fn hud_choose_ratio(&mut self, index: usize, cx: &mut Context<Self>) {
         self.hud_close_menu(cx);
         let Some(ratio) = all_in_one::RATIOS.get(index).copied() else {

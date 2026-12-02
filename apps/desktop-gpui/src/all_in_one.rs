@@ -550,6 +550,22 @@ pub fn end(cx: &mut App) {
     }
 }
 
+/// The picker's global Escape reaches the HUD first: it closes an open ratio
+/// menu or size edit before the picker itself.
+pub fn escape(cx: &mut App) -> bool {
+    if !active(cx) {
+        return false;
+    }
+    let overlays = cx.global::<crate::app_windows::AppWindows>().overlays.clone();
+    let mut handled = false;
+    for (_, overlay) in overlays {
+        handled |= overlay
+            .update(cx, |view, _, cx| view.all_in_one_escape(cx))
+            .unwrap_or(false);
+    }
+    handled
+}
+
 pub fn open(cx: &mut App) {
     if crate::session::RecordingSession::global(cx).read(cx).phase
         != crate::session::Phase::Idle
@@ -572,6 +588,13 @@ pub fn open(cx: &mut App) {
             phase: Phase::Closed,
             _observer: Some(observer),
         });
+    }
+    // Timing harness: the glass backdrop's capture leaves the overlay out of
+    // screen recordings for a moment, which a 60 fps measurement reads as a
+    // blink that is not on screen.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("CAP_GPUI_NO_OVERLAY_BACKDROP").is_some() {
+        crate::overlay_backdrop::set_disabled(true);
     }
     cx.global_mut::<Session>().phase = Phase::Opening(Instant::now());
     tracing::info!("All-In-One opened");
