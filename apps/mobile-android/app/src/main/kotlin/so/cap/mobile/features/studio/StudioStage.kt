@@ -41,6 +41,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -55,6 +57,10 @@ import so.cap.kit.BackgroundSource
 import so.cap.kit.CameraPosition
 import so.cap.kit.CameraXPosition
 import so.cap.kit.CameraYPosition
+import so.cap.kit.DeviceFrames
+import so.cap.kit.DeviceGeometry
+import so.cap.kit.InsetSpan
+import so.cap.kit.StatusBars
 import so.cap.kit.StudioFrame
 import so.cap.kit.StudioLayout
 import so.cap.kit.StudioProject
@@ -73,9 +79,11 @@ fun StudioStage(
     onTapScreen: ((Double, Double) -> Unit)? = null,
     onMoveCamera: ((CameraPosition) -> Unit)? = null,
     camera: (@Composable (Modifier) -> Unit)? = null,
+    insets: InsetSpan? = null,
     screen: @Composable (Modifier) -> Unit,
 ) {
     val base = StudioLayout.baseSize(project)
+    val text = rememberTextMeasurer()
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val density = LocalDensity.current
         val bounds = with(density) { Size(maxWidth.toPx(), maxHeight.toPx()) }
@@ -115,7 +123,29 @@ fun StudioStage(
                     )
             ) {
                 StudioBackground(project.background, Modifier.fillMaxSize())
-                Card(frame, project.background, screen)
+                val style = project.background.device
+                val device = frame.device
+                val track = project.recording.screen
+                val scale = frame.display.width / track.width
+                val statusBar = insets?.let { StatusBars.geometry(it.insets, track) }
+                if (device != null) DeviceBody(device, frame, project.background)
+                Card(frame, project.background, screen) {
+                    if (style.cleanStatusBar && statusBar != null) {
+                        drawStatusBar(
+                            StatusBars.layout(statusBar.placed(scale, 0.0, 0.0)),
+                            insets.barColor,
+                            text,
+                        )
+                    }
+                }
+                if (device != null && style.punchHole) {
+                    val hole =
+                        DeviceFrames.punchHole(
+                            frame.display,
+                            statusBar?.placed(scale, frame.display.x, frame.display.y),
+                        )
+                    Canvas(Modifier.fillMaxSize()) { drawPunchHole(hole) }
+                }
                 if (focus != null) ZoomWindow(output, frame.display, focus)
             }
             val cameraRect = frame.camera
@@ -127,10 +157,43 @@ fun StudioStage(
 }
 
 @Composable
+private fun DeviceBody(
+    device: DeviceGeometry,
+    frame: StudioFrame,
+    background: BackgroundConfiguration,
+) {
+    val density = LocalDensity.current
+    val body = device.body
+    val shape = RoundedCornerShape(with(density) { device.bodyRadius.toFloat().toDp() })
+    if (background.shadow > 0) {
+        Box(
+            Modifier.offset { IntOffset(body.x.roundToInt(), body.y.roundToInt()) }
+                .size(
+                    with(density) { body.width.toFloat().toDp() },
+                    with(density) { body.height.toFloat().toDp() },
+                )
+                .dropShadow(shape, shadowOf(frame, density))
+        )
+    }
+    Canvas(Modifier.fillMaxSize()) { drawDeviceBody(device, background.device.finish) }
+}
+
+private fun shadowOf(frame: StudioFrame, density: Density): Shadow =
+    with(density) {
+        Shadow(
+            radius = frame.shadow.blur.toFloat().toDp(),
+            color = Color.Black,
+            offset = DpOffset(0.dp, frame.shadow.offsetY.toFloat().toDp()),
+            alpha = frame.shadow.opacity.toFloat(),
+        )
+    }
+
+@Composable
 private fun Card(
     frame: StudioFrame,
     background: BackgroundConfiguration,
     screen: @Composable (Modifier) -> Unit,
+    overlay: DrawScope.() -> Unit,
 ) {
     val density = LocalDensity.current
     val display = frame.display
@@ -142,25 +205,13 @@ private fun Card(
                 with(density) { display.height.toFloat().toDp() },
             )
             .then(
-                if (background.shadow <= 0) Modifier
-                else
-                    Modifier.dropShadow(
-                        shape,
-                        Shadow(
-                            radius = with(density) { frame.shadow.blur.toFloat().toDp() },
-                            color = Color.Black,
-                            offset =
-                                DpOffset(
-                                    0.dp,
-                                    with(density) { frame.shadow.offsetY.toFloat().toDp() },
-                                ),
-                            alpha = frame.shadow.opacity.toFloat(),
-                        ),
-                    )
+                if (background.shadow <= 0 || frame.device != null) Modifier
+                else Modifier.dropShadow(shape, shadowOf(frame, density))
             )
             .clip(shape)
     ) {
         screen(Modifier.fillMaxSize())
+        Canvas(Modifier.fillMaxSize(), onDraw = overlay)
     }
 }
 

@@ -74,6 +74,8 @@ import so.cap.kit.CameraShape
 import so.cap.kit.CameraXPosition
 import so.cap.kit.CameraYPosition
 import so.cap.kit.CapFormat
+import so.cap.kit.DeviceFinish
+import so.cap.kit.DeviceStyle
 import so.cap.kit.Studio
 import so.cap.kit.TrimTrack
 import so.cap.mobile.R
@@ -107,6 +109,7 @@ fun BackgroundPanel(
     modifier: Modifier = Modifier,
     aspectRatio: AspectRatio? = null,
     onAspectRatio: (AspectRatio) -> Unit = {},
+    statusBarKnown: Boolean = false,
 ) {
     var kind by rememberSaveable { mutableStateOf(background.source.kind()) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -145,6 +148,7 @@ fun BackgroundPanel(
                 }
             }
         }
+        DeviceSection(background.device, statusBarKnown) { onChange(background.copy(device = it)) }
         Column(
             Modifier.padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -376,11 +380,74 @@ fun CameraPanel(
 }
 
 @Composable
-private fun SwitchRow(@StringRes label: Int, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun DeviceSection(
+    device: DeviceStyle,
+    statusBarKnown: Boolean,
+    onChange: (DeviceStyle) -> Unit,
+) {
+    Column(
+        Modifier.padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            stringResource(R.string.device_section),
+            style = MaterialTheme.typography.labelMedium,
+            color = PanelText,
+        )
+        SwitchRow(R.string.device_frame, device.frame) { onChange(device.copy(frame = it)) }
+        if (device.frame) {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                DeviceFinish.entries.forEachIndexed { index, finish ->
+                    SegmentedButton(
+                        selected = device.finish == finish,
+                        onClick = { onChange(device.copy(finish = finish)) },
+                        shape = SegmentedButtonDefaults.itemShape(index, DeviceFinish.entries.size),
+                        icon = {},
+                        colors = segmentColors(),
+                    ) {
+                        Text(stringResource(finish.label), maxLines = 1)
+                    }
+                }
+            }
+            SwitchRow(R.string.device_punch_hole, device.punchHole) {
+                onChange(device.copy(punchHole = it))
+            }
+        }
+        SwitchRow(
+            R.string.device_status_bar,
+            device.cleanStatusBar && statusBarKnown,
+            enabled = statusBarKnown,
+        ) {
+            onChange(device.copy(cleanStatusBar = it))
+        }
+        if (!statusBarKnown) {
+            Text(
+                stringResource(R.string.device_status_bar_unknown),
+                style = MaterialTheme.typography.bodySmall,
+                color = PanelText,
+            )
+        }
+    }
+}
+
+private val DeviceFinish.label: Int
+    get() =
+        when (this) {
+            DeviceFinish.LIGHT -> R.string.device_finish_light
+            DeviceFinish.DARK -> R.string.device_finish_dark
+        }
+
+@Composable
+private fun SwitchRow(
+    @StringRes label: Int,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(CapTheme.controlRadius))
-            .clickable(role = Role.Switch) { onChange(!checked) }
+            .clickable(enabled = enabled, role = Role.Switch) { onChange(!checked) }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -388,9 +455,9 @@ private fun SwitchRow(@StringRes label: Int, checked: Boolean, onChange: (Boolea
             stringResource(label),
             Modifier.weight(1f),
             style = MaterialTheme.typography.bodyLarge,
-            color = Color.White,
+            color = if (enabled) Color.White else PanelText,
         )
-        Switch(checked = checked, onCheckedChange = null)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

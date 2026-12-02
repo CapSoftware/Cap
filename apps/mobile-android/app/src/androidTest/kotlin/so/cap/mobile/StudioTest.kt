@@ -43,8 +43,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
+import so.cap.kit.DeviceFinish
+import so.cap.kit.DeviceStyle
 import so.cap.kit.EditRange
 import so.cap.kit.Rgb
+import so.cap.kit.StatusBars
 import so.cap.kit.StudioLayout
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioSize
@@ -190,6 +193,75 @@ class StudioTest {
             hidden.release()
             shown.release()
         }
+    }
+
+    @Test
+    fun anExportWithAPhoneFrameDrawsTheBezelAroundTheScreenAndACleanStatusBar() {
+        val recorded = record()
+        scenario.close()
+        val captured = recorded.recording.insets.first()
+        assertEquals(0.0, captured.start, 0.0)
+        assertTrue(captured.insets.statusBar > 0)
+        val framed =
+            recorded.copy(
+                background =
+                    BackgroundConfiguration(
+                        source = BackgroundSource.Color(Rgb(255, 0, 0)),
+                        padding = 20.0,
+                        shadow = 0.0,
+                        device =
+                            DeviceStyle(
+                                frame = true,
+                                finish = DeviceFinish.DARK,
+                                punchHole = false,
+                                cleanStatusBar = true,
+                            ),
+                    ),
+                camera = recorded.camera.copy(hide = true),
+            )
+
+        val file = export(framed, "framed.mp4")
+
+        val (width, height) =
+            StudioLayout.exportSize(
+                StudioLayout.baseSize(framed),
+                ExportQuality.HD.longEdge,
+                ExportQuality.HD.shortEdge,
+            )
+        val layout = StudioLayout.frame(framed, StudioSize(width.toDouble(), height.toDouble()))
+        val body = checkNotNull(layout.device).body
+        val screen = layout.display
+        val retriever = MediaMetadataRetriever()
+        retriever.setDataSource(file.path)
+        val image = frame(retriever, 0.5)
+        retriever.release()
+        val middle = (screen.y + screen.height / 2).toInt()
+        val bezel = image.getPixel(((body.x + screen.x) / 2).toInt(), middle)
+        assertTrue(
+            Integer.toHexString(bezel),
+            listOf(bezel shr 16, bezel shr 8, bezel).all { (it and 0xFF) < 70 },
+        )
+        assertTrue(isRed(image.getPixel((body.x - 6).toInt(), middle)))
+        val track = framed.recording.screen
+        val bar =
+            StatusBars.layout(
+                checkNotNull(StatusBars.geometry(captured.insets, track))
+                    .placed(screen.width / track.width, screen.x, screen.y)
+            )
+        val time = checkNotNull(bar.time)
+        val signal = checkNotNull(bar.signal)
+        val gap =
+            image.getPixel(
+                ((time.right + signal.x) / 2).toInt(),
+                (bar.bar.y + bar.bar.height / 2).toInt(),
+            )
+        val expected = captured.barColor ?: Rgb(0, 0, 0)
+        assertTrue(
+            "${Integer.toHexString(gap)} vs $expected",
+            abs((gap shr 16 and 0xFF) - expected.red) < 40 &&
+                abs((gap shr 8 and 0xFF) - expected.green) < 40 &&
+                abs((gap and 0xFF) - expected.blue) < 40,
+        )
     }
 
     @Test

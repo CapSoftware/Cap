@@ -47,14 +47,21 @@ import kotlin.math.sin
 import so.cap.kit.Annotation
 import so.cap.kit.AnnotationType
 import so.cap.kit.BackgroundSource
+import so.cap.kit.DeviceFrames
+import so.cap.kit.DeviceGeometry
 import so.cap.kit.MaskType
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.ScreenshotRect
+import so.cap.kit.StatusBarGeometry
+import so.cap.kit.StatusBars
 import so.cap.kit.StudioLayout
 import so.cap.kit.StudioRect
 import so.cap.kit.StudioSize
 import so.cap.mobile.features.studio.Wallpaper
 import so.cap.mobile.features.studio.drawBackground
+import so.cap.mobile.features.studio.drawDeviceBody
+import so.cap.mobile.features.studio.drawPunchHole
+import so.cap.mobile.features.studio.drawStatusBar
 
 class ScreenshotImages(
     val source: ImageBitmap,
@@ -91,9 +98,15 @@ class ScreenshotGeometry(
     val display: StudioRect,
     val radius: Double,
     val visible: ScreenshotRect,
+    val device: DeviceGeometry?,
 ) {
     val scale: Double
         get() = display.width / visible.width
+
+    fun statusBar(project: ScreenshotProject): StatusBarGeometry? {
+        val origin = toCanvas(0.0, 0.0)
+        return project.statusBar?.placed(scale, origin.x.toDouble(), origin.y.toDouble())
+    }
 
     fun toCanvas(x: Double, y: Double): Offset =
         Offset(
@@ -113,11 +126,13 @@ class ScreenshotGeometry(
                     project.aspectRatio,
                     output,
                 )
+            val radius = StudioLayout.radius(project.background, display)
             return ScreenshotGeometry(
                 output,
                 display,
-                StudioLayout.radius(project.background, display),
+                radius,
                 project.visible,
+                StudioLayout.device(project.background, display, radius),
             )
         }
 
@@ -181,7 +196,10 @@ fun DrawScope.drawScreenshot(
             ),
             CornerRadius(geometry.radius.toFloat()),
         )
-    val shadow = StudioLayout.shadow(project.background, display)
+    val device = geometry.device
+    val body = device?.body ?: display
+    val bodyRadius = (device?.bodyRadius ?: geometry.radius).toFloat()
+    val shadow = StudioLayout.shadow(project.background, body)
     if (shadow.opacity > 0) {
         drawIntoCanvas { canvas ->
             val paint =
@@ -195,24 +213,42 @@ fun DrawScope.drawScreenshot(
                     )
                 }
             canvas.nativeCanvas.drawRoundRect(
-                card.left,
-                card.top,
-                card.right,
-                card.bottom,
-                geometry.radius.toFloat(),
-                geometry.radius.toFloat(),
+                body.x.toFloat(),
+                body.y.toFloat(),
+                body.right.toFloat(),
+                body.bottom.toFloat(),
+                bodyRadius,
+                bodyRadius,
                 paint,
             )
         }
     }
+    val style = project.background.device
+    val statusBar = geometry.statusBar(project)
+    val cleanBar = statusBar?.takeIf { style.cleanStatusBar }?.let(StatusBars::layout)
+    if (device != null) drawDeviceBody(device, style.finish)
     val clip = Path().apply { addRoundRect(card) }
     clipPath(clip) {
         drawSource(images.source, geometry, FilterQuality.High)
+        cleanBar?.let { drawStatusBar(it, project.barColor, text) }
         for (annotation in project.annotations) {
             if (annotation.id == hidden) continue
             drawAnnotation(annotation, images, geometry, text)
+            if (annotation.type == AnnotationType.MASK) {
+                val box = annotation.bounds
+                val topLeft = geometry.toCanvas(box.x, box.y)
+                clipRect(
+                    topLeft.x,
+                    topLeft.y,
+                    topLeft.x + (box.width * geometry.scale).toFloat(),
+                    topLeft.y + (box.height * geometry.scale).toFloat(),
+                ) {
+                    cleanBar?.let { drawStatusBar(it, project.barColor, text) }
+                }
+            }
         }
     }
+    if (device != null && style.punchHole) drawPunchHole(DeviceFrames.punchHole(display, statusBar))
 }
 
 private fun DrawScope.drawSource(

@@ -104,6 +104,7 @@ fun StudioEditorScreen(
                     model.change(project.copy(camera = project.camera.copy(position = it)))
                 },
                 camera = camera,
+                insets = model.insets,
                 screen = screen,
             )
             val panelHeight by animateDpAsState(model.tool.panelHeight.dp, label = "panel-height")
@@ -129,6 +130,7 @@ fun StudioEditorScreen(
                             modifier = scroll,
                             aspectRatio = project.aspectRatio,
                             onAspectRatio = { model.change(project.copy(aspectRatio = it)) },
+                            statusBarKnown = project.recording.insets.isNotEmpty(),
                         )
                     StudioEditorModel.Tool.CAMERA ->
                         CameraPanel(

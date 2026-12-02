@@ -124,6 +124,7 @@ fun ScreenshotEditorScreen(
                                 .verticalScroll(rememberScrollState()),
                         aspectRatio = model.project.aspectRatio,
                         onAspectRatio = { model.change(model.project.copy(aspectRatio = it)) },
+                        statusBarKnown = model.project.insets != null,
                     )
                 } else {
                     ContextStrip(model)
