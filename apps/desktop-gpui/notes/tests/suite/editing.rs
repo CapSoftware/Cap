@@ -697,3 +697,14 @@ fn origin_turns_author_when_user_types_into_generated_line() {
         cap_notes::Origin::Generated
     );
 }
+
+#[test]
+fn indent_excludes_line_after_selected_newline() {
+    let mut editor = editor("```\none\ntwo\n```");
+    select(&mut editor, (0, 0), (0, 4));
+    editor.indent();
+    assert_eq!(texts(&editor), ["\tone\ntwo"]);
+    assert_eq!(editor.selected_plain_text(), "one\n");
+    editor.outdent();
+    assert_eq!(texts(&editor), ["one\ntwo"]);
+}
