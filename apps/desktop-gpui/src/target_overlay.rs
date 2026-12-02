@@ -1587,9 +1587,6 @@ pub struct OverlayWindow {
     /// the screenshot picker's crosshair, readout and magnifier.
     pointer: Option<(f32, f32)>,
     pointer_modifiers: gpui::Modifiers,
-    /// Space held while drawing a screenshot area: the selection follows
-    /// the pointer from here instead of growing.
-    space_move: Option<(f32, f32)>,
     /// Read once when the picker opens; it does not change under it.
     capture_settings: crate::capture_overlay::CaptureSettings,
     /// The screenshot window picker's windows, front to back, and the one
@@ -1784,7 +1781,6 @@ impl OverlayWindow {
             selection_hint_redraw: None,
             pointer,
             pointer_modifiers: gpui::Modifiers::default(),
-            space_move: None,
             capture_settings: crate::capture_overlay::CaptureSettings::load(),
             window_stack: None,
             window_hover: None,
@@ -2269,11 +2265,6 @@ impl Render for OverlayWindow {
             .id("overlay-root")
             .track_focus(&self.focus)
             .key_context("TargetSelectOverlay")
-            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _window, _cx| {
-                if event.keystroke.key == "space" {
-                    this.space_move = None;
-                }
-            }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if let Some(menu) = &mut this.countdown_menu {
                     match menu.on_key(&event.keystroke.key) {
@@ -4795,7 +4786,6 @@ impl OverlayWindow {
         // reference does; the caller goes on to dismiss.
         if self.screenshot_aids(cx) {
             self.drag = None;
-            self.space_move = None;
             return false;
         }
         let Some(drag) = self.drag.take() else {
@@ -4928,10 +4918,8 @@ impl OverlayWindow {
         let key = keystroke.key.as_str();
         if self.screenshot_aids(cx) && crate::capture_overlay::countdown(cx).is_none() {
             let drawing = matches!(self.drag, Some(AreaDrag::Draw { .. }));
+            // The reference keeps growing the selection with Space held.
             if key == "space" && drawing {
-                if self.space_move.is_none() {
-                    self.space_move = self.pointer;
-                }
                 return true;
             }
             match crate::capture_overlay::picker_key(
@@ -5765,27 +5753,6 @@ impl OverlayWindow {
         }
         let x = f32::from(position.x).clamp(0., self.display_size.0);
         let y = f32::from(position.y).clamp(0., self.display_size.1);
-        let drawing = matches!(self.drag, Some(AreaDrag::Draw { .. }));
-        if let (true, Some(last), Some(crop)) = (drawing, self.space_move, self.crop) {
-            let (dx, dy) = crate::capture_overlay::space_move_delta(
-                (crop.x, crop.y, crop.width, crop.height),
-                (x - last.0, y - last.1),
-                self.display_size,
-            );
-            if let Some(AreaDrag::Draw { anchor, .. }) = &mut self.drag {
-                anchor.0 += dx;
-                anchor.1 += dy;
-            }
-            self.crop = Some(AreaRect {
-                x: crop.x + dx,
-                y: crop.y + dy,
-                ..crop
-            });
-            self.space_move = Some((x, y));
-            self.snap_guides.clear();
-            cx.notify();
-            return;
-        }
         let Some(drag) = &self.drag else { return };
 
         if self.pointer_modifiers.alt
@@ -5932,7 +5899,6 @@ impl OverlayWindow {
             return;
         }
         self.area_mouse_move(position, free, cx);
-        self.space_move = None;
         let Some(drag) = self.drag.take() else {
             return;
         };

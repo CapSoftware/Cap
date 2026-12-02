@@ -211,22 +211,6 @@ fn the_ring_empties_in_one_sweep_and_the_capsule_leaves_before_the_capture() {
 }
 
 #[test]
-fn holding_space_moves_the_selection_but_never_off_the_display() {
-    let display = (1000., 800.);
-    assert_eq!(space_move_delta((100., 100., 200., 100.), (30., -20.), display), (30., -20.));
-    assert_eq!(
-        space_move_delta((100., 100., 200., 100.), (-500., -500.), display),
-        (-100., -100.)
-    );
-    assert_eq!(
-        space_move_delta((700., 600., 200., 100.), (500., 500.), display),
-        (100., 100.)
-    );
-    // A selection as big as the display cannot move.
-    assert_eq!(space_move_delta((0., 0., 1000., 800.), (10., 10.), display), (0., 0.));
-}
-
-#[test]
 fn magnifier_pixels_stay_inside_the_frame() {
     let cells = LOUPE_CELLS;
     let middle = (cells / 2) as usize;
