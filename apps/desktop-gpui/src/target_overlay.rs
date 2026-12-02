@@ -2855,6 +2855,9 @@ impl OverlayWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        if self.select.read(cx).recording_mode == Mode::Screenshot {
+            return self.render_screenshot_window_variant(cx);
+        }
         let select = self.select.read(cx);
         let focus = select.focus_window && crate::foreign_window::can_arrange();
         let active = select
@@ -2945,6 +2948,44 @@ impl OverlayWindow {
                     )
                     .child(self.render_controls_cluster(self.target(cx), false, cx)),
             )
+            .into_any_element()
+    }
+
+    /// The reference's window picker: the window under the pointer under a
+    /// flat blue tint, nothing else on screen, and a click takes it.
+    fn render_screenshot_window_variant(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let select = self.select.read(cx);
+        let hovered = select
+            .hovered_window
+            .as_ref()
+            .or(select.pinned_window.as_ref())
+            .filter(|window| window.display_id == self.display_id)
+            .cloned();
+        self.window_drawn.set(None);
+        div()
+            .id("window-variant")
+            .size_full()
+            .relative()
+            .on_click(cx.listener(|this, _, window, cx| {
+                let modifiers = window.modifiers();
+                let picked = this.select.update(cx, |select, cx| {
+                    select.pin_hovered(cx);
+                    select.active_window().map(|window| window.id.clone())
+                });
+                if let Some(id) = picked {
+                    this.capture_screenshot(ScreenCaptureTarget::Window { id }, modifiers, cx);
+                }
+            }))
+            .children(hovered.map(|active| {
+                let bounds = active.bounds.scaled(1. / self.capture_scale);
+                div()
+                    .absolute()
+                    .left(px(bounds.x))
+                    .top(px(bounds.y))
+                    .w(px(bounds.width))
+                    .h(px(bounds.height))
+                    .bg(gpui::hsla(211. / 360., 1., 0.5, 0.15))
+            }))
             .into_any_element()
     }
 
@@ -4652,6 +4693,13 @@ impl OverlayWindow {
     /// Put the area back where the drag found it. False when nothing was
     /// being dragged, so Escape can go on to close the picker.
     pub fn cancel_area_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        // The screenshot picker closes on Escape even mid-drag, as the
+        // reference does; the caller goes on to dismiss.
+        if self.screenshot_aids(cx) {
+            self.drag = None;
+            self.space_move = None;
+            return false;
+        }
         let Some(drag) = self.drag.take() else {
             return false;
         };
