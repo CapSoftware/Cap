@@ -93,7 +93,18 @@ class SessionModel(
     val currentLibraryKey: LibraryKey?
         get() = organizationId?.let { LibraryKey(it, libraryScope, folderId = null) }
 
-    val analytics: AnalyticsModel by lazy { analytics(AnalyticsScope.Organization) }
+    private var organizationAnalytics: AnalyticsModel? = null
+
+    val analytics: AnalyticsModel
+        get() =
+            organizationAnalytics
+                ?: analytics(AnalyticsScope.Organization).also {
+                    it.organizationChanged(analyticsOrganizationId)
+                    organizationAnalytics = it
+                }
+
+    val analyticsOrganizationId: String?
+        get() = if (isSwitchingOrganization) null else organizationId
 
     fun analytics(of: AnalyticsScope): AnalyticsModel =
         AnalyticsModel(of, api, cache, credentials.userId, toasts, scope)
@@ -177,6 +188,7 @@ class SessionModel(
             libraries.clear()
         }
         bootstrap = fresh
+        organizationAnalytics?.organizationChanged(analyticsOrganizationId)
         val known = fresh.spaces.mapTo(mutableSetOf()) { it.id }
         if (remembered != null && remembered in known) {
             libraryScope = LibraryScope.Space(remembered)
@@ -208,6 +220,7 @@ class SessionModel(
     fun switchOrganization(organization: Organization): Job? {
         if (organization.id == organizationId || isSwitchingOrganization) return null
         isSwitchingOrganization = true
+        organizationAnalytics?.organizationChanged(null)
         return scope.launch {
             organizationWrites.withLock {
                 try {
@@ -221,6 +234,7 @@ class SessionModel(
                     toasts.show(failure.error)
                 } finally {
                     isSwitchingOrganization = false
+                    organizationAnalytics?.organizationChanged(organizationId)
                 }
             }
         }
