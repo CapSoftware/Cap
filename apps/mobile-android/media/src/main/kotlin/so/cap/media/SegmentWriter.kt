@@ -6,6 +6,7 @@ import android.view.Surface
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 enum class SegmentTrack(val label: String) {
     VIDEO("video"),
@@ -138,6 +139,7 @@ class SegmentWriter(
             }
             this.stopUs = stopUs
             this.completion = completion
+            saving += this
             try {
                 videoEncoder.finish()
             } catch (_: IllegalStateException) {
@@ -305,11 +307,17 @@ class SegmentWriter(
         videoEncoder.release()
         audioEncoder?.release()
         thread.quitSafely()
+        saving -= this
     }
 
     private companion object {
         const val MICROS = 1_000_000.0
         const val EARLY_AUDIO_BUFFERS = 64
+
+        // MediaCodec holds its Java object only weakly, so a writer whose owner has let go of it
+        // while it waits for the end of stream would be finalised with its codecs and never
+        // complete.
+        val saving: MutableSet<SegmentWriter> = ConcurrentHashMap.newKeySet()
     }
 }
 
