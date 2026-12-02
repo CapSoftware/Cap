@@ -2552,6 +2552,8 @@ enum ClipMenuTrailing {
     Kbd(&'static str),
     /// A shortcut of one or more keys, drawn as a row of chips.
     Keys(&'static [&'static str]),
+    /// The row's current setting, in quiet text at its right edge.
+    Value(&'static str),
 }
 
 fn format_clip_speed(speed: f64) -> String {
@@ -2560,15 +2562,6 @@ fn format_clip_speed(speed: f64) -> String {
     } else {
         format!("{speed}x")
     }
-}
-
-fn clip_menu_section(theme: &Theme, label: &'static str) -> gpui::Div {
-    div()
-        .px(px(8.))
-        .text_size(px(10.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(Hsla::from(theme.editor.text_3))
-        .child(label)
 }
 
 fn clip_menu_toggle_row(
@@ -2714,6 +2707,13 @@ fn clip_menu_row(
                 .items_center()
                 .gap(px(2.))
                 .children(keys.iter().map(|key| ui::KbdChip::row(theme, key))),
+        ),
+        ClipMenuTrailing::Value(value) => row.child(
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(Hsla::from(theme.editor.text_3))
+                .child(value),
         ),
         _ => row,
     }
@@ -11476,15 +11476,13 @@ impl EditorWindow {
                             .child(summary),
                     ),
             )
+            // No section headings: every control names itself, and a thin
+            // line between the groups is all the structure the card needs.
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(clip_menu_section(
-                        &theme,
-                        tr::editor::window::clip_menu::speed(),
-                    ))
                     .child(chip_row().children(speeds.into_iter().map(|speed| {
                         let selected = (timescale - speed).abs() < 1e-6;
                         chip(
@@ -11499,15 +11497,12 @@ impl EditorWindow {
                         ))
                     }))),
             )
+            .child(divider())
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(clip_menu_section(
-                        &theme,
-                        tr::editor::window::clip_menu::audio(),
-                    ))
                     .child(self.slider_field_disabled(
                         tr::editor::window::clip_menu::volume(),
                         crate::editor_sidebar::SliderKey::ClipVolume(index),
@@ -11605,15 +11600,12 @@ impl EditorWindow {
                         )
                     }),
             )
+            .child(divider())
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(clip_menu_section(
-                        &theme,
-                        tr::editor::window::clip_menu::cursor(),
-                    ))
                     .child(
                         clip_menu_toggle_row(
                             &theme,
@@ -11630,36 +11622,28 @@ impl EditorWindow {
                         )),
                     ),
             )
+            // The transition sits with the cursor toggle: both are about how
+            // this clip plays, not what it sounds like.
             .when(index > 0 && can_transition, |card| {
                 card.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(clip_menu_section(
-                            &theme,
-                            tr::editor::window::clip_menu::transition(),
-                        ))
-                        .child(
-                            clip_menu_row(
-                                &theme,
-                                "clip-menu-transition",
-                                "icons/arrow-left-right.svg",
-                                transition.map_or(
-                                    tr::editor::window::clip_menu::transition_none(),
-                                    |current| transitions::transition_label(current.kind),
-                                ),
-                                ClipMenuTrailing::None,
-                                true,
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                move |this, event: &gpui::ClickEvent, window, cx| {
-                                    this.clip_speed = None;
-                                    this.edit_transition_at(index, event.position(), window, cx);
-                                },
-                            )),
-                        ),
+                    clip_menu_row(
+                        &theme,
+                        "clip-menu-transition",
+                        "icons/arrow-left-right.svg",
+                        tr::editor::window::clip_menu::transition(),
+                        ClipMenuTrailing::Value(transition.map_or(
+                            tr::editor::window::clip_menu::transition_none(),
+                            |current| transitions::transition_label(current.kind),
+                        )),
+                        true,
+                        false,
+                    )
+                    .on_click(cx.listener(
+                        move |this, event: &gpui::ClickEvent, window, cx| {
+                            this.clip_speed = None;
+                            this.edit_transition_at(index, event.position(), window, cx);
+                        },
+                    )),
                 )
             })
             .child(divider())

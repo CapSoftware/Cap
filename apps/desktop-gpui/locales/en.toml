@@ -3390,8 +3390,6 @@ how_many = "How many shots?"
 prompt = "Add cinematic 3D shots to your recording"
 
 [editor.window.clip_menu]
-audio = { text = "AUDIO", context = "Section heading in the clip menu, written in capitals." }
-cursor = { text = "CURSOR", context = "Section heading in the clip menu, written in capitals." }
 delete = "Delete clip"
 delete_only_clip = "Can't delete the only clip"
 hide_cursor = "Hide cursor"
@@ -3404,11 +3402,10 @@ mute = "Mute"
 mute_clip = "Mute clip"
 mute_clip_description = "Silence this clip's audio"
 rename = "Rename clip"
-speed = { text = "SPEED", context = "Section heading in the clip menu, written in capitals." }
 split = "Split at playhead"
 split_hint = "Move the playhead into this clip"
 volume = "Volume"
-transition = { text = "TRANSITION", context = "Section heading in the clip menu, written in capitals." }
+transition = { text = "Transition", context = "Row label in the clip menu that opens the transition picker; the current transition shows at the right of the row." }
 transition_none = { text = "None", context = "Transition chip: no transition before this clip." }
 transition_seconds = { text = "{seconds}s", context = "Transition length chip; {seconds} is a number such as 0.5." }
 voice_eq = "Voice EQ"

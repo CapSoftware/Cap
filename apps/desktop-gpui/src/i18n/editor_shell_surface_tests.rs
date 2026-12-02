@@ -1191,8 +1191,6 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::window::camera3d_lane::prompt(),
             "Add cinematic 3D shots to your recording",
         ),
-        (tr::editor::window::clip_menu::audio(), "AUDIO"),
-        (tr::editor::window::clip_menu::cursor(), "CURSOR"),
         (tr::editor::window::clip_menu::delete(), "Delete clip"),
         (
             tr::editor::window::clip_menu::delete_only_clip(),
@@ -1220,7 +1218,6 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             "Silence this clip's audio",
         ),
         (tr::editor::window::clip_menu::rename(), "Rename clip"),
-        (tr::editor::window::clip_menu::speed(), "SPEED"),
         (tr::editor::window::clip_menu::split(), "Split at playhead"),
         (
             tr::editor::window::clip_menu::split_hint(),
@@ -1639,7 +1636,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::export::turbo::warning(),
             "Other apps may feel a little slower until the export finishes.",
         ),
-        (tr::editor::window::clip_menu::transition(), "TRANSITION"),
+        (tr::editor::window::clip_menu::transition(), "Transition"),
         (tr::editor::window::clip_menu::transition_none(), "None"),
         (tr::editor::window::transition::title(), "Transition"),
         (tr::editor::window::transition::add(), "Add transition"),
