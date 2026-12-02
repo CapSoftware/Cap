@@ -51,20 +51,25 @@ fn icon(action: ShotAction) -> Option<&'static str> {
 #[cfg(target_os = "macos")]
 pub fn symbol(action: ShotAction, desktop_icons_hidden: bool) -> &'static str {
     match action {
-        ShotAction::AllInOne => "camera.viewfinder",
-        ShotAction::Area | ShotAction::AreaCopy | ShotAction::AreaSave => "rectangle.dashed",
-        ShotAction::AreaAnnotate | ShotAction::AreaPin => "rectangle.dashed",
-        ShotAction::PreviousArea => "arrow.counterclockwise",
+        ShotAction::AllInOne => "1.circle",
+        ShotAction::Area
+        | ShotAction::AreaCopy
+        | ShotAction::AreaSave
+        | ShotAction::AreaAnnotate
+        | ShotAction::AreaPin => "viewfinder",
+        ShotAction::PreviousArea => "arrow.clockwise.circle",
         ShotAction::Fullscreen => "display",
         ShotAction::Window => "macwindow",
         ShotAction::Scrolling => "arrow.down",
         ShotAction::SelfTimer => "timer",
-        ShotAction::Text => "text.viewfinder",
+        ShotAction::Text => "textformat",
         ShotAction::ToggleDesktopIcons if desktop_icons_hidden => "eye",
         ShotAction::ToggleDesktopIcons => "eye.slash",
         ShotAction::OpenFile => "pencil",
         ShotAction::PinImage => "pin",
-        ShotAction::CaptureHistory => "clock.arrow.circlepath",
+        ShotAction::CaptureHistory | ShotAction::RestoreLastCapture => {
+            "clock.arrow.circlepath"
+        }
     }
 }
 

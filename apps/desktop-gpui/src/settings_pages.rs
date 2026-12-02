@@ -989,12 +989,31 @@ fn new_screenshot_shortcuts() -> impl Iterator<Item = &'static str> {
         .map(|action| action.store_key())
 }
 
-/// Every screenshot row, in the order the Screenshots group lists them.
-fn screenshot_group_shortcuts() -> Vec<&'static str> {
-    crate::screenshot_entry::ALL
-        .into_iter()
+/// The store keys of one Settings card, for this platform.
+fn shot_card_keys(card: &[crate::screenshot_entry::ShotAction]) -> Vec<&'static str> {
+    card.iter()
         .filter(|action| action.supported())
         .map(|action| action.store_key())
+        .collect()
+}
+
+/// Every screenshot row, in page order: General, Screenshots, then the
+/// groups after Recording.
+#[cfg(test)]
+fn screenshot_group_shortcuts() -> Vec<&'static str> {
+    use crate::screenshot_entry::{
+        SETTINGS_AFTER_RECORDING, SETTINGS_GENERAL, SETTINGS_SCREENSHOTS,
+    };
+    SETTINGS_GENERAL
+        .cards
+        .iter()
+        .chain(SETTINGS_SCREENSHOTS.iter())
+        .chain(
+            SETTINGS_AFTER_RECORDING
+                .iter()
+                .flat_map(|group| group.cards.iter()),
+        )
+        .flat_map(|card| shot_card_keys(card))
         .collect()
 }
 
@@ -1027,6 +1046,25 @@ fn assign_shortcut(
     let value = serde_json::to_value(hotkey).unwrap_or(Value::Null);
     bindings.insert(action.to_string(), value);
     owners.first().copied()
+}
+
+/// Every shortcut the page shows back to Cap's defaults.
+fn restore_default_bindings(bindings: &mut Map<String, Value>) {
+    for action in page_shortcuts() {
+        bindings.remove(action);
+    }
+    let mut defaults = vec![(
+        store::RECORDING_MARKER_HOTKEY,
+        store::default_recording_marker_hotkey(),
+    )];
+    if crate::live_draw::SUPPORTED {
+        defaults.push((store::DRAW_HOTKEY, store::default_draw_hotkey()));
+    }
+    for (action, hotkey) in defaults {
+        if let Ok(value) = serde_json::to_value(&hotkey) {
+            bindings.insert(action.to_string(), value);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1812,23 +1850,40 @@ impl SettingsWindow {
                 .collect::<Vec<_>>()
         };
 
+        use crate::screenshot_entry::{
+            SETTINGS_AFTER_RECORDING, SETTINGS_GENERAL, SETTINGS_SCREENSHOTS,
+        };
+        let general = rows_for(&shot_card_keys(SETTINGS_GENERAL.cards[0]), cx);
         let mut screenshots = Vec::new();
         if !searching
             && crate::screenshot_shortcuts::any_binding_owned_by_macos(&self.pages.hotkeys)
         {
             screenshots.push(self.render_macos_shortcuts_notice(cx));
         }
-        screenshots.extend(rows_for(screenshot_group_shortcuts().as_slice(), cx));
+        screenshots.extend(rows_for(&shot_card_keys(SETTINGS_SCREENSHOTS[0]), cx));
+        let screenshot_combos = rows_for(&shot_card_keys(SETTINGS_SCREENSHOTS[1]), cx);
+        let later: Vec<(&'static str, Vec<gpui::AnyElement>)> = SETTINGS_AFTER_RECORDING
+            .iter()
+            .map(|group| {
+                (
+                    (group.title)(),
+                    rows_for(&shot_card_keys(group.cards[0]), cx),
+                )
+            })
+            .collect();
         if searching {
-            let mut rows = screenshots;
+            let mut rows = general;
+            rows.extend(screenshots);
+            rows.extend(screenshot_combos);
             rows.extend(rows_for(&RECORDING_SHORTCUTS, cx));
+            rows.extend(later.into_iter().flat_map(|(_, rows)| rows));
             rows.extend(rows_for(WHILE_RECORDING_SHORTCUTS, cx));
             if crate::meetings_ui::live::settings(cx).is_some_and(|settings| settings.enabled) {
                 rows.extend(rows_for(&MEETING_SHORTCUTS, cx));
             }
             return self.render_shortcut_search_results(rows, cx);
         }
-        screenshots.push(
+        let screenshot_outcome = vec![
             self.render_outcome_panel(
                 "outcome-screenshot",
                 tr::settings::shortcuts::after_screenshot::title(),
@@ -1848,7 +1903,7 @@ impl SettingsWindow {
                 },
                 cx,
             ),
-        );
+        ];
 
         let mut recording = rows_for(&RECORDING_SHORTCUTS, cx);
         recording.push(
@@ -1964,10 +2019,21 @@ impl SettingsWindow {
         let mut sections = vec![
             self.render_shortcut_search(),
             self.section(
+                (SETTINGS_GENERAL.title)(),
+                None,
+                None,
+                vec![card("shortcuts-general", general, cx)],
+            )
+            .into_any_element(),
+            self.section(
                 tr::settings::shortcuts::screenshots_title(),
                 Some(tr::settings::shortcuts::screenshots_description()),
                 None,
-                vec![card("shortcuts-screenshots", screenshots, cx)],
+                vec![
+                    card("shortcuts-screenshots", screenshots, cx),
+                    card("shortcuts-screenshot-combos", screenshot_combos, cx),
+                    card("shortcuts-screenshot-outcome", screenshot_outcome, cx),
+                ],
             )
             .into_any_element(),
             self.section(
@@ -1978,6 +2044,17 @@ impl SettingsWindow {
             )
             .into_any_element(),
         ];
+        for ((title, rows), id) in later.into_iter().zip([
+            "shortcuts-scrolling",
+            "shortcuts-ocr",
+            "shortcuts-pin",
+            "shortcuts-annotate",
+        ]) {
+            sections.push(
+                self.section(title, None, None, vec![card(id, rows, cx)])
+                    .into_any_element(),
+            );
+        }
         // Linux has no main-window visibility probe, so a cancel there always
         // counts the window as having been open and the choice would do nothing.
         if !cfg!(target_os = "linux") {
@@ -2021,18 +2098,16 @@ impl SettingsWindow {
                 .into_any_element(),
             );
         }
-        if crate::screenshot_shortcuts::SUPPORTED {
-            let options = vec![self.render_system_defaults_row(cx)];
-            sections.push(
-                self.section(
-                    tr::shot_entry::shortcuts::options_title(),
-                    None,
-                    None,
-                    vec![card("shortcuts-options", options, cx)],
-                )
-                .into_any_element(),
-            );
-        }
+        let options = vec![self.render_shortcut_options(cx)];
+        sections.push(
+            self.section(
+                tr::shot_entry::shortcuts::options_title(),
+                None,
+                None,
+                vec![card("shortcuts-options", options, cx)],
+            )
+            .into_any_element(),
+        );
         sections
     }
 
@@ -2136,40 +2211,62 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// "Use System Default Shortcuts...": ⇧⌘4 and ⇧⌘3 for Cap, then the
-    /// questions and steps in `screenshot_shortcuts::run`.
-    fn render_system_defaults_row(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// The Options footer: "Use System Default Shortcuts..." (macOS) and
+    /// "Restore Defaults", right-aligned.
+    fn render_shortcut_options(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         div()
-            .id("shortcuts-system-defaults")
+            .id("shortcuts-options-row")
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
-            .gap(px(16.))
-            .p(px(12.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .text_color(self.theme.settings_muted())
-                    .child(tr::shot_entry::shortcuts::system_defaults_hint()),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(self.button(
-                        "shortcuts-use-system-defaults",
-                        (ui::ButtonVariant::Gray, None),
-                        tr::shot_entry::shortcuts::use_system_defaults(),
-                        self.pages.system_defaults_running,
-                        cx,
-                        |this, _window, cx| this.use_system_default_shortcuts(cx),
-                    )),
-            )
+            .justify_end()
+            .gap(px(8.))
+            .p(px(8.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(crate::screenshot_shortcuts::SUPPORTED, |row| {
+                row.child(self.button(
+                    "shortcuts-use-system-defaults",
+                    (ui::ButtonVariant::Gray, None),
+                    tr::shot_entry::shortcuts::use_system_defaults(),
+                    self.pages.system_defaults_running,
+                    cx,
+                    |this, _window, cx| this.use_system_default_shortcuts(cx),
+                ))
+            })
+            .child(self.button(
+                "shortcuts-restore-defaults",
+                (ui::ButtonVariant::Gray, None),
+                tr::shot_entry::shortcuts::restore_defaults(),
+                false,
+                cx,
+                |this, _window, cx| this.restore_default_shortcuts(cx),
+            ))
             .into_any_element()
+    }
+
+    /// "Restore Defaults": every shortcut on the page back to how Cap ships
+    /// (only the marker and drawing shortcuts bound), after a confirmation.
+    /// Bindings for actions this build does not show are left alone.
+    fn restore_default_shortcuts(&mut self, cx: &mut Context<Self>) {
+        self.shortcuts_cancel(cx);
+        cx.spawn(async move |this, cx| {
+            if !crate::platform::confirm_dialog(
+                tr::shot_entry::shortcuts::restore_title(),
+                tr::shot_entry::shortcuts::restore_message(),
+                tr::shot_entry::shortcuts::restore_confirm(),
+                tr::shot_entry::shortcuts::restore_cancel(),
+                true,
+            ) {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                restore_default_bindings(&mut this.pages.hotkeys);
+                this.pages.shortcut_saved = None;
+                this.shortcuts_commit(cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The demo hook types into the search field.
@@ -8772,12 +8869,14 @@ mod tests {
     fn every_screenshot_slot_is_listed_once_with_a_label_and_effect() {
         let group = screenshot_group_shortcuts();
         assert_eq!(
-            &group[..4],
+            &group[..6],
             &[
                 "screenshotAllInOne",
+                "toggleDesktopIcons",
+                "openCaptureHistory",
+                "restoreLastCapture",
                 "screenshotArea",
                 "screenshotPreviousArea",
-                "screenshotDisplay",
             ]
         );
         for slot in [
@@ -8805,6 +8904,35 @@ mod tests {
         for action in &group {
             assert!(all.contains(action), "{action}");
         }
+    }
+
+    /// Restore Defaults clears every page shortcut, puts the shipped marker
+    /// (and drawing) shortcut back, and keeps keys for unknown actions.
+    #[test]
+    fn restore_defaults_brings_back_only_the_shipped_shortcuts() {
+        let mut bindings = Map::new();
+        for action in ["screenshotArea", "startRecording", "screenshotAreaCopy"] {
+            bindings.insert(
+                action.into(),
+                serde_json::to_value(hotkey("KeyZ", true, false, false, true)).unwrap(),
+            );
+        }
+        bindings.insert("someFutureAction".into(), json!({"code": "KeyQ"}));
+        restore_default_bindings(&mut bindings);
+        assert!(!bindings.contains_key("screenshotArea"));
+        assert!(!bindings.contains_key("startRecording"));
+        assert!(!bindings.contains_key("screenshotAreaCopy"));
+        assert!(bindings.contains_key("someFutureAction"));
+        assert_eq!(
+            bindings
+                .get(store::RECORDING_MARKER_HOTKEY)
+                .and_then(store::hotkey_from_value),
+            Some(store::default_recording_marker_hotkey())
+        );
+        assert_eq!(
+            bindings.contains_key(store::DRAW_HOTKEY),
+            crate::live_draw::SUPPORTED
+        );
     }
 
     /// A combo "Use System Default Shortcuts..." gives one slot comes off

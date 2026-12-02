@@ -111,6 +111,7 @@ mod screenshot_editor;
 mod screenshot_entry;
 mod screenshot_export;
 mod screenshot_shortcuts;
+mod screenshot_tool_window;
 mod script_text;
 mod session;
 mod settings_pages;

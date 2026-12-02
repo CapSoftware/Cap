@@ -286,33 +286,22 @@ fn reserved_combos() -> [Hotkey; 14] {
 pub const KEYBOARD_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.Keyboard-Settings.extension";
 
-/// A button in the steps dialog.
+/// What Yes! or Done leads to once macOS has been checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StepChoice {
-    Done,
-    OpenSettings,
-    Later,
+pub enum AfterCheck {
+    /// The keys are free: Cap takes them and the window closes.
+    TakeKeys,
+    /// Yes! while macOS still has them: show the steps.
+    ShowSteps,
+    /// Done while macOS still has them: "Shortcuts not disabled", stay.
+    Warn,
 }
 
-/// What the flow does after the steps dialog closes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StepOutcome {
-    /// The keys are free: carry on.
-    Free,
-    /// Done, but macOS still has them: say so, then show the steps again.
-    NotDisabled,
-    /// Open System Settings, then show the steps again.
-    OpenSettings,
-    /// Stop without assigning anything.
-    Stop,
-}
-
-pub fn step_outcome(choice: StepChoice, keys_free: bool) -> StepOutcome {
-    match choice {
-        StepChoice::Done if keys_free => StepOutcome::Free,
-        StepChoice::Done => StepOutcome::NotDisabled,
-        StepChoice::OpenSettings => StepOutcome::OpenSettings,
-        StepChoice::Later => StepOutcome::Stop,
+pub fn after_check(on_steps: bool, keys_free: bool) -> AfterCheck {
+    match (keys_free, on_steps) {
+        (true, _) => AfterCheck::TakeKeys,
+        (false, false) => AfterCheck::ShowSteps,
+        (false, true) => AfterCheck::Warn,
     }
 }
 
@@ -323,82 +312,64 @@ pub fn keys_free(owned: &[Hotkey]) -> bool {
         .all(|(_, hotkey)| !owned.contains(hotkey))
 }
 
-async fn read_owned(cx: &mut gpui::AsyncApp) -> Vec<Hotkey> {
-    let owned = cx
-        .background_executor()
-        .spawn(async { read_macos_owned() })
-        .await;
-    if let Ok(mut slot) = MACOS_OWNED.lock() {
-        *slot = owned.clone();
-    }
-    owned
+/// Read what macOS owns off the main thread, and remember it for Settings.
+pub fn read_owned_task(cx: &App) -> Task<Vec<Hotkey>> {
+    cx.background_executor().spawn(async {
+        let owned = read_macos_owned();
+        if let Ok(mut slot) = MACOS_OWNED.lock() {
+            *slot = owned.clone();
+        }
+        owned
+    })
 }
 
-/// The steps, until the keys are free (true) or the user stops (false). Skips
-/// straight through when macOS already let go of them.
-async fn walk_steps(cx: &mut gpui::AsyncApp) -> bool {
-    let mut owned = read_owned(cx).await;
-    while !keys_free(&owned) {
-        let choice = steps_dialog();
-        if choice == StepChoice::Done {
-            owned = read_owned(cx).await;
-        }
-        match step_outcome(choice, keys_free(&owned)) {
-            StepOutcome::Free => break,
-            StepOutcome::NotDisabled => crate::platform::alert_dialog(
-                tr::shot_entry::defaults::not_disabled_title(),
-                tr::shot_entry::shortcuts::not_disabled(),
-            ),
-            StepOutcome::OpenSettings => {
-                cx.update(|cx| cx.open_url(KEYBOARD_SETTINGS_URL));
-            }
-            StepOutcome::Stop => return false,
-        }
+/// "Shortcuts not disabled": a warning alert over the steps. Modal, so it
+/// runs from a task with no borrow held.
+#[cfg(target_os = "macos")]
+pub fn warn_not_disabled() {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    /// `NSAlertStyleWarning`, an `NSUInteger`.
+    const WARNING: usize = 0;
+
+    unsafe {
+        let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+        let title = NSString::from_str(tr::shot_entry::defaults::not_disabled_title());
+        let message = NSString::from_str(tr::shot_entry::shortcuts::not_disabled());
+        let _: () = msg_send![&*alert, setMessageText: &*title];
+        let _: () = msg_send![&*alert, setInformativeText: &*message];
+        let _: () = msg_send![&*alert, setAlertStyle: WARNING];
+        let ok = NSString::from_str(tr::shot_entry::defaults::ok());
+        let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*ok];
+        let _: isize = msg_send![&*alert, runModal];
     }
-    true
 }
 
-/// "Use System Default Shortcuts...": ask, walk the macOS steps, and only
-/// once the keys are free put Capture Area on ⇧⌘4 and Capture Fullscreen on
-/// ⇧⌘3, then offer ⇧⌘5 for All-In-One. "I'll Do It Later" changes nothing.
-/// `ask` is false where the caller already asked (the onboarding card). The
-/// dialogs are modal, so this runs as a task with no borrow held.
-pub fn run(ask: bool, cx: &mut App) -> Task<()> {
+#[cfg(not(target_os = "macos"))]
+pub fn warn_not_disabled() {}
+
+/// Done passed: Capture Area on ⇧⌘4, Capture Fullscreen on ⇧⌘3, then the
+/// ⇧⌘5 question. `closed` is dropped once the flow is over.
+pub fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
+    let mut bindings = store::hotkeys_raw();
+    for (action, hotkey) in system_defaults() {
+        assign(&mut bindings, action, &hotkey);
+    }
+    save(&bindings, cx);
+    tracing::info!("screenshot shortcuts set to the system defaults");
+
     let (all_in_one, all_in_one_keys) = all_in_one_default();
-    let all_in_one_available = screenshot_entry::available(all_in_one, cx);
+    let offer = screenshot_entry::available(all_in_one, cx)
+        && bindings
+            .get(all_in_one.store_key())
+            .and_then(store::hotkey_from_value)
+            .as_ref()
+            != Some(&all_in_one_keys);
     cx.spawn(async move |cx| {
-        crate::platform::activate_app();
-        if ask
-            && !crate::platform::confirm_dialog(
-                tr::shot_entry::defaults::intro_title(),
-                tr::shot_entry::defaults::intro_message(),
-                tr::shot_entry::defaults::intro_accept(),
-                tr::shot_entry::defaults::intro_cancel(),
-                false,
-            )
-        {
-            return;
-        }
-        if !walk_steps(cx).await {
-            tracing::info!("system default shortcuts left for later");
-            return;
-        }
-        cx.update(|cx| {
-            let mut bindings = store::hotkeys_raw();
-            for (action, hotkey) in system_defaults() {
-                assign(&mut bindings, action, &hotkey);
-            }
-            save(&bindings, cx);
-        });
-        tracing::info!("screenshot shortcuts set to the system defaults");
-
-        let offer_all_in_one = all_in_one_available
-            && store::hotkeys_raw()
-                .get(all_in_one.store_key())
-                .and_then(store::hotkey_from_value)
-                .as_ref()
-                != Some(&all_in_one_keys);
-        if offer_all_in_one
+        if offer
             && crate::platform::confirm_dialog(
                 tr::shot_entry::defaults::all_in_one_title(),
                 tr::shot_entry::defaults::all_in_one_message(),
@@ -414,59 +385,47 @@ pub fn run(ask: bool, cx: &mut App) -> Task<()> {
             });
         }
         cx.update(|cx| cx.refresh_windows());
-    })
-}
-
-/// The four steps, with Done, Open System Settings and I'll Do It Later.
-#[cfg(target_os = "macos")]
-fn steps_dialog() -> StepChoice {
-    use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    use objc2_foundation::NSString;
-
-    /// `NSAlertStyleInformational`, an `NSUInteger`.
-    const INFORMATIONAL: usize = 1;
-    /// `NSAlertFirstButtonReturn`; the next buttons count up from it.
-    const FIRST: isize = 1000;
-
-    unsafe {
-        let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
-        let title = NSString::from_str(tr::shot_entry::defaults::steps_title());
-        let message = NSString::from_str(tr::shot_entry::defaults::steps_message());
-        let _: () = msg_send![&*alert, setMessageText: &*title];
-        let _: () = msg_send![&*alert, setInformativeText: &*message];
-        let _: () = msg_send![&*alert, setAlertStyle: INFORMATIONAL];
-        for label in [
-            tr::shot_entry::defaults::done(),
-            tr::shot_entry::defaults::open_settings(),
-            tr::shot_entry::defaults::later(),
-        ] {
-            let _: *mut AnyObject =
-                msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(label)];
-        }
-        let response: isize = msg_send![&*alert, runModal];
-        match response - FIRST {
-            0 => StepChoice::Done,
-            1 => StepChoice::OpenSettings,
-            _ => StepChoice::Later,
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn steps_dialog() -> StepChoice {
-    StepChoice::Later
-}
-
-/// The settings notice's "Show Me How": the same steps, assigning nothing.
-pub fn show_steps_from(cx: &mut App) {
-    cx.spawn(async move |cx| {
-        crate::platform::activate_app();
-        walk_steps(cx).await;
-        cx.update(|cx| cx.refresh_windows());
+        drop(closed);
     })
     .detach();
+}
+
+/// "Use System Default Shortcuts...": the window asks first (`ask`), walks
+/// the macOS steps if they are needed, and Cap takes the keys only once
+/// macOS has let go of them. "No, thanks" and "I'll do it later" change
+/// nothing. Onboarding has already asked, so it skips the question. The task
+/// ends when the flow is over.
+pub fn run(ask: bool, cx: &mut App) -> Task<()> {
+    use crate::screenshot_tool_window::{Page, open};
+
+    if ask {
+        return open(Page::Intro, true, cx);
+    }
+    let read = read_owned_task(cx);
+    cx.spawn(async move |cx| {
+        let free = keys_free(&read.await);
+        let (done, finished) = flume::bounded::<()>(1);
+        let window = cx.update(|cx| {
+            if free {
+                take_keys(Some(done), cx);
+                None
+            } else {
+                Some(open(Page::Steps, true, cx))
+            }
+        });
+        match window {
+            Some(window) => window.await,
+            None => {
+                let _ = finished.recv_async().await;
+            }
+        }
+    })
+}
+
+/// The settings notice's "Show Me How": the steps only, bindings untouched.
+pub fn show_steps_from(cx: &mut App) {
+    crate::screenshot_tool_window::open(crate::screenshot_tool_window::Page::Steps, false, cx)
+        .detach();
 }
 
 /// `CAP_GPUI_DEMO_SHORTCUTS=1` (debug builds): the menu with its shortcuts,
@@ -512,6 +471,17 @@ pub fn demo_from_env(cx: &mut App) {
         wait(2.).await;
         tracing::info!("demo: system default flow");
         let flow = cx.update(|cx| run(true, cx));
+        let presses = executor.clone();
+        cx.spawn(async move |cx| {
+            // Yes!, then Done while macOS still has the keys (the warning),
+            // then Done again once the rig has turned them off.
+            for (at, label) in [(3.5, "yes"), (4., "done"), (8., "done again")] {
+                presses.timer(Duration::from_secs_f64(at)).await;
+                tracing::info!(label, "demo: press");
+                cx.update(|cx| crate::screenshot_tool_window::demo_press(true, cx));
+            }
+        })
+        .detach();
         flow.await;
         tracing::info!("demo: flow finished");
         cx.update(|cx| {
@@ -623,22 +593,14 @@ mod tests {
         );
     }
 
-    /// "I'll Do It Later" assigns nothing, Done only passes once macOS let
-    /// go of the keys, and Open System Settings comes back to the steps.
+    /// Yes! shows the steps while macOS has the keys, Done warns and stays,
+    /// and either takes the keys once they are free.
     #[test]
-    fn the_steps_only_let_through_free_keys() {
-        assert_eq!(step_outcome(StepChoice::Done, true), StepOutcome::Free);
-        assert_eq!(
-            step_outcome(StepChoice::Done, false),
-            StepOutcome::NotDisabled
-        );
-        for free in [false, true] {
-            assert_eq!(step_outcome(StepChoice::Later, free), StepOutcome::Stop);
-            assert_eq!(
-                step_outcome(StepChoice::OpenSettings, free),
-                StepOutcome::OpenSettings
-            );
-        }
+    fn a_check_only_lets_free_keys_through() {
+        assert_eq!(after_check(false, true), AfterCheck::TakeKeys);
+        assert_eq!(after_check(true, true), AfterCheck::TakeKeys);
+        assert_eq!(after_check(false, false), AfterCheck::ShowSteps);
+        assert_eq!(after_check(true, false), AfterCheck::Warn);
     }
 
     #[test]

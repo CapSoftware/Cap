@@ -34,10 +34,11 @@ pub enum ShotAction {
     OpenFile,
     PinImage,
     CaptureHistory,
+    RestoreLastCapture,
 }
 
-/// Every slot, in the order Settings › Shortcuts lists them.
-pub const ALL: [ShotAction; 16] = [
+/// Every slot.
+pub const ALL: [ShotAction; 17] = [
     ShotAction::AllInOne,
     ShotAction::Area,
     ShotAction::PreviousArea,
@@ -54,6 +55,61 @@ pub const ALL: [ShotAction; 16] = [
     ShotAction::OpenFile,
     ShotAction::PinImage,
     ShotAction::CaptureHistory,
+    ShotAction::RestoreLastCapture,
+];
+
+/// A Settings › Shortcuts group: its title and its cards of slots.
+pub struct SettingsGroup {
+    pub title: fn() -> &'static str,
+    pub cards: &'static [&'static [ShotAction]],
+}
+
+/// The groups in the order the reference lists them. Screenshots sits in
+/// Cap's own Screenshots section, which also carries the after-capture
+/// choice; the rest are their own sections.
+pub const SETTINGS_GENERAL: SettingsGroup = SettingsGroup {
+    title: tr::shot_entry::sections::general,
+    cards: &[&[
+        ShotAction::AllInOne,
+        ShotAction::ToggleDesktopIcons,
+        ShotAction::CaptureHistory,
+        ShotAction::RestoreLastCapture,
+    ]],
+};
+
+pub const SETTINGS_SCREENSHOTS: &[&[ShotAction]] = &[
+    &[
+        ShotAction::Area,
+        ShotAction::PreviousArea,
+        ShotAction::Fullscreen,
+        ShotAction::Window,
+        ShotAction::SelfTimer,
+    ],
+    &[
+        ShotAction::AreaCopy,
+        ShotAction::AreaSave,
+        ShotAction::AreaAnnotate,
+        ShotAction::AreaPin,
+    ],
+];
+
+pub const SETTINGS_AFTER_RECORDING: [SettingsGroup; 4] = [
+    SettingsGroup {
+        title: tr::shot_entry::sections::scrolling,
+        cards: &[&[ShotAction::Scrolling]],
+    },
+    SettingsGroup {
+        title: tr::shot_entry::sections::ocr,
+        cards: &[&[ShotAction::Text]],
+    },
+    SettingsGroup {
+        title: tr::shot_entry::sections::pin,
+        cards: &[&[ShotAction::PinImage]],
+    },
+    SettingsGroup {
+        title: tr::shot_entry::sections::annotate,
+        cards: &[&[ShotAction::OpenFile]],
+    },
 ];
 
 /// The menu's capture rows, in order. Previous Area only shows once there is
@@ -118,6 +174,7 @@ impl ShotAction {
             Self::OpenFile => "screenshotOpenFile",
             Self::PinImage => "screenshotPinImage",
             Self::CaptureHistory => "openCaptureHistory",
+            Self::RestoreLastCapture => "restoreLastCapture",
         }
     }
 
@@ -159,14 +216,15 @@ impl ShotAction {
             Self::OpenFile => tr::shot_entry::menu::open(),
             Self::PinImage => tr::shot_entry::menu::pin_to_screen(),
             Self::CaptureHistory => tr::shot_entry::menu::capture_history(),
-            Self::AreaCopy | Self::AreaSave | Self::AreaAnnotate | Self::AreaPin => {
-                self.settings_label()
-            }
+            Self::AreaCopy
+            | Self::AreaSave
+            | Self::AreaAnnotate
+            | Self::AreaPin
+            | Self::RestoreLastCapture => self.settings_label(),
         }
     }
 
-    /// The Settings › Shortcuts row label. The three older slots keep the
-    /// labels they always had.
+    /// The Settings › Shortcuts row label.
     pub fn settings_label(self) -> &'static str {
         match self {
             Self::Area => tr::settings::shortcuts::label::screenshot_area(),
@@ -185,6 +243,7 @@ impl ShotAction {
             Self::OpenFile => tr::shot_entry::label::open_file(),
             Self::PinImage => tr::shot_entry::label::pin_image(),
             Self::CaptureHistory => tr::shot_entry::label::history(),
+            Self::RestoreLastCapture => tr::shot_entry::label::restore_last(),
         }
     }
 
@@ -244,6 +303,10 @@ impl ShotAction {
             Self::CaptureHistory => (
                 tr::shot_entry::effect::history,
                 tr::shot_entry::sentence::history,
+            ),
+            Self::RestoreLastCapture => (
+                tr::shot_entry::effect::restore_last,
+                tr::shot_entry::sentence::restore_last,
             ),
         })
     }
@@ -535,6 +598,57 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every slot sits in exactly one Settings card, and the Screenshots
+    /// cards read like the reference.
+    #[test]
+    fn every_slot_has_one_settings_card() {
+        let seen: Vec<ShotAction> = SETTINGS_GENERAL
+            .cards
+            .iter()
+            .chain(SETTINGS_SCREENSHOTS.iter())
+            .chain(
+                SETTINGS_AFTER_RECORDING
+                    .iter()
+                    .flat_map(|group| group.cards.iter()),
+            )
+            .flat_map(|card| card.iter().copied())
+            .collect();
+        for action in ALL {
+            assert_eq!(
+                seen.iter().filter(|other| **other == action).count(),
+                1,
+                "{action:?}"
+            );
+        }
+        assert_eq!(seen.len(), ALL.len());
+        let labels: Vec<_> = SETTINGS_SCREENSHOTS
+            .iter()
+            .map(|card| {
+                card.iter()
+                    .map(|action| action.settings_label())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                vec![
+                    "Capture Area",
+                    "Capture Previous Area",
+                    "Capture Fullscreen",
+                    "Capture Window",
+                    "Self-Timer",
+                ],
+                vec![
+                    "Capture Area & Copy to Clipboard",
+                    "Capture Area & Save",
+                    "Capture Area & Annotate",
+                    "Capture Area & Pin to the Screen",
+                ],
+            ]
+        );
     }
 
     #[test]
