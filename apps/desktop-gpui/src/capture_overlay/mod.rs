@@ -399,10 +399,10 @@ pub fn countdown(cx: &App) -> Option<Countdown> {
 /// The picker closed (cancelled, or handed its capture off): what it froze,
 /// its armed timer and any countdown go with it.
 pub fn picker_closed(cx: &mut App) {
+    cursors::release();
     if !cx.has_global::<CaptureState>() {
         return;
     }
-    cursors::release();
     let current = state(cx);
     current.frozen.clear();
     current.freeze_tried = false;

@@ -1601,8 +1601,11 @@ pub struct OverlayWindow {
     /// The screenshot window picker's windows, front to back, and the one
     /// under the pointer. `None` until listed.
     window_stack: Option<Vec<HoveredWindow>>,
+    window_stack_loaded: bool,
     window_hover: Option<HoveredWindow>,
     hud: all_in_one_hud::Hud,
+    /// Bumped by every press, so a release watcher only ends its own drag.
+    drag_generation: u64,
     _main_subscription: Option<gpui::Subscription>,
 }
 
@@ -1793,8 +1796,10 @@ impl OverlayWindow {
             pointer_modifiers: gpui::Modifiers::default(),
             capture_settings: crate::capture_overlay::CaptureSettings::load(),
             window_stack: None,
+            window_stack_loaded: false,
             window_hover: None,
             hud: all_in_one_hud::Hud::default(),
+            drag_generation: 0,
             _main_subscription: main_subscription,
         };
         overlay.seed_all_in_one(cx);
@@ -2985,6 +2990,7 @@ impl OverlayWindow {
                     .await;
                 this.update(cx, |this, cx| {
                     this.window_stack = Some(stack);
+                    this.window_stack_loaded = true;
                     this.update_window_hover();
                     cx.notify();
                 })
@@ -2993,7 +2999,9 @@ impl OverlayWindow {
             .detach();
         }
         crate::capture_overlay::cursors::set(crate::capture_overlay::cursors::PickerCursor::Camera);
-        let listed = self.window_stack.as_ref().is_some_and(|stack| !stack.is_empty());
+        // macOS lists the windows once; elsewhere the hover comes from the
+        // picker's poll and the stack stays empty.
+        let listed = self.window_stack_loaded && cfg!(target_os = "macos");
         let select = self.select.read(cx);
         let hovered = if listed {
             self.window_hover.clone()
@@ -3024,7 +3032,7 @@ impl OverlayWindow {
                 crate::capture_overlay::visible_parts(as_tuple(active), &front)
             }
             // Over the desktop the whole display is what a click takes.
-            None if listed && self.pointer.is_some() => {
+            None if (listed || !cfg!(target_os = "macos")) && self.pointer.is_some() => {
                 let all: Vec<_> = stack.iter().map(as_tuple).collect();
                 crate::capture_overlay::visible_parts(
                     (0., 0., self.display_size.0, self.display_size.1),
@@ -3048,7 +3056,7 @@ impl OverlayWindow {
             }))
             .on_click(cx.listener(|this, _, window, cx| {
                 let modifiers = window.modifiers();
-                let listed = this.window_stack.as_ref().is_some_and(|stack| !stack.is_empty());
+                let listed = this.window_stack_loaded && cfg!(target_os = "macos");
                 let picked = if listed {
                     this.window_hover.clone()
                 } else {
@@ -3061,11 +3069,11 @@ impl OverlayWindow {
                             .update(cx, |select, cx| select.set_pinned(picked, cx));
                         this.capture_screenshot(ScreenCaptureTarget::Window { id }, modifiers, cx);
                     }
-                    None if listed => {
+                    // The desktop: the display is what it shows.
+                    None => {
                         let id = this.display_id.clone();
                         this.capture_screenshot(ScreenCaptureTarget::Display { id }, modifiers, cx);
                     }
-                    None => {}
                 }
             }))
             .children(tint.into_iter().map(|(x, y, width, height)| {
@@ -5753,8 +5761,9 @@ impl OverlayWindow {
             }
         };
         self.sync_area_camera(cx);
+        self.drag_generation = self.drag_generation.wrapping_add(1);
         if self.screenshot_aids(cx) {
-            self.watch_for_release(cx);
+            self.watch_for_release(self.drag_generation, cx);
         }
         cx.notify();
     }
@@ -5763,7 +5772,7 @@ impl OverlayWindow {
     /// windows under the picker) would leave the drag stuck: when the
     /// window server says the button is up and the drag is still going, it
     /// ends where the pointer last was.
-    fn watch_for_release(&mut self, cx: &mut Context<Self>) {
+    fn watch_for_release(&mut self, generation: u64, cx: &mut Context<Self>) {
         // Only a drag the button is really holding: the picker probe drags
         // with the button up.
         if crate::capture_overlay::primary_button_down() != Some(true) {
@@ -5774,7 +5783,9 @@ impl OverlayWindow {
                 cx.background_executor()
                     .timer(Duration::from_millis(30))
                     .await;
-                let Ok(dragging) = this.read_with(cx, |this, _| this.drag.is_some()) else {
+                let Ok(dragging) = this.read_with(cx, |this, _| {
+                    this.drag.is_some() && this.drag_generation == generation
+                }) else {
                     return;
                 };
                 if !dragging {
@@ -5789,6 +5800,8 @@ impl OverlayWindow {
                     .await;
                 this.update(cx, |this, cx| {
                     if this.drag.is_some()
+                        && this.drag_generation == generation
+                        && crate::capture_overlay::primary_button_down() == Some(false)
                         && let Some(pointer) = this.pointer
                     {
                         tracing::info!("the release never arrived; ending the drag");
