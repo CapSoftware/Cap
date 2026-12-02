@@ -230,6 +230,8 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "save.svg",
     "grip-vertical.svg",
     "chevron-up.svg",
+    "popover-arrow-left.svg",
+    "popover-arrow-right.svg",
     "arrow-left.svg",
     "arrow-left-to-line.svg",
     "arrow-right-to-line.svg",

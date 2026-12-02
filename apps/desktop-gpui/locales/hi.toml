@@ -4679,16 +4679,15 @@ upload_tooltip = "अपलोड करें और लिंक कॉपी 
 uploading = "अपलोड हो रहा है"
 restore_last_effect = "पिछला बंद स्क्रीनशॉट कार्ड वापस लाएँ"
 restore_last_sentence = "पिछला बंद स्क्रीनशॉट कार्ड वापस लाएँ।"
+nothing_to_restore = "वापस लाने के लिए कुछ नहीं"
+nothing_to_restore_body = "Cap को वापस लाने के लिए हाल ही में बंद किया गया कोई कैप्चर नहीं मिला।"
 
 [screenshot_card.menu]
 close = "बंद करें"
-close_all = "सभी बंद करें"
-copy = "कॉपी करें"
 hide = "अभी के लिए छिपाएँ"
 open_editor = "एडिटर में खोलें"
 pin = "स्क्रीन पर पिन करें"
 quick_look = "Quick Look"
-save = "सेव करें"
 save_as = "इस रूप में सेव करें…"
 show_in_explorer = "Explorer में दिखाएँ"
 show_in_finder = "Finder में दिखाएँ"

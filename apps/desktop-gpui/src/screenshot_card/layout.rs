@@ -7,15 +7,20 @@ use gpui::{Bounds, Pixels, point, px, size};
 
 use super::settings::Side;
 
-/// Space between the card and the screen edges.
-pub const EDGE: f32 = 20.;
+/// Space between the card and the side of the screen.
+pub const EDGE: f32 = 40.;
+/// How far above the bottom of the screen the first card ends, which clears
+/// a Dock that is hidden until the pointer reaches it.
+pub const BOTTOM: f32 = 101.;
+/// The least room left between the first card and the bottom of the work
+/// area, when a Dock or taskbar already takes the bottom of the screen.
+pub const BOTTOM_MIN: f32 = 10.;
 /// Space between stacked cards.
-pub const GAP: f32 = 12.;
+pub const GAP: f32 = 10.;
 /// Room around the cards inside the window, so their shadows are not cut.
 pub const PADDING: f32 = 12.;
-/// The tab the stack folds into when it is hidden for a while.
-pub const TAB_WIDTH: f32 = 56.;
-pub const TAB_HEIGHT: f32 = 22.;
+/// How much of the tab the folded stack leaves at the bottom edge.
+pub const TAB_HEIGHT: f32 = 31.;
 /// How far a two-finger swipe has to travel before it counts.
 pub const SWIPE_DISTANCE: f32 = 70.;
 /// How many closed captures Restore Last Capture can bring back.
@@ -28,16 +33,35 @@ pub fn stack_height(cards: usize, card_height: f32) -> f32 {
     cards as f32 * card_height + (cards - 1) as f32 * GAP + PADDING * 2.
 }
 
-/// How many cards fit above `lifted` on a work area this tall.
-pub fn max_cards(available_height: f32, card_height: f32, lifted: f32) -> usize {
-    let room = available_height - lifted - EDGE * 2. - PADDING * 2. + GAP;
+/// Where the bottom of the first card goes: [`BOTTOM`] above the bottom of
+/// the screen, but never lower than [`BOTTOM_MIN`] above the work area.
+pub fn first_card_bottom(work_area: Bounds<Pixels>, screen_bottom: Pixels) -> Pixels {
+    let work_bottom = work_area.origin.y + work_area.size.height;
+    (screen_bottom - px(BOTTOM)).min(work_bottom - px(BOTTOM_MIN))
+}
+
+/// How many cards fit above `lifted` between the top of the work area and
+/// the first card's bottom.
+pub fn max_cards(work_area: Bounds<Pixels>, screen_bottom: Pixels, card_height: f32, lifted: f32) -> usize {
+    let room = f32::from(first_card_bottom(work_area, screen_bottom) - work_area.origin.y)
+        - lifted
+        - PADDING * 2.
+        + GAP;
     ((room / (card_height + GAP)).floor() as usize).max(1)
+}
+
+fn side_left(work_area: Bounds<Pixels>, side: Side, width: Pixels) -> Pixels {
+    match side {
+        Side::Left => work_area.origin.x + px(EDGE - PADDING),
+        Side::Right => work_area.origin.x + work_area.size.width - width - px(EDGE - PADDING),
+    }
 }
 
 /// The window around `cards` cards in the bottom corner on `side`, raised by
 /// `lifted` (another stack already in that corner).
 pub fn stack_bounds(
     work_area: Bounds<Pixels>,
+    screen_bottom: Pixels,
     side: Side,
     card_width: f32,
     card_height: f32,
@@ -46,32 +70,30 @@ pub fn stack_bounds(
 ) -> Bounds<Pixels> {
     let width = px(card_width + PADDING * 2.);
     let height = px(stack_height(cards.max(1), card_height)).min(work_area.size.height);
-    let left = match side {
-        Side::Left => work_area.origin.x + px(EDGE - PADDING),
-        Side::Right => {
-            work_area.origin.x + work_area.size.width - width - px(EDGE - PADDING)
-        }
-    };
-    let bottom =
-        work_area.origin.y + work_area.size.height - px(EDGE - PADDING) - px(lifted.max(0.));
+    let bottom = first_card_bottom(work_area, screen_bottom) + px(PADDING) - px(lifted.max(0.));
     Bounds {
-        origin: point(left, (bottom - height).max(work_area.origin.y)),
+        origin: point(
+            side_left(work_area, side, width),
+            (bottom - height).max(work_area.origin.y),
+        ),
         size: size(width, height),
     }
 }
 
-/// The small tab at the bottom edge that brings a hidden stack back.
+/// The tab at the bottom edge that brings a hidden stack back: as wide as a
+/// card, under where the cards were.
 pub fn tab_bounds(work_area: Bounds<Pixels>, side: Side, card_width: f32) -> Bounds<Pixels> {
-    let center = match side {
-        Side::Left => work_area.origin.x + px(EDGE + card_width / 2.),
-        Side::Right => work_area.origin.x + work_area.size.width - px(EDGE + card_width / 2.),
+    let width = px(card_width);
+    let left = match side {
+        Side::Left => work_area.origin.x + px(EDGE),
+        Side::Right => work_area.origin.x + work_area.size.width - width - px(EDGE),
     };
     Bounds {
         origin: point(
-            center - px(TAB_WIDTH / 2.),
+            left,
             work_area.origin.y + work_area.size.height - px(TAB_HEIGHT),
         ),
-        size: size(px(TAB_WIDTH), px(TAB_HEIGHT)),
+        size: size(width, px(TAB_HEIGHT)),
     }
 }
 
@@ -100,27 +122,33 @@ pub enum Swipe {
     Hide,
 }
 
-/// What a finished two-finger swipe does. `dx`/`dy` are the content-direction
-/// scroll totals, so natural scrolling is honoured the way the system
-/// applies it: a card moves the way the content would.
-pub fn swipe(dx: f32, dy: f32, side: Side) -> Option<Swipe> {
-    if dx.abs() >= dy.abs() {
-        let towards_edge = match side {
-            Side::Left => dx < 0.,
-            Side::Right => dx > 0.,
-        };
-        (towards_edge && dx.abs() >= SWIPE_DISTANCE).then_some(Swipe::Close)
-    } else {
-        (dy > 0. && dy >= SWIPE_DISTANCE).then_some(Swipe::Hide)
+/// How far a sideways swipe has gone towards closing the card: positive
+/// scroll totals (content moving right) for a stack on the left, negative
+/// for one on the right. The other direction does nothing.
+fn closing_distance(dx: f32, side: Side) -> f32 {
+    match side {
+        Side::Left => dx.max(0.),
+        Side::Right => (-dx).max(0.),
     }
 }
 
-/// How far a card follows the fingers while a sideways swipe is under way:
-/// only towards the edge, the way it will leave.
+/// What a finished two-finger swipe does, from the scroll totals as the
+/// system reports them.
+pub fn swipe(dx: f32, dy: f32, side: Side) -> Option<Swipe> {
+    if dx.abs() >= dy.abs() {
+        (closing_distance(dx, side) >= SWIPE_DISTANCE).then_some(Swipe::Close)
+    } else {
+        (dy >= SWIPE_DISTANCE).then_some(Swipe::Hide)
+    }
+}
+
+/// How far the card has slid towards the screen edge while a closing swipe
+/// is under way.
 pub fn swipe_offset(dx: f32, side: Side) -> f32 {
+    let distance = closing_distance(dx, side);
     match side {
-        Side::Left => dx.min(0.),
-        Side::Right => dx.max(0.),
+        Side::Left => -distance,
+        Side::Right => distance,
     }
 }
 
@@ -175,6 +203,7 @@ pub fn unique_path(dir: &std::path::Path, stem: &str, extension: &str, exists: i
 mod tests {
     use super::*;
 
+    /// A 1440 x 900 screen with a 25 pt menu bar and a hidden Dock.
     fn work_area() -> Bounds<Pixels> {
         Bounds {
             origin: point(px(0.), px(25.)),
@@ -182,18 +211,20 @@ mod tests {
         }
     }
 
+    const SCREEN_BOTTOM: f32 = 900.;
+
     #[test]
-    fn the_stack_sits_in_the_chosen_bottom_corner_twenty_points_in() {
-        let left = stack_bounds(work_area(), Side::Left, 160., 110., 1, 0.);
+    fn the_first_card_sits_40_in_and_101_above_the_screen_bottom() {
+        let left = stack_bounds(work_area(), px(SCREEN_BOTTOM), Side::Left, 210., 150., 1, 0.);
         assert_eq!(left.origin.x + px(PADDING), px(EDGE));
         assert_eq!(
             left.origin.y + left.size.height - px(PADDING),
-            px(25. + 875. - EDGE)
+            px(SCREEN_BOTTOM - BOTTOM)
         );
-        assert_eq!(left.size.width, px(160. + PADDING * 2.));
-        assert_eq!(left.size.height, px(110. + PADDING * 2.));
+        assert_eq!(left.size.width, px(210. + PADDING * 2.));
+        assert_eq!(left.size.height, px(150. + PADDING * 2.));
 
-        let right = stack_bounds(work_area(), Side::Right, 160., 110., 1, 0.);
+        let right = stack_bounds(work_area(), px(SCREEN_BOTTOM), Side::Right, 210., 150., 1, 0.);
         assert_eq!(
             right.origin.x + right.size.width - px(PADDING),
             px(1440. - EDGE)
@@ -201,38 +232,59 @@ mod tests {
     }
 
     #[test]
-    fn more_cards_grow_the_stack_upwards_and_a_studio_stack_lifts_it() {
-        let one = stack_bounds(work_area(), Side::Left, 160., 110., 1, 0.);
-        let three = stack_bounds(work_area(), Side::Left, 160., 110., 3, 0.);
+    fn a_dock_that_takes_the_bottom_keeps_the_card_above_it() {
+        let docked = Bounds {
+            origin: point(px(0.), px(25.)),
+            size: size(px(1440.), px(775.)),
+        };
+        assert_eq!(
+            first_card_bottom(docked, px(SCREEN_BOTTOM)),
+            px(800. - BOTTOM_MIN)
+        );
+        assert_eq!(
+            first_card_bottom(work_area(), px(SCREEN_BOTTOM)),
+            px(SCREEN_BOTTOM - BOTTOM)
+        );
+    }
+
+    #[test]
+    fn more_cards_grow_the_stack_upwards_160_apart() {
+        let one = stack_bounds(work_area(), px(SCREEN_BOTTOM), Side::Left, 210., 150., 1, 0.);
+        let three = stack_bounds(work_area(), px(SCREEN_BOTTOM), Side::Left, 210., 150., 3, 0.);
         assert_eq!(
             one.origin.y + one.size.height,
             three.origin.y + three.size.height
         );
-        assert_eq!(three.size.height, px(3. * 110. + 2. * GAP + PADDING * 2.));
-        let lifted = stack_bounds(work_area(), Side::Left, 160., 110., 1, 200.);
+        assert_eq!(three.size.height - one.size.height, px(2. * 160.));
+        let lifted = stack_bounds(work_area(), px(SCREEN_BOTTOM), Side::Left, 210., 150., 1, 200.);
         assert_eq!(lifted.origin.y, one.origin.y - px(200.));
     }
 
     #[test]
     fn the_stack_never_leaves_the_work_area() {
-        let many = stack_bounds(work_area(), Side::Left, 160., 110., 40, 0.);
+        let many = stack_bounds(work_area(), px(SCREEN_BOTTOM), Side::Left, 210., 150., 40, 0.);
         assert!(many.origin.y >= px(25.));
         assert!(many.size.height <= px(875.));
-        let limit = max_cards(875., 110., 0.);
-        assert_eq!(limit, 6);
-        let fits = stack_bounds(work_area(), Side::Left, 160., 110., limit, 0.);
+        let limit = max_cards(work_area(), px(SCREEN_BOTTOM), 150., 0.);
+        assert_eq!(limit, 4);
+        let fits = stack_bounds(work_area(), px(SCREEN_BOTTOM), Side::Left, 210., 150., limit, 0.);
         assert!(fits.origin.y >= px(25.));
-        assert_eq!(max_cards(100., 110., 0.), 1);
-        assert!(max_cards(875., 110., 400.) < limit);
+        let short = Bounds {
+            origin: point(px(0.), px(0.)),
+            size: size(px(800.), px(200.)),
+        };
+        assert_eq!(max_cards(short, px(200.), 150., 0.), 1);
+        assert!(max_cards(work_area(), px(SCREEN_BOTTOM), 150., 400.) < limit);
     }
 
     #[test]
-    fn the_tab_hugs_the_bottom_edge_under_the_stack() {
-        let tab = tab_bounds(work_area(), Side::Left, 160.);
+    fn the_tab_is_a_card_wide_strip_at_the_bottom_edge() {
+        let tab = tab_bounds(work_area(), Side::Left, 210.);
         assert_eq!(tab.origin.y + tab.size.height, px(900.));
-        assert_eq!(tab.origin.x + tab.size.width / 2., px(EDGE + 80.));
-        let right = tab_bounds(work_area(), Side::Right, 160.);
-        assert_eq!(right.origin.x + right.size.width / 2., px(1440. - EDGE - 80.));
+        assert_eq!(tab.size, size(px(210.), px(TAB_HEIGHT)));
+        assert_eq!(tab.origin.x, px(EDGE));
+        let right = tab_bounds(work_area(), Side::Right, 210.);
+        assert_eq!(right.origin.x + right.size.width, px(1440. - EDGE));
     }
 
     #[test]
@@ -244,16 +296,22 @@ mod tests {
     }
 
     #[test]
-    fn swipes_close_towards_the_edge_and_hide_downwards() {
-        assert_eq!(swipe(-80., 5., Side::Left), Some(Swipe::Close));
-        assert_eq!(swipe(80., 5., Side::Left), None);
-        assert_eq!(swipe(80., 5., Side::Right), Some(Swipe::Close));
-        assert_eq!(swipe(-30., 2., Side::Left), None, "too short");
+    fn one_sideways_direction_closes_and_the_other_does_nothing() {
+        assert_eq!(swipe(80., 5., Side::Left), Some(Swipe::Close));
+        assert_eq!(swipe(-80., 5., Side::Left), None);
+        assert_eq!(swipe(-80., 5., Side::Right), Some(Swipe::Close));
+        assert_eq!(swipe(80., 5., Side::Right), None);
+        assert_eq!(swipe(30., 2., Side::Left), None, "too short");
         assert_eq!(swipe(5., 90., Side::Left), Some(Swipe::Hide));
         assert_eq!(swipe(5., -90., Side::Left), None, "up does nothing");
-        assert_eq!(swipe_offset(-40., Side::Left), -40.);
-        assert_eq!(swipe_offset(40., Side::Left), 0.);
-        assert_eq!(swipe_offset(40., Side::Right), 40.);
+    }
+
+    #[test]
+    fn a_closing_card_slides_towards_its_edge() {
+        assert_eq!(swipe_offset(40., Side::Left), -40.);
+        assert_eq!(swipe_offset(-40., Side::Left), 0.);
+        assert_eq!(swipe_offset(-40., Side::Right), 40.);
+        assert_eq!(swipe_offset(40., Side::Right), 0.);
     }
 
     #[test]

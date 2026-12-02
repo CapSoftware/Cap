@@ -1726,16 +1726,14 @@ impl GeneralSettings {
             section(RECORDING_START_SAFETY),
             section(AUDIO_ENHANCEMENT),
         );
-        // The after-capture settings decide what a screenshot does now; this
-        // older field follows them for the readers that still describe it.
-        settings.post_screenshot_behaviour = crate::screenshot_card::settings::Settings::parse(
-            section(crate::screenshot_card::settings::SECTION),
-            Some(settings.post_screenshot_behaviour)
-                .filter(|_| section(GENERAL_SETTINGS).contains_key("postScreenshotBehaviour")),
-            !section(GENERAL_SETTINGS).is_empty(),
-        )
-        .after
-        .legacy();
+        // Once the after-capture settings exist (written at launch), they
+        // decide what a screenshot does; this older field follows them for
+        // the readers that still describe it.
+        if let Some(after) = crate::screenshot_card::settings::after_capture_in(section(
+            crate::screenshot_card::settings::SECTION,
+        )) {
+            settings.post_screenshot_behaviour = after.legacy();
+        }
         settings
     }
 

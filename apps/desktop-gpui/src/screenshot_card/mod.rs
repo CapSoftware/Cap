@@ -15,6 +15,7 @@
 mod hover_keys;
 mod layout;
 mod native;
+mod preview;
 pub mod settings;
 pub(crate) mod settings_ui;
 mod view;
@@ -107,6 +108,8 @@ pub(crate) struct Card {
     pub visible: bool,
     pub sharp: Option<PathBuf>,
     pub blurred: Option<PathBuf>,
+    /// Width over height of the capture, once its thumbnail is made.
+    aspect: Option<f32>,
     drag_file: Option<PathBuf>,
     pub state: CardState,
     saved_to: Option<PathBuf>,
@@ -150,6 +153,18 @@ pub(crate) struct Stack {
     limit: usize,
     /// Debug harness: draw this card as if the pointer were over it.
     pub shown_hovered: Option<u64>,
+    /// The card being dragged out, drawn faded until the drag ends.
+    pub dragging: Option<u64>,
+    /// Where the open window sits, for placing the preview beside a card.
+    placed: Option<Placed>,
+    preview: Option<(u64, WindowHandle<preview::PreviewView>)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    bounds: gpui::Bounds<gpui::Pixels>,
+    work_area: gpui::Bounds<gpui::Pixels>,
+    display_id: Option<gpui::DisplayId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -226,9 +241,10 @@ pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
 /// newest card after a capture, one step a second, so real-app tests can
 /// prove each action without synthetic clicks (unprivileged sessions drop
 /// them). Steps: `hover`, `unhover`, `copy`, `save`, `save_as:<path>`,
-/// `upload`, `annotate`, `close`, `close_all`, `restore`, `fold`, `unfold`,
-/// `quick_look`, `key:<copy|save|annotate|upload|close|quick_look>` (through
-/// the held keys, as a press would arrive), `drag_end`, `drag_end_keep`.
+/// `upload`, `annotate`, `close`, `restore`, `fold`, `unfold`, `preview`,
+/// `swipe:<dx>:<dy>`, `key:<copy|save|annotate|upload|close|preview>`
+/// (through the held keys, as a press would arrive), `drag_end`,
+/// `drag_end_keep`, and `wait` to let a second go by.
 #[cfg(debug_assertions)]
 fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -256,7 +272,7 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
                     "annotate" => Some(Key::Annotate),
                     "upload" => Some(Key::Upload),
                     "close" => Some(Key::Close),
-                    "quick_look" => Some(Key::QuickLook),
+                    "preview" => Some(Key::QuickLook),
                     _ => None,
                 };
                 match (step.as_str(), newest) {
@@ -279,10 +295,9 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
                     ("upload", Some(id)) => model.update(cx, |stack, cx| stack.upload(id, cx)),
                     ("annotate", Some(id)) => model.update(cx, |stack, cx| stack.annotate(id, cx)),
                     ("close", Some(id)) => model.update(cx, |stack, cx| stack.close(id, cx)),
-                    ("close_all", Some(_)) => model.update(cx, |stack, cx| stack.close_all(cx)),
                     ("fold", Some(_)) => model.update(cx, |stack, cx| stack.set_folded(true, cx)),
-                    ("quick_look", Some(id)) => {
-                        model.update(cx, |stack, cx| stack.quick_look(id, cx))
+                    ("preview", Some(id)) => {
+                        model.update(cx, |stack, cx| stack.toggle_preview(id, cx))
                     }
                     ("drag_end", Some(id)) | ("drag_end_keep", Some(id)) => {
                         let keep = step == "drag_end_keep";
@@ -295,6 +310,17 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
                                 },
                                 cx,
                             )
+                        });
+                    }
+                    ("wait", _) => {}
+                    (step, Some(id)) if step.starts_with("swipe:") => {
+                        let mut parts = step["swipe:".len()..].split(':');
+                        let dx: f32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0.);
+                        let dy: f32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0.);
+                        model.update(cx, |stack, cx| {
+                            stack.swipe(id, gpui::TouchPhase::Started, 0., 0., cx);
+                            stack.swipe(id, gpui::TouchPhase::Moved, dx, dy, cx);
+                            stack.swipe(id, gpui::TouchPhase::Ended, 0., 0., cx);
                         });
                     }
                     (step, Some(id)) if step.starts_with("save_as:") => {
@@ -328,6 +354,14 @@ pub fn restore_last(cx: &mut App) {
         let on_screen: Vec<PathBuf> = stack.cards.iter().map(|card| card.png.clone()).collect();
         let Some(png) = stack.closed.pop(&on_screen, |path| path.exists()) else {
             tracing::info!("no closed screenshot card to restore");
+            // A modal runs its own event loop, so it waits for a clean borrow.
+            cx.spawn(async move |_, _| {
+                platform::alert_dialog(
+                    tr::screenshot_card::nothing_to_restore(),
+                    tr::screenshot_card::nothing_to_restore_body(),
+                );
+            })
+            .detach();
             return;
         };
         stack.prefs = Settings::load().card;
@@ -374,14 +408,17 @@ pub fn hide_for(capture: Capture, cx: &mut App) -> bool {
         return false;
     };
     let visible = model.read(cx).window.is_some();
-    let handle = model.update(cx, |stack, cx| {
+    let (handle, preview) = model.update(cx, |stack, cx| {
         stack.set_hidden(capture, true, cx);
         stack.release_keys();
         stack.shape = None;
-        stack.window.take()
+        (stack.window.take(), stack.preview.take())
     });
     if let Some(handle) = handle {
         close_window(handle, cx);
+    }
+    if let Some((_, preview)) = preview {
+        preview::close(preview, cx);
     }
     visible
 }
@@ -476,6 +513,19 @@ fn close_window(handle: WindowHandle<CardView>, cx: &mut App) {
 }
 
 fn sync_window(model: &Entity<Stack>, cx: &mut App) {
+    // A preview outlives neither its card nor the stack being on screen.
+    let stale_preview = {
+        let stack = model.read(cx);
+        stack.preview.filter(|(id, _)| {
+            stack.window.is_none()
+                || stack.folded
+                || !stack.visible_cards().any(|card| card.id == *id)
+        })
+    };
+    if let Some((_, handle)) = stale_preview {
+        model.update(cx, |stack, _| stack.preview = None);
+        preview::close(handle, cx);
+    }
     let (wanted, window, shown) = {
         let stack = model.read(cx);
         (stack.wanted_shape(cx), stack.window, stack.shape)
@@ -519,7 +569,7 @@ fn sync_window(model: &Entity<Stack>, cx: &mut App) {
     }
 }
 
-fn overlay_level() -> isize {
+pub(crate) fn overlay_level() -> isize {
     if cfg!(target_os = "macos") {
         platform::recording_area_level() - 1
     } else {
@@ -543,11 +593,20 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
     };
     let prefs = model.read(cx).prefs.clone();
     let card_height = prefs.card_height();
-    let limit = layout::max_cards(
-        f32::from(work_area.size.height),
-        card_height,
-        shape.lifted,
-    );
+    let display_id = crate::app_windows::gpui_display_id(display.as_ref(), cx);
+    let screen_bottom = display_id
+        .and_then(|id| cx.find_display(id))
+        .or_else(|| {
+            cx.displays()
+                .into_iter()
+                .find(|screen| screen.bounds().contains(&work_area.center()))
+        })
+        .map(|screen| {
+            let bounds = screen.bounds();
+            bounds.origin.y + bounds.size.height
+        })
+        .unwrap_or(work_area.origin.y + work_area.size.height);
+    let limit = layout::max_cards(work_area, screen_bottom, card_height, shape.lifted);
     model.update(cx, |stack, cx| {
         stack.limit = limit;
         stack.enforce_limit(limit, cx)
@@ -564,6 +623,7 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
     } else {
         layout::stack_bounds(
             work_area,
+            screen_bottom,
             shape.side,
             shape.card_width,
             card_height,
@@ -571,7 +631,6 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
             shape.lifted,
         )
     };
-    let display_id = crate::app_windows::gpui_display_id(display.as_ref(), cx);
     let view_model = model.clone();
     let handle = cx.open_window(
         WindowOptions {
@@ -600,6 +659,11 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
     model.update(cx, |stack, _| {
         stack.window = Some(handle);
         stack.shape = Some(wanted);
+        stack.placed = Some(Placed {
+            bounds,
+            work_area,
+            display_id,
+        });
     });
     tracing::info!(cards = shape.cards, folded = shape.folded, "screenshot cards shown");
     let native = handle
@@ -759,6 +823,7 @@ impl Stack {
                 visible,
                 sharp: None,
                 blurred: None,
+                aspect: None,
                 drag_file: None,
                 state: CardState::Idle,
                 saved_to: None,
@@ -802,6 +867,7 @@ impl Stack {
                             card.sharp = Some(made.sharp);
                             card.blurred = Some(made.blurred);
                             card.drag_file = Some(made.drag_file);
+                            card.aspect = Some(made.aspect);
                         }
                         Err(error) => tracing::warn!("screenshot card thumbnail failed: {error}"),
                     }
@@ -883,18 +949,6 @@ impl Stack {
             self.folded = false;
         }
         cx.notify();
-    }
-
-    pub fn close_all(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<u64> = self
-            .cards
-            .iter()
-            .filter(|card| card.visible && !card.state.is_busy())
-            .map(|card| card.id)
-            .collect();
-        for id in ids.into_iter().rev() {
-            self.close(id, cx);
-        }
     }
 
     pub fn set_folded(&mut self, folded: bool, cx: &mut Context<Self>) {
@@ -1159,13 +1213,72 @@ impl Stack {
         }
     }
 
-    pub fn quick_look(&mut self, id: u64, cx: &mut Context<Self>) {
+    /// Space: the preview popover beside the card, or closes it when it is
+    /// already open for that card.
+    pub fn toggle_preview(&mut self, id: u64, cx: &mut Context<Self>) {
+        let previous = self.preview.take();
+        if let Some((_, handle)) = previous {
+            cx.defer(move |cx| preview::close(handle, cx));
+        }
+        if previous.is_some_and(|(open, _)| open == id) {
+            tracing::info!(id, "screenshot preview closed");
+            return;
+        }
+        let Some(placed) = self.placed else {
+            return;
+        };
+        let Some(card) = self.card_rect(id, placed.bounds) else {
+            return;
+        };
         let Some(png) = self.card(id).map(|card| card.png.clone()) else {
             return;
         };
-        if !native::quick_look(&png) {
-            cx.open_with_system(&png);
-        }
+        let side = self.prefs.side;
+        let bounds = preview::bounds_for(card, side, placed.work_area);
+        let center = card.origin.y + card.size.height / 2.;
+        let weak = cx.weak_entity();
+        cx.spawn(async move |_, cx| {
+            cx.update(|cx| {
+                let on_close = {
+                    let weak = weak.clone();
+                    move |cx: &mut App| {
+                        if let Some(model) = weak.upgrade() {
+                            model.update(cx, |stack, cx| {
+                                if stack.preview.is_some_and(|(open, _)| open == id) {
+                                    stack.toggle_preview(id, cx);
+                                }
+                            });
+                        }
+                    }
+                };
+                let handle = preview::open(png, side, bounds, center, placed.display_id, on_close, cx);
+                if let (Some(handle), Some(model)) = (handle, weak.upgrade()) {
+                    tracing::info!(id, "screenshot preview shown");
+                    model.update(cx, |stack, _| stack.preview = Some((id, handle)));
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A visible card's bounds on screen, from where the window sits.
+    fn card_rect(
+        &self,
+        id: u64,
+        window: gpui::Bounds<gpui::Pixels>,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        use gpui::{point, px, size};
+        let ids: Vec<u64> = self.visible_cards().map(|card| card.id).collect();
+        let index = ids.iter().position(|card| *card == id)?;
+        let from_bottom = (ids.len() - 1 - index) as f32;
+        let (width, height) = (self.prefs.card_width(), self.prefs.card_height());
+        let bottom = window.origin.y + window.size.height
+            - px(layout::PADDING)
+            - px(from_bottom * (height + layout::GAP));
+        Some(gpui::Bounds {
+            origin: point(window.origin.x + px(layout::PADDING), bottom - px(height)),
+            size: size(px(width), px(height)),
+        })
     }
 
     pub fn reveal(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -1187,13 +1300,16 @@ impl Stack {
             Key::Annotate => self.annotate(id, cx),
             Key::Upload => self.upload(id, cx),
             Key::Close => self.close(id, cx),
-            Key::QuickLook => self.quick_look(id, cx),
+            Key::QuickLook => self.toggle_preview(id, cx),
             // Needs a window for "ask"; see `hotkey_pressed`.
             Key::Save => self.save_to_export_location(id, Then::Close, cx),
         }
     }
 
-    pub fn drag_file(&self, id: u64) -> Option<(PathBuf, PathBuf)> {
+    /// The file a drag hands over, the picture that follows the pointer and
+    /// that picture's size: 130 wide, at the capture's own shape.
+    pub fn drag_file(&self, id: u64) -> Option<(PathBuf, PathBuf, (f64, f64))> {
+        const DRAG_WIDTH: f64 = 130.;
         let card = self.card(id)?;
         let file = card
             .drag_file
@@ -1201,11 +1317,20 @@ impl Stack {
             .filter(|file| file.exists())
             .unwrap_or_else(|| card.png.clone());
         let image = card.sharp.clone().unwrap_or_else(|| card.png.clone());
-        Some((file, image))
+        let aspect = f64::from(card.aspect.unwrap_or(1. / settings::CARD_ASPECT).max(0.1));
+        Some((file, image, (DRAG_WIDTH, (DRAG_WIDTH / aspect).round())))
+    }
+
+    pub fn drag_started(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.dragging = Some(id);
+        cx.notify();
     }
 
     fn drag_ended(&mut self, ended: native::DragEnded, cx: &mut Context<Self>) {
         tracing::info!(?ended, "screenshot card drag ended");
+        if self.dragging.take().is_some() {
+            cx.notify();
+        }
         if ended.dropped && !ended.keep && self.prefs.close_after_drag {
             self.close(ended.card, cx);
         }
@@ -1265,6 +1390,7 @@ struct Thumbnails {
     sharp: PathBuf,
     blurred: PathBuf,
     drag_file: PathBuf,
+    aspect: f32,
 }
 
 /// A small sharp copy and a blurred one for the hover state, and a hard link
@@ -1273,6 +1399,7 @@ struct Thumbnails {
 fn write_thumbnails(png: &Path, dir: &Path, stem: &str, width: u32) -> Result<Thumbnails, String> {
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let image = image::open(png).map_err(|error| error.to_string())?;
+    let aspect = image.width() as f32 / image.height().max(1) as f32;
     let height = ((width as f32) * settings::CARD_ASPECT * 1.5) as u32;
     let small = image.thumbnail(width, height.max(1));
     let sharp = dir.join("sharp.png");
@@ -1292,6 +1419,7 @@ fn write_thumbnails(png: &Path, dir: &Path, stem: &str, width: u32) -> Result<Th
         sharp,
         blurred,
         drag_file,
+        aspect,
     })
 }
 
