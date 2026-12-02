@@ -132,13 +132,13 @@ impl SettingsWindow {
         };
         self.section(
             tr::capture_output::window_title(),
-            description,
-            Some(reset),
+            None,
+            None,
             vec![
                 self.rows(vec![
                     self.setting_row(
                         tr::capture_output::background(),
-                        None,
+                        description,
                         background.into_any_element(),
                     ),
                     self.setting_row(
@@ -148,11 +148,12 @@ impl SettingsWindow {
                     ),
                     self.setting_row(
                         tr::capture_output::shadow(),
-                        Some(tr::capture_output::shadow_description()),
+                        None,
                         shadow.into_any_element(),
                     ),
                 ])
                 .into_any_element(),
+                div().flex().justify_end().child(reset).into_any_element(),
             ],
         )
     }
@@ -179,12 +180,18 @@ impl SettingsWindow {
             .on_drag_start(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 this.set_padding_from(event.position, cx);
             }));
+        let stops = window_shot::PADDING_MAX / window_shot::PADDING_STEP + 1;
+        let ticks = div().flex().justify_between().px(px(6.)).children(
+            (0..stops).map(|_| div().size(px(3.)).rounded_full().bg(theme.settings_muted())),
+        );
         div()
             .id("window-shot-padding-row")
-            .w(px(200.))
+            .w(px(170.))
             .flex()
-            .items_center()
-            .child(slider)
+            .flex_col()
+            .gap(px(5.))
+            .child(div().flex().items_center().child(slider))
+            .child(ticks)
             .into_any_element()
     }
 
@@ -440,7 +447,7 @@ impl SettingsWindow {
                 self.rows(vec![
                     self.setting_row(
                         tr::capture_output::hide_while_capturing(),
-                        None,
+                        Some(tr::capture_output::hide_while_capturing_description()),
                         while_capturing.into_any_element(),
                     ),
                     self.setting_row(

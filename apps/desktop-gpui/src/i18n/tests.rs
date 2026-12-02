@@ -514,8 +514,8 @@ fn english_matches_the_literals_it_replaced() {
         ),
         (tr::capture_output::background(), "Background".into()),
         (tr::capture_output::choose_image(), "Choose…".into()),
-        (tr::capture_output::color(), "Color".into()),
-        (tr::capture_output::desktop(), "Desktop".into()),
+        (tr::capture_output::color(), "Plain color".into()),
+        (tr::capture_output::desktop(), "Desktop wallpaper".into()),
         (tr::capture_output::follow_spaces(), "Update wallpaper when switching Spaces".into()),
         (tr::capture_output::hide_now(), "Hide desktop icons".into()),
         (
@@ -523,8 +523,12 @@ fn english_matches_the_literals_it_replaced() {
             "Double-click the desktop to show them again. You can still drop files on it.".into(),
         ),
         (tr::capture_output::hide_while_capturing(), "Hide desktop icons while capturing".into()),
+        (
+            tr::capture_output::hide_while_capturing_description(),
+            "You can set a custom wallpaper to hide desktop icons in the wallpaper settings above.".into(),
+        ),
         (tr::capture_output::icons_title(), "Desktop icons".into()),
-        (tr::capture_output::image(), "Image".into()),
+        (tr::capture_output::image(), "Custom wallpaper".into()),
         (
             tr::capture_output::no_image(),
             "No image chosen yet, so the desktop wallpaper is used.".into(),
@@ -532,24 +536,20 @@ fn english_matches_the_literals_it_replaced() {
         (tr::capture_output::padding(), "Padding".into()),
         (tr::capture_output::reset(), "Reset Defaults".into()),
         (tr::capture_output::shadow(), "Capture window shadow".into()),
-        (
-            tr::capture_output::shadow_description(),
-            "Turn the shadow off too for no padding at all.".into(),
-        ),
         (tr::capture_output::transparent(), "Transparent".into()),
         (tr::capture_output::wallpaper(), "Wallpaper".into()),
         (
             tr::capture_output::wallpaper_description(),
-            "Used behind window screenshots and to hide desktop icons.".into(),
+            "Set a custom wallpaper used to hide desktop icons and as the background behind window screenshots.".into(),
         ),
         (tr::capture_output::wallpaper_title(), "Wallpaper".into()),
         (
             tr::capture_output::window_description(),
-            "Hold Shift while capturing for a transparent background, or Alt to leave out the shadow.".into(),
+            "Hold Shift while taking a screenshot to get a transparent background. You can customize the wallpaper below.".into(),
         ),
         (
             tr::capture_output::window_description_mac(),
-            "Hold ⇧ Shift while capturing for a transparent background, or ⌥ Option to leave out the shadow.".into(),
+            "Hold ⇧ Shift while taking a screenshot to get a transparent background. You can customize the wallpaper below.".into(),
         ),
         (tr::capture_output::window_title(), "Window screenshots".into()),
         (tr::capture_output::with_wallpaper(), "With wallpaper".into()),
