@@ -3,6 +3,10 @@ package so.cap.mobile.features.studio
 import android.content.Context
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import so.cap.kit.SocialAspect
 import so.cap.kit.StudioProject
 import so.cap.kit.reframed
@@ -17,13 +21,20 @@ sealed interface StudioBatchResult {
 
 class StudioBatch internal constructor(private val items: List<StudioBatchItem>) {
     internal var current: StudioExport? = null
-    internal var cancelled = false
+    internal var owner: Job? = null
+    internal var running = true
         private set
 
     fun cancel() {
-        cancelled = true
+        if (!running) return
+        stop()
         current?.cancel()
         items.forEach { it.out.delete() }
+    }
+
+    internal fun stop() {
+        running = false
+        owner?.cancel()
     }
 }
 
@@ -40,8 +51,13 @@ fun startStudioBatch(
 ): StudioBatch {
     val batch = StudioBatch(items)
     fun run(index: Int) {
-        if (batch.cancelled) return
+        if (!batch.running) return
+        if (!scope.isActive) {
+            batch.cancel()
+            return
+        }
         if (index == items.size) {
+            batch.stop()
             onFinished(StudioBatchResult.Done(items.map { it.out }))
             return
         }
@@ -61,12 +77,20 @@ fun startStudioBatch(
                     when (result) {
                         is StudioExportResult.Done -> run(index + 1)
                         is StudioExportResult.Failed -> {
+                            batch.stop()
                             items.forEach { it.out.delete() }
                             onFinished(StudioBatchResult.Failed(result.message))
                         }
                     }
                 },
             )
+    }
+    batch.owner = scope.launch {
+        try {
+            awaitCancellation()
+        } finally {
+            batch.cancel()
+        }
     }
     run(0)
     return batch

@@ -31,7 +31,9 @@ import kotlin.math.max
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -373,11 +375,13 @@ class StudioTest {
                 isRed(image.getPixel((screen.x + screen.width / 2).toInt(), middle)),
             )
             val camera = checkNotNull(layout.camera)
+            val cameraOnly = maxOf(camera.x, screen.right)
+            assertTrue(item.aspect.toString(), camera.right - cameraOnly > CAMERA_ONLY_MIN)
             assertFalse(
                 item.aspect.toString(),
                 isRed(
                     image.getPixel(
-                        (camera.x + camera.width / 2).toInt(),
+                        ((cameraOnly + camera.right) / 2).toInt(),
                         (camera.y + camera.height / 2).toInt(),
                     )
                 ),
@@ -416,6 +420,38 @@ class StudioTest {
         scope.cancel()
 
         items.forEach { assertFalse(it.out.name, it.out.exists()) }
+        assertTrue(projects.screen(recorded.id).isFile)
+    }
+
+    @Test
+    fun aBatchWhoseScreenHasGoneStopsAndLeavesNoFilesBehind() {
+        val recorded = record()
+        scenario.close()
+        val projects = app.services.studioProjects
+        val items = SocialAspect.entries.map { StudioBatchItem(it, projects.export(recorded, it)) }
+        val second = CompletableDeferred<Unit>()
+        val finished = CompletableDeferred<StudioBatchResult>()
+        val scope = MainScope()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            startStudioBatch(
+                app,
+                recorded,
+                projects.screen(recorded.id),
+                projects.camera(recorded.id),
+                ExportQuality.HD,
+                items,
+                scope,
+                onProgress = { index, _ -> if (index == 1) second.complete(Unit) },
+                onFinished = { finished.complete(it) },
+            )
+        }
+        runBlocking {
+            second.await()
+            scope.coroutineContext.job.cancelAndJoin()
+        }
+
+        items.forEach { assertFalse(it.out.name, it.out.exists()) }
+        assertFalse(finished.isCompleted)
         assertTrue(projects.screen(recorded.id).isFile)
     }
 
@@ -610,6 +646,7 @@ class StudioTest {
         const val METADATA_WIDTH = MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
         const val METADATA_HEIGHT = MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
         const val AUDIO_SLACK = 0.15
+        const val CAMERA_ONLY_MIN = 16.0
         val SINGLE_APP: Pattern =
             Pattern.compile("A single app|Share one app", Pattern.CASE_INSENSITIVE)
         val ENTIRE_SCREEN: Pattern =
