@@ -30,7 +30,7 @@ pub fn register_pin_hook(hook: PinHook, cx: &mut App) {
     cx.default_global::<OutputHooks>().pin = Some(hook);
 }
 
-fn save_hook(cx: &App) -> Option<SaveImageHook> {
+pub(crate) fn save_hook(cx: &App) -> Option<SaveImageHook> {
     cx.try_global::<OutputHooks>().and_then(|hooks| hooks.save)
 }
 
@@ -42,6 +42,10 @@ pub(crate) fn pin_hook(cx: &App) -> Option<PinHook> {
 pub struct OutputState {
     pub(crate) prompt_open: bool,
     pub(crate) busy: bool,
+    pub(crate) copy_succeeded: bool,
+    close_after_copy: bool,
+    fade_done: bool,
+    fade_task: Option<gpui::Task<()>>,
     pub(crate) drag_file: Option<(u64, PathBuf)>,
     pub(crate) drag_task: Option<gpui::Task<()>>,
 }
@@ -91,6 +95,22 @@ pub fn save_as_menu_items() -> Vec<ui::MenuItem> {
         .into_iter()
         .map(|format| ui::MenuItem::new(format.label(), format == SaveFormat::Png))
         .collect()
+}
+
+/// The reference's Copy fade, fitted as a damped spring: ω 53 rad/s, ζ 1.15.
+const CLOSE_FADE_OMEGA: f64 = 53.;
+const CLOSE_FADE_ZETA: f64 = 1.15;
+const CLOSE_FADE_END: f64 = 0.985;
+
+/// Progress 0..1 of an overdamped spring from rest, `t` seconds in.
+pub fn close_fade_progress(t: f64) -> f64 {
+    if t <= 0. {
+        return 0.;
+    }
+    let root = (CLOSE_FADE_ZETA * CLOSE_FADE_ZETA - 1.).sqrt();
+    let r1 = CLOSE_FADE_OMEGA * (-CLOSE_FADE_ZETA + root);
+    let r2 = CLOSE_FADE_OMEGA * (-CLOSE_FADE_ZETA - root);
+    (1. - (r2 * (r1 * t).exp() - r1 * (r2 * t).exp()) / (r2 - r1)).clamp(0., 1.)
 }
 
 fn default_save_dir() -> PathBuf {
@@ -288,6 +308,9 @@ impl ScreenshotEditorWindow {
                     Ok(image) => then(this, image, window, cx),
                     Err(error) => {
                         tracing::error!("rendering the screenshot failed: {error}");
+                        if let Some(native) = crate::platform::native_window(window) {
+                            crate::platform::set_window_alpha(&native, 1.);
+                        }
                         this.toast_error(error, window, cx);
                     }
                 }
@@ -302,6 +325,15 @@ impl ScreenshotEditorWindow {
     pub(crate) fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.output_name();
         let bundle = self.bundle.clone();
+        // With the output settings deciding where it goes there is no dialog,
+        // and the window goes in the click's frame (motion row 55).
+        let hidden = save_hook(cx).is_some()
+            && self.export_tx.is_some()
+            && !self.canvas.output.busy
+            && !self.exporting;
+        if hidden && let Some(native) = crate::platform::native_window(window) {
+            crate::platform::set_window_alpha(&native, 0.);
+        }
         self.with_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let saved = match cx.update(|_, cx| save_hook(cx)).ok().flatten() {
@@ -311,12 +343,19 @@ impl ScreenshotEditorWindow {
                     },
                     None => save_with_panel(image, SaveFormat::Png, &name, cx).await,
                 };
-                this.update_in(cx, |this, window, cx| match saved {
-                    Ok(true) => this.close_editor(window, cx),
-                    Ok(false) => {}
-                    Err(error) => {
-                        tracing::error!("saving the screenshot failed: {error}");
-                        this.toast_error(error, window, cx);
+                this.update_in(cx, |this, window, cx| {
+                    if !matches!(saved, Ok(true))
+                        && let Some(native) = crate::platform::native_window(window)
+                    {
+                        crate::platform::set_window_alpha(&native, 1.);
+                    }
+                    match saved {
+                        Ok(true) => this.close_editor(window, cx),
+                        Ok(false) => {}
+                        Err(error) => {
+                            tracing::error!("saving the screenshot failed: {error}");
+                            this.toast_error(error, window, cx);
+                        }
                     }
                 })
                 .ok();
@@ -434,8 +473,64 @@ impl ScreenshotEditorWindow {
     }
 
 
+    /// Copy, then close with the reference's fade (motion row 54).
     pub(crate) fn copy_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.exporting || self.canvas.output.close_after_copy {
+            return;
+        }
+        self.canvas.output.copy_succeeded = false;
+        self.canvas.output.close_after_copy = true;
+        self.canvas.output.fade_done = false;
         self.export_image(ExportDestination::Clipboard, window, cx);
+        self.start_close_fade(window, cx);
+    }
+
+    fn start_close_fade(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(native) = crate::platform::native_window(window) else {
+            self.canvas.output.fade_done = true;
+            return;
+        };
+        self.canvas.output.fade_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let start = std::time::Instant::now();
+            loop {
+                let progress = close_fade_progress(start.elapsed().as_secs_f64());
+                crate::platform::set_window_alpha(&native, 1. - progress);
+                if progress >= CLOSE_FADE_END {
+                    crate::platform::set_window_alpha(&native, 0.);
+                    break;
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(8)).await;
+            }
+            this.update_in(cx, |this, window, cx| {
+                this.canvas.output.fade_done = true;
+                this.finish_copy_close(window, cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// `export_image` finished, one way or the other.
+    pub(crate) fn canvas_export_settled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.canvas.output.close_after_copy {
+            return;
+        }
+        if self.canvas.output.copy_succeeded {
+            self.finish_copy_close(window, cx);
+        } else {
+            self.canvas.output.close_after_copy = false;
+            self.canvas.output.fade_task = None;
+            if let Some(native) = crate::platform::native_window(window) {
+                crate::platform::set_window_alpha(&native, 1.);
+            }
+        }
+    }
+
+    fn finish_copy_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let output = &self.canvas.output;
+        if output.close_after_copy && output.fade_done && output.copy_succeeded && !self.exporting {
+            self.canvas.output.close_after_copy = false;
+            self.close_editor(window, cx);
+        }
     }
 
     pub(crate) fn upload_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -716,6 +811,19 @@ mod tests {
             }
             _ => panic!("background changed kind"),
         }
+    }
+
+    #[test]
+    fn the_copy_fade_follows_the_reference_spring() {
+        assert_eq!(close_fade_progress(0.), 0.);
+        let at = |ms: f64| close_fade_progress(ms / 1000.);
+        let t5 = (0..400).map(f64::from).find(|ms| at(*ms) >= 0.05).unwrap();
+        let t95 = (0..400).map(f64::from).find(|ms| at(*ms) >= 0.95).unwrap();
+        // Reference: about 108 ms from 5% to 95%, settled by about 120-150 ms.
+        assert!((t95 - t5 - 108.).abs() <= 16., "{t5} {t95}");
+        let end = (0..400).map(f64::from).find(|ms| at(*ms) >= CLOSE_FADE_END).unwrap();
+        assert!(end <= 170., "{end}");
+        assert!((1..400).all(|ms| at(f64::from(ms)) >= at(f64::from(ms - 1))));
     }
 
     #[test]

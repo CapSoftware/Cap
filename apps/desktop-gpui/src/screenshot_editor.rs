@@ -57,7 +57,7 @@ use crate::ui;
 pub const SCREENSHOT_EDITOR_WIDTH: f32 = 1240.;
 pub const SCREENSHOT_EDITOR_HEIGHT: f32 = 800.;
 pub const SCREENSHOT_EDITOR_MIN_WIDTH: f32 = 800.;
-pub const SCREENSHOT_EDITOR_MIN_HEIGHT: f32 = 600.;
+pub const SCREENSHOT_EDITOR_MIN_HEIGHT: f32 = 480.;
 
 /// `MAX_DIMENSION` (`screenshot_editor.rs:38` over there).
 const MAX_DIMENSION: u32 = 16_384;
@@ -2086,6 +2086,7 @@ impl ScreenshotEditorWindow {
                                 .and_then(|image| crate::platform::write_clipboard_image(image, cx))
                             {
                                 Ok(()) => {
+                                    this.canvas.output.copy_succeeded = true;
                                     this.toast_success(
                                         tr::screenshot_editor::toast::copied(),
                                         window,
@@ -2150,9 +2151,10 @@ impl ScreenshotEditorWindow {
                 }
             }
 
-            this.update_in(cx, |this, _window, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.exporting = false;
                 this.export_status = ExportStatus::Idle;
+                this.canvas_export_settled(window, cx);
                 cx.notify();
             })
             .ok();

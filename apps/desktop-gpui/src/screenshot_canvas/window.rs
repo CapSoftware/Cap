@@ -74,3 +74,52 @@ impl ScreenshotEditorWindow {
         });
     }
 }
+
+/// The window height the background panel needs. The reference grows a 503 pt
+/// window to 875 and keeps it there after the panel closes.
+const PANEL_WINDOW_HEIGHT: f32 = 875.;
+const MIN_WINDOW_WIDTH: f32 = 990.;
+const CANVAS_MARGIN: f32 = 50.;
+const CHROME_HEIGHT: f32 = 104.;
+
+pub(crate) fn grow_for_panel(window: &mut Window) {
+    let size = window.bounds().size;
+    if f32::from(size.height) < PANEL_WINDOW_HEIGHT {
+        window.resize(gpui::size(size.width, gpui::px(PANEL_WINDOW_HEIGHT)));
+    }
+}
+
+pub fn opening_size(image_points: (f32, f32)) -> (f32, f32) {
+    (
+        (image_points.0 + CANVAS_MARGIN * 2.).max(MIN_WINDOW_WIDTH),
+        image_points.1 + CANVAS_MARGIN * 2. + CHROME_HEIGHT,
+    )
+}
+
+/// [`opening_size`] for a bundle, in points on the display under the pointer.
+pub fn opening_size_for(bundle: &std::path::Path) -> Option<gpui::Size<gpui::Pixels>> {
+    let image = crate::screenshot_editor::bundle_image_path(bundle)?;
+    let (width, height) = image::image_dimensions(image).ok()?;
+    let scale = scap_targets::Display::get_containing_cursor()
+        .and_then(|display| {
+            let physical = display.physical_size()?;
+            let logical = display.logical_size()?;
+            (logical.width() > 0.).then(|| physical.width() / logical.width())
+        })
+        .unwrap_or(1.)
+        .max(1.);
+    let (w, h) = opening_size((
+        (f64::from(width) / scale) as f32,
+        (f64::from(height) / scale) as f32,
+    ));
+    Some(gpui::size(gpui::px(w), gpui::px(h)))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_600_by_300_shot_opens_at_the_reference_size() {
+        assert_eq!(super::opening_size((600., 300.)), (990., 504.));
+        assert_eq!(super::opening_size((1400., 700.)), (1500., 904.));
+    }
+}

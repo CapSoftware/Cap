@@ -8240,10 +8240,12 @@ pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
     }
 
     let (bounds, display_id) = opening_window_placement(
-        size(
-            px(screenshot_editor::SCREENSHOT_EDITOR_WIDTH),
-            px(screenshot_editor::SCREENSHOT_EDITOR_HEIGHT),
-        ),
+        crate::screenshot_canvas::window::opening_size_for(&key).unwrap_or_else(|| {
+            size(
+                px(screenshot_editor::SCREENSHOT_EDITOR_WIDTH),
+                px(screenshot_editor::SCREENSHOT_EDITOR_HEIGHT),
+            )
+        }),
         cx,
     );
 

@@ -380,6 +380,7 @@ impl ScreenshotEditorWindow {
         let open = self.canvas.background_open;
         if open {
             self.ensure_panel_wallpapers(cx);
+            window::grow_for_panel(window);
         }
         settings::update(move |settings| settings.background_tool_open = open, cx);
         window.focus(&self.focus, cx);

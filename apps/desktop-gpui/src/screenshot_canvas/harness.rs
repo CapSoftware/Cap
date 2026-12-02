@@ -96,6 +96,18 @@ pub fn parse(spec: &str) -> Vec<Step> {
         .collect()
 }
 
+/// Stands in for the output settings' save when a probe presses Done.
+fn harness_save(
+    image: image::RgbaImage,
+    _bundle: Option<PathBuf>,
+    cx: &mut gpui::App,
+) -> gpui::Task<Result<Option<PathBuf>, String>> {
+    cx.background_executor().spawn(async move {
+        let path = std::env::temp_dir().join("cap-canvas-harness-done.png");
+        super::output::write_image(&image, super::output::SaveFormat::Png, &path).map(|()| Some(path))
+    })
+}
+
 fn mark(step: &Step) {
     let Ok(path) = std::env::var("EVLOG") else {
         return;
@@ -136,6 +148,9 @@ impl ScreenshotEditorWindow {
         let steps = parse(&spec);
         if steps.is_empty() {
             return;
+        }
+        if steps.contains(&Step::Done) && super::output::save_hook(cx).is_none() {
+            super::output::register_save_hook(harness_save, cx);
         }
         cx.spawn_in(window, async move |this, cx| {
             for step in steps {
