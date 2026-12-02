@@ -33,9 +33,6 @@ sealed interface UploadError {
 
     data class Transport(val error: CapApiError) : UploadError
 
-    val isRetryable: Boolean
-        get() = this == TargetUnavailable || (this is Transport && error.isRetryable)
-
     val description: String
         get() =
             when (this) {
@@ -44,6 +41,16 @@ sealed interface UploadError {
                 is Rejected -> "Storage rejected the upload. Try again."
                 TargetUnavailable -> "The upload link expired and couldn't be renewed yet."
                 is Transport -> error.description
+            }
+
+    val isRetryable: Boolean
+        get() =
+            when (this) {
+                is Rejected -> status == 408 || status == 429 || status in 500..599
+                is Transport -> error.isRetryable
+                TargetUnavailable -> true
+                InsecureTarget,
+                FileUnavailable -> false
             }
 }
 

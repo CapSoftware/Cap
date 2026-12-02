@@ -315,13 +315,14 @@ class CapActionsTest {
     @Test
     fun anOlderAnswerIsShownOnceTheNewerChangeHasFailed() = runBlocking {
         val first = HeldReply(json(Samples.cap("b", isPublic = false, title = "From the server")))
+        val failure = HeldReply(json("{}", status = 500))
         val session = session { request ->
             if (!isSharing(request)) {
                 null
             } else if (request.body.contains("false")) {
                 first.answer()
             } else {
-                json("{}", status = 500)
+                failure.answer()
             }
         }
         val library = session.loaded()
@@ -336,6 +337,7 @@ class CapActionsTest {
         assertEquals(true, library.bIsPublic)
         assertNull(session.toast)
 
+        failure.release.complete(Unit)
         newer.join()
         assertEquals(false, library.bIsPublic)
         assertEquals("Cap b", library.cap("b").title)

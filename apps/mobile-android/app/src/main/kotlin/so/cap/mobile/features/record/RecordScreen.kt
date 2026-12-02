@@ -68,11 +68,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -244,7 +244,6 @@ fun RecordScreen(
     LaunchedEffect(configuration) {
         model.setDisplayRotation(ContextCompat.getDisplayOrDefault(context).rotation * 90)
     }
-    val view = LocalView.current
     val activity = LocalActivity.current
     val resources = LocalResources.current
     var screenshotDelay by rememberSaveable { mutableStateOf(ScreenshotDelay.THREE) }
@@ -293,7 +292,6 @@ fun RecordScreen(
     }
     val recording = model.isRecording
     DisposableEffect(recording) {
-        view.keepScreenOn = recording
         val insets = activity?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         if (recording) {
             insets?.systemBarsBehavior =
@@ -301,7 +299,6 @@ fun RecordScreen(
             insets?.hide(WindowInsetsCompat.Type.systemBars())
         }
         onDispose {
-            view.keepScreenOn = false
             insets?.show(WindowInsetsCompat.Type.systemBars())
         }
     }
@@ -342,7 +339,12 @@ fun RecordScreen(
                 },
             )
         }
-        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.fillMaxSize()
+                .background(Color.Black)
+                .then(if (recording) Modifier.keepScreenOn() else Modifier),
+            contentAlignment = Alignment.Center,
+        ) {
             val phase = model.phase
             val camera = captureMode == CaptureMode.INSTANT && model.mode == RecordMode.CAMERA
             val live =

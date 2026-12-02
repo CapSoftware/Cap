@@ -112,6 +112,9 @@ class CapDetailModel(
     var mediaKind by mutableStateOf(PlaybackKind.MP4)
         private set
 
+    var playbackAttempt by mutableIntStateOf(0)
+        private set
+
     var playbackFailed by mutableStateOf(false)
         private set
 
@@ -196,6 +199,7 @@ class CapDetailModel(
     internal fun capUpdated(change: (CapSummary) -> CapSummary) {
         if (!scope.isActive) return
         val current = detail ?: return
+        edits.recordCapEdit()
         content = Content.Loaded(current.copy(cap = change(current.cap)))
     }
 
@@ -317,9 +321,12 @@ class CapDetailModel(
             (fresh.comments + createdSince + pending).filter {
                 it.id !in deleted && it.parentCommentId !in deleted
             }
-        content = Content.Loaded(fresh.copy(comments = comments))
-        if (fresh.cap.isOwned(session.credentials.userId))
-            session.capChanged(fresh.cap.id) { fresh.cap }
+        val local = detail?.cap
+        val stale = local != null && edits.capEditedAt > asked
+        val cap = if (stale) fresh.cap.keepingEdits(local) else fresh.cap
+        content = Content.Loaded(fresh.copy(cap = cap, comments = comments))
+        if (cap.isOwned(session.credentials.userId))
+            session.capChanged(cap.id) { if (stale) fresh.cap.keepingEdits(it) else fresh.cap }
     }
 
     private fun startPollingIfNeeded(detail: CapDetail) {
@@ -385,6 +392,7 @@ class CapDetailModel(
                 mediaKind = playback.kind
                 mediaUrl = url
                 playbackFailed = false
+                playbackAttempt += 1
             }
         } catch (_: CapApiException) {
             playbackFailed = !detail.cap.isProcessing
@@ -395,6 +403,14 @@ class CapDetailModel(
     suspend fun loadTranscriptIfNeeded() {
         val detail = detail
         if (transcript != Transcript.Idle || detail == null) return
+        if (detail.viewer.overShareLimit) {
+            transcript =
+                Transcript.Unavailable(
+                    if (isOwner) R.string.cap_over_share_limit_owner
+                    else R.string.cap_over_share_limit
+                )
+            return
+        }
         when (detail.transcriptionStatus) {
             TranscriptionStatus.PROCESSING ->
                 transcript = Transcript.Unavailable(R.string.transcript_processing)
@@ -697,6 +713,7 @@ class CapDetailModel(
                 session.toasts.show(failure.error)
                 return@launch
             }
+        if (playbackFailed) mediaUrl = null
         val attached = mediaUrl != null
         apply(fresh, asked)
         attachPlaybackIfNeeded(fresh)
@@ -744,3 +761,12 @@ internal fun String.clippedToComment(): String {
 
 internal const val EDITING_BUSY =
     "An edit is already processing for this Cap. Try again when it's finished."
+
+private fun CapSummary.keepingEdits(edited: CapSummary): CapSummary =
+    copy(
+        title = edited.title,
+        isPublic = edited.isPublic,
+        isProtected = edited.isProtected,
+        linkAccess = edited.linkAccess,
+        linkRestricted = edited.linkRestricted,
+    )

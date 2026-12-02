@@ -58,14 +58,16 @@ fun displayName(resolver: ContentResolver, uri: Uri): String? =
         }
     }
 
+fun pickedType(resolver: ContentResolver, uri: Uri): String =
+    resolver.getType(uri)
+        ?: MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(MimeTypeMap.getFileExtensionFromUrl(uri.toString()))
+            .orEmpty()
+
 class MediaProbe(private val resolver: ContentResolver, private val staging: File) {
-    fun prepare(uri: Uri): PreparedUpload = readPicked {
-        val type =
-            resolver.getType(uri)
-                ?: MimeTypeMap.getSingleton()
-                    .getMimeTypeFromExtension(MimeTypeMap.getFileExtensionFromUrl(uri.toString()))
-                    .orEmpty()
-        val name = displayName(resolver, uri)
+    fun prepare(uri: Uri, title: String? = null): PreparedUpload = readPicked {
+        val type = pickedType(resolver, uri)
+        val name = title ?: displayName(resolver, uri)
         when {
             type.startsWith("image/") -> prepareImage(uri, name)
             type.startsWith("video/") -> prepareVideo(uri, name, type)

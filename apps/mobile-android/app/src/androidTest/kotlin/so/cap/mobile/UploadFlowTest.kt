@@ -21,11 +21,14 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -35,6 +38,7 @@ import org.junit.runner.RunWith
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.app.UploadPhase
 import so.cap.mobile.app.UploadSource
+import so.cap.mobile.services.UploadWorker
 
 @RunWith(AndroidJUnit4::class)
 class UploadFlowTest {
@@ -116,15 +120,52 @@ class UploadFlowTest {
         compose.onNode(hasText("Import from Loom") and hasClickAction()).performClick()
     }
 
+    private fun pickedPhoto(): File =
+        File(app.cacheDir, "Whiteboard.png").apply {
+            val image = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
+            outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            image.recycle()
+        }
+
+    @Test
+    fun aBusyStorageKeepsTheUploadAndTriesAgain() {
+        relay.storageStatus = 503
+        launch()
+        val picked = pickedPhoto()
+        val uploads = app.services.uploadCenter
+        checkNotNull(scenario).onActivity {
+            uploads.enqueue(Uri.fromFile(picked), UploadSource.Files, folderId = null)
+        }
+        await { uploads.visibleJob?.capId != null }
+        val capId = checkNotNull(uploads.visibleJob?.capId)
+        val workManager = WorkManager.getInstance(app)
+        val work = UploadWorker.workName(capId)
+        fun attempt(): WorkInfo? = workManager.getWorkInfosForUniqueWork(work).get().singleOrNull()
+
+        await {
+            attempt()?.let {
+                it.state.isFinished ||
+                    (it.state == WorkInfo.State.ENQUEUED && it.runAttemptCount > 0)
+            } == true
+        }
+
+        val tried = checkNotNull(attempt())
+        workManager.cancelUniqueWork(work).result.get()
+        assertEquals(WorkInfo.State.ENQUEUED, tried.state)
+        assertTrue(relay.requests.toString(), "PUT /upload/$capId" in relay.requests)
+        assertFalse(
+            relay.requests.toString(),
+            "POST /api/mobile/uploads/$capId/complete" in relay.requests,
+        )
+        val record = app.services.pendingUploads.records.single { it.capId == capId }
+        assertTrue(File(record.sourceFile).exists())
+        picked.delete()
+    }
+
     @Test
     fun aPickedPhotoUploadsAndTheBannerSaysUploaded() {
         launch()
-        val picked =
-            File(app.cacheDir, "Whiteboard.png").apply {
-                val image = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
-                outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                image.recycle()
-            }
+        val picked = pickedPhoto()
         val uploads = app.services.uploadCenter
         checkNotNull(scenario).onActivity {
             uploads.enqueue(Uri.fromFile(picked), UploadSource.Files, folderId = null)
@@ -147,6 +188,28 @@ class UploadFlowTest {
             "POST /api/mobile/uploads/$capId/progress" in relay.requests,
         )
         assertTrue(app.services.pendingUploads.records.isEmpty())
+        picked.delete()
+    }
+
+    @Test
+    fun aPhotoFromPhotosIsTitledPhotoAndNotByThePickersMediaId() {
+        launch()
+        val picked =
+            File(app.cacheDir, "31.png").apply {
+                val image = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
+                outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                image.recycle()
+            }
+        val uploads = app.services.uploadCenter
+        checkNotNull(scenario).onActivity {
+            uploads.enqueue(Uri.fromFile(picked), UploadSource.Photos, folderId = null)
+        }
+
+        await { uploads.visibleJob?.phase is UploadPhase.Done }
+
+        val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
+        assertTrue(created, created.contains("\"fileName\":\"Photo.jpg\""))
+        assertEquals("Photo", uploads.visibleJob?.fileName)
         picked.delete()
     }
 
