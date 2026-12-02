@@ -64,6 +64,10 @@ const GUIDE_SIZE: (f32, f32) = (600., 450.);
 /// viewer instead of failing in the editor.
 pub(crate) const EDITOR_MAX_SIDE: u32 = 8192;
 
+/// Escape reaches a capture only through the global hotkey, which only
+/// macOS registers; elsewhere the Ready bar keeps a Cancel button.
+const ESCAPE_IS_GLOBAL: bool = cfg!(target_os = "macos");
+
 static PICKER_ARMED: AtomicBool = AtomicBool::new(false);
 
 pub fn supported() -> bool {
@@ -115,8 +119,6 @@ pub(crate) fn claim(target: &ScreenCaptureTarget, cx: &mut App) -> bool {
     true
 }
 
-/// Starts a scrolling capture of an area chosen elsewhere, such as the
-/// all-in-one bar's Scrolling mode.
 pub fn begin(target: ScreenCaptureTarget, cx: &mut App) {
     disarm_picker();
     app_windows::prepare_for_screenshot_capture(cx);
@@ -177,10 +179,6 @@ fn set_guide_shown() {
         tracing::warn!("could not remember that the scrolling capture guide was shown");
     }
 }
-
-// ---------------------------------------------------------------------------
-// Geometry
-// ---------------------------------------------------------------------------
 
 /// Rounded to whole points so every grab has the same pixel size.
 #[derive(Clone, Debug, PartialEq)]
@@ -248,9 +246,6 @@ impl Region {
     }
 }
 
-/// Under the region, above it when there is no room below, and inside its
-/// bottom edge when there is room for neither (a region as tall as the
-/// display).
 fn bar_frame(display: Rect, selection: Rect) -> Rect {
     let widest = display.width - 8.;
     let width = selection
@@ -336,10 +331,6 @@ enum Side {
     Right,
 }
 
-// ---------------------------------------------------------------------------
-// The capture thread
-// ---------------------------------------------------------------------------
-
 #[derive(Default)]
 struct Report {
     preview: Option<(u32, u32, Vec<u8>)>,
@@ -414,11 +405,7 @@ struct AutoScroll {
     stuck: u32,
 }
 
-/// A scroll is done once the content moved and then held still, or after
-/// this long.
 const AUTO_SETTLE: Duration = Duration::from_millis(700);
-/// Posts in a row that moved nothing before Auto-Scroll decides it reached
-/// the end.
 const AUTO_END_AFTER: u32 = 3;
 
 fn run_capture(
@@ -491,7 +478,8 @@ fn run_capture(
             }
         }
 
-        preview_dirty |= matches!(step, Step::Started | Step::Moved { .. });
+        preview_dirty |=
+            matches!(step, Step::Started | Step::Moved { .. }) || stitcher.take_repaired();
         let due = last_preview.is_none_or(|last| last.elapsed() >= PREVIEW_INTERVAL);
         let preview = (preview_dirty && due)
             .then(|| stitcher.preview(preview_pixels.0, preview_pixels.1))
@@ -770,10 +758,6 @@ mod mac {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The session
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Ready,
@@ -842,7 +826,6 @@ fn status(phase: Phase, snapshot: Snapshot, auto: bool, needs_permission: bool) 
     }
 }
 
-/// Auto-Scroll is offered until the user scrolls by hand.
 fn shows_auto_chip(phase: Phase, auto: bool, auto_used: bool, moved: bool) -> bool {
     auto_scroll_supported() && phase != Phase::Ready && (auto || auto_used || !moved)
 }
@@ -1073,10 +1056,9 @@ fn open(region: Region, target: ScreenCaptureTarget, cx: &mut App) {
     );
 }
 
-/// `interactive: false` lets the mouse through.
 fn open_panel<V: Render + 'static>(
     frame: Rect,
-    interactive: bool,
+    takes_mouse: bool,
     level: isize,
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
@@ -1115,7 +1097,7 @@ fn open_panel<V: Render + 'static>(
         return None;
     };
     platform::set_window_capture_hidden(&native, true);
-    if !interactive && !platform::set_window_click_through(&native, true) {
+    if !takes_mouse && !platform::set_window_click_through(&native, true) {
         tracing::warn!("scrolling capture panel could not let the mouse through");
         close(cx);
         return None;
@@ -1248,10 +1230,6 @@ fn with_session(
         session.update(cx, update);
     }
 }
-
-// ---------------------------------------------------------------------------
-// Panels
-// ---------------------------------------------------------------------------
 
 fn pill(text: &'static str, light: bool) -> gpui::Div {
     let (bg, fg) = if light {
@@ -1518,8 +1496,18 @@ impl Render for Bar {
                 .justify_center()
                 .gap(px(8.))
         };
+        let cancel_button = || {
+            bar_button(
+                "scrolling-capture-cancel",
+                "icons/x.svg",
+                tr::scrolling_capture::cancel(),
+                false,
+            )
+            .on_click(|_, _, cx| cx.defer(cancel))
+        };
         let actions = match phase {
             Phase::Ready => row()
+                .when(!ESCAPE_IS_GLOBAL, |this| this.child(cancel_button()))
                 .child(
                     bar_button(
                         "scrolling-capture-start",
@@ -1554,25 +1542,15 @@ impl Render for Bar {
                             cx.defer(|cx| open_guide(GuideThen::StartCapture, None, cx));
                         }),
                 ),
-            Phase::Capturing | Phase::Finishing => row()
-                .child(
-                    bar_button(
-                        "scrolling-capture-cancel",
-                        "icons/x.svg",
-                        tr::scrolling_capture::cancel(),
-                        false,
-                    )
-                    .on_click(|_, _, cx| cx.defer(cancel)),
+            Phase::Capturing | Phase::Finishing => row().child(cancel_button()).child(
+                bar_button(
+                    "scrolling-capture-done",
+                    "icons/check.svg",
+                    tr::scrolling_capture::done(),
+                    true,
                 )
-                .child(
-                    bar_button(
-                        "scrolling-capture-done",
-                        "icons/check.svg",
-                        tr::scrolling_capture::done(),
-                        true,
-                    )
-                    .on_click(|_, _, cx| cx.defer(done)),
-                ),
+                .on_click(|_, _, cx| cx.defer(done)),
+            ),
         };
         div()
             .size_full()
@@ -1586,10 +1564,6 @@ impl Render for Bar {
             .child(actions)
     }
 }
-
-// ---------------------------------------------------------------------------
-// First-use guide
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GuideThen {
@@ -1818,10 +1792,6 @@ impl Render for Guide {
             .child(close)
     }
 }
-
-// ---------------------------------------------------------------------------
-// Harness
-// ---------------------------------------------------------------------------
 
 /// `CAP_GPUI_AUTO_SCROLLING=x,y,width,height[,auto][,done=SECONDS]`: steps
 /// through the guide if it shows, takes that area of the primary display as

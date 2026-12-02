@@ -450,7 +450,7 @@ impl Canvas {
 
     /// Rewrites the line at content position `at` if it was stitched at or
     /// after frame `since`.
-    fn refresh(&mut self, at: i64, line: &[u8], since: u32) {
+    fn refresh(&mut self, at: i64, line: &[u8], since: u32) -> bool {
         let (pixels, stamps, index) = if at >= self.anchor {
             (
                 &mut self.below,
@@ -465,12 +465,17 @@ impl Canvas {
             )
         };
         if stamps.get(index).is_none_or(|stamp| *stamp < since) {
-            return;
+            return false;
         }
         let out = &mut pixels[index * self.line_bytes..(index + 1) * self.line_bytes];
+        let mut changed = false;
         for (to, from) in out.chunks_exact_mut(3).zip(line.chunks_exact(4)) {
-            to.copy_from_slice(&from[..3]);
+            if to != &from[..3] {
+                to.copy_from_slice(&from[..3]);
+                changed = true;
+            }
         }
+        changed
     }
 
     fn line(&self, index: usize) -> &[u8] {
@@ -509,6 +514,7 @@ pub struct Stitcher {
     last_shift: i32,
     full: bool,
     frames: u32,
+    repaired: bool,
 }
 
 impl Stitcher {
@@ -527,6 +533,7 @@ impl Stitcher {
             last_shift: 0,
             full: false,
             frames: 0,
+            repaired: false,
         }
     }
 
@@ -536,6 +543,11 @@ impl Stitcher {
 
     pub fn is_full(&self) -> bool {
         self.full
+    }
+
+    /// Whether lines already stitched were redrawn since the last call.
+    pub fn take_repaired(&mut self) -> bool {
+        std::mem::take(&mut self.repaired)
     }
 
     pub fn length(&self) -> usize {
@@ -657,8 +669,8 @@ impl Stitcher {
         let (top, bottom) = (canvas.top(), canvas.bottom());
         for i in start..end {
             let at = position + i as i64;
-            if at >= top && at < bottom {
-                canvas.refresh(at, frame.line(i), since);
+            if at >= top && at < bottom && canvas.refresh(at, frame.line(i), since) {
+                self.repaired = true;
             }
         }
     }
@@ -861,6 +873,10 @@ impl AnyDirection {
 
     pub fn is_full(&self) -> bool {
         self.primary.is_full()
+    }
+
+    pub fn take_repaired(&mut self) -> bool {
+        self.primary.take_repaired()
     }
 
     pub fn length(&self) -> usize {
@@ -1390,7 +1406,9 @@ mod tests {
                 stitcher.push(unpainted),
                 Step::Moved { shift, .. } if shift == step as i32
             ));
+            assert!(!stitcher.take_repaired());
             assert_eq!(stitcher.push(viewport.frame(at)), Step::Still);
+            assert!(stitcher.take_repaired());
         }
         assert_same(&stitcher.finish().unwrap(), &viewport.expected(0, at));
     }
