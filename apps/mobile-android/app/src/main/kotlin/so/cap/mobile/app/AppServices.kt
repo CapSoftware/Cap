@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.WorkManager
 import coil3.ImageLoader
 import coil3.disk.DiskCache
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -72,7 +73,9 @@ class AppServices(
         cache.removeAll()
         workManager.cancelAllWorkByTag(UploadWorker.TAG)
         withContext(Dispatchers.IO) {
-            pendingUploads.removeAll()
+            try {
+                pendingUploads.removeAll()
+            } catch (_: IOException) {}
             images.memoryCache?.clear()
             imageCache.clear()
         }

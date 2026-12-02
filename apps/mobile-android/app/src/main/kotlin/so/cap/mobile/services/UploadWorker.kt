@@ -14,6 +14,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.math.min
 import kotlin.time.Duration
@@ -49,13 +50,23 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
         val record =
             services.pendingUploads.records.firstOrNull { it.capId == capId }
                 ?: return Result.failure()
-        return upload(capId, record)
+        return try {
+            upload(capId, record)
+        } catch (_: IOException) {
+            Result.retry()
+        }
+    }
+
+    private fun forget(capId: String) {
+        try {
+            services.pendingUploads.remove(capId)
+        } catch (_: IOException) {}
     }
 
     private suspend fun upload(capId: String, record: PendingUpload): Result {
         val id = CapId.parse(capId)
         if (services.vault.credentials?.userId != record.userId || id == null) {
-            services.pendingUploads.remove(capId)
+            forget(capId)
             return failure(record, SIGNED_OUT)
         }
         if (record.state == PendingUpload.State.UPLOADING) {
@@ -72,10 +83,10 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
             if (error.error.isRetryable || error.error == CapApiError.MissingSession) {
                 return Result.retry()
             }
-            services.pendingUploads.remove(capId)
+            forget(capId)
             return failure(record, error.error.description)
         }
-        services.pendingUploads.remove(capId)
+        forget(capId)
         notifications.uploaded(capId, record.title)
         return Result.success()
     }
@@ -99,13 +110,13 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
         } catch (error: UploadException) {
             val reason = error.error
             if (reason is UploadError.Transport && reason.error.isRetryable) return Result.retry()
-            services.pendingUploads.remove(record.capId)
+            forget(record.capId)
             return failure(record, reason.description)
         } catch (error: CapApiException) {
             if (error.error.isRetryable || error.error == CapApiError.MissingSession) {
                 return Result.retry()
             }
-            services.pendingUploads.remove(record.capId)
+            forget(record.capId)
             return failure(record, error.error.description)
         }
         services.pendingUploads.markUploaded(record.capId)

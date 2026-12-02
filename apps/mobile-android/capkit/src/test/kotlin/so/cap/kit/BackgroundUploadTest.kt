@@ -1,6 +1,7 @@
 package so.cap.kit
 
 import java.io.File
+import java.io.IOException
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.Callable
@@ -8,6 +9,7 @@ import java.util.concurrent.Executors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -122,6 +124,35 @@ class BackgroundUploadTest {
         assertTrue(uploads.records.isEmpty())
         assertTrue(PendingUploads(directory).records.isEmpty())
         assertFalse(source.exists())
+    }
+
+    @Test
+    fun aSaveThatCannotBeWrittenLeavesTheRecordsAndFilesAsTheyWere() {
+        val directory = makeDirectory()
+        val uploads = PendingUploads(directory)
+        val source = staged(directory, "clip.mov")
+        val body = staged(directory, "clip.multipart")
+        uploads.add(record("cap_h", source, body))
+        val before = uploads.records
+
+        directory.setWritable(false)
+        try {
+            assertThrows(IOException::class.java) { uploads.remove("cap_h") }
+            assertThrows(IOException::class.java) { uploads.markUploaded("cap_h") }
+            assertThrows(IOException::class.java) { uploads.removeAll() }
+            assertThrows(IOException::class.java) {
+                uploads.add(record("cap_i", staged(folder.root, "other.mov")))
+            }
+            assertEquals(before, uploads.records)
+            assertTrue(source.exists())
+            assertTrue(body.exists())
+        } finally {
+            directory.setWritable(true)
+        }
+        assertEquals(
+            listOf("cap_h" to body.path),
+            PendingUploads(directory).records.map { it.capId to it.temporaryBody },
+        )
     }
 
     @Test

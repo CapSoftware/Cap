@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.work.Data
 import androidx.work.WorkInfo
+import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -185,6 +186,8 @@ class UploadCenter(private val services: AppServices, context: Context) {
             job.phase = UploadPhase.Failed(error.message ?: FAILED)
         } catch (error: CapApiException) {
             job.phase = UploadPhase.Failed(error.error.description)
+        } catch (_: IOException) {
+            job.phase = UploadPhase.Failed(NOT_SAVED)
         } finally {
             tasks.remove(job)
             if (!handedOff) prepared?.file?.delete()
@@ -269,6 +272,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
 
     private companion object {
         const val FAILED = "The upload failed. Try again."
+        const val NOT_SAVED = "Cap couldn't save the upload on this device. Try again."
         const val IMPORT_CHECKS = 120
     }
 }
