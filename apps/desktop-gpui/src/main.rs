@@ -98,6 +98,7 @@ mod picker_benchmark;
 mod picker_probe;
 #[cfg(debug_assertions)]
 mod picker_ui_benchmark;
+mod pinned_screenshots;
 mod platform;
 mod power;
 mod presets;
