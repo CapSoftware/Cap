@@ -1149,6 +1149,7 @@ impl HistoryView {
     }
 
     fn select(&mut self, selected: usize, cx: &mut Context<Self>) {
+        self.stop_motion();
         self.selected = selected;
         self.scroll = scroll_to_show(self.scroll, selected, self.row);
         if self.preview {
@@ -1162,11 +1163,20 @@ impl HistoryView {
             return;
         }
         self.filter = filter;
+        self.stop_motion();
         self.selected = 0;
         self.scroll = 0.;
         self.popup = None;
         self.set_preview(false, cx);
         cx.notify();
+    }
+
+    /// A fling or spring back from before the row changed must not move it.
+    fn stop_motion(&mut self) {
+        self.coast = None;
+        self.spring = None;
+        self.overscroll = 0.;
+        self.velocity = 0.;
     }
 
     fn set_preview(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -1192,6 +1202,10 @@ impl HistoryView {
     }
 
     fn run(&mut self, action: Action, cx: &mut Context<Self>) {
+        // The item menu acts on the card it was opened on.
+        if let Some(Popup::Item { slot, .. }) = self.popup {
+            self.selected = slot;
+        }
         self.popup = None;
         cx.notify();
         let item = self.selected_item();
@@ -1402,7 +1416,7 @@ impl HistoryView {
     ) {
         self.pointer = Some(event.position);
         if self.press.is_none() {
-            if self.follow_pointer() {
+            if self.follow_pointer(cx) {
                 cx.notify();
             }
             return;
@@ -1452,13 +1466,13 @@ impl HistoryView {
             self.spring = None;
             self.coast = None;
             self.scroll = (self.scroll - travel).clamp(0., limit);
-            self.follow_pointer();
+            self.follow_pointer(cx);
             cx.notify();
             return;
         }
         let now = std::time::Instant::now();
         if let Some(last) = self.last_scroll {
-            let frames = (now - last).as_secs_f32() * 60.;
+            let frames = now.saturating_duration_since(last).as_secs_f32() * 60.;
             if frames > 0.05 && frames < 6. {
                 self.velocity = self.velocity * 0.5 - travel / frames * 0.5;
             }
@@ -1490,7 +1504,7 @@ impl HistoryView {
             }
             self.velocity = 0.;
         }
-        self.follow_pointer();
+        self.follow_pointer(cx);
         cx.notify();
     }
 
@@ -1569,8 +1583,12 @@ impl HistoryView {
     }
 
     /// Select the card the pointer has just entered, whether the pointer or
-    /// the row moved. Returns whether the selection changed.
-    fn follow_pointer(&mut self) -> bool {
+    /// the row moved. Returns whether the selection changed. Frozen while a
+    /// menu or the Clear confirm is open, so they keep acting on their card.
+    fn follow_pointer(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.popup.is_some() {
+            return false;
+        }
         let Some(pointer) = self.pointer else {
             return false;
         };
@@ -1582,6 +1600,9 @@ impl HistoryView {
         match hovered {
             Some(slot) if slot != self.selected => {
                 self.selected = slot;
+                if self.preview {
+                    self.show_preview(cx);
+                }
                 true
             }
             _ => false,
@@ -2098,10 +2119,10 @@ impl Render for HistoryView {
             if self.step_coast() {
                 window.request_animation_frame();
             }
-            self.follow_pointer();
+            self.follow_pointer(cx);
         }
         if self.spring.is_some() {
-            self.follow_pointer();
+            self.follow_pointer(cx);
         }
         #[cfg(target_os = "macos")]
         if !self.painted {
