@@ -61,11 +61,23 @@ class CaptionsTest {
 
     @Test
     fun aWordWithNoDurationStaysOnScreenUntilTheNextWordStarts() {
-        val words = listOf(SpokenWord("So", 1.0, 1.0, 0.9), SpokenWord("then", 3.0, 3.3, 0.9))
+        val words = listOf(SpokenWord("So", 1.0, 1.0, 0.9), SpokenWord("then", 1.3, 1.6, 0.9))
 
-        val frame = checkNotNull(CaptionTrack(words, EditTimeline(10.0)).at(2.5))
+        val frame = checkNotNull(CaptionTrack(words, EditTimeline(10.0)).at(1.25))
 
         assertEquals("So", frame.page.words[frame.active].text)
+    }
+
+    @Test
+    fun aWordWithNoDurationDoesNotBridgeAPause() {
+        val words =
+            listOf(
+                SpokenWord("so", 33.0, 33.4, 0.9),
+                SpokenWord("um", 34.0, 34.0, 0.5),
+                SpokenWord("anyway", 40.0, 40.3, 0.9),
+            )
+
+        assertNull(CaptionTrack(words, EditTimeline(60.0)).at(37.0))
     }
 
     @Test

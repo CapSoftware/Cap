@@ -62,7 +62,7 @@ class CaptionTrack(
         return placed.mapIndexed { index, word ->
             val next = placed.getOrNull(index + 1)
             if (word.end > word.start || next == null) word
-            else word.copy(end = maxOf(word.start, next.start))
+            else word.copy(end = maxOf(word.start, minOf(next.start, word.start + HOLD)))
         }
     }
 
