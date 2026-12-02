@@ -672,6 +672,170 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
 }
 
 // ---------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------
+
+/// One step of `CAP_GPUI_AUTO_PIN_STEPS`, run against the newest pin.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HarnessStep {
+    Wait(u64),
+    Zoom(f32),
+    Opacity(f32),
+    Nudge(Arrow, bool),
+    Lock(bool),
+    Toggle,
+    CloseAll,
+    Log,
+}
+
+/// `wait:500;zoom:1.5;opacity:0.4;nudge:right;nudge:down:fast;lock;unlock;
+/// toggle;close_all;log`. Unknown steps are dropped with a log line.
+pub fn parse_steps(spec: &str) -> Vec<HarnessStep> {
+    spec.split(';')
+        .map(str::trim)
+        .filter(|step| !step.is_empty())
+        .filter_map(|step| {
+            let mut parts = step.split(':');
+            let parsed = match (parts.next(), parts.next(), parts.next()) {
+                (Some("wait"), Some(ms), None) => ms.parse().ok().map(HarnessStep::Wait),
+                (Some("zoom"), Some(zoom), None) => zoom.parse().ok().map(HarnessStep::Zoom),
+                (Some("opacity"), Some(value), None) => {
+                    value.parse().ok().map(HarnessStep::Opacity)
+                }
+                (Some("nudge"), Some(key), fast) => Arrow::from_key(key)
+                    .map(|arrow| HarnessStep::Nudge(arrow, fast == Some("fast"))),
+                (Some("lock"), None, None) => Some(HarnessStep::Lock(true)),
+                (Some("unlock"), None, None) => Some(HarnessStep::Lock(false)),
+                (Some("toggle"), None, None) => Some(HarnessStep::Toggle),
+                (Some("close_all"), None, None) => Some(HarnessStep::CloseAll),
+                (Some("log"), None, None) => Some(HarnessStep::Log),
+                _ => None,
+            };
+            if parsed.is_none() {
+                tracing::error!(step, "CAP_GPUI_AUTO_PIN_STEPS: unknown step");
+            }
+            parsed
+        })
+        .collect()
+}
+
+/// `CAP_GPUI_AUTO_PIN=<image or .cap>` pins it after `CAP_GPUI_AUTO_PIN_DELAY`
+/// ms (default 2000); `CAP_GPUI_AUTO_PIN_STEPS` then drives the newest pin
+/// through the same handlers its gestures use, and `log` steps append each
+/// pin's real window frame and state to `CAP_GPUI_AUTO_PIN_LOG`.
+pub fn drive_from_env(cx: &mut App) {
+    let path = std::env::var_os("CAP_GPUI_AUTO_PIN").map(PathBuf::from);
+    let steps = std::env::var("CAP_GPUI_AUTO_PIN_STEPS")
+        .map(|spec| parse_steps(&spec))
+        .unwrap_or_default();
+    if path.is_none() && steps.is_empty() {
+        return;
+    }
+    let delay = std::env::var("CAP_GPUI_AUTO_PIN_DELAY")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(2000);
+    let log = std::env::var_os("CAP_GPUI_AUTO_PIN_LOG").map(PathBuf::from);
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(Duration::from_millis(delay))
+            .await;
+        if let Some(path) = path {
+            cx.update(|cx| pin_screenshot(path, cx));
+            cx.background_executor()
+                .timer(Duration::from_millis(1000))
+                .await;
+        }
+        for step in steps {
+            tracing::info!(?step, "CAP_GPUI_AUTO_PIN_STEPS");
+            if let HarnessStep::Wait(ms) = step {
+                cx.background_executor()
+                    .timer(Duration::from_millis(ms))
+                    .await;
+                continue;
+            }
+            let log = log.clone();
+            cx.update(|cx| run_harness_step(step, log.as_deref(), cx));
+            // Frames land a runloop turn later; let them settle.
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+        }
+    })
+    .detach();
+}
+
+fn run_harness_step(step: HarnessStep, log: Option<&Path>, cx: &mut App) {
+    match step {
+        HarnessStep::Toggle => return toggle_visibility(cx),
+        HarnessStep::CloseAll => return close_all(cx),
+        HarnessStep::Log => return write_harness_log(log, cx),
+        HarnessStep::Wait(_) => return,
+        _ => {}
+    }
+    let Some(handle) = pins(cx).entries.last().map(|entry| entry.handle) else {
+        tracing::error!("CAP_GPUI_AUTO_PIN_STEPS: no pin to drive");
+        return;
+    };
+    handle
+        .update(cx, |view, window, cx| match step {
+            HarnessStep::Zoom(zoom) => view.zoom_to(zoom, window, cx),
+            HarnessStep::Opacity(opacity) => {
+                view.opacity = clamp_opacity(opacity);
+                cx.notify();
+            }
+            HarnessStep::Nudge(arrow, fast) => {
+                view.sync_frame(window);
+                let origin = nudge(view.origin(), arrow, fast);
+                view.set_frame(origin, window, cx);
+            }
+            HarnessStep::Lock(locked) => view.set_locked(locked, window, cx),
+            _ => {}
+        })
+        .ok();
+}
+
+fn write_harness_log(log: Option<&Path>, cx: &mut App) {
+    let handles: Vec<_> = pins(cx).entries.iter().map(|entry| entry.handle).collect();
+    let hidden = pins(cx).hidden;
+    let mut text = String::new();
+    for handle in handles {
+        if let Ok(line) = handle.update(cx, |view, window, _| {
+            let bounds = window.bounds();
+            format!(
+                "pin={} frame=({:.0},{:.0},{:.0}x{:.0}) zoom={} opacity={:.2} locked={} hidden={} settings={:?}\n",
+                view.id,
+                f32::from(bounds.origin.x),
+                f32::from(bounds.origin.y),
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+                zoom_percent(view.zoom),
+                view.opacity,
+                view.locked,
+                hidden,
+                view.settings,
+            )
+        }) {
+            text.push_str(&line);
+        }
+    }
+    if text.is_empty() {
+        text.push_str("pins=0\n");
+    }
+    tracing::info!(state = %text.trim_end(), "pinned screenshots");
+    if let Some(path) = log {
+        use std::io::Write as _;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = file.write_all(text.as_bytes());
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The pin window
 // ---------------------------------------------------------------------------
 

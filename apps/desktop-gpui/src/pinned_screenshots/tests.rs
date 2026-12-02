@@ -255,3 +255,22 @@ fn hotkey_names_are_stable() {
         ]
     );
 }
+
+#[test]
+fn harness_steps_parse() {
+    assert_eq!(
+        parse_steps("wait:500; zoom:1.5;opacity:0.4;nudge:right;nudge:down:fast;lock;unlock;toggle;close_all;log;bogus"),
+        vec![
+            HarnessStep::Wait(500),
+            HarnessStep::Zoom(1.5),
+            HarnessStep::Opacity(0.4),
+            HarnessStep::Nudge(Arrow::Right, false),
+            HarnessStep::Nudge(Arrow::Down, true),
+            HarnessStep::Lock(true),
+            HarnessStep::Lock(false),
+            HarnessStep::Toggle,
+            HarnessStep::CloseAll,
+            HarnessStep::Log,
+        ]
+    );
+}
