@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -158,11 +159,13 @@ fun CapPlayerSurface(
             player.dismissed()
         }
     }
+    val playing = player.isPlaying
     val label = stringResource(R.string.player_label)
     Box(
         modifier
             .fillMaxSize()
             .background(Color.Black)
+            .then(if (playing) Modifier.keepScreenOn() else Modifier)
             .semantics { contentDescription = label }
             .onGloballyPositioned { coordinates ->
                 if (isFullscreen) return@onGloballyPositioned

@@ -243,7 +243,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 readPicked {
                     when (source) {
                         UploadSource.Photos ->
-                            if (resolver.getType(uri).orEmpty().startsWith("image/")) {
+                            if (pickedType(resolver, uri).startsWith("image/")) {
                                 "Photo"
                             } else {
                                 "Video from Photos"
@@ -258,7 +258,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         val kind =
             try {
                 readPicked {
-                    if (resolver.getType(uri).orEmpty().startsWith("image/")) LiveKind.Image
+                    if (pickedType(resolver, uri).startsWith("image/")) LiveKind.Image
                     else LiveKind.Video
                 }
             } catch (_: UploadPreparationException) {
@@ -268,13 +268,15 @@ class UploadCenter(private val services: AppServices, context: Context) {
             job.id,
             notifications.upload(name, kind, LiveState(LivePhase.Preparing), stale = false),
         )
-        queue.launch(job) { run(job, session, uri, folderId, kind) }
+        val title = name.takeIf { source == UploadSource.Photos }
+        queue.launch(job) { run(job, session, uri, title, folderId, kind) }
     }
 
     private suspend fun run(
         job: UploadJob,
         session: SessionModel,
         uri: Uri,
+        title: String?,
         folderId: String?,
         kind: LiveKind,
     ) {
@@ -283,7 +285,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         try {
             val upload =
                 withContext(Dispatchers.IO) {
-                    MediaProbe(resolver, services.pendingUploads.directory).prepare(uri)
+                    MediaProbe(resolver, services.pendingUploads.directory).prepare(uri, title)
                 }
             prepared = upload
             if (upload.size <= 0) {
