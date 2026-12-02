@@ -1,8 +1,10 @@
 package so.cap.mobile.app
 
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import androidx.work.WorkManager
 import coil3.ImageLoader
 import coil3.disk.DiskCache
@@ -25,13 +27,14 @@ import so.cap.kit.RecordingUploads
 import so.cap.kit.SnapshotCache
 import so.cap.kit.UploadEngine
 import so.cap.mobile.R
+import so.cap.mobile.features.cap.PlaybackService
 import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.UploadWorker
 
 class AppVersion(val name: String, val build: Long)
 
 class AppServices(
-    context: Context,
+    private val context: Context,
     val environment: CapEnvironment,
     val imageCache: DiskCache,
     val playback: PlaybackPreferences,
@@ -106,7 +109,7 @@ class AppServices(
     val images: ImageLoader =
         imageLoader(
             context,
-            imageHttpClient(ImageRequestInterceptor(environment) { vault.credentials?.apiKey }),
+            imageHttpClient(ImageRequestInterceptor(environment, headers = api::mediaHeaders)),
             imageCache,
         )
 
@@ -124,5 +127,7 @@ class AppServices(
             images.memoryCache?.clear()
             imageCache.clear()
         }
+        context.getSystemService(NotificationManager::class.java).cancelAll()
+        context.stopService(Intent(context, PlaybackService::class.java))
     }
 }

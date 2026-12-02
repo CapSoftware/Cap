@@ -2,7 +2,9 @@ package so.cap.mobile
 
 import android.content.Intent
 import android.net.Uri
+import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
@@ -17,9 +19,11 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -158,6 +162,63 @@ class CapDetailTest {
         await { model.content is CapDetailModel.Content.Loaded }
 
         compose.onNode(hasText("Board update (password protected)")).assertIsDisplayed()
+    }
+
+    private fun screenKeptOn(): Boolean {
+        compose.waitForIdle()
+        var on = false
+        checkNotNull(scenario).onActivity { on = it.window.decorView.keepsScreenOn() }
+        return on
+    }
+
+    private fun View.keepsScreenOn(): Boolean =
+        keepScreenOn ||
+            (this is ViewGroup && (0 until childCount).any { getChildAt(it).keepsScreenOn() })
+
+    @Test
+    fun theScreenStaysOnOnlyWhileAVideoPlays() {
+        open("cap://s/cap_stress")
+        val player = player(Route.Cap("cap_stress"))
+        assertFalse(screenKeptOn())
+
+        compose.onNode(hasContentDescription("Play")).performClick()
+        await { player.isPlaying }
+        assertTrue(screenKeptOn())
+
+        await { !player.controls.visible }
+        compose.onNode(hasContentDescription("Video")).performClick()
+        compose.mainClock.advanceTimeBy(ViewConfiguration.getDoubleTapTimeout().toLong())
+        compose.onNode(hasContentDescription("Pause")).performClick()
+        await { !player.isPlaying }
+        assertFalse(screenKeptOn())
+
+        compose.onNode(hasContentDescription("Play")).performClick()
+        await { player.isPlaying }
+        assertTrue(screenKeptOn())
+        compose.onNode(hasContentDescription("Back")).performClick()
+        await { models.player(Route.Cap("cap_stress")) == null }
+
+        assertFalse(screenKeptOn())
+    }
+
+    @Test
+    fun aRefreshAfterTheVideoFailsPlaysItAgain() {
+        val route = Route.Cap("cap_stress")
+        open("cap://s/cap_stress")
+        val failed = player(route)
+        val model = model(route)
+        checkNotNull(scenario).onActivity { model.reportPlaybackFailure() }
+        compose.onNode(hasText("This video can't play right now.")).assertIsDisplayed()
+
+        lateinit var refresh: Job
+        checkNotNull(scenario).onActivity { refresh = model.refresh() }
+        runBlocking { refresh.join() }
+        assertFalse(model.playbackFailed)
+        await { models.player(route).let { it != null && it !== failed && it.duration != null } }
+
+        compose.onNode(hasContentDescription("Play")).performClick()
+        await { checkNotNull(models.player(route)).isPlaying }
+        compose.onNode(hasText("This video can't play right now.")).assertDoesNotExist()
     }
 
     @Test
