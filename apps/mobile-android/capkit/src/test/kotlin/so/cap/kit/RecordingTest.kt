@@ -8,6 +8,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -20,6 +21,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -861,6 +864,49 @@ class RecordingUploadTest {
     }
 
     @Test
+    fun aPumpHoldingTheJobFromBeforeTheCapWasCreatedDoesNotCreateAnother() = runTest {
+        world().use { world ->
+            val arrived = CompletableDeferred<Unit>()
+            val answer = CompletableDeferred<Unit>()
+            world.apiReply = { request ->
+                if (request.path == "/api/mobile/recordings") {
+                    arrived.complete(Unit)
+                    runBlocking { answer.await() }
+                }
+                null
+            }
+            val stalePump = "stale pump"
+            val staleJobRead = CompletableDeferred<Unit>()
+            val resume = CompletableDeferred<Unit>()
+            val process = world.process(backgroundScope)
+            val uploads =
+                world.uploads(process) {
+                    if (Thread.currentThread().name == stalePump) {
+                        staleJobRead.complete(Unit)
+                        runBlocking { resume.await() }
+                    }
+                    testCredentials.userId
+                }
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            arrived.await()
+            val finishing =
+                thread(name = stalePump) { uploads.finish(recording.id, durationSeconds = 2.0) }
+            staleJobRead.await()
+            answer.complete(Unit)
+            uploads.events.first { it is RecordingUploadEvent.Created }
+            resume.complete(Unit)
+            finishing.join()
+            assertTrue(process.coroutineContext.job.children.none())
+
+            for (index in 0..1) write(uploads, recording.id, video(index))
+            uploads.events.first { it is RecordingUploadEvent.Completed }
+            assertEquals(1, world.api.requests.count { it.path == "/api/mobile/recordings" })
+            assertEquals(1, world.completed.size)
+        }
+    }
+
+    @Test
     fun anIncompleteAnswerForLinksIsAskedAgainAfterAWait() = runTest {
         world().use { world ->
             val askedAt = CopyOnWriteArrayList<Long>()
@@ -1215,8 +1261,12 @@ private class World(private val test: TestScope, val root: File) : AutoCloseable
             else -> Reply(404)
         }
 
-    fun uploads(scope: CoroutineScope, userId: String? = testCredentials.userId) =
-        RecordingUploads(root, api.api(), UploadEngine(api.environment), { userId }, scope) {
+    fun uploads(
+        scope: CoroutineScope,
+        userId: String? = testCredentials.userId,
+        currentUserId: () -> String? = { userId },
+    ) =
+        RecordingUploads(root, api.api(), UploadEngine(api.environment), currentUserId, scope) {
             start.plusMillis(test.testScheduler.currentTime)
         }
 

@@ -216,7 +216,11 @@ class RecordingUploads(
     }
 
     private fun create(job: RecordingJob) {
-        if (!claim(job.id, "create")) return
+        val claimed =
+            synchronized(lock) {
+                saved[job.id]?.capId == null && busy.add("${job.id}|create")
+            }
+        if (!claimed) return
         scope.launch {
             try {
                 val created =
