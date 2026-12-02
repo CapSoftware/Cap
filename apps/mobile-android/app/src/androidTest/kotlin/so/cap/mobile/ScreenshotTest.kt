@@ -303,6 +303,76 @@ class ScreenshotTest {
     }
 
     @Test
+    fun aMaskOverTheStatusBarLeavesTheCleanBarOnTop() {
+        val pixels =
+            IntArray(1080 * 2400) {
+                when {
+                    it / 1080 >= 72 -> Color.rgb(20, 40, 200)
+                    it % 1080 % 40 < 12 -> Color.WHITE
+                    else -> Color.rgb(200, 0, 0)
+                }
+            }
+        val source = createBitmap(1080, 2400).apply { setPixels(pixels, 0, 1080, 0, 0, 1080, 2400) }
+        val insets = ScreenInsets(1080, 2400, 72, listOf(InsetRect(510, 18, 570, 78)))
+        val barColor = Rgb(240, 240, 240)
+        val project =
+            ScreenshotProject(
+                "masked",
+                1080,
+                2400,
+                background =
+                    BackgroundConfiguration(
+                        source = BackgroundSource.Color(Rgb(0, 0, 0)),
+                        padding = 0.0,
+                        rounding = 0.0,
+                        shadow = 0.0,
+                        device = DeviceStyle(cleanStatusBar = true),
+                    ),
+                annotations =
+                    listOf(
+                        Annotation(
+                            "mask",
+                            AnnotationType.MASK,
+                            0.0,
+                            0.0,
+                            1080.0,
+                            300.0,
+                            maskType = MaskType.PIXELATE,
+                        )
+                    ),
+                insets = insets,
+                barColor = barColor,
+            )
+
+        val output = renderScreenshot(app, project, ScreenshotImages.of(source))
+
+        val expected = createBitmap(1080, 72)
+        CanvasDrawScope().draw(
+            Density(1f),
+            LayoutDirection.Ltr,
+            androidx.compose.ui.graphics.Canvas(expected.asImageBitmap()),
+            Size(1080f, 72f),
+        ) {
+            drawStatusBar(
+                StatusBars.layout(
+                    checkNotNull(StatusBars.geometry(insets, StudioTrack(1080, 2400)))
+                ),
+                barColor,
+                exportTextMeasurer(app),
+            )
+        }
+        val different =
+            (0 until 72).sumOf { y ->
+                (0 until 1080).count { x ->
+                    val a = output[x, y]
+                    val b = expected[x, y]
+                    listOf(16, 8, 0).any { abs((a shr it and 0xFF) - (b shr it and 0xFF)) > 16 }
+                }
+            }
+        assertTrue("$different pixels differ", different <= 1080 * 72 / 500)
+    }
+
+    @Test
     fun anImportedImageIsKeptAtMostFourThousandPixelsLong() {
         val file = File(app.cacheDir, "import.png")
         file.outputStream().use {
