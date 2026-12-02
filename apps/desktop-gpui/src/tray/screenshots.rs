@@ -20,6 +20,7 @@ pub struct ShotMenu {
 impl ShotMenu {
     /// Every row listed and enabled except Previous Area, which waits for a
     /// first area capture.
+    #[cfg(test)]
     pub fn everything() -> Self {
         let visible: Vec<_> = MENU_CAPTURE
             .iter()

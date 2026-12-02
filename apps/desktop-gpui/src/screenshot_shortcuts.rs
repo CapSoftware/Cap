@@ -437,7 +437,28 @@ pub fn demo_from_env(cx: &mut App) {
 
     use crate::settings_window::Page;
 
-    if std::env::var("CAP_GPUI_DEMO_SHORTCUTS").ok().as_deref() != Some("1") {
+    let mode = std::env::var("CAP_GPUI_DEMO_SHORTCUTS").unwrap_or_default();
+    // `intro`, `steps` and `warn` open one surface and leave it up, for stills.
+    if let Some(page) = match mode.as_str() {
+        "intro" => Some(crate::screenshot_tool_window::Page::Intro),
+        "steps" | "warn" => Some(crate::screenshot_tool_window::Page::Steps),
+        _ => None,
+    } {
+        let warn = mode == "warn";
+        cx.spawn(async move |cx| {
+            let executor = cx.background_executor().clone();
+            executor.timer(Duration::from_secs(3)).await;
+            let window = cx.update(|cx| crate::screenshot_tool_window::open(page, false, cx));
+            if warn {
+                executor.timer(Duration::from_secs(2)).await;
+                cx.update(|cx| crate::screenshot_tool_window::demo_press(true, cx));
+            }
+            window.await;
+        })
+        .detach();
+        return;
+    }
+    if mode != "1" {
         return;
     }
     fn settings(
