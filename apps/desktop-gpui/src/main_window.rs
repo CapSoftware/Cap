@@ -53,6 +53,31 @@ const TILE_CHEVRON_WIDTH: f32 = 20.;
 const HEADER_BUTTON_SIZE: f32 = 20.;
 const HEADER_ICON_SIZE: f32 = 16.;
 const HEADER_BUTTON_GAP: f32 = 4.;
+const HEADER_LABEL_SIZE: f32 = 11.;
+/// Inside a label pill: before the text, and between the text and the icon.
+const HEADER_PILL_PAD: f32 = 9.;
+const HEADER_PILL_GAP: f32 = 3.;
+/// How far a label slides in beside its icon.
+const HEADER_PILL_SLIDE: f32 = 4.;
+/// Help first, then the right-hand actions in order. Slots index the label
+/// pill's state.
+const HEADER_SLOTS: [(&str, &str); 5] = [
+    ("help", "icons/circle-help.svg"),
+    ("teleprompter", "icons/scan-text.svg"),
+    ("library", "icons/header-library.svg"),
+    ("editor", "icons/header-editor.svg"),
+    ("settings", "icons/settings.svg"),
+];
+
+fn header_label(slot: usize) -> &'static str {
+    match slot {
+        0 => tr::main::header::help(),
+        1 => tr::main::header::teleprompter(),
+        2 => tr::main::header::library(),
+        3 => tr::main::header::editor(),
+        _ => tr::main::header::settings(),
+    }
+}
 const TILE_LABEL_INSET: f32 = 2.;
 
 fn remembered_camera(id: &recording::DeviceOrModelID, cameras: &[CameraOption]) -> CameraOption {
@@ -1246,6 +1271,18 @@ pub struct MainWindow {
     /// The window root. Keys only reach the root's handlers (Escape, the
     /// tile numbers) while focus is somewhere inside it.
     focus: gpui::FocusHandle,
+    header_label: ui::hover_label::HoverLabel,
+    header_frame: Option<ui::hover_label::Frame>,
+    header_geometry: [ui::hover_label::Geometry; 5],
+    header_pointer: Option<usize>,
+    header_reduce_motion: bool,
+    header_focus: [gpui::FocusHandle; 5],
+    header_label_widths: std::collections::HashMap<&'static str, f32>,
+    /// The right-hand actions, the help button, and help plus the plan pill:
+    /// a label pill may not reach left of the last.
+    header_actions_bounds: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    header_help_bounds: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    header_left_bounds: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     pub(crate) mode_info_focused: Option<Mode>,
     /// Live filter text for the device and target panels -- a mirror of
     /// `search_input`'s value, kept as a plain `String` because every list in
@@ -1650,6 +1687,21 @@ impl MainWindow {
             _keyboard_nav: keyboard_nav,
             meeting_row,
             focus,
+            header_label: ui::hover_label::HoverLabel::new(std::time::Instant::now()),
+            header_frame: None,
+            header_geometry: [ui::hover_label::Geometry {
+                group: 0,
+                right: 0.,
+                closed_width: HEADER_BUTTON_SIZE,
+                open_width: HEADER_BUTTON_SIZE,
+            }; 5],
+            header_pointer: None,
+            header_reduce_motion: false,
+            header_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            header_label_widths: std::collections::HashMap::new(),
+            header_actions_bounds: Rc::new(Cell::new(None)),
+            header_help_bounds: Rc::new(Cell::new(None)),
+            header_left_bounds: Rc::new(Cell::new(None)),
         }
     }
 
@@ -3556,6 +3608,7 @@ impl Render for MainWindow {
             self.mode_info_preview = None;
         }
         self.mode_info_focused = mode_info_focused;
+        self.sync_header_label(window, cx);
         let theme = self.theme;
         let meter_active = self.panel.is_none()
             && self.microphone.is_some()
@@ -3609,6 +3662,7 @@ impl Render for MainWindow {
             .text_color(theme.text_primary)
             .child(self.render_header(window, cx))
             .child(self.render_body(cx))
+            .children(self.render_help_label())
             .children(self.render_mode_hover(cx))
             .when(
                 // The controls bar owns the live-recording UI; this overlay is
@@ -4404,100 +4458,96 @@ impl MainWindow {
     /// 8px from the window edges (`mx-2`).
     fn render_header_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let library_open = matches!(self.panel, Some(Panel::Library(_)));
-        let actions = div()
-            .flex()
-            .flex_1()
-            .items_center()
-            .gap(px(HEADER_BUTTON_GAP))
-            .mx(px(8.))
-            .min_w_0()
-            .child(
-                self.header_button(
-                    "help",
-                    "icons/circle-help.svg",
-                    tr::main::header::help(),
-                    false,
-                )
-                .on_click(cx.listener(|_, _, _window, cx| {
-                    cx.defer(app_windows::open_onboarding);
-                })),
-            )
-            .when(
-                self.session.read(cx).editor_recording_target().is_none(),
-                |this| this.child(self.render_plan_badge()),
-            )
-            // Keep drag handlers off the header root: starting native dragging
-            // on a button's mouse-down consumes its later click.
-            .child(div().id("drag-region").flex_1().min_w_0().h_full().when(
-                !cfg!(target_os = "windows"),
-                |region| {
-                    region.on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                        window.start_window_move();
-                    })
-                },
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(HEADER_BUTTON_GAP))
-                    .flex_shrink_0()
-                    .child(
-                        self.header_button(
-                            "teleprompter",
-                            "icons/scan-text.svg",
-                            tr::main::header::teleprompter(),
-                            false,
+        let left_bounds = self.header_left_bounds.clone();
+        let actions_bounds = self.header_actions_bounds.clone();
+        let actions =
+            div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .gap(px(HEADER_BUTTON_GAP))
+                .mx(px(8.))
+                .min_w_0()
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .gap(px(HEADER_BUTTON_GAP))
+                        .flex_shrink_0()
+                        .child(self.header_button(0, false, cx).on_click(cx.listener(
+                            |_, _, _window, cx| {
+                                cx.defer(app_windows::open_onboarding);
+                            },
+                        )))
+                        .when(
+                            self.session.read(cx).editor_recording_target().is_none(),
+                            |this| this.child(self.render_plan_badge()),
                         )
-                        .on_click(
-                            cx.listener(|_, _, _, cx| cx.defer(app_windows::open_teleprompter)),
+                        .child(
+                            gpui::canvas(
+                                move |value, _, _| left_bounds.set(Some(value)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
                         ),
-                    )
-                    .child(
-                        self.header_button(
-                            "library",
-                            "icons/header-library.svg",
-                            tr::main::header::library(),
-                            library_open,
+                )
+                // Keep drag handlers off the header root: starting native dragging
+                // on a button's mouse-down consumes its later click.
+                .child(div().id("drag-region").flex_1().min_w_0().h_full().when(
+                    !cfg!(target_os = "windows"),
+                    |region| {
+                        region.on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                            window.start_window_move();
+                        })
+                    },
+                ))
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(HEADER_BUTTON_GAP))
+                        .flex_shrink_0()
+                        .child(self.header_button(1, false, cx).on_click(
+                            cx.listener(|_, _, _, cx| cx.defer(app_windows::open_teleprompter)),
+                        ))
+                        .child(
+                            self.header_button(2, library_open, cx)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if crate::library_window::enabled() {
+                                        cx.defer(crate::library_window::open);
+                                        return;
+                                    }
+                                    let kind = this.library_kind;
+                                    this.open_panel(Panel::Library(kind), window, cx);
+                                })),
                         )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if crate::library_window::enabled() {
-                                cx.defer(crate::library_window::open);
-                                return;
-                            }
-                            let kind = this.library_kind;
-                            this.open_panel(Panel::Library(kind), window, cx);
-                        })),
-                    )
-                    .child(
-                        self.header_button(
-                            "editor",
-                            "icons/header-editor.svg",
-                            tr::main::header::editor(),
-                            false,
-                        )
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.defer(crate::audio_project::open_blank_in_editor)
-                        })),
-                    )
-                    .child(
-                        self.header_button(
-                            "settings",
-                            "icons/settings.svg",
-                            tr::main::header::settings(),
-                            false,
-                        )
-                        .on_click(cx.listener(|_, _, _window, cx| {
-                            cx.defer(|cx: &mut gpui::App| {
-                                app_windows::open_settings(
-                                    crate::settings_window::Page::General,
-                                    cx,
-                                )
-                            });
-                        })),
-                    ),
-            );
+                        .child(self.header_button(3, false, cx).on_click(cx.listener(
+                            |_, _, _, cx| cx.defer(crate::audio_project::open_blank_in_editor),
+                        )))
+                        .child(self.header_button(4, false, cx).on_click(cx.listener(
+                            |_, _, _window, cx| {
+                                cx.defer(|cx: &mut gpui::App| {
+                                    app_windows::open_settings(
+                                        crate::settings_window::Page::General,
+                                        cx,
+                                    )
+                                });
+                            },
+                        )))
+                        .children(self.render_header_pill())
+                        .child(
+                            gpui::canvas(
+                                move |value, _, _| actions_bounds.set(Some(value)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        ),
+                );
 
         #[cfg(target_os = "windows")]
         let actions = actions.h_full();
@@ -4505,21 +4555,26 @@ impl MainWindow {
         actions
     }
 
-    /// Every header action is the same icon button, named by its tooltip.
-    /// `active` keeps the hover fill on while the thing it opens is open.
+    /// Every header action is the same icon button. Its name shows in the
+    /// label pill on hover or keyboard focus. `active` keeps the fill on
+    /// while the thing it opens is open.
     fn header_button(
         &self,
-        id: &'static str,
-        icon: &'static str,
-        label: &'static str,
+        slot: usize,
         active: bool,
+        cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
+        let (id, icon) = HEADER_SLOTS[slot];
+        let label = header_label(slot);
+        let pill_here = self.header_frame.is_some_and(|frame| frame.shown == slot);
+        let help_bounds = self.header_help_bounds.clone();
         div()
             .id(id)
             .group(id)
+            .relative()
             .when(cfg!(target_os = "windows"), |this| this.occlude())
-            .tab_index(0)
+            .track_focus(&self.header_focus[slot])
             .when(self.keyboard_nav, ui::keyboard_nav::ring)
             .role(gpui::Role::Button)
             .aria_label(label)
@@ -4529,10 +4584,22 @@ impl MainWindow {
             .size(px(HEADER_BUTTON_SIZE))
             .flex_shrink_0()
             .rounded_full()
-            .when(active, |this| this.bg(theme.body_hover_fill(3)))
-            .hover(move |style| style.bg(theme.body_hover_fill(3)))
-            .tooltip(move |_, cx| ui::Tooltip::new(&theme, label).view(cx))
-            .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+            .when(active && !pill_here, |this| {
+                this.bg(theme.body_hover_fill(3))
+            })
+            .when(cx.reduce_motion(), |this| {
+                this.hover(move |style| style.bg(theme.body_hover_fill(3)))
+            })
+            // The next render feeds this to the label pill: animation frames
+            // can only be requested while rendering.
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.header_pointer = Some(slot);
+                } else if this.header_pointer == Some(slot) {
+                    this.header_pointer = None;
+                }
+                cx.notify();
+            }))
             .child(
                 svg()
                     .path(icon)
@@ -4540,6 +4607,247 @@ impl MainWindow {
                     .text_color(if active { theme.gray_12 } else { theme.gray_11 })
                     .group_hover(id, |style| style.text_color(theme.gray_12)),
             )
+            .when(slot == 0, |this| {
+                this.child(
+                    gpui::canvas(
+                        move |value, _, _| help_bounds.set(Some(value)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
+    }
+
+    fn header_label_width(&mut self, label: &'static str, window: &Window) -> f32 {
+        if let Some(width) = self.header_label_widths.get(label) {
+            return *width;
+        }
+        let mut font = gpui::font(crate::theme::UI_FONT);
+        font.weight = FontWeight::MEDIUM;
+        font.fallbacks = crate::theme::locale_font_fallbacks(crate::i18n::current());
+        let run = gpui::TextRun {
+            len: label.len(),
+            font,
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let width = f32::from(
+            window
+                .text_system()
+                .shape_line(label.into(), px(HEADER_LABEL_SIZE), &[run], None)
+                .width,
+        )
+        .ceil();
+        self.header_label_widths.insert(label, width);
+        width
+    }
+
+    /// The help pill opens below its button, since the plan pill sits right
+    /// beside it. The others grow left from their button, toward the empty
+    /// middle of the header, and stop short of the plan pill.
+    fn measure_header_geometry(&mut self, window: &Window) -> [ui::hover_label::Geometry; 5] {
+        let widths: [f32; 5] =
+            std::array::from_fn(|slot| self.header_label_width(header_label(slot), window));
+        let actions = self.header_actions_bounds.get();
+        let left = self.header_left_bounds.get();
+        std::array::from_fn(|slot| {
+            if slot == 0 {
+                return ui::hover_label::Geometry {
+                    group: 0,
+                    right: 0.,
+                    closed_width: HEADER_BUTTON_SIZE,
+                    open_width: widths[0] + HEADER_PILL_PAD * 2.,
+                };
+            }
+            let right =
+                (HEADER_SLOTS.len() - 1 - slot) as f32 * (HEADER_BUTTON_SIZE + HEADER_BUTTON_GAP);
+            let full = HEADER_PILL_PAD + widths[slot] + HEADER_PILL_GAP + HEADER_BUTTON_SIZE;
+            // Buttons sit every `step` from the group's right edge. A left edge
+            // that would end inside a neighbour covers all of it, stopping in
+            // the middle of the gap beyond, instead of leaving a sliver.
+            let step = HEADER_BUTTON_SIZE + HEADER_BUTTON_GAP;
+            let into_step = (right + full) % step;
+            let full = if into_step > 0. && into_step <= HEADER_BUTTON_SIZE {
+                full + HEADER_BUTTON_SIZE + HEADER_BUTTON_GAP / 2. - into_step
+            } else {
+                full
+            };
+            let room = match (actions, left) {
+                (Some(actions), Some(left)) => {
+                    f32::from(actions.right()) - right - f32::from(left.right()) - HEADER_BUTTON_GAP
+                }
+                _ => HEADER_BUTTON_SIZE,
+            };
+            ui::hover_label::Geometry {
+                group: 1,
+                right,
+                closed_width: HEADER_BUTTON_SIZE,
+                open_width: full.min(room).max(HEADER_BUTTON_SIZE),
+            }
+        })
+    }
+
+    /// The pointer wins over keyboard focus; focus opens without the
+    /// hover delay.
+    fn sync_header_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = if self.keyboard_nav {
+            self.header_focus
+                .iter()
+                .position(|focus| focus.is_focused(window))
+        } else {
+            None
+        };
+        let target = self.header_pointer.or(focused);
+        let immediate = self.header_pointer.is_none() && focused.is_some();
+        let geometry = self.measure_header_geometry(window);
+        self.header_geometry = geometry;
+        let now = std::time::Instant::now();
+        self.header_reduce_motion = cx.reduce_motion();
+        self.header_label
+            .set_reduce_motion(self.header_reduce_motion);
+        self.header_label
+            .set_target(target, immediate, now, |slot| geometry[slot]);
+        self.header_frame = self.header_label.frame(now, |slot| geometry[slot]);
+        if self.header_frame.is_some_and(|frame| frame.animating) {
+            window.request_animation_frame();
+        }
+    }
+
+    fn header_pill_alpha(&self, frame: ui::hover_label::Frame) -> (f32, f32) {
+        let slide = HEADER_PILL_SLIDE * (1. - frame.open);
+        if self.header_label_reduce_motion() {
+            (frame.open, 0.)
+        } else {
+            (1., slide)
+        }
+    }
+
+    fn header_label_reduce_motion(&self) -> bool {
+        self.header_reduce_motion
+    }
+
+    fn header_pill_text(&self, slot: usize, opacity: f32, right: f32, max_width: f32) -> gpui::Div {
+        div()
+            .absolute()
+            .top_0()
+            .h_full()
+            .right(px(right))
+            .max_w(px(max_width.max(0.)))
+            .flex()
+            .items_center()
+            .text_size(px(HEADER_LABEL_SIZE))
+            .line_height(px(14.))
+            .text_color(self.theme.gray_12)
+            .truncate()
+            .opacity(opacity)
+            .child(header_label(slot))
+    }
+
+    fn render_header_pill(&self) -> Option<impl IntoElement> {
+        let frame = self.header_frame.filter(|frame| frame.shown != 0)?;
+        let theme = self.theme;
+        let geometry = self.header_geometry[frame.shown];
+        let (bg_alpha, slide) = self.header_pill_alpha(frame);
+        let text_right = HEADER_BUTTON_SIZE + HEADER_PILL_GAP - slide;
+        let text_room =
+            geometry.open_width - HEADER_PILL_PAD - HEADER_PILL_GAP - HEADER_BUTTON_SIZE;
+        let fade_in = frame.previous.map_or(1., |(_, fade)| 1. - fade);
+        let mut fill: Hsla = theme.body_hover_fill(3).into();
+        fill.a *= bg_alpha;
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .right(px(frame.right))
+                .w(px(frame.width))
+                .h(px(HEADER_BUTTON_SIZE))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(fill)
+                .when_some(frame.previous, |this, (slot, fade)| {
+                    let room = self.header_geometry[slot].open_width
+                        - HEADER_PILL_PAD
+                        - HEADER_PILL_GAP
+                        - HEADER_BUTTON_SIZE;
+                    this.child(self.header_pill_text(
+                        slot,
+                        fade,
+                        HEADER_BUTTON_SIZE + HEADER_PILL_GAP,
+                        room,
+                    ))
+                })
+                .child(self.header_pill_text(
+                    frame.shown,
+                    frame.open * fade_in,
+                    text_right,
+                    text_room,
+                ))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .size(px(HEADER_BUTTON_SIZE))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            svg()
+                                .path(HEADER_SLOTS[frame.shown].1)
+                                .size(px(HEADER_ICON_SIZE))
+                                .text_color(theme.gray_12),
+                        ),
+                ),
+        )
+    }
+
+    /// Help's pill, drawn over the window body under the help button.
+    fn render_help_label(&self) -> Option<impl IntoElement> {
+        let frame = self.header_frame.filter(|frame| frame.shown == 0)?;
+        let help = self.header_help_bounds.get()?;
+        let theme = self.theme;
+        let (bg_alpha, slide) = self.header_pill_alpha(frame);
+        if frame.open <= 0. {
+            return None;
+        }
+        let mut fill: Hsla = theme.body_hover_fill(3).into();
+        fill.a *= bg_alpha;
+        Some(
+            div()
+                .absolute()
+                .left(help.left())
+                .top(help.bottom() + px(4.))
+                .w(px(frame.width))
+                .h(px(HEADER_BUTTON_SIZE))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(fill)
+                .shadow(vec![gpui::BoxShadow {
+                    color: gpui::hsla(0., 0., 0., 0.08 * bg_alpha),
+                    offset: gpui::point(px(0.), px(1.)),
+                    blur_radius: px(3.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .h_full()
+                        .left(px(HEADER_PILL_PAD - slide))
+                        .flex()
+                        .items_center()
+                        .text_size(px(HEADER_LABEL_SIZE))
+                        .line_height(px(14.))
+                        .text_color(theme.gray_12)
+                        .whitespace_nowrap()
+                        .opacity(frame.open)
+                        .child(header_label(0)),
+                ),
+        )
     }
 
     /// The library's three shelves, drawn in the mode pill's grammar: a glass
