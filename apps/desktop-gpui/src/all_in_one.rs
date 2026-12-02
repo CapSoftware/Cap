@@ -304,8 +304,12 @@ pub fn hud_position(selection: Option<AreaRect>, hud: (f32, f32), work: AreaRect
 
 /// The measured reference: hints after about 1.5 s, shown in one frame.
 pub const HINT_DELAY: Duration = Duration::from_millis(1490);
-/// The fitted fade's time base: it reads as gone at about 200 ms.
-pub const MENU_FADE: Duration = Duration::from_millis(614);
+/// Measured against the reference at 60 fps: the menu holds for about 50 ms,
+/// then fades on the fitted curve. gpui fades the menu's layers one by one,
+/// which reads about a frame faster than a single layer, so the time base is
+/// 15% longer than the reference fit's 614 ms.
+pub const MENU_FADE_HOLD: Duration = Duration::from_millis(50);
+pub const MENU_FADE: Duration = Duration::from_millis(706);
 const MENU_FADE_CURVE: (f32, f32, f32, f32) = (0.07, 1.42, 0.41, 0.78);
 
 pub fn cubic_bezier((x1, y1, x2, y2): (f32, f32, f32, f32), t: f32) -> f32 {
@@ -332,7 +336,7 @@ pub fn cubic_bezier((x1, y1, x2, y2): (f32, f32, f32, f32), t: f32) -> f32 {
 }
 
 pub fn menu_fade_opacity(elapsed: Duration) -> f32 {
-    let t = elapsed.as_secs_f32() / MENU_FADE.as_secs_f32();
+    let t = elapsed.saturating_sub(MENU_FADE_HOLD).as_secs_f32() / MENU_FADE.as_secs_f32();
     (1. - cubic_bezier(MENU_FADE_CURVE, t)).clamp(0., 1.)
 }
 
@@ -817,11 +821,11 @@ mod tests {
     #[test]
     fn the_ratio_menu_is_nearly_gone_by_200_ms() {
         assert_eq!(menu_fade_opacity(Duration::ZERO), 1.);
-        assert_eq!(menu_fade_opacity(MENU_FADE), 0.);
-        assert_eq!(menu_fade_opacity(Duration::from_millis(700)), 0.);
-        assert!(menu_fade_opacity(Duration::from_millis(178)) < 0.07);
-        let early = menu_fade_opacity(Duration::from_millis(20));
-        assert!(early > 0.5 && early < 1.);
+        assert_eq!(menu_fade_opacity(MENU_FADE_HOLD), 1.);
+        assert_eq!(menu_fade_opacity(MENU_FADE_HOLD + MENU_FADE), 0.);
+        assert!(menu_fade_opacity(Duration::from_millis(250)) < 0.07);
+        let early = menu_fade_opacity(Duration::from_millis(83));
+        assert!(early > 0.4 && early < 0.6);
     }
 
     #[test]
