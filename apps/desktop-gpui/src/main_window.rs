@@ -7877,15 +7877,6 @@ impl MainWindow {
     /// Six even tiles, three to a row: Display, Window, Area, then Camera,
     /// Audio and Notes. Each carries its number key in a corner.
     fn render_targets(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let row = |tiles: [SourceTile; 3]| {
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(8.))
-                .items_stretch()
-                .w_full()
-                .children(tiles.map(|tile| self.render_source_tile(tile, cx)))
-        };
         div()
             .flex()
             .flex_col()
@@ -7900,16 +7891,22 @@ impl MainWindow {
                     .text_color(self.theme.gray_11)
                     .child(tr::main::target::heading()),
             )
-            .child(row([
-                SourceTile::Display,
-                SourceTile::Window,
-                SourceTile::Area,
-            ]))
-            .child(row([
-                SourceTile::Camera,
-                SourceTile::Audio,
-                SourceTile::Notes,
-            ]))
+            .child(self.render_source_row(
+                [SourceTile::Display, SourceTile::Window, SourceTile::Area],
+                cx,
+            ))
+            .child(self.render_source_row(
+                [SourceTile::Camera, SourceTile::Audio, SourceTile::Notes],
+                cx,
+            ))
+    }
+
+    fn render_source_row(&self, tiles: [SourceTile; 3], cx: &mut Context<Self>) -> gpui::Div {
+        let mut row = div().flex().flex_row().gap(px(8.)).items_stretch().w_full();
+        for tile in tiles {
+            row = row.child(self.render_source_tile(tile, cx));
+        }
+        row
     }
 
     fn render_source_tile(&self, tile: SourceTile, cx: &mut Context<Self>) -> gpui::AnyElement {
