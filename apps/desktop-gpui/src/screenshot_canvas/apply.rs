@@ -124,6 +124,7 @@ impl ScreenshotEditorWindow {
         };
         let inset = inset.min(super::background::MAX_INSET);
         if inset == info.inset {
+            self.canvas.pending_preset = None;
             return;
         }
         let clear_project_crop = self.project.background.crop.is_some();
@@ -223,6 +224,7 @@ impl ScreenshotEditorWindow {
                         this.canvas_source_reloaded(source, info, new_info, mode, window, cx)
                     }
                     Err(error) => {
+                        this.canvas.pending_preset = None;
                         tracing::error!("applying the canvas edit failed: {error}");
                         let _ = info.edit.save(&this.bundle);
                         this.toast_error(error, window, cx);
@@ -279,6 +281,9 @@ impl ScreenshotEditorWindow {
             });
             if clear_project_crop {
                 self.project.background.crop = None;
+            }
+            if let Some(preset) = self.canvas.pending_preset.take() {
+                preset.apply(&mut self.project);
             }
             self.project.background.inset = new.inset;
             let (frame, transform) = frame_layout(image_size, &self.project);

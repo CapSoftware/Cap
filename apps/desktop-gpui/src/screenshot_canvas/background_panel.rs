@@ -199,24 +199,32 @@ impl ScreenshotEditorWindow {
     }
 
     fn apply_preset(&mut self, preset: &BackgroundPreset, window: &mut Window, cx: &mut Context<Self>) {
-        let inset = preset.inset;
-        let current_inset = self.project.background.inset;
+        if self.canvas.reloading {
+            return;
+        }
+        self.canvas.panel.alignment = preset.alignment;
+        self.canvas.panel.align_state = None;
+        let inset_changes = self
+            .canvas
+            .info
+            .as_ref()
+            .is_some_and(|info| info.inset != preset.inset.min(background::MAX_INSET));
+        if inset_changes {
+            // The inset rebuilds the source; the rest of the preset lands in
+            // the same reload so annotations map once and undo is one step.
+            self.canvas.pending_preset = Some(preset.clone());
+            self.apply_canvas_inset(preset.inset, window, cx);
+            return;
+        }
         let preset = preset.clone();
-        let alignment = preset.alignment;
         self.edit_project(
             move |project| {
                 preset.apply(project);
-                // The inset rebuilds the source, so it goes through the
-                // canvas reload below rather than straight onto the config.
-                project.background.inset = current_inset;
                 true
             },
             window,
             cx,
         );
-        self.canvas.panel.alignment = alignment;
-        self.canvas.panel.align_state = None;
-        self.apply_canvas_inset(inset, window, cx);
     }
 
     pub(crate) fn add_preset(&mut self, cx: &mut Context<Self>) {
