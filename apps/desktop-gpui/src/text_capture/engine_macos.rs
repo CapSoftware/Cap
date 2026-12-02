@@ -26,11 +26,24 @@ fn text_request(language: Option<&str>) -> cidre::arc::R<vn::RecognizeTextReques
         }
         None => {
             if objc2::available!(macos = 13.0) {
-                request.set_automatically_detects_lang(true);
+                set_automatically_detects_language(&request);
             }
         }
     }
     request
+}
+
+/// `automaticallyDetectsLanguage = YES` (macOS 13). The Vision bindings only
+/// expose it behind a newer SDK feature than this app builds with.
+fn set_automatically_detects_language(request: &vn::RecognizeTextRequest) {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyObject, Bool};
+
+    let id: &ns::Id = request.as_ref();
+    let object = id as *const ns::Id as *const AnyObject;
+    unsafe {
+        let _: () = msg_send![&*object, setAutomaticallyDetectsLanguage: Bool::YES];
+    }
 }
 
 pub fn recognize_file(path: &Path, language: Option<&str>) -> Result<Recognized, String> {
@@ -46,7 +59,7 @@ pub fn recognize_file(path: &Path, language: Option<&str>) -> Result<Recognized,
         let codes_request: &vn::Request = &codes;
         handler
             .perform(&ns::Array::from_slice(&[text_request, codes_request]))
-            .map_err(|error| format!("Text recognition failed: {error:?}"))?;
+            .map_err(|error| format!("Text recognition failed: {error}"))?;
 
         let mut found = Recognized::default();
         if let Some(results) = text.results() {
@@ -105,7 +118,7 @@ pub fn supported_languages() -> Vec<String> {
         match request.supported_recognition_langs() {
             Ok(languages) => languages.iter().map(|code| code.to_string()).collect(),
             Err(error) => {
-                tracing::warn!(?error, "could not list the text recognition languages");
+                tracing::warn!(%error, "could not list the text recognition languages");
                 Vec::new()
             }
         }
