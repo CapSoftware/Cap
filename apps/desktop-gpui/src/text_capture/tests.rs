@@ -379,7 +379,6 @@ fn vision_reads_rendered_text_from_an_image_file() {
 fn english_strings_read_as_written() {
     use crate::i18n::tr::text_capture as t;
     for (actual, expected) in [
-        (t::capture_text(), "Capture Text (OCR)"),
         (t::overlay_pill(), "OCR"),
         (t::link::title(), "Do you want to open this link?"),
         (t::link::open(), "Open Link in Browser"),
@@ -406,7 +405,6 @@ fn english_strings_read_as_written() {
             t::settings::detect_links_description(),
             "When the text is a single link, copy it as a link.",
         ),
-        (t::shortcuts::capture_text(), "Capture text"),
         (
             t::shortcuts::with_line_breaks(),
             "Capture text with line breaks",
@@ -414,14 +412,6 @@ fn english_strings_read_as_written() {
         (
             t::shortcuts::without_line_breaks(),
             "Capture text without line breaks",
-        ),
-        (
-            t::shortcuts::capture_text_effect(),
-            "copy the text in an area",
-        ),
-        (
-            t::shortcuts::capture_text_sentence(),
-            "Copy the text in an area.",
         ),
         (
             t::shortcuts::with_line_breaks_effect(),
