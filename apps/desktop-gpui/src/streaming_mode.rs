@@ -90,7 +90,6 @@ impl From<crate::library::MediaKind> for TitleKind {
     }
 }
 
-/// The title to draw: the real one, or a stand-in when streaming.
 pub fn title(kind: TitleKind, real: &str) -> Cow<'_, str> {
     title_when(enabled(), kind, real)
 }

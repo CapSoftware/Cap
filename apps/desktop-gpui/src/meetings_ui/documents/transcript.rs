@@ -1871,6 +1871,7 @@ impl TranscriptView {
     }
 
     fn finish_rename(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        let name = name.filter(|_| !crate::streaming_mode::enabled());
         let Some(rename) = self.renaming.take() else {
             return;
         };
@@ -2934,6 +2935,9 @@ impl Element for PageScroll {
 impl Render for TranscriptView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.palette.keyboard = crate::ui::keyboard_nav::active(window, cx);
+        if crate::streaming_mode::enabled() && self.renaming.is_some() {
+            self.finish_rename(None, cx);
+        }
         // The window redraws when it gains or loses focus; lines finished
         // while it was in the background (or the transcript was collapsed)
         // are not read on return. What is there on return is noted right

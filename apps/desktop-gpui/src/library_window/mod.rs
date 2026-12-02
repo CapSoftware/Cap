@@ -1434,14 +1434,12 @@ fn shown_title(item: &Item) -> String {
     crate::streaming_mode::title(kind, &item.title).into_owned()
 }
 
-/// Note and transcript text shown in a card: none while streaming.
 fn shown_excerpt(item: &Item) -> Option<&String> {
     item.excerpt
         .as_ref()
         .filter(|_| !crate::streaming_mode::enabled())
 }
 
-/// A person's first name, or the whole stand-in while streaming.
 fn first_name(name: &str) -> String {
     if crate::streaming_mode::enabled() {
         crate::streaming_mode::contact(name).into_owned()
