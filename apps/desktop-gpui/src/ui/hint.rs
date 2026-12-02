@@ -404,6 +404,7 @@ impl Hints {
             .border_1()
             .border_color(gpui::hsla(0., 0., 1., 0.12))
             .text_size(px(12.5))
+            .line_height(px(16.))
             .font_weight(FontWeight::NORMAL)
             .text_color(gpui::rgb(0xe9e8e9))
             .whitespace_nowrap()
