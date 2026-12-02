@@ -2,16 +2,14 @@
 
 import { Button, Input, LoadingSpinner } from "@cap/ui";
 import { ImageUpload } from "@cap/web-domain";
-import {
-	faCloudUpload,
-	faSpinner,
-	faTrash,
-} from "@fortawesome/free-solid-svg-icons";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faCloudUpload } from "@fortawesome/free-solid-svg-icons/faCloudUpload";
+import { faSpinner } from "@fortawesome/free-solid-svg-icons/faSpinner";
+import { faTrash } from "@fortawesome/free-solid-svg-icons/faTrash";
 import clsx from "clsx";
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { SignedImageUrl } from "./SignedImageUrl";
 import { Tooltip } from "./Tooltip";
 
@@ -87,7 +85,7 @@ export const FileInput: React.FC<FileInputProps> = ({
 		};
 	}, [previewUrl, isLocalPreview]);
 
-	const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+	const handleDragEnter = (e: React.DragEvent<HTMLButtonElement>) => {
 		e.preventDefault();
 		e.stopPropagation();
 		if (!disabled) {
@@ -95,13 +93,13 @@ export const FileInput: React.FC<FileInputProps> = ({
 		}
 	};
 
-	const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+	const handleDragLeave = (e: React.DragEvent<HTMLButtonElement>) => {
 		e.preventDefault();
 		e.stopPropagation();
 		setIsDragging(false);
 	};
 
-	const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+	const handleDragOver = (e: React.DragEvent<HTMLButtonElement>) => {
 		e.preventDefault();
 		e.stopPropagation();
 		if (!disabled) {
@@ -110,7 +108,7 @@ export const FileInput: React.FC<FileInputProps> = ({
 		}
 	};
 
-	const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+	const handleDrop = (e: React.DragEvent<HTMLButtonElement>) => {
 		e.preventDefault();
 		e.stopPropagation();
 		setIsDragging(false);
@@ -271,8 +269,10 @@ export const FileInput: React.FC<FileInputProps> = ({
 						</Tooltip>
 					</div>
 				) : (
-					<div
-						onClick={() => !disabled && fileInputRef.current?.click()}
+					<button
+						type="button"
+						disabled={disabled || isLoading}
+						onClick={() => fileInputRef.current?.click()}
 						onDragEnter={handleDragEnter}
 						onDragOver={handleDragOver}
 						onDragLeave={handleDragLeave}
@@ -296,12 +296,10 @@ export const FileInput: React.FC<FileInputProps> = ({
 								icon={faCloudUpload}
 							/>
 						)}
-						<p className="truncate text-[13px] text-gray-11">
-							{isLoading
-								? "Uploading..."
-								: "Choose a file or drag & drop it here"}
-						</p>
-					</div>
+						<span className="truncate text-[13px] text-gray-11">
+							{isLoading ? "Uploading..." : "Upload or drop an image"}
+						</span>
+					</button>
 				)}
 			</div>
 			<Input
