@@ -93,6 +93,9 @@ pub struct CardView {
     /// Where the left button went down on a card, until it moves far enough
     /// to become a file drag or comes back up.
     press: Option<(u64, Point<Pixels>)>,
+    /// Set by a pill or corner button on mouse-down, before the card sees
+    /// it: a press that starts on a control never becomes a file drag.
+    control_pressed: std::rc::Rc<std::cell::Cell<bool>>,
     /// The card a two-finger swipe started on. The card slides away under
     /// the pointer as it goes, so the rest of the gesture is followed from
     /// the window, not the card.
@@ -109,6 +112,7 @@ impl CardView {
             model,
             theme,
             press: None,
+            control_pressed: Default::default(),
             swiping: None,
             _observe: observe,
         }
@@ -235,7 +239,15 @@ impl CardView {
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(gpui::rgb(0xd7d7d9))
+            // Translucent like the reference, so the thumbnail tints it; a
+            // press darkens it about ten levels and holds while the pointer
+            // is dragged off, and releasing outside does nothing.
+            .bg(gpui::white().opacity(0.70))
+            .active(|style| style.bg(gpui::white().opacity(0.63)))
+            .on_mouse_down(MouseButton::Left, {
+                let pressed = self.control_pressed.clone();
+                move |_, _, _| pressed.set(true)
+            })
             .cursor_pointer()
             .child(
                 svg()
@@ -280,12 +292,18 @@ impl CardView {
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(gpui::rgb(0xd1dade))
+            // Translucent: (209,218,222) over the dimmed thumbnail, and about
+            // twenty levels darker while pressed.
+            .bg(gpui::white().opacity(0.66))
             .text_color(gpui::black().opacity(0.88))
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
-            .active(|style| style.bg(gpui::rgb(0xb9bec3)))
+            .active(|style| style.bg(gpui::white().opacity(0.48)))
+            .on_mouse_down(MouseButton::Left, {
+                let pressed = self.control_pressed.clone();
+                move |_, _, _| pressed.set(true)
+            })
             .map(|this| {
                 if done {
                     this.child(
@@ -603,6 +621,10 @@ impl CardView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    if this.control_pressed.replace(false) {
+                        this.press = None;
+                        return;
+                    }
                     this.press = Some((id, event.position));
                 }),
             )
