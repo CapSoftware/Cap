@@ -34,6 +34,7 @@ class OrganizationSettingsModel(private val session: SessionModel) {
     val domain = TextFieldState()
 
     private var loadedFor: String? = null
+    private var written = 0
 
     private val isCurrent: Boolean
         get() = !session.isSwitchingOrganization && loadedFor == session.organizationId
@@ -75,9 +76,10 @@ class OrganizationSettingsModel(private val session: SessionModel) {
 
     suspend fun load() {
         val organization = session.organizationId
+        val seen = written
         try {
             val loaded = session.api.organizationSettings()
-            if (organization != session.organizationId) return
+            if (organization != session.organizationId || seen != written) return
             val sameOrganization = loadedFor == organization
             loadedFor = organization
             apply(loaded, keepEdits = sameOrganization)
@@ -101,7 +103,8 @@ class OrganizationSettingsModel(private val session: SessionModel) {
                 try {
                     if (session.organizationId != organization) return@withLock
                     apply(session.api.updateOrganizationSettings(newName, restriction))
-                    session.refreshBootstrap().join()
+                    written += 1
+                    session.reloadBootstrap().join()
                     session.toasts.show(done, R.drawable.ic_domain)
                 } catch (failure: CapApiException) {
                     error = failure.error
@@ -121,7 +124,8 @@ class OrganizationSettingsModel(private val session: SessionModel) {
                 try {
                     if (session.organizationId != organization) return@withLock
                     apply(change(), keepEdits = true)
-                    session.refreshBootstrap().join()
+                    written += 1
+                    session.reloadBootstrap().join()
                     session.toasts.show(done, R.drawable.ic_photo_library)
                 } catch (failure: CapApiException) {
                     session.toasts.show(failure.error)

@@ -139,6 +139,12 @@ class SessionModel(
         return refresh
     }
 
+    fun reloadBootstrap(): Job {
+        bootstrapGeneration += 1
+        bootstrapRefresh = null
+        return refreshBootstrap()
+    }
+
     fun refreshPlan(): Job = scope.launch {
         try {
             plan = api.plan()
