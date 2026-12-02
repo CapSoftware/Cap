@@ -434,6 +434,16 @@ pub enum PipelineHealthEvent {
     CaptureTargetLost {
         target: String,
     },
+    EncoderTailLost {
+        encoder: String,
+    },
+    FramesLost {
+        source: String,
+        displayed: u64,
+        lost_in_capture: u64,
+        lost_before_encoder: u64,
+        lost_in_encoder: u64,
+    },
 }
 
 pub type HealthSender = tokio::sync::mpsc::Sender<PipelineHealthEvent>;
@@ -500,6 +510,23 @@ pub fn emit_health(tx: &HealthSender, event: PipelineHealthEvent) {
         PipelineHealthEvent::MicrophoneDigitalSilence => {
             health_event(14, "microphone_digital_silence", &[])
         }
+        PipelineHealthEvent::EncoderTailLost { .. } => health_event(15, "encoder_tail_lost", &[]),
+        PipelineHealthEvent::FramesLost {
+            displayed,
+            lost_in_capture,
+            lost_before_encoder,
+            lost_in_encoder,
+            ..
+        } => health_event(
+            16,
+            "frames_lost",
+            &[
+                Field::number("displayed", *displayed),
+                Field::number("lost_in_capture", *lost_in_capture),
+                Field::number("lost_before_encoder", *lost_before_encoder),
+                Field::number("lost_in_encoder", *lost_in_encoder),
+            ],
+        ),
     }
     let _ = tx.try_send(event);
 }
@@ -539,6 +566,8 @@ pub struct DiskSpaceMonitor {
     last_poll: Option<Instant>,
     last_status: cap_utils::disk_space::DiskSpaceStatus,
     stopped: bool,
+    #[cfg(windows)]
+    query: Option<cap_enc_ffmpeg::StorageCall>,
 }
 
 impl DiskSpaceMonitor {
@@ -547,7 +576,16 @@ impl DiskSpaceMonitor {
             last_poll: None,
             last_status: cap_utils::disk_space::DiskSpaceStatus::Ok,
             stopped: false,
+            #[cfg(windows)]
+            query: None,
         }
+    }
+
+    /// Raises `call` while a free-space query has not returned: a volume slow
+    /// to answer holds the thread that polls as a slow write would.
+    #[cfg(windows)]
+    pub fn report_query_to(&mut self, call: cap_enc_ffmpeg::StorageCall) {
+        self.query = Some(call);
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -567,7 +605,16 @@ impl DiskSpaceMonitor {
         }
         self.last_poll = Some(now);
 
-        let bytes = match cap_utils::disk_space::free_bytes_for_path(path) {
+        #[cfg(windows)]
+        if let Some(query) = &self.query {
+            query.set(true);
+        }
+        let bytes = cap_utils::disk_space::free_bytes_for_path(path);
+        #[cfg(windows)]
+        if let Some(query) = &self.query {
+            query.set(false);
+        }
+        let bytes = match bytes {
             Ok(bytes) => bytes,
             Err(err) => {
                 trace!(error = %err, path = %path.display(), "DiskSpaceMonitor: free_bytes_for_path failed");
@@ -717,6 +764,13 @@ pub(crate) fn send_with_stall_budget_flume_for<T>(
     }
 }
 
+/// An encoder or writer thread that did not finish in time and may still be
+/// running.
+#[cfg(any(test, target_os = "macos", windows))]
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct BlockingThreadStillRunning(String);
+
 #[cfg(any(test, target_os = "macos", windows))]
 pub(crate) fn wait_for_blocking_thread_finish(
     handle: std::thread::JoinHandle<anyhow::Result<()>>,
@@ -735,10 +789,9 @@ pub(crate) fn wait_for_blocking_thread_finish(
 
         if start.elapsed() > timeout {
             drop(spawn_blocking_thread_timeout_cleanup(handle, label));
-            return BlockingThreadFinish::TimedOut(anyhow!(
-                "{label} did not finish within {:?}",
-                timeout
-            ));
+            return BlockingThreadFinish::TimedOut(anyhow::Error::new(BlockingThreadStillRunning(
+                format!("{label} did not finish within {timeout:?}"),
+            )));
         }
 
         std::thread::sleep(Duration::from_millis(50));
@@ -2286,6 +2339,39 @@ pub enum AudioAnchor {
     PipelineEpoch,
 }
 
+/// macOS and Windows confirm a failed pipeline's Stop from its own joined
+/// tasks. Linux confirms through its lifecycle scopes instead.
+const STOP_CONFIRMED_BY_JOINED_TASKS: bool = cfg!(any(test, target_os = "macos", windows));
+
+/// A pipeline that already ended keeps nothing capturing once every one of
+/// its tasks has exited and its sources stopped. Stop can then confirm
+/// capture ended and report the failure as unusable media.
+#[derive(Default)]
+struct CaptureExit {
+    source_stop_failed: AtomicBool,
+    joined: AtomicBool,
+    #[cfg(windows)]
+    screen_not_delivering: AtomicBool,
+}
+
+/// Where a screen source reports, when it answers Stop, whether it was still
+/// delivering frames. Every place in a source that answers Stop calls
+/// [`Self::report`] with its own reason; nothing outside the source asks a
+/// device. A report may come from another thread after the Stop reply: it
+/// counts as long as it lands before the pipeline's tasks have all ended.
+#[cfg(windows)]
+#[derive(Clone)]
+pub(crate) struct ScreenCaptureAtStop(Arc<CaptureExit>);
+
+#[cfg(windows)]
+impl ScreenCaptureAtStop {
+    pub(crate) fn report(&self, delivering: bool) {
+        if !delivering {
+            self.0.screen_not_delivering.store(true, Ordering::Release);
+        }
+    }
+}
+
 pub struct SetupCtx {
     tasks: TaskPool,
     health_tx: HealthSender,
@@ -2293,6 +2379,7 @@ pub struct SetupCtx {
     stop_token: CancellationToken,
     stop_signal: PipelineStopSignal,
     digital_silence_ms: Arc<AtomicU64>,
+    capture_exit: Arc<CaptureExit>,
 }
 
 impl SetupCtx {
@@ -2309,11 +2396,17 @@ impl SetupCtx {
             stop_token,
             stop_signal,
             digital_silence_ms: Arc::new(AtomicU64::new(0)),
+            capture_exit: Arc::default(),
         }
     }
 
     pub fn digital_silence_ms(&self) -> Arc<AtomicU64> {
         self.digital_silence_ms.clone()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn screen_capture_at_stop(&self) -> ScreenCaptureAtStop {
+        ScreenCaptureAtStop(self.capture_exit.clone())
     }
 
     pub fn tasks(&mut self) -> &mut TaskPool {
@@ -3031,6 +3124,7 @@ impl<TVideo: VideoSource> OutputPipelineBuilder<HasVideo<TVideo>> {
 
         let audio_gap_summary = Arc::new(OnceLock::new());
         let digital_silence_ms = setup_ctx.digital_silence_ms();
+        let capture_exit = setup_ctx.capture_exit.clone();
 
         finish_build(
             setup_ctx,
@@ -3074,6 +3168,7 @@ impl<TVideo: VideoSource> OutputPipelineBuilder<HasVideo<TVideo>> {
             health_rx: Some(build_ctx.health_rx),
             audio_gap_summary,
             digital_silence_ms,
+            capture_exit,
         })
     }
 }
@@ -3132,6 +3227,7 @@ impl OutputPipelineBuilder<NoVideo> {
         let shared_pause = SharedWallClockPause::new(build_ctx.pause_flag.clone());
         let audio_gap_summary = Arc::new(OnceLock::new());
         let digital_silence_ms = setup_ctx.digital_silence_ms();
+        let capture_exit = setup_ctx.capture_exit.clone();
 
         finish_build(
             setup_ctx,
@@ -3168,6 +3264,7 @@ impl OutputPipelineBuilder<NoVideo> {
             health_rx: Some(build_ctx.health_rx),
             audio_gap_summary,
             digital_silence_ms,
+            capture_exit,
         })
     }
 }
@@ -3246,10 +3343,16 @@ async fn finish_build(
         );
     }
 
+    #[cfg(debug_assertions)]
+    if has_video {
+        inject_debug_pipeline_failure(&mut setup_ctx, stop_token.clone());
+    }
+
     let scope = PipelineBuildScope::current();
     let completion = scope.as_ref().map(PipelineBuildScope::task_completion);
     let drain_owned_tasks = scope.is_some();
     let task_scope = scope.clone();
+    let capture_exit = setup_ctx.capture_exit.clone();
     tokio::spawn(async move {
         let _completion = completion;
         async move {
@@ -3264,7 +3367,20 @@ async fn finish_build(
             );
 
             let mut first_error = None;
-            while let Some((result, name)) = futures.next().await {
+            let mut unowned_drain_deadline = None;
+            loop {
+                let next = match unowned_drain_deadline {
+                    Some(deadline) => {
+                        match tokio::time::timeout_at(deadline, futures.next()).await {
+                            Ok(next) => next,
+                            Err(_) => break,
+                        }
+                    }
+                    None => futures.next().await,
+                };
+                let Some((result, name)) = next else {
+                    return (first_error.map_or(Ok(()), Err), true);
+                };
                 let error = match result {
                     Err(_) => Some(anyhow::anyhow!("Task {name} failed unexpectedly")),
                     Ok(Err(error)) => Some(task_failure(name, &error)),
@@ -3277,18 +3393,22 @@ async fn finish_build(
                     {
                         scope.fail_required(format!("Required pipeline task failed: {error:#}"));
                     }
-                    if !drain_owned_tasks {
-                        return Err(error);
+                    if !drain_owned_tasks && !STOP_CONFIRMED_BY_JOINED_TASKS {
+                        return (Err(error), false);
                     }
                     if first_error.is_none() {
+                        if !drain_owned_tasks {
+                            unowned_drain_deadline =
+                                Some(tokio::time::Instant::now() + UNOWNED_TASK_DRAIN_TIMEOUT);
+                        }
                         first_error = Some(error);
                     }
                 }
             }
 
-            first_error.map_or(Ok(()), Err)
+            (first_error.map_or(Ok(()), Err), false)
         }
-        .then(async move |res| {
+        .then(async move |(res, tasks_exited)| {
             let muxer = muxer.lock_owned().await;
             let muxer_res = match &scope {
                 Some(scope) if scope.requires_joined_stop() => {
@@ -3305,6 +3425,12 @@ async fn finish_build(
                 }
             }
 
+            capture_exit.joined.store(
+                tasks_exited
+                    && !capture_exit.source_stop_failed.load(Ordering::Acquire)
+                    && !muxer_work_may_run(&muxer_res),
+                Ordering::Release,
+            );
             let _ = done_tx.send(resolve_pipeline_completion(res, muxer_res, &stop_signal));
         })
         .await
@@ -3313,6 +3439,107 @@ async fn finish_build(
     info!("Built pipeline for output {}", path.display());
 
     Ok(())
+}
+
+/// After a task fails, a pipeline without a build scope waits this long for
+/// its other tasks: past the video source's own 5s stop deadline.
+const UNOWNED_TASK_DRAIN_TIMEOUT: Duration = Duration::from_secs(6);
+
+const PIPELINE_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The instant a Windows Studio recording was asked to stop. It is marked
+/// once, before the stop reaches the pipelines, and the pipelines built for
+/// the recording keep nothing captured after it: video frames more than one
+/// frame interval after it, and audio past [`STOP_CUT_AUDIO_TOLERANCE`], are
+/// not written. A stop that reaches the pipelines late therefore cannot add
+/// what was on screen or heard after the request, and what is on disk (and
+/// recovered after a crash) ends at the request too.
+#[cfg(windows)]
+#[derive(Clone, Debug, Default)]
+pub struct StopCut(Arc<OnceLock<Instant>>);
+
+/// How far audio may run past a stop request: one audio buffer.
+#[cfg(windows)]
+pub(crate) const STOP_CUT_AUDIO_TOLERANCE: Duration = Duration::from_millis(20);
+
+#[cfg(windows)]
+tokio::task_local! {
+    static STOP_CUT: StopCut;
+}
+
+#[cfg(windows)]
+impl StopCut {
+    /// Marks the stop request now. Only the first call counts.
+    pub fn mark(&self) -> bool {
+        self.0.set(Instant::now()).is_ok()
+    }
+
+    pub fn instant(&self) -> Option<Instant> {
+        self.0.get().copied()
+    }
+
+    /// Whether something captured at `at` is more than `tolerance` past the
+    /// stop request.
+    pub(crate) fn excludes(&self, at: Instant, tolerance: Duration) -> bool {
+        self.instant().is_some_and(|cut| at > cut + tolerance)
+    }
+
+    /// `stop`, or the stop request plus `tolerance` if that is earlier.
+    pub(crate) fn limit(&self, stop: Instant, tolerance: Duration) -> Instant {
+        self.instant().map_or(stop, |cut| stop.min(cut + tolerance))
+    }
+
+    /// Runs a pipeline build with this cut applying to every pipeline it
+    /// builds.
+    pub(crate) async fn scope<F: Future>(self, future: F) -> F::Output {
+        STOP_CUT.scope(self, future).await
+    }
+
+    /// The cut of the pipeline build running on this task, if any.
+    pub(crate) fn current() -> Option<Self> {
+        STOP_CUT.try_with(Clone::clone).ok()
+    }
+}
+
+/// A muxer whose subprocess was not reaped, or whose encoder or writer thread
+/// did not finish, may still be working, so its pipeline has not fully exited.
+fn muxer_work_may_run(muxer_result: &anyhow::Result<anyhow::Result<()>>) -> bool {
+    let error = match muxer_result {
+        Err(error) | Ok(Err(error)) => error,
+        Ok(Ok(())) => return false,
+    };
+    error.chain().any(|cause| {
+        #[cfg(any(test, target_os = "macos", windows))]
+        if cause.is::<BlockingThreadStillRunning>() {
+            return true;
+        }
+        cap_enc_ffmpeg::StorageStalled::is_in(cause)
+            || cause
+                .downcast_ref::<super::oop_muxer::MuxerSubprocessFinishError>()
+                .is_some_and(|error| !error.child_reaped())
+    })
+}
+
+/// Debug builds only: `CAP_RECORDING_FAIL_PIPELINE_AFTER_MS=<ms>` fails every
+/// video pipeline that runs that long, the way a failed encoder or capture
+/// task would. The real-app tests use it to drive Stop after a failure.
+#[cfg(debug_assertions)]
+fn inject_debug_pipeline_failure(setup_ctx: &mut SetupCtx, stop_token: CancellationToken) {
+    let Some(after) = std::env::var("CAP_RECORDING_FAIL_PIPELINE_AFTER_MS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .map(Duration::from_millis)
+    else {
+        return;
+    };
+    setup_ctx
+        .tasks()
+        .spawn("debug-injected-failure", async move {
+            tokio::select! {
+                _ = stop_token.cancelled() => Ok(()),
+                _ = tokio::time::sleep(after) => Err(anyhow!("Injected pipeline failure")),
+            }
+        });
 }
 
 async fn finish_muxer_owned(
@@ -3415,6 +3642,8 @@ fn static_video_tail_timestamp(
 pub struct VideoTimestampSpan {
     first_ns: AtomicU64,
     last_ns: AtomicU64,
+    #[cfg(windows)]
+    capture_end_ns: AtomicU64,
 }
 
 impl Default for VideoTimestampSpan {
@@ -3422,6 +3651,8 @@ impl Default for VideoTimestampSpan {
         Self {
             first_ns: AtomicU64::new(u64::MAX),
             last_ns: AtomicU64::new(0),
+            #[cfg(windows)]
+            capture_end_ns: AtomicU64::new(u64::MAX),
         }
     }
 }
@@ -3440,6 +3671,24 @@ impl VideoTimestampSpan {
         }
         let last = self.last_ns.load(Ordering::Acquire).max(first);
         Some((Duration::from_nanos(first), Duration::from_nanos(last)))
+    }
+
+    /// Called once when the source has delivered its last frame, before stop
+    /// adds frames of its own.
+    #[cfg(windows)]
+    fn mark_capture_end(&self) {
+        if let Some((_, last)) = self.get() {
+            self.capture_end_ns
+                .store(last.as_nanos() as u64, Ordering::Release);
+        }
+    }
+
+    /// How far into the video the source's last frame is.
+    #[cfg(windows)]
+    fn capture_end(&self) -> Option<Duration> {
+        let (first, _) = self.get()?;
+        let end = self.capture_end_ns.load(Ordering::Acquire);
+        (end != u64::MAX).then(|| Duration::from_nanos(end).saturating_sub(first))
     }
 }
 
@@ -3463,6 +3712,8 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
     start_gate: Option<RecordingStartGate>,
 ) -> Option<oneshot::Receiver<Result<(), String>>> {
     let frame_duration_ns = estimate_video_frame_duration_ns(&video_info);
+    #[cfg(windows)]
+    let stop_cut = StopCut::current();
     let (start_tx, started) =
         if PipelineBuildScope::current().is_some_and(|scope| scope.0.wait_for_video_start) {
             let (sender, receiver) = oneshot::channel();
@@ -3470,6 +3721,7 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
         } else {
             (None, None)
         };
+    let capture_exit = setup_ctx.capture_exit.clone();
     setup_ctx.tasks().spawn("capture-video", {
         let stop_token = stop_token.clone();
         let scope = PipelineBuildScope::current();
@@ -3525,15 +3777,26 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
                             anyhow!("Windows video source shutdown is unconfirmed after 5s")
                         })
                         .and_then(|result| result);
+                    if stopped.is_err() {
+                        capture_exit
+                            .source_stop_failed
+                            .store(true, Ordering::Release);
+                    }
                     started?;
                     return stopped;
                 }
                 #[cfg(not(windows))]
                 match tokio::time::timeout(Duration::from_secs(5), video_source.stop()).await {
                     Ok(Err(error)) => {
+                        capture_exit
+                            .source_stop_failed
+                            .store(true, Ordering::Release);
                         error!("Video source stop failed: {error:#}");
                     }
                     Err(_) => {
+                        capture_exit
+                            .source_stop_failed
+                            .store(true, Ordering::Release);
                         error!("Video source stop timed out after 5s, proceeding with shutdown");
                     }
                     Ok(Ok(())) => {}
@@ -3611,6 +3874,16 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
                     }
 
                     let mut timestamp = frame.timestamp();
+
+                    #[cfg(windows)]
+                    if stop_cut.as_ref().is_some_and(|cut| {
+                        cut.excludes(
+                            timestamps.instant() + timestamp.duration_since(timestamps),
+                            Duration::from_nanos(frame_duration_ns),
+                        )
+                    }) {
+                        continue;
+                    }
 
                     if let Some(gate) = &start_gate {
                         if released_at_arm {
@@ -3724,6 +3997,17 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
                         resynced || matches!(remap.outcome, SourceClockOutcome::HardReset),
                     );
                     let duration = shift_from_origin(duration, is_first_frame, origin_lead);
+                    #[cfg(windows)]
+                    if placed_after_stop_cut(
+                        stop_cut.as_ref(),
+                        timestamps,
+                        total_pause_duration,
+                        first_frame_offset,
+                        duration,
+                        Duration::from_nanos(frame_duration_ns),
+                    ) {
+                        continue;
+                    }
                     timestamp_span.record(duration);
 
                     if frame_count.is_multiple_of(300) {
@@ -3757,9 +4041,15 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
             .await;
 
         let was_cancelled = res.is_none();
-        let stopped_at = timestamps
-            .instant()
-            .elapsed()
+        let stop_instant = Instant::now();
+        // A still screen is extended to Stop, or to the stop request when Stop
+        // reached the pipeline after it.
+        #[cfg(windows)]
+        let stop_instant = stop_cut.as_ref().map_or(stop_instant, |cut| {
+            cut.limit(stop_instant, Duration::from_nanos(frame_duration_ns))
+        });
+        let stopped_at = stop_instant
+            .saturating_duration_since(timestamps.instant())
             .saturating_sub(shared_pause.total_pause_duration());
 
         if was_cancelled {
@@ -3781,6 +4071,15 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
                 match tokio::time::timeout_at(drain_deadline, video_rx.next()).await {
                     Ok(Some(frame)) => {
                         let timestamp = frame.timestamp();
+                        #[cfg(windows)]
+                        if stop_cut.as_ref().is_some_and(|cut| {
+                            cut.excludes(
+                                timestamps.instant() + timestamp.duration_since(timestamps),
+                                Duration::from_nanos(frame_duration_ns),
+                            )
+                        }) {
+                            continue;
+                        }
                         if let Some(gate) = &start_gate {
                             if !gate.admits_video(timestamp) {
                                 continue;
@@ -3870,6 +4169,17 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
                             resynced || matches!(remap.outcome, SourceClockOutcome::HardReset),
                         );
                         let duration = shift_from_origin(duration, is_first_frame, origin_lead);
+                        #[cfg(windows)]
+                        if placed_after_stop_cut(
+                            stop_cut.as_ref(),
+                            timestamps,
+                            shared_pause.total_pause_duration(),
+                            first_frame_offset,
+                            duration,
+                            Duration::from_nanos(frame_duration_ns),
+                        ) {
+                            continue;
+                        }
                         timestamp_span.record(duration);
 
                         let duplicate = frame.duplicate();
@@ -3908,6 +4218,8 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
         let final_pause_duration = shared_pause.total_pause_duration();
         // Video PTS begin at the first frame, which may arrive minutes after a portal request starts.
         let video_stopped_at = stopped_at.saturating_sub(first_frame_offset.unwrap_or(stopped_at));
+        #[cfg(windows)]
+        timestamp_span.mark_capture_end();
 
         if was_cancelled
             && !shared_pause.check().0
@@ -3980,6 +4292,7 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
 async fn stop_audio_sources_together(
     sources: &mut [ErasedAudioSource],
     required_scope: Option<&PipelineBuildScope>,
+    capture_exit: &CaptureExit,
 ) {
     let results = futures::future::join_all(
         sources
@@ -3989,6 +4302,11 @@ async fn stop_audio_sources_together(
     .await;
     for (source, result) in sources.iter_mut().zip(results) {
         let cleanup_scope = source.cleanup_scope.take();
+        if result.is_err() {
+            capture_exit
+                .source_stop_failed
+                .store(true, Ordering::Release);
+        }
         if let Err(error) = result
             && let Some(scope) = cleanup_scope.as_ref().or(required_scope)
         {
@@ -4016,13 +4334,56 @@ fn clip_to_capture_time(
     Some(frame)
 }
 
+/// Whether a video frame lands on the track more than one frame after the
+/// stop request of `cut`. A frame handed over late can be stamped from the
+/// wall clock instead of its capture time, so a frame captured before the
+/// request can still land after it: placed there it would carry the track past
+/// the stop. `duration` is the frame's position on the track, which starts at
+/// `first_frame_offset` on the recording's paused-time-free timeline.
+#[cfg(windows)]
+fn placed_after_stop_cut(
+    cut: Option<&StopCut>,
+    timestamps: Timestamps,
+    pause: Duration,
+    first_frame_offset: Option<Duration>,
+    duration: Duration,
+    frame: Duration,
+) -> bool {
+    cut.and_then(StopCut::instant).is_some_and(|at| {
+        let cut_on_track = at
+            .saturating_duration_since(timestamps.instant())
+            .saturating_sub(pause)
+            .saturating_sub(first_frame_offset.unwrap_or_default());
+        duration > cut_on_track + frame
+    })
+}
+
+/// Clips `frame` at the stop request of `cut`, plus one audio buffer.
+#[cfg(windows)]
+fn clip_to_stop_cut(
+    cut: Option<&StopCut>,
+    frame: AudioFrame,
+    timestamps: Timestamps,
+) -> Option<AudioFrame> {
+    match cut.and_then(StopCut::instant) {
+        Some(at) => clip_to_capture_time(frame, timestamps, at + STOP_CUT_AUDIO_TOLERANCE),
+        None => Some(frame),
+    }
+}
+
 async fn stop_audio_sources(
     sources: &mut [ErasedAudioSource],
     required_scope: Option<&PipelineBuildScope>,
+    capture_exit: &CaptureExit,
 ) {
     for source in sources {
         let result = (source.stop_fn)(source.inner.as_mut()).await;
         let cleanup_scope = source.cleanup_scope.take();
+        if result.is_err() {
+            capture_exit
+                .source_stop_failed
+                .store(true, Ordering::Release);
+        }
         if let Err(error) = result
             && let Some(scope) = cleanup_scope.as_ref().or(required_scope)
         {
@@ -4059,9 +4420,12 @@ impl PreparedAudioSources {
         let has_wireless_source = self.has_wireless_source;
         let health_tx = setup_ctx.health_tx().clone();
         let master_clock = setup_ctx.master_clock().clone();
+        let capture_exit = setup_ctx.capture_exit.clone();
         let required_scope =
             PipelineBuildScope::current().filter(PipelineBuildScope::requires_joined_stop);
         let allow_audio_degradation = has_video && required_scope.is_none();
+        #[cfg(windows)]
+        let stop_cut = StopCut::current();
 
         if audio_anchor == AudioAnchor::PipelineEpoch && video_start_gate.is_some() {
             warn!(
@@ -4090,6 +4454,10 @@ impl PreparedAudioSources {
                 let res = stop_token
                     .run_until_cancelled(async {
                         while let Some(frame) = self.audio_rx.next().await {
+                            #[cfg(windows)]
+                            let Some(frame) = clip_to_stop_cut(stop_cut.as_ref(), frame, timestamps) else {
+                                continue;
+                            };
                             match process_audio_frame(
                                 AudioFrameProcessContext {
                                     audio_info: &audio_info,
@@ -4148,6 +4516,12 @@ impl PreparedAudioSources {
                 }
                 let cancelled_at = Instant::now();
                 let pause_at_stop = shared_pause.captured_pause_duration(cancelled_at);
+                // The audio is drained and filled up to Stop, or up to the
+                // stop request when Stop reached the pipeline after it.
+                #[cfg(windows)]
+                let cancelled_at = stop_cut
+                    .as_ref()
+                    .map_or(cancelled_at, |cut| cut.limit(cancelled_at, STOP_CUT_AUDIO_TOLERANCE));
                 let cancellation_target_elapsed = if was_cancelled && !audio_degraded {
                     Some(cancelled_at.saturating_duration_since(timestamps.instant()).saturating_sub(pause_at_stop))
                 } else {
@@ -4168,11 +4542,15 @@ impl PreparedAudioSources {
                         stop_audio_sources_together(
                             &mut self.erased_audio_sources,
                             required_scope.as_ref(),
+                            &capture_exit,
                         ),
                     )
                     .await
                     .is_err()
                     {
+                        capture_exit
+                            .source_stop_failed
+                            .store(true, Ordering::Release);
                         warn!("Mixed audio sources did not stop within the stop deadline");
                         // Dropping a source with its cleanup scope would run
                         // the stop that just hung again, as scope cleanup.
@@ -4181,6 +4559,12 @@ impl PreparedAudioSources {
                         }
                     }
                     self.erased_audio_sources.clear();
+                }
+
+                if was_cancelled && !mixed_audio {
+                    for source in &mut self.erased_audio_sources {
+                        (source.finish_capture_fn)(source.inner.as_mut()).await;
+                    }
                 }
 
                 if was_cancelled && !audio_degraded {
@@ -4202,7 +4586,11 @@ impl PreparedAudioSources {
                             }
                             .and_then(|frame| clip_to_capture_time(frame, timestamps, cancelled_at))
                         } else {
-                            self.audio_rx.try_next().ok().flatten()
+                            let next = self.audio_rx.try_next().ok().flatten();
+                            #[cfg(windows)]
+                            let next =
+                                next.and_then(|frame| clip_to_stop_cut(stop_cut.as_ref(), frame, timestamps));
+                            next
                         };
                         match next {
                             Some(frame) => match process_audio_frame(
@@ -4281,7 +4669,8 @@ impl PreparedAudioSources {
                 if let Some(scope) = &required_scope
                     && !mixed_sources_stopped
                 {
-                    stop_audio_sources(&mut self.erased_audio_sources, Some(scope)).await;
+                    stop_audio_sources(&mut self.erased_audio_sources, Some(scope), &capture_exit)
+                        .await;
                 }
 
                 if let Some(target_elapsed) = cancellation_target_elapsed
@@ -4406,7 +4795,7 @@ impl PreparedAudioSources {
                 }
 
                 if required_scope.is_none() && !mixed_sources_stopped {
-                    stop_audio_sources(&mut self.erased_audio_sources, None).await;
+                    stop_audio_sources(&mut self.erased_audio_sources, None, &capture_exit).await;
                 }
 
                 if !has_video {
@@ -4977,6 +5366,7 @@ pub struct OutputPipeline {
     health_rx: Option<HealthReceiver>,
     audio_gap_summary: Arc<OnceLock<AudioGapSummary>>,
     digital_silence_ms: Arc<AtomicU64>,
+    capture_exit: Arc<CaptureExit>,
 }
 
 pub struct FinishedOutputPipeline {
@@ -4989,11 +5379,17 @@ pub struct FinishedOutputPipeline {
     pub video_timestamp_span: Option<(Duration, Duration)>,
     pub audio_gap_summary: Option<AudioGapSummary>,
     pub digital_silence_ms: Option<u32>,
+    /// Set when the screen source was not delivering at stop: how far into
+    /// the video its last frame is.
+    pub screen_stopped_updating_at: Option<Duration>,
 }
 
 pub(crate) struct OutputPipelineStopOutcome {
     pub(crate) finished: FinishedOutputPipeline,
     pub(crate) media_error: Option<anyhow::Error>,
+    /// `media_error` is the pipeline's own failure: it ended with an error,
+    /// then every task exited and its sources stopped.
+    pub(crate) pipeline_failed: bool,
 }
 
 #[derive(Clone, Default)]
@@ -5014,6 +5410,13 @@ impl PipelineStopSignal {
 #[derive(Debug, thiserror::Error)]
 #[error("Screen capture stopped from macOS sharing controls")]
 pub struct PipelineStoppedByUser;
+
+/// The muxer never received a video frame, so the track has no media to
+/// finalize: an empty output rather than a broken one. Studio leaves such a
+/// segment out and keeps the rest of the recording.
+#[derive(Debug, thiserror::Error)]
+#[error("No video frames were captured")]
+pub struct NoVideoFramesCaptured;
 
 #[derive(Clone, Debug)]
 pub struct PipelineDoneError(Arc<anyhow::Error>);
@@ -5057,6 +5460,27 @@ impl OutputPipeline {
         self.first_timestamp.clone()
     }
 
+    /// Stops like [`Self::stop_with_outcome`], but a pipeline still finishing
+    /// at the stop limit calls `late` and is then waited for without a limit,
+    /// so slow work completes instead of being abandoned.
+    #[cfg(windows)]
+    pub(crate) async fn stop_with_outcome_or_late(
+        mut self,
+        late: impl FnOnce(),
+    ) -> anyhow::Result<OutputPipelineStopOutcome> {
+        if !self.joined_stop {
+            drop(self.stop_token.take());
+            if tokio::time::timeout(PIPELINE_STOP_TIMEOUT, self.done_fut.clone())
+                .await
+                .is_err()
+            {
+                late();
+                self.joined_stop = true;
+            }
+        }
+        self.stop_with_outcome().await
+    }
+
     pub async fn stop(self) -> anyhow::Result<FinishedOutputPipeline> {
         let outcome = self.stop_with_outcome().await?;
         match outcome.media_error {
@@ -5068,20 +5492,28 @@ impl OutputPipeline {
     pub(crate) async fn stop_with_outcome(mut self) -> anyhow::Result<OutputPipelineStopOutcome> {
         drop(self.stop_token.take());
 
+        let mut pipeline_failed = false;
         let media_error = if self.joined_stop {
             match self.done_fut.clone().await {
                 Err(error) if error.is_caused_by::<PipelineStoppedByUser>() => None,
                 Err(error) if error.is_caused_by::<OopMediaFailureAfterJoin>() => {
                     Some(anyhow::Error::new(error))
                 }
+                Err(error) if self.capture_exited() => {
+                    pipeline_failed = true;
+                    Some(anyhow::Error::new(error))
+                }
                 Err(error) => return Err(error.into()),
                 Ok(()) => None,
             }
         } else {
-            const PIPELINE_STOP_TIMEOUT: Duration = Duration::from_secs(10);
             match tokio::time::timeout(PIPELINE_STOP_TIMEOUT, self.done_fut.clone()).await {
                 Ok(Err(error)) if error.is_caused_by::<PipelineStoppedByUser>() => None,
                 Ok(Err(error)) if error.is_caused_by::<OopMediaFailureAfterJoin>() => {
+                    Some(anyhow::Error::new(error))
+                }
+                Ok(Err(error)) if self.capture_exited() => {
+                    pipeline_failed = true;
                     Some(anyhow::Error::new(error))
                 }
                 Ok(Err(error)) => return Err(error.into()),
@@ -5126,9 +5558,25 @@ impl OutputPipeline {
                     0 => None,
                     ms => Some(u32::try_from(ms).unwrap_or(u32::MAX)),
                 },
+                #[cfg(windows)]
+                screen_stopped_updating_at: self
+                    .capture_exit
+                    .screen_not_delivering
+                    .load(Ordering::Acquire)
+                    .then(|| self.video_timestamp_span.capture_end())
+                    .flatten(),
+                #[cfg(not(windows))]
+                screen_stopped_updating_at: None,
             },
             media_error,
+            pipeline_failed,
         })
+    }
+
+    /// The pipeline ended with an error, but every task exited and its
+    /// sources stopped, so nothing of it is still capturing.
+    fn capture_exited(&self) -> bool {
+        STOP_CONFIRMED_BY_JOINED_TASKS && self.capture_exit.joined.load(Ordering::Acquire)
     }
 
     pub fn pause(&self) {
@@ -5305,6 +5753,7 @@ struct ErasedAudioSource {
     inner: Box<dyn Any + Send>,
     audio_info: AudioInfo,
     start_fn: fn(&mut dyn Any) -> BoxFuture<'_, anyhow::Result<()>>,
+    finish_capture_fn: fn(&mut dyn Any) -> BoxFuture<'_, ()>,
     stop_fn: fn(&mut dyn Any) -> BoxFuture<'_, anyhow::Result<()>>,
 }
 
@@ -5317,6 +5766,12 @@ impl ErasedAudioSource {
                 raw.downcast_mut::<TAudio>()
                     .expect("Wrong type")
                     .start()
+                    .boxed()
+            },
+            finish_capture_fn: |raw| {
+                raw.downcast_mut::<TAudio>()
+                    .expect("Wrong type")
+                    .finish_capture()
                     .boxed()
             },
             stop_fn: |raw| {
@@ -5355,6 +5810,13 @@ pub trait AudioSource: Send + 'static {
 
     fn start(&mut self) -> impl Future<Output = anyhow::Result<()>> + Send {
         async { Ok(()) }
+    }
+
+    /// Hands over everything the source still holds before a single-source
+    /// track takes its final drain at Stop. Sources that send every frame as
+    /// it is captured have nothing to do.
+    fn finish_capture(&mut self) -> impl Future<Output = ()> + Send {
+        async {}
     }
 
     fn stop(&mut self) -> impl Future<Output = anyhow::Result<()>> + Send {
@@ -8996,6 +9458,144 @@ mod tests {
             (timestamps, capture_duration)
         }
 
+        /// A frame captured before the stop request but handed over so late
+        /// that it is stamped from the wall clock would land after the request
+        /// on the track: it is not written there either.
+        #[cfg(windows)]
+        #[tokio::test]
+        async fn late_stop_cut_drops_a_late_frame_stamped_after_the_stop_request() {
+            let temp_dir = tempfile::tempdir().unwrap();
+            let cut = StopCut::default();
+            let (sender, receiver) = flume::bounded(16);
+            let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let pipeline = cut
+                .clone()
+                .scope(
+                    OutputPipeline::builder(temp_dir.path().join("late.mp4"))
+                        .with_video::<ChannelVideoSource<StaticFrame>>(
+                            ChannelVideoSourceConfig::new(
+                                VideoInfo::from_raw(
+                                    cap_media_info::RawVideoFormat::Bgra,
+                                    16,
+                                    16,
+                                    30,
+                                ),
+                                receiver,
+                            ),
+                        )
+                        .with_timestamps(Timestamps::now())
+                        .build::<ObservedMuxer>(sent.clone()),
+                )
+                .await
+                .unwrap();
+
+            let first = Instant::now();
+            sender
+                .send_async(StaticFrame {
+                    timestamp: Timestamp::Instant(first),
+                })
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(cut.mark());
+            let request = cut.instant().unwrap();
+            // Captured just before the request, handed over 1.5 s later.
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
+            sender
+                .send_async(StaticFrame {
+                    timestamp: Timestamp::Instant(
+                        request.checked_sub(Duration::from_millis(5)).unwrap(),
+                    ),
+                })
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            pipeline.stop().await.unwrap();
+
+            let muxed = sent.lock().unwrap().clone();
+            let limit = request.duration_since(first) + Duration::from_nanos(33_333_334);
+            assert!(!muxed.is_empty());
+            assert!(
+                muxed.iter().all(|timestamp| *timestamp <= limit),
+                "nothing placed past the request plus one frame ({limit:?}): {muxed:?}"
+            );
+        }
+
+        /// A Stop that reaches the pipeline long after the user asked to stop
+        /// keeps nothing captured after the request: frames captured before it
+        /// are kept even when delivered late, later frames are dropped, and the
+        /// still-screen tail ends at the request instead of at Stop.
+        #[cfg(windows)]
+        #[tokio::test]
+        async fn late_stop_cut_keeps_no_video_captured_after_the_stop_request() {
+            let temp_dir = tempfile::tempdir().unwrap();
+            let cut = StopCut::default();
+            let (sender, receiver) = flume::bounded(16);
+            let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let pipeline = cut
+                .clone()
+                .scope(
+                    OutputPipeline::builder(temp_dir.path().join("cut.mp4"))
+                        .with_video::<ChannelVideoSource<StaticFrame>>(
+                            ChannelVideoSourceConfig::new(
+                                VideoInfo::from_raw(
+                                    cap_media_info::RawVideoFormat::Bgra,
+                                    16,
+                                    16,
+                                    30,
+                                ),
+                                receiver,
+                            ),
+                        )
+                        .with_timestamps(Timestamps::now())
+                        .build::<ObservedMuxer>(sent.clone()),
+                )
+                .await
+                .unwrap();
+
+            let first = Instant::now();
+            sender
+                .send_async(StaticFrame {
+                    timestamp: Timestamp::Instant(first),
+                })
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(cut.mark());
+            let request = cut.instant().unwrap();
+            sender
+                .send_async(StaticFrame {
+                    timestamp: Timestamp::Instant(
+                        request.checked_sub(Duration::from_millis(5)).unwrap(),
+                    ),
+                })
+                .await
+                .unwrap();
+            for _ in 0..5 {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                sender
+                    .send_async(StaticFrame {
+                        timestamp: Timestamp::Instant(Instant::now()),
+                    })
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            pipeline.stop().await.unwrap();
+
+            let muxed = sent.lock().unwrap().clone();
+            let frame = Duration::from_nanos(33_333_334);
+            let limit = request.duration_since(first) + frame;
+            assert!(
+                muxed.len() >= 2,
+                "frames before the request are kept: {muxed:?}"
+            );
+            assert!(
+                muxed.iter().all(|timestamp| *timestamp <= limit),
+                "nothing past the request plus one frame ({limit:?}): {muxed:?}"
+            );
+        }
+
         #[tokio::test]
         async fn primed_pipeline_discards_video_captured_before_the_start_gate_arms() {
             let temp_dir = tempfile::tempdir().unwrap();
@@ -9917,6 +10517,127 @@ mod tests {
             assert!(frames.iter().map(|frame| frame.samples).sum::<usize>() >= 4_800);
         }
 
+        struct HeldFrameSource {
+            output: mpsc::Sender<AudioFrame>,
+            held: Option<AudioFrame>,
+        }
+
+        impl AudioSource for HeldFrameSource {
+            type Config = AudioFrame;
+
+            fn setup(
+                held: Self::Config,
+                output: mpsc::Sender<AudioFrame>,
+                _: &mut SetupCtx,
+            ) -> impl Future<Output = anyhow::Result<Self>> + Send + 'static {
+                std::future::ready(Ok(Self {
+                    output,
+                    held: Some(held),
+                }))
+            }
+
+            fn audio_info(&self) -> AudioInfo {
+                AudioMixer::INFO
+            }
+
+            async fn finish_capture(&mut self) {
+                if let Some(frame) = self.held.take() {
+                    self.output.send(frame).await.unwrap();
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn single_source_stop_keeps_audio_the_source_still_held() {
+            let temp = tempfile::tempdir().unwrap();
+            let timestamps = Timestamps::now();
+            let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let pipeline = OutputPipeline::builder(temp.path().join("held-stop.ogg"))
+                .with_timestamps(timestamps)
+                .with_audio_source::<HeldFrameSource>(AudioFrame::new(
+                    AudioMixer::INFO.empty_frame(4_800),
+                    Timestamp::Instant(timestamps.instant()),
+                ))
+                .build::<RecordingAudioMuxer>(sent.clone())
+                .await
+                .unwrap();
+            tokio::time::sleep_until((timestamps.instant() + Duration::from_millis(150)).into())
+                .await;
+            tokio::time::timeout(Duration::from_secs(3), pipeline.stop())
+                .await
+                .unwrap()
+                .unwrap();
+            let frames = sent.lock().unwrap();
+            assert!(
+                frames.iter().map(|frame| frame.samples).sum::<usize>() >= 4_800,
+                "audio handed over at Stop was not muxed: {:?}",
+                frames.iter().map(|frame| frame.samples).collect::<Vec<_>>()
+            );
+        }
+
+        /// A Stop that reaches the pipeline long after the user asked to stop
+        /// keeps no audio captured after the request, and the silence that
+        /// carries a track out to Stop ends at the request instead.
+        #[cfg(windows)]
+        #[tokio::test]
+        async fn late_stop_cut_keeps_no_audio_captured_after_the_stop_request() {
+            let temp = tempfile::tempdir().unwrap();
+            let timestamps = Timestamps::now();
+            let cut = StopCut::default();
+            let (mut sender, receiver) = mpsc::channel(8);
+            let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let pipeline = cut
+                .clone()
+                .scope(
+                    OutputPipeline::builder(temp.path().join("cut.ogg"))
+                        .with_timestamps(timestamps)
+                        .with_audio_source::<ChannelAudioSource>(ChannelAudioSourceConfig::new(
+                            AudioMixer::INFO,
+                            receiver,
+                        ))
+                        .build::<RecordingAudioMuxer>(sent.clone()),
+                )
+                .await
+                .unwrap();
+
+            sender
+                .send(AudioFrame::new(
+                    AudioMixer::INFO.empty_frame(4_800),
+                    Timestamp::Instant(timestamps.instant()),
+                ))
+                .await
+                .unwrap();
+            tokio::time::sleep_until((timestamps.instant() + Duration::from_millis(150)).into())
+                .await;
+            assert!(cut.mark());
+            let request = cut.instant().unwrap();
+            sender
+                .send(AudioFrame::new(
+                    AudioMixer::INFO.empty_frame(4_800),
+                    Timestamp::Instant(request + Duration::from_millis(300)),
+                ))
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            tokio::time::timeout(Duration::from_secs(3), pipeline.stop())
+                .await
+                .unwrap()
+                .unwrap();
+
+            let frames = sent.lock().unwrap();
+            let rate = f64::from(AudioMixer::INFO.sample_rate);
+            let end = frames
+                .iter()
+                .map(|frame| frame.timestamp + Duration::from_secs_f64(frame.samples as f64 / rate))
+                .max()
+                .unwrap();
+            let limit = request.duration_since(timestamps.instant()) + STOP_CUT_AUDIO_TOLERANCE;
+            assert!(
+                end <= limit + Duration::from_millis(5),
+                "the track ends at the request plus one buffer ({limit:?}), not at Stop: {end:?}"
+            );
+        }
+
         struct AudioTimelineHarness {
             info: AudioInfo,
             timestamps: Timestamps,
@@ -10375,6 +11096,66 @@ mod tests {
                     "{cycles} cycles: encoded {encoded_duration:?}, active {active_duration:?}"
                 );
             }
+        }
+
+        /// What a late Stop writes to disk ends at the stop request, so a
+        /// recovery of the files reads nothing captured after it either.
+        #[cfg(windows)]
+        #[tokio::test]
+        async fn late_stop_cut_ends_the_audio_written_to_disk_at_the_stop_request() {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("cut.ogg");
+            let timestamps = Timestamps::now();
+            let info = test_audio_info();
+            let cut = StopCut::default();
+            let (mut sender, receiver) = mpsc::channel(128);
+            let pipeline = cut
+                .clone()
+                .scope(
+                    OutputPipeline::builder(path.clone())
+                        .with_timestamps(timestamps)
+                        .with_audio_source::<ChannelAudioSource>(ChannelAudioSourceConfig::new(
+                            info, receiver,
+                        ))
+                        .build::<crate::ffmpeg::OggMuxer>(Default::default()),
+                )
+                .await
+                .unwrap();
+            let buffer = Duration::from_millis(10);
+            let samples = (f64::from(info.sample_rate) * buffer.as_secs_f64()) as usize;
+            let frame_at = |at: Duration| {
+                AudioFrame::new(
+                    make_test_frame(&info, samples, 0.25),
+                    Timestamp::Instant(timestamps.instant() + at),
+                )
+            };
+            for index in 0..20u32 {
+                sender.send(frame_at(buffer * index)).await.unwrap();
+            }
+            tokio::time::sleep_until((timestamps.instant() + Duration::from_millis(200)).into())
+                .await;
+            assert!(cut.mark());
+            let request = cut.instant().unwrap().duration_since(timestamps.instant());
+            // Capture carries on for 500 ms before Stop reaches the pipeline.
+            for index in 20..(20 + 50 + request.as_millis() as u32 / 10) {
+                sender.send(frame_at(buffer * index)).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            pipeline.stop().await.unwrap();
+
+            let input = ffmpeg::format::input(&path).unwrap();
+            let stream = input.streams().best(ffmpeg::media::Type::Audio).unwrap();
+            let written = stream.duration() as f64 * f64::from(stream.time_base());
+            let limit = (request + STOP_CUT_AUDIO_TOLERANCE).as_secs_f64();
+            assert!(
+                written <= limit + 0.03,
+                "written {written:.3}s, stop request {:.3}s",
+                request.as_secs_f64()
+            );
+            assert!(
+                written >= request.as_secs_f64() - 0.03,
+                "written {written:.3}s"
+            );
         }
 
         #[tokio::test]
@@ -11262,6 +12043,40 @@ mod tests {
             assert_eq!(last, Duration::from_millis(4000));
         }
 
+        #[cfg(windows)]
+        #[test]
+        fn screen_stop_is_the_last_frame_the_source_delivered() {
+            let span = VideoTimestampSpan::default();
+            span.mark_capture_end();
+            assert_eq!(span.capture_end(), None);
+
+            span.record(Duration::from_millis(500));
+            assert_eq!(span.capture_end(), None);
+            span.record(Duration::from_millis(10_500));
+            span.mark_capture_end();
+            span.record(Duration::from_millis(44_500));
+
+            assert_eq!(span.capture_end(), Some(Duration::from_secs(10)));
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn screen_stop_report_made_after_the_stop_reply_is_read_later() {
+            use std::sync::atomic::Ordering;
+
+            let exit = std::sync::Arc::new(crate::output_pipeline::core::CaptureExit::default());
+            let at_stop = crate::output_pipeline::core::ScreenCaptureAtStop(exit.clone());
+            let late = at_stop.clone();
+
+            at_stop.report(true);
+            assert!(!exit.screen_not_delivering.load(Ordering::Acquire));
+
+            std::thread::spawn(move || late.report(false))
+                .join()
+                .unwrap();
+            assert!(exit.screen_not_delivering.load(Ordering::Acquire));
+        }
+
         #[test]
         fn static_video_tail_covers_the_final_capture_gap() {
             assert_eq!(
@@ -11660,6 +12475,13 @@ mod build_scope_tests {
         VideoStartPending,
         #[cfg(windows)]
         VideoStop,
+        MuxSend,
+        MuxSendAndVideoStop,
+        MuxSendAndAudioStop,
+        MuxerFinish,
+        MuxerFinishThreadRunning,
+        MuxerFinishWriterStalled,
+        MuxerFinishSegmentWriterStalled,
         None,
     }
 
@@ -11671,6 +12493,7 @@ mod build_scope_tests {
         stopped: Arc<AtomicUsize>,
         finished: Arc<AtomicUsize>,
         setup_pending: Arc<tokio::sync::Notify>,
+        send_failing_frame: Arc<tokio::sync::Notify>,
     }
 
     impl Probe {
@@ -11682,7 +12505,17 @@ mod build_scope_tests {
                 stopped: Arc::new(AtomicUsize::new(0)),
                 finished: Arc::new(AtomicUsize::new(0)),
                 setup_pending: Arc::new(tokio::sync::Notify::new()),
+                send_failing_frame: Arc::new(tokio::sync::Notify::new()),
             }
+        }
+
+        fn fails_mux_send(&self) -> bool {
+            matches!(
+                self.stage,
+                FailureStage::MuxSend
+                    | FailureStage::MuxSendAndVideoStop
+                    | FailureStage::MuxSendAndAudioStop
+            )
         }
 
         fn task(&self, tasks: &mut TaskPool) {
@@ -11742,6 +12575,15 @@ mod build_scope_tests {
                 if self.probe.stage == FailureStage::VideoStartPending {
                     self.probe.setup_pending.notified().await;
                 }
+                if self.probe.fails_mux_send()
+                    && let Some(mut sender) = self.sender.clone()
+                {
+                    let send = self.probe.send_failing_frame.clone();
+                    tokio::spawn(async move {
+                        send.notified().await;
+                        let _ = sender.send(Frame(Timestamp::Instant(Instant::now()))).await;
+                    });
+                }
                 Ok(())
             }
             .boxed()
@@ -11753,6 +12595,9 @@ mod build_scope_tests {
                 drop(self.sender.take());
                 #[cfg(windows)]
                 if self.probe.stage == FailureStage::VideoStop {
+                    anyhow::bail!("video stop fault");
+                }
+                if self.probe.stage == FailureStage::MuxSendAndVideoStop {
                     anyhow::bail!("video stop fault");
                 }
                 Ok(())
@@ -11804,6 +12649,9 @@ mod build_scope_tests {
         async fn stop(&mut self) -> anyhow::Result<()> {
             self.probe.stopped.fetch_add(1, Ordering::AcqRel);
             drop(self.sender.take());
+            if self.probe.stage == FailureStage::MuxSendAndAudioStop {
+                anyhow::bail!("audio stop fault");
+            }
             Ok(())
         }
     }
@@ -11834,6 +12682,23 @@ mod build_scope_tests {
 
         fn finish(&mut self, _: Duration) -> anyhow::Result<anyhow::Result<()>> {
             self.0.finished.fetch_add(1, Ordering::AcqRel);
+            if self.0.stage == FailureStage::MuxerFinish {
+                anyhow::bail!("Failed to finish MP4 encoder: NotWriting");
+            }
+            if self.0.stage == FailureStage::MuxerFinishThreadRunning {
+                return Ok(Err(anyhow::Error::new(BlockingThreadStillRunning(
+                    "encoder thread did not finish within 5s".into(),
+                ))));
+            }
+            if self.0.stage == FailureStage::MuxerFinishWriterStalled {
+                return Err(cap_enc_ffmpeg::ogg::FinishError::StorageStalled(
+                    cap_enc_ffmpeg::StorageStalled,
+                )
+                .into());
+            }
+            if self.0.stage == FailureStage::MuxerFinishSegmentWriterStalled {
+                return Err(std::io::Error::from(cap_enc_ffmpeg::StorageStalled).into());
+            }
             Ok(Ok(()))
         }
     }
@@ -11841,8 +12706,167 @@ mod build_scope_tests {
     impl VideoMuxer for Encoder {
         type VideoFrame = Frame;
         fn send_video_frame(&mut self, _: Frame, _: Duration) -> anyhow::Result<()> {
+            if self.0.fails_mux_send() {
+                anyhow::bail!("mux send fault");
+            }
             Ok(())
         }
+    }
+
+    /// A failed task already ended the pipeline: every task exited and the
+    /// video source stopped. Stop must say capture stopped and hand back the
+    /// failure as unusable media, with or without a build scope.
+    #[tokio::test]
+    async fn stop_after_a_task_failure_confirms_capture_stopped() {
+        for scoped in [true, false] {
+            let scope = PipelineBuildScope::new();
+            let probe = Probe::new(FailureStage::MuxSend, &scope);
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("failed.mp4");
+            let build = OutputPipeline::builder(path.clone())
+                .with_video::<Video>(probe.clone())
+                .build::<Encoder>(probe.clone());
+            let pipeline = if scoped {
+                finish_pipeline_startup(&scope, build).await
+            } else {
+                build.await
+            }
+            .unwrap();
+            probe.cancel.cancel();
+            probe.send_failing_frame.notify_one();
+            let failure = tokio::time::timeout(Duration::from_secs(5), pipeline.done_fut())
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert!(failure.to_string().contains("Task mux-video failed"));
+
+            let outcome =
+                tokio::time::timeout(Duration::from_secs(5), pipeline.stop_with_outcome())
+                    .await
+                    .unwrap()
+                    .unwrap_or_else(|error| {
+                        panic!("scoped {scoped}: capture had stopped, but Stop failed: {error:#}")
+                    });
+            let media_error = outcome.media_error.expect("the failure must stay visible");
+            assert!(format!("{media_error:#}").contains("mux send fault"));
+            assert_eq!(outcome.finished.path, path);
+            assert_eq!(probe.stopped.load(Ordering::Acquire), 1);
+            assert_eq!(probe.finished.load(Ordering::Acquire), 1);
+            assert_eq!(probe.alive.load(Ordering::Acquire), 0);
+        }
+    }
+
+    /// A video source that could not confirm its stop may still be capturing,
+    /// so Stop stays unconfirmed even though the pipeline already failed.
+    #[tokio::test]
+    async fn stop_after_a_task_failure_stays_unconfirmed_when_the_source_stop_fails() {
+        for (scoped, stage) in [true, false].into_iter().flat_map(|scoped| {
+            [
+                FailureStage::MuxSendAndVideoStop,
+                FailureStage::MuxSendAndAudioStop,
+            ]
+            .map(|stage| (scoped, stage))
+        }) {
+            let scope = PipelineBuildScope::new();
+            let probe = Probe::new(stage, &scope);
+            let directory = tempfile::tempdir().unwrap();
+            let builder = OutputPipeline::builder(directory.path().join("failed.mp4"))
+                .with_video::<Video>(probe.clone());
+            let build = if stage == FailureStage::MuxSendAndAudioStop {
+                builder
+                    .with_audio_source::<Audio>(probe.clone())
+                    .build::<Encoder>(probe.clone())
+                    .boxed()
+            } else {
+                builder.build::<Encoder>(probe.clone()).boxed()
+            };
+            let pipeline = if scoped {
+                finish_pipeline_startup(&scope, build).await
+            } else {
+                build.await
+            }
+            .unwrap();
+            probe.cancel.cancel();
+            probe.send_failing_frame.notify_one();
+            tokio::time::timeout(Duration::from_secs(5), pipeline.done_fut())
+                .await
+                .unwrap()
+                .unwrap_err();
+            let result = tokio::time::timeout(Duration::from_secs(5), pipeline.stop_with_outcome())
+                .await
+                .unwrap();
+            assert!(
+                result.is_err(),
+                "scoped {scoped}: Stop claimed capture stopped"
+            );
+            assert!(probe.stopped.load(Ordering::Acquire) >= 1);
+        }
+    }
+
+    /// An encoder that fails to finish during Stop (AVFoundation's
+    /// `NotWriting`) leaves nothing capturing either.
+    #[tokio::test]
+    async fn encoder_finish_failure_at_stop_confirms_capture_stopped() {
+        let scope = PipelineBuildScope::new();
+        let probe = Probe::new(FailureStage::MuxerFinish, &scope);
+        let directory = tempfile::tempdir().unwrap();
+        let pipeline = finish_pipeline_startup(
+            &scope,
+            OutputPipeline::builder(directory.path().join("display.mp4"))
+                .with_video::<Video>(probe.clone())
+                .build::<Encoder>(probe.clone()),
+        )
+        .await
+        .unwrap();
+        probe.cancel.cancel();
+        let outcome = tokio::time::timeout(Duration::from_secs(5), pipeline.stop_with_outcome())
+            .await
+            .unwrap()
+            .unwrap_or_else(|error| panic!("capture had stopped, but Stop failed: {error:#}"));
+        assert!(
+            format!("{:#}", outcome.media_error.unwrap()).contains("NotWriting"),
+            "the encoder failure must stay visible"
+        );
+        assert_eq!(probe.stopped.load(Ordering::Acquire), 1);
+    }
+
+    /// An encoder thread or output writer that did not finish may still be
+    /// writing, so that stop stays unconfirmed.
+    #[tokio::test]
+    async fn encoder_or_writer_still_running_at_stop_stays_unconfirmed() {
+        for stage in [
+            FailureStage::MuxerFinishThreadRunning,
+            FailureStage::MuxerFinishWriterStalled,
+            FailureStage::MuxerFinishSegmentWriterStalled,
+        ] {
+            encoder_still_running_case(stage).await;
+        }
+    }
+
+    async fn encoder_still_running_case(stage: FailureStage) {
+        let scope = PipelineBuildScope::new();
+        let probe = Probe::new(stage, &scope);
+        let directory = tempfile::tempdir().unwrap();
+        let pipeline = finish_pipeline_startup(
+            &scope,
+            OutputPipeline::builder(directory.path().join("display.mp4"))
+                .with_video::<Video>(probe.clone())
+                .build::<Encoder>(probe.clone()),
+        )
+        .await
+        .unwrap();
+        probe.cancel.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(5), pipeline.stop_with_outcome())
+            .await
+            .unwrap();
+        let Err(error) = result else {
+            panic!("Stop claimed capture stopped while the encoder or writer ran");
+        };
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("did not finish") || error.contains("storage stalled"),
+            "{error}"
+        );
     }
 
     impl AudioMuxer for Encoder {
