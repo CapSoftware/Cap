@@ -1,23 +1,3 @@
-//! Window screenshots: the captured window placed on a background with
-//! padding and a drop shadow.
-//!
-//! - **Background**: the wallpaper ([`crate::capture_wallpaper`]) or
-//!   transparent. Holding Shift while capturing picks transparent.
-//! - **Padding**: background around the window (and its shadow), as a share
-//!   of the window's shorter side, so a small window and a large one look
-//!   alike.
-//! - **Shadow**: on macOS the window server's own shadow, captured with the
-//!   window; elsewhere, or when that capture fails, one drawn here. Holding
-//!   Option (Alt) while capturing leaves it out.
-//!
-//! Transparent with no padding and no shadow is the bare window, exactly what
-//! window screenshots were before these settings existed.
-//!
-//! The finished image is the bundle's `original.png`, so the clipboard, the
-//! library and the editor all see it. The bare window and the settings it was
-//! placed with are kept next to it ([`SIDECAR_IMAGE`], [`SIDECAR_META`]) so
-//! the editor can later change or remove the background.
-
 use std::path::Path;
 
 use anyhow::Context as _;
@@ -30,16 +10,11 @@ pub const BACKGROUND_KEY: &str = "windowScreenshotBackground";
 pub const PADDING_KEY: &str = "windowScreenshotPadding";
 pub const SHADOW_KEY: &str = "windowScreenshotShadow";
 
-/// The padding slider's range and step, in percent of the window's shorter
-/// side. Seven stops; the default is the third.
 pub const PADDING_MAX: u32 = 30;
 pub const PADDING_STEP: u32 = 5;
 pub const DEFAULT_PADDING: u32 = 10;
 
-/// The bare window, kept beside `original.png` when it was placed on
-/// anything.
 pub const SIDECAR_IMAGE: &str = "window.png";
-/// What [`SIDECAR_IMAGE`] was placed with.
 pub const SIDECAR_META: &str = "window-shot.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,7 +43,6 @@ impl Background {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub background: Background,
-    /// Percent of the window's shorter side, `0..=PADDING_MAX`.
     pub padding: u32,
     pub shadow: bool,
 }
@@ -88,7 +62,6 @@ impl Settings {
         Self::from_section(&store::store_section(store::GENERAL_SETTINGS))
     }
 
-    /// Missing or unreadable keys take their defaults one by one.
     pub fn from_section(section: &Map<String, Value>) -> Self {
         let defaults = Self::default();
         Self {
@@ -109,7 +82,6 @@ impl Settings {
         }
     }
 
-    /// The keys to write for "Reset Defaults".
     pub fn default_entries() -> [(&'static str, Value); 3] {
         let defaults = Self::default();
         [
@@ -119,7 +91,6 @@ impl Settings {
         ]
     }
 
-    /// Shift: transparent background. Option/Alt: no shadow.
     pub fn with_modifiers(self, modifiers: HeldKeys) -> Self {
         Self {
             background: if modifiers.shift {
@@ -132,13 +103,10 @@ impl Settings {
         }
     }
 
-    /// Nothing to place the window on: the bare capture is the result.
     pub fn is_bare(&self) -> bool {
         self.background == Background::Transparent && self.padding == 0 && !self.shadow
     }
 
-    /// The capture is already the result: nothing behind it, no padding, and
-    /// any shadow wanted came with it.
     pub fn leaves_capture_as_is(&self, has_system_shadow: bool) -> bool {
         self.background == Background::Transparent
             && self.padding == 0
@@ -146,8 +114,6 @@ impl Settings {
     }
 }
 
-/// The padding in pixels for a window whose frame (without any shadow) is
-/// `frame` pixels.
 pub fn padding_px(percent: u32, frame: (u32, u32)) -> u32 {
     let shorter = frame.0.min(frame.1) as f32;
     (shorter * percent as f32 / 100.).round() as u32
@@ -158,7 +124,6 @@ pub fn clamp_padding(padding: u32) -> u32 {
     snapped.min(PADDING_MAX)
 }
 
-/// Modifier keys held at the moment a capture starts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HeldKeys {
     pub shift: bool,
@@ -209,7 +174,6 @@ pub fn held_keys() -> HeldKeys {
     }
 }
 
-/// Debug builds: the keys [`drive_from_env`] pretends are held.
 #[cfg(debug_assertions)]
 static HARNESS_KEYS: std::sync::Mutex<Option<HeldKeys>> = std::sync::Mutex::new(None);
 
@@ -283,8 +247,6 @@ fn parse_harness_spec(spec: &str) -> Vec<(String, HeldKeys)> {
         .collect()
 }
 
-/// The drop shadow drawn when the system's own is not in the capture: a
-/// Gaussian-blurred copy of the window's rectangle, nudged down.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowStyle {
     pub sigma: f32,
@@ -293,7 +255,6 @@ pub struct ShadowStyle {
 }
 
 impl ShadowStyle {
-    /// In points; [`Self::scaled`] takes it to pixels.
     pub const POINTS: Self = Self {
         sigma: 14.,
         offset_y: 10.,
@@ -308,13 +269,11 @@ impl ShadowStyle {
         }
     }
 
-    /// How far the shadow reaches past the window: three sigmas.
     fn reach(self) -> u32 {
         (self.sigma * 3.).ceil().max(0.) as u32
     }
 }
 
-/// Room around the window image, in pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Margins {
     pub left: u32,
@@ -323,20 +282,15 @@ pub struct Margins {
     pub bottom: u32,
 }
 
-/// Where everything goes on the finished image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
     pub width: u32,
     pub height: u32,
-    /// The window image's top-left.
     pub window_x: u32,
     pub window_y: u32,
-    /// The room the drawn shadow needs, inside the padding.
     pub shadow: Margins,
 }
 
-/// `window` is the capture's size, including the system shadow when it has
-/// one. `drawn_shadow` is the shadow this module draws, if any.
 pub fn layout(window: (u32, u32), padding_px: u32, drawn_shadow: Option<ShadowStyle>) -> Layout {
     let shadow = drawn_shadow
         .map(|style| {
@@ -359,12 +313,6 @@ pub fn layout(window: (u32, u32), padding_px: u32, drawn_shadow: Option<ShadowSt
     }
 }
 
-/// Place `window` on its background. `has_system_shadow` says the capture
-/// already carries one; `frame` is the window's own size in pixels, without
-/// that shadow, which the padding is measured against; `scale` is pixels per
-/// point on the window's display; `wallpaper` is what
-/// [`Background::Wallpaper`] draws, falling back to transparent when it could
-/// not be had.
 pub fn compose(
     window: &RgbaImage,
     has_system_shadow: bool,
@@ -406,7 +354,6 @@ pub fn compose(
     canvas
 }
 
-/// Scale `image` to cover `width` x `height`, cropping the overflow evenly.
 pub fn cover(image: &RgbImage, width: u32, height: u32) -> RgbImage {
     let (source_w, source_h) = image.dimensions();
     if source_w == 0 || source_h == 0 || width == 0 || height == 0 {
@@ -436,7 +383,6 @@ pub fn cover(image: &RgbImage, width: u32, height: u32) -> RgbImage {
     image::imageops::crop_imm(&scaled, x, y, width, height).to_image()
 }
 
-/// Straight-alpha source-over of one pixel.
 pub fn blend_pixel(dst: &mut [u8; 4], src: [u8; 4]) {
     let src_a = u32::from(src[3]);
     if src_a == 0 {
@@ -447,7 +393,6 @@ pub fn blend_pixel(dst: &mut [u8; 4], src: [u8; 4]) {
         return;
     }
     let dst_a = u32::from(dst[3]);
-    // Everything in 0..=255*255.
     let under = dst_a * (255 - src_a);
     let out_a = src_a * 255 + under;
     if out_a == 0 {
@@ -475,8 +420,6 @@ fn blend_image(canvas: &mut RgbaImage, top: &RgbaImage, x: u32, y: u32) {
     }
 }
 
-/// How much of a Gaussian-blurred span `[start, end)` lands on each pixel of
-/// `0..len`: the blur of a box, which is a difference of two error functions.
 pub fn blurred_span(len: u32, start: f32, end: f32, sigma: f32) -> Vec<f32> {
     let sigma = sigma.max(0.01);
     let denom = sigma * std::f32::consts::SQRT_2;
@@ -522,7 +465,6 @@ pub fn erf(x: f32) -> f32 {
     sign * (1. - poly * (-x * x).exp()) as f32
 }
 
-/// Pixels per point on `window`'s display.
 pub fn window_scale(id: &scap_targets::WindowId) -> f32 {
     scap_targets::Window::from_id(id)
         .and_then(|window| window.display())
@@ -534,7 +476,6 @@ pub fn window_scale(id: &scap_targets::WindowId) -> f32 {
         .unwrap_or(1.)
 }
 
-/// What `original.png` was placed with, beside the bare window.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SidecarMeta {
@@ -546,8 +487,6 @@ pub struct SidecarMeta {
     pub window_y: u32,
 }
 
-/// Capture `target` (a window) and place it per `settings`. Also returns the
-/// bare capture and its placement when the two differ.
 pub async fn capture(
     target: cap_recording::sources::screen_capture::ScreenCaptureTarget,
     settings: Settings,
@@ -619,8 +558,6 @@ pub async fn capture(
     .context("the window placement task died")
 }
 
-/// Keep the bare window beside the finished image. Best effort: the
-/// screenshot is complete without it.
 pub fn write_sidecar(bundle: &Path, window: RgbaImage, meta: &SidecarMeta) {
     let write = || -> anyhow::Result<()> {
         let json = serde_json::to_vec_pretty(meta)?;
@@ -705,7 +642,6 @@ mod tests {
         assert_eq!(clamp_padding(11), 10);
         assert_eq!(clamp_padding(29), 30);
         assert_eq!(clamp_padding(5000), PADDING_MAX);
-        // Seven stops.
         assert_eq!(PADDING_MAX / PADDING_STEP + 1, 7);
         let stored = Settings::from_section(&section(json!({ PADDING_KEY: 9999 })));
         assert_eq!(stored.padding, PADDING_MAX);
@@ -729,7 +665,6 @@ mod tests {
         assert_eq!(optioned.background, Background::Wallpaper);
         assert!(!optioned.shadow);
 
-        // Option never turns a shadow on.
         let off = Settings {
             shadow: false,
             ..settings
@@ -762,7 +697,6 @@ mod tests {
             opacity: 0.5,
         };
         let shadowed = layout((100, 50), 30, Some(style));
-        // Three sigmas each side, the downward offset moved from top to bottom.
         assert_eq!(
             shadowed.shadow,
             Margins {
@@ -815,7 +749,6 @@ mod tests {
         let out = compose(&win, false, (20, 20), 1., settings, Some(&wallpaper));
         assert_eq!(out.dimensions(), (24, 24));
         assert_eq!(out.get_pixel(0, 0).0, [0, 0, 255, 255]);
-        // The transparent corner shows the wallpaper.
         assert_eq!(out.get_pixel(2, 2).0, [0, 0, 255, 255]);
         assert_eq!(out.get_pixel(3, 2).0, [200, 0, 0, 255]);
         assert_eq!(out.get_pixel(12, 12).0, [200, 0, 0, 255]);
@@ -888,7 +821,6 @@ mod tests {
             compose(&win, false, (200, 100), 2., settings, None).dimensions(),
             (220, 120)
         );
-        // A system shadow's margins do not count towards the window's size.
         let shadowed = window(260, 160, [1, 2, 3, 255]);
         let with_shadow = Settings {
             shadow: true,
@@ -921,14 +853,11 @@ mod tests {
             padding: 0,
             shadow: true,
         };
-        // The capture already has the system's shadow: nothing is added.
         let with_system = compose(&win, true, (20, 20), 1., settings, None);
         assert_eq!(with_system, win);
-        // Without it, room is made and a shadow is drawn.
         let drawn = compose(&win, false, (20, 20), 1., settings, None);
         assert!(drawn.width() > win.width());
         let layout = layout((20, 20), 0, Some(ShadowStyle::POINTS));
-        // Darker below the window than above it: the shadow falls down.
         let below = drawn
             .get_pixel(layout.window_x + 10, layout.window_y + 20 + 6)
             .0[3];
@@ -936,12 +865,10 @@ mod tests {
             .get_pixel(layout.window_x + 10, layout.window_y.saturating_sub(6))
             .0[3];
         assert!(below > above, "below {below}, above {above}");
-        // The window itself stays opaque and unchanged.
         assert_eq!(
             drawn.get_pixel(layout.window_x + 5, layout.window_y + 5).0,
             [255, 255, 255, 255]
         );
-        // The far corner is clear.
         assert_eq!(drawn.get_pixel(0, 0).0[3], 0);
     }
 
@@ -949,11 +876,9 @@ mod tests {
     fn blurred_span_is_full_inside_half_at_the_edge_and_empty_far_away() {
         let span = blurred_span(200, 50., 150., 5.);
         assert!((span[100] - 1.).abs() < 1e-4);
-        // The pixel straddling the edge is about half covered.
         assert!((span[50] - 0.5).abs() < 0.1, "{}", span[50]);
         assert!(span[0] < 1e-4);
         assert!(span[199] < 1e-4);
-        // Symmetric about the span's centre.
         assert!((span[40] - span[159]).abs() < 1e-4);
     }
 
@@ -973,12 +898,10 @@ mod tests {
         assert!((i32::from(dst[0]) - 128).abs() <= 1);
         assert!((i32::from(dst[2]) - 127).abs() <= 1);
 
-        // Over nothing, a half-transparent pixel keeps its own colour.
         let mut empty = [0, 0, 0, 0];
         blend_pixel(&mut empty, [10, 200, 30, 100]);
         assert_eq!(empty, [10, 200, 30, 100]);
 
-        // Transparent source changes nothing; opaque source replaces.
         let mut keep = [1, 2, 3, 4];
         blend_pixel(&mut keep, [9, 9, 9, 0]);
         assert_eq!(keep, [1, 2, 3, 4]);
@@ -994,13 +917,11 @@ mod tests {
         }
         let out = cover(&wide, 10, 10);
         assert_eq!(out.dimensions(), (10, 10));
-        // The middle quarter of the wide image survives.
         let first = out.get_pixel(0, 5).0[0];
         let last = out.get_pixel(9, 5).0[0];
         assert!((14..=16).contains(&first), "{first}");
         assert!((23..=25).contains(&last), "{last}");
 
-        // Upscaling a small image still fills.
         let small = RgbImage::from_pixel(2, 2, image::Rgb([7, 7, 7]));
         assert_eq!(cover(&small, 30, 20).get_pixel(29, 19).0, [7, 7, 7]);
     }

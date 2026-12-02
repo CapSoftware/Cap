@@ -1,6 +1,3 @@
-//! Settings › Screenshots: window screenshot output, the wallpaper, and
-//! desktop icons. The page's library list stays below these.
-
 use gpui::{
     AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, MouseDownEvent,
     MouseMoveEvent, ParentElement as _, Pixels, Point, StatefulInteractiveElement as _,
@@ -17,19 +14,15 @@ use crate::{
     window_shot::{self, Background},
 };
 
-/// What these sections show, read once when Settings opens and kept in step
-/// with every write.
 pub struct CaptureOutputState {
     window: window_shot::Settings,
     wallpaper: capture_wallpaper::Settings,
     hide_while_capturing: bool,
     padding_track: ui::SliderTrack,
-    /// The padding while the slider is held; stored on release.
     padding_draft: Option<u32>,
 }
 
 impl Default for CaptureOutputState {
-    /// Every setting at its default, without reading the store.
     fn default() -> Self {
         Self {
             window: window_shot::Settings::default(),
@@ -208,8 +201,6 @@ impl SettingsWindow {
         }
     }
 
-    /// While the padding slider is held the whole window follows the
-    /// pointer; the value is stored once, on release.
     pub(crate) fn render_capture_output_drag_layer(
         &self,
         cx: &mut Context<Self>,

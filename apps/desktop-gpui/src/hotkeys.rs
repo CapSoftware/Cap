@@ -153,8 +153,6 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
             ModePlan::Picker(TargetType::Area, selected.for_recording())
         }
         HotkeyAction::ScreenshotArea => ModePlan::Picker(TargetType::Area, Mode::Screenshot),
-        // Hover to highlight, click to capture: the same picker the tray and
-        // the main window open.
         HotkeyAction::ScreenshotWindow => ModePlan::Picker(TargetType::Window, Mode::Screenshot),
         HotkeyAction::ScreenshotDisplay => ModePlan::Capture,
         HotkeyAction::CycleRecordingMode => ModePlan::Select(match selected {

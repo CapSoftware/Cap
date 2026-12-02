@@ -1,8 +1,3 @@
-//! Screenshot mode's window picker: the window under the pointer gets a flat
-//! blue tint, the pointer becomes a camera, the rest of the screen is left as
-//! it is, and a click captures the window. Windows behind others and windows
-//! of inactive apps are picked the same way.
-
 use gpui::{
     App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px, rgb,
@@ -11,7 +6,6 @@ use gpui::{
 use super::{AreaRect, OverlayWindow};
 use crate::theme::Theme;
 
-/// The tint follows the window's own corners.
 const CORNER_RADIUS: f32 = if cfg!(target_os = "macos") {
     10.
 } else if cfg!(target_os = "windows") {
@@ -20,7 +14,6 @@ const CORNER_RADIUS: f32 = if cfg!(target_os = "macos") {
     0.
 };
 
-/// The system accent blue.
 const TINT: u32 = 0x007A_FF;
 const TINT_ALPHA: f32 = 0.15;
 
@@ -78,8 +71,6 @@ fn highlight(bounds: AreaRect) -> impl IntoElement {
         .bg(Theme::with_alpha(rgb(TINT), TINT_ALPHA))
 }
 
-/// A small camera, dark ink inside a light outline like the drawing pen, so
-/// it reads over any window.
 #[cfg(target_os = "macos")]
 mod camera_cursor {
     use objc2::rc::Retained;

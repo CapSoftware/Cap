@@ -63,8 +63,6 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
     capture(target, window_shot, cx);
 }
 
-/// How a window screenshot is placed: the settings with Shift and Option
-/// applied, and the wallpaper to place it on.
 #[derive(Clone)]
 struct WindowShotPlan {
     settings: crate::window_shot::Settings,

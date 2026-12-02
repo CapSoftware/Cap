@@ -1,16 +1,3 @@
-//! Hide desktop icons: by hand from the tray, menu or a shortcut, and
-//! automatically while a screenshot is being taken.
-//!
-//! - **macOS**: a window per display just above the icons' level, showing
-//!   the wallpaper ([`crate::capture_wallpaper`]). It covers the icons and
-//!   widgets and sits below every app window. Files dropped on it go to the
-//!   Desktop folder, and double-clicking it shows the icons again. With
-//!   "Update wallpaper when switching Spaces" on, the picture follows the
-//!   Space.
-//! - **Windows**: the desktop's icon list is hidden and shown. Cap puts it
-//!   back when it quits, and on the next launch if it did not get to.
-//! - **Linux**: not offered.
-
 #[cfg(any(target_os = "macos", test))]
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
@@ -23,11 +10,8 @@ use crate::store;
 
 pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
-/// Off by default: covering the desktop is a change people should choose.
 pub const WHILE_CAPTURING_KEY: &str = "hideDesktopIconsWhileCapturing";
 
-/// How long a capture waits for the icons to go before taking the picture
-/// anyway.
 pub const COVER_TIMEOUT: Duration = Duration::from_millis(600);
 
 const RELEASE_POLL: Duration = Duration::from_millis(300);
@@ -42,19 +26,12 @@ pub fn hide_while_capturing() -> bool {
 
 #[derive(Default)]
 struct DesktopIcons {
-    /// Hidden from the tray, menu or shortcut.
     by_user: bool,
-    /// Hidden because a screenshot is being chosen or taken.
     for_capture: bool,
     captures_in_flight: u32,
-    /// A watcher releases `for_capture` once the picker is gone and nothing
-    /// is capturing.
     watching: bool,
-    /// Told once the icons are gone.
     waiting: Vec<flume::Sender<()>>,
-    /// The icons are hidden, or on their way.
     shown: bool,
-    /// The covers have drawn: the icons are gone from the screen.
     painted: bool,
     #[cfg(target_os = "macos")]
     covers: Vec<gpui::WindowHandle<IconCover>>,
@@ -68,7 +45,6 @@ fn state(cx: &mut App) -> &mut DesktopIcons {
     cx.default_global::<DesktopIcons>()
 }
 
-/// Whether the user has hidden the icons (the tray's label follows this).
 pub fn hidden_by_user(cx: &App) -> bool {
     cx.try_global::<DesktopIcons>()
         .is_some_and(|state| state.by_user)
@@ -92,7 +68,6 @@ pub fn set_hidden(hidden: bool, cx: &mut App) {
     crate::tray::refresh_desktop_icons(cx);
 }
 
-/// The screenshot picker opened.
 pub fn picker_opened(cx: &mut App) {
     if !hide_while_capturing() {
         return;
@@ -102,8 +77,6 @@ pub fn picker_opened(cx: &mut App) {
     watch_for_release(cx);
 }
 
-/// A screenshot is about to be taken. When the icons still have to go, the
-/// receiver resolves once they have.
 pub fn begin_capture(cx: &mut App) -> Option<flume::Receiver<()>> {
     if !hide_while_capturing() {
         return None;
@@ -121,7 +94,6 @@ pub fn begin_capture(cx: &mut App) -> Option<flume::Receiver<()>> {
     pending
 }
 
-/// The screenshot from [`begin_capture`] is done, or failed.
 pub fn end_capture(cx: &mut App) {
     let state = state(cx);
     state.captures_in_flight = state.captures_in_flight.saturating_sub(1);
@@ -187,8 +159,6 @@ fn mark_painted(cx: &mut App) {
         let _ = waiter.send(());
     }
 }
-
-// -- Windows: the desktop's icon list ------------------------------------
 
 #[cfg(target_os = "windows")]
 fn show(cx: &mut App) {
@@ -312,7 +282,6 @@ mod windows_listview {
         }
     }
 
-    /// True when the list was found and changed.
     pub fn set_visible(visible: bool) -> bool {
         let Some(list) = icon_list() else {
             tracing::warn!("the desktop icon list was not found");
@@ -328,15 +297,11 @@ mod windows_listview {
     }
 }
 
-// -- Linux: nothing ------------------------------------------------------
-
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn show(_cx: &mut App) {}
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn hide(_cx: &mut App) {}
-
-// -- macOS: the wallpaper covers -----------------------------------------
 
 #[cfg(target_os = "macos")]
 pub struct IconCover {
@@ -344,7 +309,6 @@ pub struct IconCover {
     fill: Option<CoverFill>,
 }
 
-/// What a cover shows. A plain colour is a fill, not a stretched pixel.
 #[cfg(target_os = "macos")]
 #[derive(Clone)]
 enum CoverFill {
@@ -453,7 +417,6 @@ fn show(cx: &mut App) {
     }
     state(cx).covers = opened.iter().map(|(handle, _)| *handle).collect();
     if opened.is_empty() {
-        // Nothing to wait for.
         mark_painted(cx);
         return;
     }
@@ -528,8 +491,6 @@ fn hide(cx: &mut App) {
     }
 }
 
-/// Stays put in Mission Control and on every Space, and out of the window
-/// cycle.
 #[cfg(target_os = "macos")]
 fn set_desktop_behavior(window: &gpui::Window) {
     use objc2_app_kit::NSWindowCollectionBehavior;
@@ -561,7 +522,6 @@ fn cover_fill(
     ))))
 }
 
-/// gpui's images are BGRA.
 #[cfg(any(target_os = "macos", test))]
 pub fn bgra_from_rgb(rgb: &image::RgbImage) -> image::RgbaImage {
     let (width, height) = rgb.dimensions();
@@ -572,8 +532,6 @@ pub fn bgra_from_rgb(rgb: &image::RgbImage) -> image::RgbaImage {
     image::RgbaImage::from_raw(width, height, bgra).unwrap_or_default()
 }
 
-/// Refreshes the covers' picture when the Space changes, if the setting
-/// asks for it.
 #[cfg(target_os = "macos")]
 fn observe_spaces(cx: &mut App) {
     use objc2_app_kit::{NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification};
@@ -629,7 +587,6 @@ fn observe_spaces(cx: &mut App) {
     .detach();
 }
 
-/// The covers picked up a new wallpaper setting.
 pub fn wallpaper_changed(cx: &mut App) {
     #[cfg(target_os = "macos")]
     if state(cx).shown {
@@ -640,8 +597,6 @@ pub fn wallpaper_changed(cx: &mut App) {
     let _ = cx;
 }
 
-/// Files dropped on the hidden desktop land in the Desktop folder, moved
-/// like Finder moves them, or copied from another volume.
 #[cfg(target_os = "macos")]
 fn move_to_desktop(paths: &[PathBuf]) {
     let Some(desktop) = dirs_desktop() else {
@@ -679,7 +634,6 @@ fn dirs_desktop() -> Option<PathBuf> {
         .filter(|desktop| desktop.is_dir())
 }
 
-/// `name`, or `name 2`, `name 3`... when taken, keeping the extension.
 #[cfg(any(target_os = "macos", test))]
 pub fn unique_destination(folder: &Path, name: &Path) -> PathBuf {
     let first = folder.join(name);

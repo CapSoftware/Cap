@@ -912,7 +912,6 @@ impl SettingsWindow {
 
 const SCREENSHOT_SHORTCUTS: [&str; 3] = ["screenshotArea", "screenshotWindow", "screenshotDisplay"];
 
-/// Listed with the screenshot shortcuts where desktop icons can be hidden.
 const DESKTOP_ICON_SHORTCUTS: &[&str] = if crate::desktop_icons::SUPPORTED {
     &[crate::hotkeys::DESKTOP_ICONS_HOTKEY]
 } else {

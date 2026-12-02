@@ -3261,20 +3261,13 @@ mod bgrx_ssse3_tests {
     }
 }
 
-/// A window screenshot as it came off the capture.
 pub struct WindowScreenshot {
-    /// RGBA: transparent around the window's rounded corners, and around the
-    /// shadow when it has one.
     pub image: DynamicImage,
-    /// The system's own drop shadow is drawn into `image` around the window,
-    /// so the caller must not draw another.
+    /// The system's own shadow is already in `image`; the caller must not
+    /// draw another.
     pub has_system_shadow: bool,
 }
 
-/// A window screenshot with the system's own drop shadow when `with_shadow`
-/// and the platform draws one into its window images (macOS). Everywhere
-/// else, and whenever that capture fails, this is [`capture_screenshot`]:
-/// the bare window, and the caller draws a shadow if it wants one.
 pub async fn capture_window_screenshot(
     target: ScreenCaptureTarget,
     with_shadow: bool,
@@ -3351,9 +3344,6 @@ fn unpremultiply_rgba(image: &mut RgbaImage) {
     }
 }
 
-/// The desktop picture on `display` exactly as the window server draws it on
-/// the current Space, without the icons, widgets or windows above it. `None`
-/// when nothing sits below the desktop icons' level on that display.
 #[cfg(target_os = "macos")]
 pub fn capture_desktop_wallpaper(display: &scap_targets::DisplayId) -> Option<RgbImage> {
     use core_foundation::{
@@ -3442,12 +3432,7 @@ mod window_screenshot_tests {
         let mut image = RgbaImage::from_raw(
             4,
             1,
-            vec![
-                100, 50, 0, 128, // half covered
-                0, 0, 0, 0, // empty
-                7, 8, 9, 0, // garbage under zero alpha
-                10, 20, 30, 255, // opaque
-            ],
+            vec![100, 50, 0, 128, 0, 0, 0, 0, 7, 8, 9, 0, 10, 20, 30, 255],
         )
         .unwrap();
         unpremultiply_rgba(&mut image);

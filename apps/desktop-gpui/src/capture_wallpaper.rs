@@ -1,13 +1,3 @@
-//! The wallpaper screenshots use: behind window screenshots, and as the
-//! cover that hides desktop icons ([`crate::desktop_icons`]).
-//!
-//! - **Desktop**: what the desktop shows. On macOS the window server's own
-//!   wallpaper layer for the display and the current Space, so dynamic and
-//!   per-Space pictures come out as they look. Elsewhere the desktop picture
-//!   file.
-//! - **Image**: a file the user chose, scaled to fill.
-//! - **Color**: one plain colour.
-
 use std::path::{Path, PathBuf};
 
 use image::RgbImage;
@@ -22,7 +12,6 @@ pub const FOLLOWS_SPACES_KEY: &str = "captureWallpaperFollowsSpaces";
 
 pub const DEFAULT_COLOR: [u8; 3] = [0x1F, 0x6F, 0xEB];
 
-/// The plain colours offered in Settings.
 pub const SWATCHES: [[u8; 3]; 6] = [
     DEFAULT_COLOR,
     [0x2B, 0x2D, 0x31],
@@ -58,7 +47,6 @@ impl Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Desktop,
-    /// `None` until a file is chosen; draws as the desktop until then.
     Image(Option<PathBuf>),
     Color([u8; 3]),
 }
@@ -76,7 +64,6 @@ impl Source {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub source: Source,
-    /// Re-read the desktop's wallpaper when the Space changes (macOS).
     pub follows_spaces: bool,
 }
 
@@ -126,8 +113,6 @@ impl Settings {
         }
     }
 
-    /// The stored colour, kept while another kind is picked so switching
-    /// back finds it.
     pub fn stored_color(section: &Map<String, Value>) -> [u8; 3] {
         section
             .get(COLOR_KEY)

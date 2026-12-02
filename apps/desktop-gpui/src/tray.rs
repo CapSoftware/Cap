@@ -725,8 +725,6 @@ fn current_menu_entries(cx: &App, mode: Mode, previous: &[PreviousItem]) -> Vec<
     entries
 }
 
-/// "Hide Desktop Icons" or "Show Desktop Icons", in a group of its own after
-/// the capture rows.
 fn insert_desktop_icons(entries: &mut Vec<Entry>, hidden: bool) {
     if !crate::desktop_icons::SUPPORTED {
         return;
@@ -753,7 +751,6 @@ fn insert_desktop_icons(entries: &mut Vec<Entry>, hidden: bool) {
     entries.insert(last_capture + 1, Entry::Separator);
 }
 
-/// The desktop icons were hidden or shown: the row's label follows.
 pub fn refresh_desktop_icons(cx: &mut App) {
     refresh_menu(cx);
 }
