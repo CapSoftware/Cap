@@ -1141,25 +1141,36 @@ async fn wait_for_studio_finish(
         "Recording is still finishing; waiting up to {}s for it to save: {path}",
         STUDIO_FINISH_WAIT.as_secs()
     );
-    match tokio::time::timeout(STUDIO_FINISH_WAIT, finishing.wait()).await {
-        Ok(outcome) => {
+    let waiting = std::time::Instant::now();
+    let finished = tokio::select! {
+        biased;
+        finished = tokio::time::timeout(STUDIO_FINISH_WAIT, finishing.wait()) => finished.ok(),
+        () = finishing.stalled() => None,
+    };
+    match finished {
+        Some(outcome) => {
             if outcome.result.is_ok() {
                 eprintln!("Recording finished saving: {path}");
             }
             outcome
         }
-        Err(_) => {
+        None => {
             STUDIO_STILL_FINISHING.store(true, std::sync::atomic::Ordering::SeqCst);
             studio_recording::StudioStopOutcome {
                 capture_stopped: false,
-                result: Err(format!(
-                    "Recording is still finishing after {}s. Nothing was discarded; it will be recovered when it is next exported (cap export \"{path}\") or opened in Cap",
-                    STUDIO_FINISH_WAIT.as_secs()
-                )),
+                result: Err(still_finishing_message(waiting.elapsed(), &path)),
                 finishing: None,
             }
         }
     }
+}
+
+#[cfg(windows)]
+fn still_finishing_message(waited: Duration, path: &str) -> String {
+    format!(
+        "Recording is still finishing after {}s. Nothing was discarded; it will be recovered when it is next exported (cap export \"{path}\") or opened in Cap",
+        waited.as_secs()
+    )
 }
 
 /// Ends the process after `report` once `cap record` has given up waiting
@@ -1637,11 +1648,29 @@ fn persist_instant_recording_meta(
         .map_err(|e| format!("Failed to save instant project config: {e}"))
 }
 
+fn screen_stopped_updating_warning(at: Duration) -> String {
+    let seconds = at.as_secs();
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    let time = if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    };
+    format!(
+        "warning: the graphics driver stopped or restarted during this recording; the picture stops changing at {time}, sound is complete"
+    )
+}
+
 fn emit_stopped(
     format: OutputFormat,
     completed: &CompletedRecording,
     reason: Option<StopReason>,
 ) -> Result<(), String> {
+    if let CompletedRecording::Studio(recording) = completed
+        && let Some(at) = recording.screen_stopped_updating_at
+    {
+        eprintln!("{}", screen_stopped_updating_warning(at));
+    }
     let recording_meta_exists = completed
         .project_path()
         .join("recording-meta.json")
@@ -1851,6 +1880,17 @@ fn emit_record_event(format: OutputFormat, event: &RecordEvent<'_>) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_stop_warning_names_the_time_on_the_recording() {
+        assert_eq!(
+            screen_stopped_updating_warning(Duration::from_millis(20_900)),
+            "warning: the graphics driver stopped or restarted during this recording; the picture stops changing at 0:20, sound is complete"
+        );
+        assert!(
+            screen_stopped_updating_warning(Duration::from_secs(3_725)).contains(" at 1:02:05,")
+        );
+    }
 
     #[test]
     fn detached_worker_receives_the_video_encoder_choice() {

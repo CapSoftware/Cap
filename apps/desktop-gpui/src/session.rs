@@ -438,8 +438,15 @@ pub struct RecordingSession {
     pub storage_notice: Option<String>,
     /// The last recording stopped because what it captured went away.
     pub capture_source_lost: bool,
+    /// Where the picture of the last recording stops changing, when screen
+    /// capture lost its device and the recording carried on without it.
+    pub screen_stopped_updating: Option<Duration>,
     /// Stop handed the app back while the last recording was still saving.
     pub recording_still_saving: bool,
+    /// That recording stopped making progress, so it is not expected to
+    /// finish saving in this session.
+    #[cfg(windows)]
+    pub recording_save_stalled: bool,
     stopped_for_low_storage: bool,
     stopped_elapsed: Option<Duration>,
     /// The config of the live (or last) recording, kept for restart.
@@ -533,7 +540,10 @@ impl RecordingSession {
             storage_warning: false,
             storage_notice: None,
             capture_source_lost: false,
+            screen_stopped_updating: None,
             recording_still_saving: false,
+            #[cfg(windows)]
+            recording_save_stalled: false,
             stopped_for_low_storage: false,
             stopped_elapsed: None,
             last_config: None,
@@ -844,7 +854,12 @@ impl RecordingSession {
         self.storage_warning = false;
         self.storage_notice = None;
         self.capture_source_lost = false;
+        self.screen_stopped_updating = None;
         self.recording_still_saving = false;
+        #[cfg(windows)]
+        {
+            self.recording_save_stalled = false;
+        }
         self.stopped_for_low_storage = false;
         self.stopped_elapsed = None;
         self.last_config = Some(config.clone());
@@ -1679,6 +1694,14 @@ impl RecordingSession {
                         // never does that, so it goes with the placeholder it
                         // was standing in for.
                         tracing::info!(dir = %project_dir.display(), "recording finished");
+                        this.screen_stopped_updating =
+                            crate::recording::take_screen_stopped_updating(&project_dir);
+                        if let Some(at) = this.screen_stopped_updating {
+                            tracing::warn!(
+                                at_secs = at.as_secs_f64(),
+                                "screen capture lost its device during the recording; telling the user where the picture stops changing"
+                            );
+                        }
                         stop_sound.call_once(|| AppSound::StopRecording.play());
                         if low_storage {
                             this.storage_notice = Some(tr::dialog::storage::stopped_saved().into());
@@ -1715,6 +1738,18 @@ impl RecordingSession {
                         tracing::warn!("Studio recording is still saving; the app is free for a new recording");
                         this.capture_source_lost = false;
                         this.recording_still_saving = true;
+                        this.recording_save_stalled = false;
+                    }
+                    #[cfg(windows)]
+                    Ok(Err(error))
+                        if error
+                            .chain()
+                            .any(|cause| cause.is::<crate::recording::StudioSaveStalled>()) =>
+                    {
+                        tracing::warn!("Studio recording stopped making progress while saving; the app is free for a new recording");
+                        this.capture_source_lost = false;
+                        this.recording_still_saving = true;
+                        this.recording_save_stalled = true;
                     }
                     Ok(Err(error)) => {
                         tracing::error!("recording failed to stop cleanly: {error:#}");

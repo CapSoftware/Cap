@@ -453,7 +453,42 @@ class LibraryModelTest {
     }
 
     @Test
-    fun anEmptyPageEndsThePaging() = runBlocking {
+    fun anEmptyPageWithMoreToComeLoadsTheNextOne() = runBlocking {
+        val model = model { request ->
+            when (pageNumber(request)) {
+                1 -> pageOf(1..30, page = 1, total = 90, hasMore = true)
+                2 -> pageOf(IntRange.EMPTY, page = 2, total = 90, hasMore = true)
+                else -> pageOf(61..90, page = 3, total = 90, hasMore = false)
+            }
+        }
+        model.loadIfNeeded().join()
+
+        checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
+
+        assertEquals(listOf(1, 2, 3), checkNotNull(server).requests.map(::pageNumber))
+        assertEquals(ids(1..30) + ids(61..90), model.ids)
+        assertEquals(false, model.hasMore)
+    }
+
+    @Test
+    fun anEmptyFirstPageWithMoreToComeLoadsTheNextOne() = runBlocking {
+        val model = model { request ->
+            when (pageNumber(request)) {
+                1 -> pageOf(IntRange.EMPTY, page = 1, total = 60, hasMore = true)
+                else -> pageOf(31..60, page = 2, total = 60, hasMore = false)
+            }
+        }
+
+        model.loadIfNeeded().join()
+
+        assertEquals(listOf(1, 2), checkNotNull(server).requests.map(::pageNumber))
+        assertEquals(ids(31..60), model.ids)
+        assertEquals(false, model.hasMore)
+        assertEquals(false, model.isLoadingMore)
+    }
+
+    @Test
+    fun anEmptyPageThatDoesNotMoveOnEndsThePaging() = runBlocking {
         val model = model { request ->
             if (pageNumber(request) == 1) {
                 pageOf(1..30, page = 1, total = 45, hasMore = true)
@@ -465,6 +500,7 @@ class LibraryModelTest {
 
         checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
 
+        assertEquals(listOf(1, 2, 3), checkNotNull(server).requests.map(::pageNumber))
         assertEquals(false, model.hasMore)
         assertEquals(ids(1..30), model.ids)
     }
@@ -731,6 +767,51 @@ class LibraryModelTest {
     }
 
     @Test
+    fun theOtherCapsAreStillPolledWhenTheRefreshAfterAFinishedCapFails() = runBlocking {
+        val model = model { request ->
+            when {
+                isStatuses(request) && request.body.contains("\"a\"") ->
+                    json(Samples.statuses("a" to null, "b" to Samples.processing(40)))
+                isStatuses(request) -> json(Samples.statuses("b" to Samples.processing(70)))
+                listRequests() == 1 -> processingPage("a", "b")
+                else -> json("{}", status = 500)
+            }
+        }
+        model.loadIfNeeded().join()
+
+        assertEquals(false, model.pollOnce())
+        assertEquals(listOf(null, 40.0), model.progress)
+        assertEquals(false, model.pollOnce())
+
+        assertEquals(listOf(null, 70.0), model.progress)
+        assertEquals(1, checkNotNull(server).requests.count { it.body == """{"ids":["b"]}""" })
+        assertEquals(3, listRequests())
+    }
+
+    @Test
+    fun theRefreshAfterTheLastFinishedCapIsTriedAgainUntilItArrives() = runBlocking {
+        val model = model { request ->
+            when {
+                isStatuses(request) -> json(Samples.statuses("a" to null))
+                listRequests() == 1 -> processingPage("a")
+                listRequests() == 2 -> json("{}", status = 500)
+                else -> json(Samples.page(listOf(Samples.cap("a", title = "Ready"))))
+            }
+        }
+        model.loadIfNeeded().join()
+
+        assertEquals(false, model.pollOnce())
+        assertEquals("Cap a", model.caps.single().title)
+        assertTrue(model.pollOnce())
+
+        assertEquals(3, listRequests())
+        assertEquals(1, statusRequests())
+        assertEquals("Ready", model.caps.single().title)
+        assertTrue(model.pollOnce())
+        assertEquals(3, listRequests())
+    }
+
+    @Test
     fun aCapWhoseUploadIsCompleteRefreshesTheList() = runBlocking {
         val model = model { request ->
             when {
@@ -882,6 +963,26 @@ class LibraryModelTest {
         model.loadIfNeeded().join()
         assertTrue(model.isPolling)
         assertEquals(1, listRequests())
+    }
+
+    @Test
+    fun aListThatArrivesAfterThePauseDoesNotStartPolling() = runBlocking {
+        val held = Held(processingPage("a"))
+        val model = model { request ->
+            if (isStatuses(request)) json(Samples.statuses("a" to Samples.processing(40)))
+            else held.answer()
+        }
+        val load = model.loadIfNeeded()
+        held.arrived.await()
+
+        model.pausePolling()
+        held.release.complete(Unit)
+        load.join()
+        assertEquals(listOf("a"), model.ids)
+        assertEquals(false, model.isPolling)
+
+        clock.advance(1.minutes)
+        assertEquals(0, statusRequests())
     }
 
     @Test

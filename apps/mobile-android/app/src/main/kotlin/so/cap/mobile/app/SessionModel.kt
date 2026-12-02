@@ -14,6 +14,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.builtins.serializer
 import so.cap.kit.Bootstrap
 import so.cap.kit.CapApi
@@ -59,6 +61,7 @@ class SessionModel(
     private val libraries = mutableMapOf<LibraryKey, LibraryModel>()
     private val edits = CapEdits()
     private val deleting = mutableSetOf<String>()
+    private val visibilityWrites = mutableMapOf<String, Mutex>()
 
     val organizationId: String?
         get() = bootstrap?.let { it.activeOrganizationId ?: it.user.activeOrganizationId }
@@ -199,7 +202,9 @@ class SessionModel(
         private set
 
     val canCreateFolder: Boolean
-        get() = libraryScope == LibraryScope.Personal || selectedSpace?.canManage == true
+        get() =
+            !isSwitchingOrganization &&
+                (libraryScope == LibraryScope.Personal || selectedSpace?.canManage == true)
 
     fun beginFolder() {
         if (canCreateFolder) folderDraft = FolderDraft(libraryScope)
@@ -213,7 +218,7 @@ class SessionModel(
         val draft = folderDraft ?: return null
         val organization = organizationId ?: return null
         val name = draft.name.text.trim().toString()
-        if (name.isEmpty() || draft.isSaving) return null
+        if (name.isEmpty() || draft.isSaving || isSwitchingOrganization) return null
         draft.isSaving = true
         draft.error = null
         return scope.launch {
@@ -236,24 +241,34 @@ class SessionModel(
         libraries.values.forEach { library ->
             library.update(cap.id) { it.copy(isPublic = isPublic) }
         }
-        return scope.launch {
-            try {
-                val updated = api.updateSharing(id, isPublic)
-                if (!edits.visibilitySaved(cap.id, token, updated.isPublic)) return@launch
-                libraries.values.forEach { library -> library.update(cap.id) { updated } }
-                if (updated.isPublic && updated.linkRestricted == true) {
-                    toasts.show("Only your organization's emails can view", R.drawable.ic_public)
-                } else if (isPublic) {
-                    toasts.show("Anyone with the link can view", R.drawable.ic_public)
-                } else {
-                    toasts.show("Only you and your team can view", R.drawable.ic_lock)
+        val writes = visibilityWrites.getOrPut(cap.id) { Mutex() }
+        return scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            writes.withLock {
+                try {
+                    val updated = api.updateSharing(id, isPublic)
+                    if (!edits.visibilitySaved(cap.id, token, updated.isPublic)) return@withLock
+                    libraries.values.toList().forEach { library ->
+                        library.update(cap.id) { updated }
+                        library.saveSnapshot()
+                    }
+                    if (updated.isPublic && updated.linkRestricted == true) {
+                        toasts.show(
+                            "Only your organization's emails can view",
+                            R.drawable.ic_public,
+                        )
+                    } else if (isPublic) {
+                        toasts.show("Anyone with the link can view", R.drawable.ic_public)
+                    } else {
+                        toasts.show("Only you and your team can view", R.drawable.ic_lock)
+                    }
+                } catch (failure: CapApiException) {
+                    val shown = edits.visibilityFailed(cap.id, token) ?: return@withLock
+                    libraries.values.toList().forEach { library ->
+                        library.update(cap.id) { it.copy(isPublic = shown) }
+                        library.saveSnapshot()
+                    }
+                    toasts.show(failure.error)
                 }
-            } catch (failure: CapApiException) {
-                val shown = edits.visibilityFailed(cap.id, token) ?: return@launch
-                libraries.values.forEach { library ->
-                    library.update(cap.id) { it.copy(isPublic = shown) }
-                }
-                toasts.show(failure.error)
             }
         }
     }
@@ -269,7 +284,10 @@ class SessionModel(
             try {
                 api.deleteCap(id)
                 edits.deleted(cap.id)
-                libraries.values.forEach { it.remove(cap.id) }
+                libraries.values.toList().forEach {
+                    it.remove(cap.id)
+                    it.saveSnapshot()
+                }
                 toasts.show("Cap deleted", R.drawable.ic_delete)
             } catch (failure: CapApiException) {
                 toasts.show(failure.error)
