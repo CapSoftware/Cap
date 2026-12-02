@@ -280,6 +280,15 @@ pub fn first_shown(first: usize, selected: usize, fits: usize) -> usize {
     }
 }
 
+/// Whole cards to scroll for this much wheel travel, keeping the remainder so
+/// a slow trackpad gesture still adds up.
+pub fn wheel_cards(carry: &mut f32, travel: f32) -> isize {
+    *carry += travel;
+    let steps = (*carry / SCROLL_PER_CARD).trunc();
+    *carry -= steps * SCROLL_PER_CARD;
+    steps as isize
+}
+
 /// How long ago, in the steps the caption under each card uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ago {
@@ -744,6 +753,8 @@ const SLIDE: Duration = Duration::from_millis(200);
 /// Cards decoded on either side of what is in view.
 const DECODE_AHEAD: usize = 4;
 const DRAG_THRESHOLD: f32 = 5.;
+/// Wheel or trackpad travel that moves the row by one card.
+const SCROLL_PER_CARD: f32 = 64.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Popup {
@@ -820,6 +831,10 @@ pub struct HistoryView {
     popup: Option<Popup>,
     press: Option<Press>,
     now: f64,
+    /// Only the newest scan's result is applied.
+    scan: u64,
+    /// Wheel movement not yet turned into whole cards.
+    scroll_carry: f32,
 }
 
 impl HistoryView {
@@ -848,12 +863,16 @@ impl HistoryView {
             popup: None,
             press: None,
             now: now_millis(),
+            scan: 0,
+            scroll_carry: 0.,
         };
         view.rescan(cx);
         view
     }
 
     fn rescan(&mut self, cx: &mut Context<Self>) {
+        self.scan += 1;
+        let generation = self.scan;
         let prefs = self.prefs.clone();
         cx.spawn(async move |this, cx| {
             let now = now_millis();
@@ -862,6 +881,9 @@ impl HistoryView {
                 .spawn(async move { scan(&prefs, now) })
                 .await;
             this.update(cx, |view, cx| {
+                if view.scan != generation {
+                    return;
+                }
                 view.loaded = true;
                 view.now = now;
                 view.in_window = items;
@@ -1195,8 +1217,10 @@ impl HistoryView {
 
     fn on_scroll(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(20.));
-        let amount = -(f32::from(delta.x) + f32::from(delta.y));
-        let steps = (amount / CARD_STEP * 2.).round() as isize;
+        let steps = wheel_cards(
+            &mut self.scroll_carry,
+            -(f32::from(delta.x) + f32::from(delta.y)),
+        );
         if steps == 0 {
             return;
         }
@@ -2220,5 +2244,15 @@ mod tests {
         }
         let labels: Vec<_> = Keep::ALL.iter().map(|keep| keep.label()).collect();
         assert_eq!(labels, ["Never", "1 day", "3 days", "1 week", "1 month"]);
+    }
+
+    #[test]
+    fn slow_wheel_travel_adds_up_to_whole_cards() {
+        let mut carry = 0.;
+        let moved: isize = (0..20).map(|_| wheel_cards(&mut carry, 10.)).sum();
+        assert_eq!(moved, 3);
+        assert_eq!(carry, 200. - 3. * SCROLL_PER_CARD);
+        assert_eq!(wheel_cards(&mut carry, -200.), -3);
+        assert_eq!(wheel_cards(&mut carry, 130.), 2);
     }
 }
