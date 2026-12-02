@@ -185,8 +185,10 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Install NDK and CMake
-        run: ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --install "ndk;30.0.16248370" "cmake;4.1.2"
+      - name: Setup Android SDK, NDK and CMake
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools ndk;30.0.16248370 cmake;4.1.2
 
       - name: Check, test and build
         working-directory: apps/mobile-android
