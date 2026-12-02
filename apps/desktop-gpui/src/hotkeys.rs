@@ -51,6 +51,7 @@ pub enum HotkeyAction {
     ScreenshotDisplay,
     ScreenshotWindow,
     ScreenshotArea,
+    AllInOne,
     AddRecordingMarker,
     ToggleDrawing,
     ToggleMeetingNotes,
@@ -62,7 +63,7 @@ pub const MEETING_TOGGLE_HOTKEY: &str = "toggleMeetingNotes";
 pub const MEETING_OPEN_HOTKEY: &str = "openMeetingNotes";
 pub const NEW_NOTE_HOTKEY: &str = "newNote";
 
-const ACTION_KEYS: [(&str, HotkeyAction); 19] = [
+const ACTION_KEYS: [(&str, HotkeyAction); 20] = [
     ("startRecording", HotkeyAction::StartRecording),
     ("startStudioRecording", HotkeyAction::StartStudioRecording),
     ("startInstantRecording", HotkeyAction::StartInstantRecording),
@@ -86,6 +87,7 @@ const ACTION_KEYS: [(&str, HotkeyAction); 19] = [
     ("screenshotDisplay", HotkeyAction::ScreenshotDisplay),
     ("screenshotWindow", HotkeyAction::ScreenshotWindow),
     ("screenshotArea", HotkeyAction::ScreenshotArea),
+    (crate::all_in_one::HOTKEY, HotkeyAction::AllInOne),
     (
         store::RECORDING_MARKER_HOTKEY,
         HotkeyAction::AddRecordingMarker,
@@ -150,7 +152,9 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
             ModePlan::Picker(TargetType::Area, selected.for_recording())
         }
         HotkeyAction::ScreenshotArea => ModePlan::Picker(TargetType::Area, Mode::Screenshot),
-        HotkeyAction::ScreenshotDisplay | HotkeyAction::ScreenshotWindow => ModePlan::Capture,
+        HotkeyAction::ScreenshotDisplay
+        | HotkeyAction::ScreenshotWindow
+        | HotkeyAction::AllInOne => ModePlan::Capture,
         HotkeyAction::CycleRecordingMode => ModePlan::Select(match selected {
             Mode::Studio => Mode::Instant,
             Mode::Instant => Mode::Screenshot,
@@ -1141,6 +1145,7 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
         | HotkeyAction::ScreenshotArea => {
             tracing::error!(?action, "mode shortcut reached the modeless dispatch");
         }
+        HotkeyAction::AllInOne => crate::all_in_one::open(cx),
         HotkeyAction::ToggleMeetingNotes => crate::meetings_ui::live::toggle(cx),
         // Asked for from another app: the notes come forward, not only
         // their window (macOS keeps the app that was in front otherwise).
@@ -1544,9 +1549,9 @@ mod tests {
                     HotkeyAction::ScreenshotArea => {
                         ModePlan::Picker(TargetType::Area, Mode::Screenshot)
                     }
-                    HotkeyAction::ScreenshotWindow | HotkeyAction::ScreenshotDisplay => {
-                        ModePlan::Capture
-                    }
+                    HotkeyAction::ScreenshotWindow
+                    | HotkeyAction::ScreenshotDisplay
+                    | HotkeyAction::AllInOne => ModePlan::Capture,
                     HotkeyAction::CycleRecordingMode => ModePlan::Select(match selected {
                         Mode::Studio => Mode::Instant,
                         Mode::Instant => Mode::Screenshot,

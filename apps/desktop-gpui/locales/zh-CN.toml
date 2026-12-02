@@ -4664,3 +4664,39 @@ editor = "在编辑器中打开"
 heading = "截图之后"
 set_up = "设置"
 shortcuts = "键盘快捷键"
+
+[all_in_one]
+tray = "All-In-One"
+
+[all_in_one.mode]
+area = "区域"
+fullscreen = "全屏"
+record = "录制"
+scrolling = "滚动"
+text = "文字"
+timer = "定时"
+window = "窗口"
+
+[all_in_one.hint]
+area = "截取区域"
+fullscreen = "截取全屏"
+key = "快捷键：{key}"
+not_available = "暂不可用"
+record = "录制屏幕"
+scrolling = "滚动截图"
+text = "识别文字"
+timer = "自拍定时器"
+window = "截取窗口"
+
+[all_in_one.ratio]
+freeform = "自由"
+title = "宽高比"
+
+[all_in_one.settings]
+description = "一个快捷键即可打开区域选择，旁边附带所有截图模式。"
+effect = "选择区域并使用所有截图模式"
+remember = "记住上次的选择"
+remember_description = "打开时已选中上次的区域。"
+sentence = "选择区域并使用所有截图模式。"
+shortcut = "All-In-One"
+title = "All-In-One"

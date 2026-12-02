@@ -73,6 +73,7 @@ pub enum TrayItem {
     ScreenshotDisplay,
     ScreenshotWindow,
     ScreenshotArea,
+    AllInOne,
     ImportMedia,
     ViewAllRecordings,
     ViewAllScreenshots,
@@ -154,6 +155,10 @@ const ROW_ICON_SOURCES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/window.svg") as &[u8],
     ),
     ("area", include_bytes!("../assets/icons/area.svg") as &[u8]),
+    (
+        "all_in_one",
+        include_bytes!("../assets/icons/corners.svg") as &[u8],
+    ),
     (
         "screenshot",
         include_bytes!("../assets/icons/screenshot.svg") as &[u8],
@@ -243,6 +248,7 @@ fn row_symbol(item: &TrayItem) -> Option<&'static str> {
         TrayItem::RecordWindow | TrayItem::ScreenshotWindow => Some(window_symbol),
         TrayItem::RecordArea | TrayItem::ScreenshotArea => Some("rectangle.dashed"),
         TrayItem::TakeScreenshot => Some("camera.on.rectangle"),
+        TrayItem::AllInOne => Some("camera.viewfinder"),
         TrayItem::ImportMedia => Some("square.and.arrow.down"),
         TrayItem::OpenSettings => Some("gear"),
         _ => None,
@@ -605,6 +611,11 @@ pub fn build_menu(mode: Mode, previous: &[PreviousItem], version: &str) -> Vec<E
         entries.push(Entry::Separator);
     }
 
+    entries.push(Entry::icon_item(
+        tr::all_in_one::tray(),
+        TrayItem::AllInOne,
+        "all_in_one",
+    ));
     for target in [TargetType::Display, TargetType::Window, TargetType::Area] {
         entries.push(capture_entry(target, mode));
     }
@@ -681,6 +692,7 @@ fn hotkey_action(item: &TrayItem) -> Option<HotkeyAction> {
         }
         TrayItem::ScreenshotWindow => Some(HotkeyAction::ScreenshotWindow),
         TrayItem::ScreenshotArea => Some(HotkeyAction::ScreenshotArea),
+        TrayItem::AllInOne => Some(HotkeyAction::AllInOne),
         TrayItem::MeetingToggle => Some(HotkeyAction::ToggleMeetingNotes),
         TrayItem::MeetingOpenNotes => Some(HotkeyAction::OpenMeetingNotes),
         TrayItem::MeetingNewNote => Some(HotkeyAction::NewNote),
@@ -800,6 +812,7 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
         TrayItem::TakeScreenshot | TrayItem::ScreenshotDisplay => take_display_screenshot(cx),
         TrayItem::ScreenshotWindow => app_windows::arm_screenshot_picker(TargetType::Window, cx),
         TrayItem::ScreenshotArea => app_windows::arm_screenshot_picker(TargetType::Area, cx),
+        TrayItem::AllInOne => crate::all_in_one::open(cx),
         // `TrayItem::ImportVideo` (`src-tauri/src/tray.rs:839-911`): one
         // picker over both media filters, routed by extension.
         TrayItem::ImportMedia => crate::import::pick_and_import_media(cx),
@@ -2795,6 +2808,7 @@ mod tests {
             TrayItem::ScreenshotDisplay,
             TrayItem::ScreenshotWindow,
             TrayItem::ScreenshotArea,
+            TrayItem::AllInOne,
             TrayItem::TakeScreenshot,
             TrayItem::ImportMedia,
             TrayItem::OpenSettings,

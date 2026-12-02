@@ -4664,3 +4664,39 @@ editor = "Im Editor öffnen"
 heading = "Nach einem Bildschirmfoto"
 set_up = "Einrichten"
 shortcuts = "Tastenkürzel"
+
+[all_in_one]
+tray = "All-In-One"
+
+[all_in_one.mode]
+area = "Bereich"
+fullscreen = "Vollbild"
+record = "Aufnahme"
+scrolling = "Scrollen"
+text = "Text"
+timer = "Timer"
+window = "Fenster"
+
+[all_in_one.hint]
+area = "Bereich erfassen"
+fullscreen = "Vollbild erfassen"
+key = "Tastenkürzel: {key}"
+not_available = "Noch nicht verfügbar"
+record = "Bildschirm aufnehmen"
+scrolling = "Scrollende Erfassung"
+text = "Text erfassen"
+timer = "Selbstauslöser"
+window = "Fenster erfassen"
+
+[all_in_one.ratio]
+freeform = "Frei"
+title = "Seitenverhältnis"
+
+[all_in_one.settings]
+description = "Ein Tastenkürzel öffnet eine Bereichsauswahl mit allen Aufnahmemodi daneben."
+effect = "einen Bereich mit allen Aufnahmemodi zur Hand auszuwählen"
+remember = "Letzte Auswahl merken"
+remember_description = "Mit dem zuletzt gewählten Bereich öffnen."
+sentence = "Bereich mit allen Aufnahmemodi zur Hand auswählen."
+shortcut = "All-In-One"
+title = "All-In-One"

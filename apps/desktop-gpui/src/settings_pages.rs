@@ -912,6 +912,8 @@ impl SettingsWindow {
 
 const SCREENSHOT_SHORTCUTS: [&str; 3] = ["screenshotArea", "screenshotWindow", "screenshotDisplay"];
 
+const ALL_IN_ONE_SHORTCUTS: [&str; 1] = [crate::all_in_one::HOTKEY];
+
 const RECORDING_SHORTCUTS: [&str; 8] = [
     "startRecording",
     "startStudioRecording",
@@ -952,6 +954,7 @@ const SHORTCUT_SAVED_NOTICE: std::time::Duration = std::time::Duration::from_sec
 fn page_shortcuts() -> impl Iterator<Item = &'static str> {
     SCREENSHOT_SHORTCUTS
         .iter()
+        .chain(ALL_IN_ONE_SHORTCUTS.iter())
         .chain(RECORDING_SHORTCUTS.iter())
         .chain(WHILE_RECORDING_SHORTCUTS.iter())
         .chain(MEETING_SHORTCUTS.iter())
@@ -1129,6 +1132,7 @@ fn shortcut_label(action: &str) -> &'static str {
         "screenshotArea" => tr::settings::shortcuts::label::screenshot_area(),
         "screenshotWindow" => tr::settings::shortcuts::label::screenshot_window(),
         "screenshotDisplay" => tr::settings::shortcuts::label::screenshot_display(),
+        crate::all_in_one::HOTKEY => tr::all_in_one::settings::shortcut(),
         "startRecording" => tr::settings::shortcuts::label::start_selected(),
         "startStudioRecording" => tr::settings::shortcuts::label::start_studio(),
         "startInstantRecording" => tr::settings::shortcuts::label::start_instant(),
@@ -1227,6 +1231,10 @@ fn shortcut_effect(
                 phrase: tr::settings::shortcuts::effect::screenshot_display_save,
                 sentence: tr::settings::shortcuts::sentence::screenshot_display_save,
             },
+        },
+        crate::all_in_one::HOTKEY => ShortcutEffect {
+            phrase: tr::all_in_one::settings::effect,
+            sentence: tr::all_in_one::settings::sentence,
         },
         "startStudioRecording" => studio_start_effect(settings),
         "startInstantRecording" => instant_start_effect(settings),
@@ -1777,6 +1785,26 @@ impl SettingsWindow {
             ),
         );
 
+        let mut all_in_one = rows_for(&ALL_IN_ONE_SHORTCUTS, cx);
+        all_in_one.push(
+            self.setting_row(
+                tr::all_in_one::settings::remember(),
+                Some(tr::all_in_one::settings::remember_description()),
+                self.toggle(
+                    "all-in-one-remember",
+                    tr::all_in_one::settings::remember(),
+                    crate::all_in_one::remember_last_selection(),
+                    cx,
+                    |_, cx| {
+                        let enabled = !crate::all_in_one::remember_last_selection();
+                        crate::all_in_one::set_remember_last_selection(enabled);
+                        cx.notify();
+                    },
+                )
+                .into_any_element(),
+            ),
+        );
+
         let mut recording = rows_for(&RECORDING_SHORTCUTS, cx);
         recording.push(
             self.render_outcome_panel(
@@ -1894,6 +1922,13 @@ impl SettingsWindow {
                 Some(tr::settings::shortcuts::screenshots_description()),
                 None,
                 vec![card("shortcuts-screenshots", screenshots, cx)],
+            )
+            .into_any_element(),
+            self.section(
+                tr::all_in_one::settings::title(),
+                Some(tr::all_in_one::settings::description()),
+                None,
+                vec![card("shortcuts-all-in-one", all_in_one, cx)],
             )
             .into_any_element(),
             self.section(
@@ -8485,14 +8520,8 @@ mod tests {
 
     #[test]
     fn every_hotkey_action_appears_once_with_a_label_and_effect() {
-        let shown: Vec<&str> = SCREENSHOT_SHORTCUTS
-            .iter()
-            .chain(RECORDING_SHORTCUTS.iter())
-            .chain(WHILE_RECORDING_SHORTCUTS.iter())
-            .chain(MEETING_SHORTCUTS.iter())
-            .copied()
-            .collect();
-        assert_eq!(shown.len(), 18 + usize::from(crate::live_draw::SUPPORTED));
+        let shown: Vec<&str> = page_shortcuts().collect();
+        assert_eq!(shown.len(), 19 + usize::from(crate::live_draw::SUPPORTED));
         let settings = store::GeneralSettings::default();
         for action in &shown {
             assert_eq!(shown.iter().filter(|other| *other == action).count(), 1);

@@ -4664,3 +4664,39 @@ editor = "Ouvrir dans l'éditeur"
 heading = "Après une capture"
 set_up = "Configurer"
 shortcuts = "Raccourcis clavier"
+
+[all_in_one]
+tray = "All-In-One"
+
+[all_in_one.mode]
+area = "Zone"
+fullscreen = "Plein écran"
+record = "Enregistrer"
+scrolling = "Défilement"
+text = "Texte"
+timer = "Minuteur"
+window = "Fenêtre"
+
+[all_in_one.hint]
+area = "Capturer une zone"
+fullscreen = "Capturer le plein écran"
+key = "Raccourci : {key}"
+not_available = "Pas encore disponible"
+record = "Enregistrer l'écran"
+scrolling = "Capture avec défilement"
+text = "Capturer du texte"
+timer = "Retardateur"
+window = "Capturer une fenêtre"
+
+[all_in_one.ratio]
+freeform = "Libre"
+title = "Format"
+
+[all_in_one.settings]
+description = "Un raccourci ouvre une sélection de zone avec tous les modes de capture à côté."
+effect = "sélectionner une zone avec tous les modes de capture à portée de main"
+remember = "Mémoriser la dernière sélection"
+remember_description = "Ouvrir avec la zone de la dernière fois déjà sélectionnée."
+sentence = "Sélectionner une zone avec tous les modes de capture à portée de main."
+shortcut = "All-In-One"
+title = "All-In-One"

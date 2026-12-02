@@ -4666,3 +4666,39 @@ editor = "Open in editor"
 heading = "After a screenshot"
 set_up = "Set up"
 shortcuts = "Keyboard shortcuts"
+
+[all_in_one]
+tray = "All-In-One"
+
+[all_in_one.mode]
+area = "Area"
+fullscreen = "Fullscreen"
+record = "Record"
+scrolling = "Scrolling"
+text = "Text"
+timer = "Timer"
+window = "Window"
+
+[all_in_one.hint]
+area = "Capture area"
+fullscreen = "Capture fullscreen"
+key = { text = "Shortcut: {key}", context = "Tooltip line under a capture mode button; {key} is a single letter such as A." }
+not_available = "Not available yet"
+record = "Record screen"
+scrolling = "Scrolling capture"
+text = "Capture text"
+timer = "Self-timer"
+window = "Capture window"
+
+[all_in_one.ratio]
+freeform = { text = "Freeform", context = "Aspect ratio menu item with no ratio locked." }
+title = "Aspect ratio"
+
+[all_in_one.settings]
+description = "One shortcut opens an area selection with every capture mode next to it."
+effect = "select an area with every capture mode at hand"
+remember = "Remember last selection"
+remember_description = "Open with last time's area already selected."
+sentence = "Select an area with every capture mode at hand."
+shortcut = "All-In-One"
+title = "All-In-One"

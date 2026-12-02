@@ -4664,3 +4664,39 @@ editor = "एडिटर में खोलें"
 heading = "स्क्रीनशॉट के बाद"
 set_up = "सेट करें"
 shortcuts = "कीबोर्ड शॉर्टकट"
+
+[all_in_one]
+tray = "All-In-One"
+
+[all_in_one.mode]
+area = "क्षेत्र"
+fullscreen = "फ़ुलस्क्रीन"
+record = "रिकॉर्ड"
+scrolling = "स्क्रॉलिंग"
+text = "टेक्स्ट"
+timer = "टाइमर"
+window = "विंडो"
+
+[all_in_one.hint]
+area = "क्षेत्र कैप्चर करें"
+fullscreen = "फ़ुलस्क्रीन कैप्चर करें"
+key = "शॉर्टकट: {key}"
+not_available = "अभी उपलब्ध नहीं"
+record = "स्क्रीन रिकॉर्ड करें"
+scrolling = "स्क्रॉलिंग कैप्चर"
+text = "टेक्स्ट कैप्चर करें"
+timer = "सेल्फ़-टाइमर"
+window = "विंडो कैप्चर करें"
+
+[all_in_one.ratio]
+freeform = "फ़्री"
+title = "आस्पेक्ट रेशियो"
+
+[all_in_one.settings]
+description = "एक शॉर्टकट से क्षेत्र चुनने का विकल्प खुलता है, साथ में हर कैप्चर मोड।"
+effect = "हर कैप्चर मोड के साथ क्षेत्र चुनें"
+remember = "पिछला चयन याद रखें"
+remember_description = "पिछली बार का क्षेत्र पहले से चुना हुआ खोलें।"
+sentence = "हर कैप्चर मोड के साथ क्षेत्र चुनें।"
+shortcut = "All-In-One"
+title = "All-In-One"

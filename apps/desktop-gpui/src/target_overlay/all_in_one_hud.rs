@@ -1,0 +1,564 @@
+//! The All-In-One HUD: a layer the Area overlay draws over its selection
+//! while an All-In-One session is open (`crate::all_in_one`). It takes the
+//! place of the area toolbar and the Start cluster; the selection itself
+//! (drawing, handles, snapping, nudging) is the overlay's own.
+
+use super::*;
+use crate::all_in_one::{self, HudKey, HudMode, RememberedArea, SizeEdit, SizeField};
+
+const BUTTON_WIDTH: f32 = 68.;
+const BUTTON_HEIGHT: f32 = 52.;
+const PILL_PADDING: f32 = 6.;
+const PILL_HEIGHT: f32 = BUTTON_HEIGHT + PILL_PADDING * 2.;
+const PILL_RADIUS: f32 = 18.;
+const PILL_GAP: f32 = 12.;
+const DIVIDER_WIDTH: f32 = 9.;
+const MODE_BAR_WIDTH: f32 = BUTTON_WIDTH * 7. + DIVIDER_WIDTH * 2. + PILL_PADDING * 2.;
+const FIELD_WIDTH: f32 = 64.;
+const SIZE_PILL_WIDTH: f32 = 268.;
+const HUD_WIDTH: f32 = MODE_BAR_WIDTH + PILL_GAP + SIZE_PILL_WIDTH;
+
+/// The HUD's own state on one display's overlay.
+#[derive(Default)]
+pub(super) struct Hud {
+    edit: Option<SizeEdit>,
+    ratio_menu: Option<crate::ui::MenuState>,
+}
+
+fn mode_id(mode: HudMode) -> &'static str {
+    match mode {
+        HudMode::Area => "aio-area",
+        HudMode::Fullscreen => "aio-fullscreen",
+        HudMode::Window => "aio-window",
+        HudMode::Scrolling => "aio-scrolling",
+        HudMode::Timer => "aio-timer",
+        HudMode::Text => "aio-text",
+        HudMode::Record => "aio-record",
+    }
+}
+
+fn mode_icon(mode: HudMode) -> &'static str {
+    match mode {
+        HudMode::Area => "icons/corners.svg",
+        HudMode::Fullscreen => "icons/monitor.svg",
+        HudMode::Window => "icons/app-window-mac.svg",
+        HudMode::Scrolling => "icons/arrow-down.svg",
+        HudMode::Timer => "icons/timer.svg",
+        HudMode::Text => "icons/type.svg",
+        HudMode::Record => "icons/video.svg",
+    }
+}
+
+fn mode_label(mode: HudMode) -> &'static str {
+    match mode {
+        HudMode::Area => tr::all_in_one::mode::area(),
+        HudMode::Fullscreen => tr::all_in_one::mode::fullscreen(),
+        HudMode::Window => tr::all_in_one::mode::window(),
+        HudMode::Scrolling => tr::all_in_one::mode::scrolling(),
+        HudMode::Timer => tr::all_in_one::mode::timer(),
+        HudMode::Text => tr::all_in_one::mode::text(),
+        HudMode::Record => tr::all_in_one::mode::record(),
+    }
+}
+
+fn mode_title(mode: HudMode) -> &'static str {
+    match mode {
+        HudMode::Area => tr::all_in_one::hint::area(),
+        HudMode::Fullscreen => tr::all_in_one::hint::fullscreen(),
+        HudMode::Window => tr::all_in_one::hint::window(),
+        HudMode::Scrolling => tr::all_in_one::hint::scrolling(),
+        HudMode::Timer => tr::all_in_one::hint::timer(),
+        HudMode::Text => tr::all_in_one::hint::text(),
+        HudMode::Record => tr::all_in_one::hint::record(),
+    }
+}
+
+fn ratio_label(ratio: Option<(u32, u32)>) -> String {
+    match ratio {
+        Some((width, height)) => format!("{width}:{height}"),
+        None => tr::all_in_one::ratio::freeform().to_string(),
+    }
+}
+
+/// Whether `screen` is the display a remembered selection was made on. The
+/// UUID decides when both sides have one, as it does for a locked area.
+fn screen_owns(screen: &AreaScreen, saved: &RememberedArea) -> bool {
+    match (saved.screen_uuid.as_deref(), screen.uuid.as_deref()) {
+        (Some(saved), Some(current)) => saved == current,
+        _ => saved.screen_id == screen.id,
+    }
+}
+
+impl OverlayWindow {
+    /// A new overlay in an All-In-One session opens on last time's
+    /// selection (when it was on this display and the setting is on) at the
+    /// HUD's ratio, unlocked.
+    pub(super) fn seed_all_in_one(&mut self, cx: &App) {
+        if !all_in_one::active(cx) {
+            return;
+        }
+        self.area_locked = false;
+        self.area_ratio = all_in_one::stored_ratio();
+        self.crop = all_in_one::last_selection()
+            .filter(|saved| screen_owns(&self.area_screen, saved))
+            .map(|saved| saved.bounds.clamped(self.display_size))
+            .filter(|bounds| bounds.is_valid_for(SCREENSHOT_MIN_SIZE));
+        self.area_camera_pending = false;
+    }
+
+    pub(super) fn all_in_one_shown(&self, cx: &App) -> bool {
+        !self.recording_area
+            && all_in_one::active(cx)
+            && self.select.read(cx).mode == Some(TargetType::Area)
+    }
+
+    fn hud_remember(&self) {
+        if let Some(crop) = self.crop {
+            all_in_one::save_selection(&RememberedArea {
+                screen_id: self.area_screen.id.clone(),
+                screen_uuid: self.area_screen.uuid.clone(),
+                bounds: crop,
+            });
+        }
+    }
+
+    fn hud_mode_enabled(&self, mode: HudMode, cx: &App) -> bool {
+        !mode.uses_hook() || all_in_one::hook(mode, cx).is_some()
+    }
+
+    /// A mode button or key. Area, Scrolling, Timer and Text act on the
+    /// selection; Window and Record hand the selection to their pickers.
+    fn hud_pick(&mut self, mode: HudMode, cx: &mut Context<Self>) {
+        self.hud.ratio_menu = None;
+        self.hud_commit_edit(cx);
+        let area = self.target(cx);
+        match mode {
+            HudMode::Area => {
+                let Some(target) = area else { return };
+                self.hud_remember();
+                cx.defer(move |cx| crate::screenshot::take_screenshot(target, cx));
+            }
+            HudMode::Fullscreen => {
+                let target = ScreenCaptureTarget::Display {
+                    id: self.display_id.clone(),
+                };
+                cx.defer(move |cx| crate::screenshot::take_screenshot(target, cx));
+            }
+            HudMode::Window => cx.defer(|cx| {
+                all_in_one::end(cx);
+                app_windows::arm_screenshot_picker(TargetType::Window, cx);
+            }),
+            HudMode::Scrolling | HudMode::Timer | HudMode::Text => {
+                let Some(hook) = all_in_one::hook(mode, cx) else {
+                    return;
+                };
+                if area.is_some() {
+                    self.hud_remember();
+                }
+                let target = area.unwrap_or_else(|| ScreenCaptureTarget::Display {
+                    id: self.display_id.clone(),
+                });
+                cx.defer(move |cx| {
+                    all_in_one::end(cx);
+                    hook(target, cx);
+                });
+            }
+            HudMode::Record => {
+                if area.is_some() {
+                    self.hud_remember();
+                }
+                // The recording picker keeps this overlay and its selection;
+                // the camera follows the area once it is a recording one.
+                self.area_camera_pending = true;
+                cx.defer(|cx| {
+                    all_in_one::end(cx);
+                    let mode = Mode::from_store().for_recording();
+                    app_windows::arm_picker(TargetType::Area, mode, cx);
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn hud_copy(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.target(cx) else {
+            return;
+        };
+        self.hud_remember();
+        cx.defer(move |cx| all_in_one::copy_to_clipboard(target, cx));
+    }
+
+    fn hud_start_edit(&mut self, field: SizeField, cx: &mut Context<Self>) {
+        let Some(crop) = self.crop else { return };
+        self.hud.ratio_menu = None;
+        self.hud_commit_edit(cx);
+        let current = match field {
+            SizeField::Width => crop.width,
+            SizeField::Height => crop.height,
+        };
+        self.hud.edit = Some(SizeEdit::new(field, current));
+        cx.notify();
+    }
+
+    fn hud_commit_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.hud.edit.take() else {
+            return;
+        };
+        if let (Some(value), Some(crop)) = (edit.value(), self.crop) {
+            let resized =
+                all_in_one::resize(crop, edit.field, value, self.area_ratio, self.display_size);
+            if resized != crop {
+                self.reshape_area(resized, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn hud_open_ratio_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.hud_commit_edit(cx);
+        let items = self.hud_ratio_items();
+        self.hud.ratio_menu = Some(crate::ui::MenuState::new(position, &items));
+        cx.notify();
+    }
+
+    fn hud_ratio_items(&self) -> Vec<crate::ui::MenuItem> {
+        all_in_one::RATIOS
+            .iter()
+            .map(|ratio| crate::ui::MenuItem::new(ratio_label(*ratio), self.area_ratio == *ratio))
+            .collect()
+    }
+
+    fn hud_choose_ratio(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.hud.ratio_menu = None;
+        let Some(ratio) = all_in_one::RATIOS.get(index).copied() else {
+            cx.notify();
+            return;
+        };
+        self.area_ratio = ratio;
+        self.area_snapped = None;
+        all_in_one::store_ratio(ratio);
+        match (ratio, self.crop) {
+            (Some(ratio), Some(crop)) => {
+                self.reshape_area(all_in_one::apply_ratio(crop, ratio, self.display_size), cx)
+            }
+            _ => cx.notify(),
+        }
+    }
+
+    /// Keys while the HUD is up. False leaves the key to the picker, which
+    /// still nudges with the arrows and cancels with Escape.
+    pub(super) fn all_in_one_key(
+        &mut self,
+        keystroke: &gpui::Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.all_in_one_shown(cx) {
+            return false;
+        }
+        let key = keystroke.key.as_str();
+        if let Some(menu) = &mut self.hud.ratio_menu {
+            match menu.on_key(key) {
+                crate::ui::MenuKey::Commit(index) => self.hud_choose_ratio(index, cx),
+                crate::ui::MenuKey::Dismiss => {
+                    self.hud.ratio_menu = None;
+                    cx.notify();
+                }
+                crate::ui::MenuKey::Moved => cx.notify(),
+                crate::ui::MenuKey::Ignored => {}
+            }
+            return true;
+        }
+        if let Some(edit) = &mut self.hud.edit {
+            match key {
+                "escape" => self.hud.edit = None,
+                "enter" => self.hud_commit_edit(cx),
+                "tab" => {
+                    let next = edit.field.other();
+                    self.hud_start_edit(next, cx);
+                }
+                "backspace" => edit.backspace(),
+                _ => {
+                    let mut chars = key.chars();
+                    if let (Some(digit), None) = (chars.next(), chars.next()) {
+                        edit.push(digit);
+                    } else {
+                        // Arrows and the like keep the field open.
+                        return true;
+                    }
+                }
+            }
+            cx.notify();
+            return true;
+        }
+        let modifiers = &keystroke.modifiers;
+        let other = modifiers.alt
+            || modifiers.shift
+            || modifiers.function
+            || if cfg!(target_os = "macos") {
+                modifiers.control
+            } else {
+                modifiers.platform
+            };
+        match all_in_one::key_action(key, modifiers.secondary(), other) {
+            Some(HudKey::CopySelection) => self.hud_copy(cx),
+            Some(HudKey::Capture) => {
+                if self.drag.is_none() {
+                    self.hud_pick(HudMode::Area, cx);
+                }
+            }
+            Some(HudKey::Mode(mode)) => {
+                if self.drag.is_none() && self.hud_mode_enabled(mode, cx) {
+                    self.hud_pick(mode, cx);
+                }
+            }
+            None => return false,
+        }
+        true
+    }
+
+    pub(super) fn render_all_in_one_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let state = self.hud.ratio_menu.as_ref()?;
+        Some(
+            crate::ui::Menu::plain(&self.theme, "aio-ratio-menu", self.hud_ratio_items(), state)
+                .on_select(cx.listener(|this, index: &usize, _, cx| {
+                    this.hud_choose_ratio(*index, cx);
+                }))
+                .on_dismiss(cx.listener(|this, _, _, cx| {
+                    this.hud.ratio_menu = None;
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// Both pills, placed against the selection; nothing while the selection
+    /// is being drawn or dragged, so the pills never sit under the pointer.
+    pub(super) fn render_all_in_one(
+        &mut self,
+        shown: Option<AreaRect>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if self.drag.is_some() {
+            self.hud.edit = None;
+            self.hud.ratio_menu = None;
+            return None;
+        }
+        let work = self.controls_work_area.clamped(self.display_size);
+        let (x, y) = all_in_one::hud_position(shown, (HUD_WIDTH, PILL_HEIGHT), work);
+        Some(
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(HUD_WIDTH))
+                .h(px(PILL_HEIGHT))
+                .flex()
+                .gap(px(PILL_GAP))
+                .occlude()
+                .text_color(gpui::white())
+                .child(self.render_mode_bar(cx))
+                .child(self.render_size_pill(cx))
+                .into_any_element(),
+        )
+    }
+
+    fn hud_pill(&self) -> gpui::Div {
+        crate::ui::glass::pane_over(
+            crate::ui::glass::GlassKind::Regular,
+            true,
+            PILL_RADIUS,
+            &self.backdrop,
+        )
+        .h(px(PILL_HEIGHT))
+        .p(px(PILL_PADDING))
+        .flex()
+        .items_center()
+    }
+
+    fn hud_divider() -> gpui::Div {
+        div()
+            .w(px(DIVIDER_WIDTH))
+            .h(px(BUTTON_HEIGHT - 16.))
+            .flex_shrink_0()
+            .flex()
+            .justify_center()
+            .child(div().w(px(1.)).h_full().bg(gpui::hsla(0., 0., 1., 0.14)))
+    }
+
+    fn render_mode_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_area = self.target(cx).is_some();
+        let mut bar = self.hud_pill().w(px(MODE_BAR_WIDTH));
+        for mode in HudMode::BAR {
+            if mode.divider_before() {
+                bar = bar.child(Self::hud_divider());
+            }
+            let enabled = self.hud_mode_enabled(mode, cx);
+            // Area captures the selection, so it waits for one.
+            let ready = enabled && (mode != HudMode::Area || has_area);
+            let id = mode_id(mode);
+            let hint = if enabled {
+                Hint::new(mode_title(mode)).body(tr::all_in_one::hint::key(mode.key_label()))
+            } else {
+                Hint::new(mode_title(mode)).body(tr::all_in_one::hint::not_available())
+            };
+            let button = div()
+                .id(id)
+                .w(px(BUTTON_WIDTH))
+                .h(px(BUTTON_HEIGHT))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(5.))
+                .rounded(px(12.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .when(ready, |button| {
+                    button
+                        .cursor_pointer()
+                        .hover(|style| style.bg(gpui::hsla(0., 0., 1., 0.1)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.hud_pick(mode, cx);
+                        }))
+                })
+                .when(!ready, |button| button.opacity(0.4))
+                .child(
+                    svg()
+                        .path(mode_icon(mode))
+                        .size(px(20.))
+                        .text_color(gpui::hsla(0., 0., 1., 0.92)),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(gpui::hsla(0., 0., 1., 0.82))
+                        .whitespace_nowrap()
+                        .child(mode_label(mode)),
+                );
+            bar = bar.child(self.hinted(button, id, hint, cx));
+        }
+        bar
+    }
+
+    fn render_size_field(&self, field: SizeField, cx: &mut Context<Self>) -> impl IntoElement {
+        let value = self.crop.map(|crop| match field {
+            SizeField::Width => crop.width,
+            SizeField::Height => crop.height,
+        });
+        let edit = self.hud.edit.as_ref().filter(|edit| edit.field == field);
+        let text = match (edit, value) {
+            (Some(edit), _) => edit.text.clone(),
+            (None, Some(value)) => format!("{}", value.round() as u32),
+            (None, None) => "-".to_string(),
+        };
+        let id = match field {
+            SizeField::Width => "aio-width",
+            SizeField::Height => "aio-height",
+        };
+        div()
+            .id(id)
+            .w(px(FIELD_WIDTH))
+            .h(px(34.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(10.))
+            .bg(gpui::hsla(0., 0., 1., 0.08))
+            .border_1()
+            .border_color(if edit.is_some() {
+                gpui::hsla(0., 0., 1., 0.55)
+            } else {
+                gpui::hsla(0., 0., 1., 0.)
+            })
+            .text_size(px(15.))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(if value.is_some() {
+                gpui::hsla(0., 0., 1., 0.95)
+            } else {
+                gpui::hsla(0., 0., 1., 0.4)
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(value.is_some(), |field_box| {
+                field_box
+                    .cursor(gpui::CursorStyle::IBeam)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.hud_start_edit(field, cx);
+                    }))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .when(edit.is_some_and(|edit| edit.replace), |text_box| {
+                        text_box.bg(gpui::hsla(0.6, 0.8, 0.55, 0.45)).rounded(px(3.))
+                    })
+                    .child(text),
+            )
+            .when(edit.is_some_and(|edit| !edit.replace), |field_box| {
+                field_box.child(div().ml(px(1.)).w(px(1.5)).h(px(16.)).bg(gpui::white()))
+            })
+    }
+
+    fn render_size_pill(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let locked = self.area_ratio.is_some();
+        let ratio = div()
+            .id("aio-ratio")
+            .h(px(34.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .rounded(px(10.))
+            .cursor_pointer()
+            .when(locked, |button| button.bg(gpui::hsla(0., 0., 1., 0.12)))
+            .hover(|style| style.bg(gpui::hsla(0., 0., 1., 0.1)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.hud_open_ratio_menu(event.position(), cx);
+            }))
+            .child(
+                svg()
+                    .path("icons/crop.svg")
+                    .size(px(17.))
+                    .text_color(gpui::hsla(0., 0., 1., 0.92)),
+            )
+            .when(locked, |button| {
+                button.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(gpui::hsla(0., 0., 1., 0.85))
+                        .child(ratio_label(self.area_ratio)),
+                )
+            })
+            .child(
+                svg()
+                    .path("icons/chevron-down.svg")
+                    .size(px(11.))
+                    .text_color(gpui::hsla(0., 0., 1., 0.7)),
+            );
+        self.hud_pill()
+            .w(px(SIZE_PILL_WIDTH))
+            .gap(px(6.))
+            .pl(px(10.))
+            .child(self.render_size_field(SizeField::Width, cx))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(gpui::hsla(0., 0., 1., 0.55))
+                    .child("x"),
+            )
+            .child(self.render_size_field(SizeField::Height, cx))
+            .child(Self::hud_divider())
+            .child(self.hinted(
+                ratio,
+                "aio-ratio",
+                Hint::new(tr::all_in_one::ratio::title()),
+                cx,
+            ))
+    }
+}

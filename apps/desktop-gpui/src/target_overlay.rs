@@ -50,6 +50,8 @@ use crate::{
     ui::Hint,
 };
 
+mod all_in_one_hud;
+
 /// How often the cursor probe runs. The Tauri loop sleeps 50ms between
 /// `Display::get_containing_cursor` / `Window::get_topmost_at_cursor` reads;
 /// this one is a touch lazier because each probe walks the whole window list
@@ -1583,6 +1585,8 @@ pub struct OverlayWindow {
     /// When the area hint first drew since it was last hidden.
     selection_hint_started: Option<Instant>,
     selection_hint_redraw: Option<gpui::Task<()>>,
+    /// The All-In-One HUD drawn over the area while that session is open.
+    hud: all_in_one_hud::Hud,
     _main_subscription: Option<gpui::Subscription>,
 }
 
@@ -1711,7 +1715,7 @@ impl OverlayWindow {
             area_min_size(select.read(cx).recording_mode),
         );
 
-        Self {
+        let mut overlay = Self {
             theme,
             select,
             display_id: display.id(),
@@ -1763,8 +1767,11 @@ impl OverlayWindow {
             drawn_microphone_fill: Cell::new(None),
             selection_hint_started: None,
             selection_hint_redraw: None,
+            hud: all_in_one_hud::Hud::default(),
             _main_subscription: main_subscription,
-        }
+        };
+        overlay.seed_all_in_one(cx);
+        overlay
     }
 
     pub fn focus_handle(&self) -> gpui::FocusHandle {
@@ -2242,6 +2249,10 @@ impl Render for OverlayWindow {
                 // the overlays are up; here it is a plain key handler on the
                 // overlay that has focus (see the README deviation).
                 tracing::debug!(key = %event.keystroke.key, "overlay key");
+                if this.mode_menu.is_none() && this.all_in_one_key(&event.keystroke, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 // The mode menu takes its keys first, like the menus above.
                 if this.mode_menu.is_none() && this.area_key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
@@ -2296,6 +2307,7 @@ impl Render for OverlayWindow {
             .children(self.render_aspect_menu(cx))
             .children(self.render_window_menu(cx))
             .children(self.render_device_menu(cx))
+            .children(self.render_all_in_one_menu(cx))
             .children(hint)
             .into_any_element()
     }
@@ -3932,6 +3944,9 @@ impl OverlayWindow {
         if crop.is_none() && !interacting {
             root = root.child(self.render_selection_hint(hint_started, window, cx));
         }
+        if self.all_in_one_shown(cx) {
+            return root.children(self.render_all_in_one(shown, cx));
+        }
         root = root.child(self.render_area_toolbar(crop, valid, cx));
         if crop.is_some() {
             root.child(self.render_area_controls(shown, valid, cx))
@@ -5546,6 +5561,7 @@ impl OverlayWindow {
         if matches!(drag, AreaDrag::Draw { .. })
             && !clicked
             && self.select.read(cx).recording_mode == Mode::Screenshot
+            && !self.all_in_one_shown(cx)
             && let Some(target) = self.target(cx)
         {
             cx.defer(move |cx: &mut App| crate::screenshot::take_screenshot(target, cx));
