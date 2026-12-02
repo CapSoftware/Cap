@@ -23,6 +23,16 @@ use crate::{
 
 const RADIUS: f32 = 10.;
 const CORNER_BUTTON: f32 = 24.;
+
+/// Each corner glyph's drawn size, so the marks read at the reference's
+/// weights: a small ✕, a mid pencil and pin, a wide cloud.
+fn corner_glyph(icon: &str) -> f32 {
+    match icon {
+        "icons/x.svg" => 8.,
+        "icons/cloud-upload.svg" => 12.,
+        _ => 10.,
+    }
+}
 const CORNER_INSET: f32 = 5.;
 const DRAG_THRESHOLD: f32 = 4.;
 const PILL_HEIGHT: f32 = 29.;
@@ -245,10 +255,11 @@ impl CardView {
             .justify_center()
             .rounded_full()
             // Translucent like the reference, so the thumbnail tints it; a
-            // press darkens it about ten levels and holds while the pointer
-            // is dragged off, and releasing outside does nothing.
+            // press darkens it about twenty-five levels, like the pills, and
+            // holds while the pointer is dragged off; releasing outside does
+            // nothing.
             .bg(gpui::white().opacity(0.70))
-            .active(|style| style.bg(gpui::white().opacity(0.63)))
+            .active(|style| style.bg(gpui::white().opacity(0.49)))
             .on_mouse_down(MouseButton::Left, {
                 let pressed = self.control_pressed.clone();
                 move |_, _, _| pressed.set(true)
@@ -257,7 +268,7 @@ impl CardView {
             .child(
                 svg()
                     .path(icon)
-                    .size(px(12.))
+                    .size(px(corner_glyph(icon)))
                     .text_color(gpui::rgb(0x121212))
                     .group_hover(group.clone(), |style| style.text_color(gpui::rgb(0x353535))),
             )
