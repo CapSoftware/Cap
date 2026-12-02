@@ -5,6 +5,10 @@ import { videos } from "@cap/database/schema";
 import type { Video } from "@cap/web-domain";
 import { and, eq, isNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import {
+	PROCESSING_RETRY_RATE_MESSAGE,
+	processingRetryLimited,
+} from "@/lib/processing-retry-limit";
 
 export async function POST(
 	request: Request,
@@ -43,6 +47,13 @@ export async function POST(
 			return Response.json(
 				{ error: "Transcription is already in progress" },
 				{ status: 409 },
+			);
+		}
+
+		if (await processingRetryLimited(user.id, request.headers)) {
+			return Response.json(
+				{ error: PROCESSING_RETRY_RATE_MESSAGE },
+				{ status: 429 },
 			);
 		}
 
