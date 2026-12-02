@@ -8114,7 +8114,7 @@ pub fn screenshot_finished(
     cx: &mut App,
 ) {
     tracing::info!(
-        force_copy = options.force_copy,
+        copy_to_clipboard = options.copy_to_clipboard,
         skip_preset = options.skip_preset,
         "screenshot finished"
     );
@@ -8139,9 +8139,9 @@ pub fn screenshot_finished(
         .ok();
 
     let behaviour = crate::store::GeneralSettings::load().post_screenshot_behaviour;
-    // ⌃ held as the screenshot was taken: copy it, and nothing else the
-    // after-capture setting asks for.
-    if behaviour.copies() || options.force_copy {
+    // ⌃ held as the screenshot was taken: copy it whatever the after-capture
+    // setting says.
+    if behaviour.copies() || options.copy_to_clipboard {
         let copied = platform::copy_image_to_clipboard(png.clone(), cx);
         cx.spawn(async move |_| {
             if let Err(error) = copied.await {
@@ -8151,7 +8151,7 @@ pub fn screenshot_finished(
         .detach();
     }
 
-    if editor_choice.unwrap_or_else(|| !options.force_copy && behaviour.opens_editor()) {
+    if editor_choice.unwrap_or_else(|| behaviour.opens_editor()) {
         // The editor owns the foreground now, the way a stopped studio
         // recording hands off to the video editor; `screenshot_editor_closed`
         // brings the main window back.

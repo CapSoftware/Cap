@@ -368,11 +368,11 @@ fn arrows_move_the_pointer_until_there_is_a_selection_to_nudge() {
 #[test]
 fn held_keys_become_capture_options() {
     let plain = CaptureOptions::from_modifiers(&Modifiers::default());
-    assert!(!plain.force_copy && !plain.skip_preset);
+    assert!(!plain.copy_to_clipboard && !plain.skip_preset);
     let control = CaptureOptions::from_modifiers(&mods(false, true, false));
-    assert!(control.force_copy && !control.skip_preset);
+    assert!(control.copy_to_clipboard && !control.skip_preset);
     let shift = CaptureOptions::from_modifiers(&mods(true, false, false));
-    assert!(shift.skip_preset && !shift.force_copy);
+    assert!(shift.skip_preset && !shift.copy_to_clipboard);
 }
 
 #[test]

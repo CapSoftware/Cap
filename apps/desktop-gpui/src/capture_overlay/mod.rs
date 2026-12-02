@@ -221,7 +221,9 @@ pub fn set_show_coordinates(enabled: bool) {
 #[derive(Clone, Default)]
 pub struct CaptureOptions {
     /// ⌃ held: copy to the clipboard whatever the after-capture setting says.
-    pub force_copy: bool,
+    /// Same name as the screenshot card's own options, which this replaces
+    /// once both are in.
+    pub copy_to_clipboard: bool,
     /// ⇧ held: leave the automatic background preset off this capture.
     pub skip_preset: bool,
     /// Draw the cursor in. `None` lets the setting decide by target.
@@ -235,7 +237,7 @@ pub struct CaptureOptions {
 impl CaptureOptions {
     pub fn from_modifiers(modifiers: &gpui::Modifiers) -> Self {
         Self {
-            force_copy: modifiers.control,
+            copy_to_clipboard: modifiers.control,
             skip_preset: modifiers.shift,
             ..Self::default()
         }
