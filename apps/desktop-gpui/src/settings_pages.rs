@@ -947,6 +947,13 @@ const MEETING_SHORTCUTS: [&str; 3] = [
     crate::hotkeys::MEETING_OPEN_HOTKEY,
 ];
 
+/// Pins exist only where [`crate::pinned_screenshots::SUPPORTED`] holds.
+const PIN_SHORTCUTS: &[&str] = if crate::pinned_screenshots::SUPPORTED {
+    &crate::pinned_screenshots::HOTKEYS
+} else {
+    &[]
+};
+
 const SHORTCUT_SAVED_NOTICE: std::time::Duration = std::time::Duration::from_secs(6);
 
 fn page_shortcuts() -> impl Iterator<Item = &'static str> {
@@ -955,6 +962,7 @@ fn page_shortcuts() -> impl Iterator<Item = &'static str> {
         .chain(RECORDING_SHORTCUTS.iter())
         .chain(WHILE_RECORDING_SHORTCUTS.iter())
         .chain(MEETING_SHORTCUTS.iter())
+        .chain(PIN_SHORTCUTS.iter())
         .copied()
 }
 
@@ -1145,6 +1153,12 @@ fn shortcut_label(action: &str) -> &'static str {
         crate::hotkeys::MEETING_TOGGLE_HOTKEY => tr::meeting::shortcuts::toggle(),
         crate::hotkeys::MEETING_OPEN_HOTKEY => tr::meeting::shortcuts::open(),
         crate::hotkeys::NEW_NOTE_HOTKEY => tr::meeting::shortcuts::new_note(),
+        crate::pinned_screenshots::PIN_IMAGE_HOTKEY => tr::pinned_screenshots::shortcuts::pin_image(),
+        crate::pinned_screenshots::PIN_LAST_HOTKEY => tr::pinned_screenshots::shortcuts::pin_last(),
+        crate::pinned_screenshots::TOGGLE_PINS_HOTKEY => tr::pinned_screenshots::shortcuts::toggle(),
+        crate::pinned_screenshots::CLOSE_ALL_PINS_HOTKEY => {
+            tr::pinned_screenshots::shortcuts::close_all()
+        }
         _ => tr::settings::shortcuts::label::fallback(),
     }
 }
@@ -1305,6 +1319,22 @@ fn shortcut_effect(
         crate::hotkeys::NEW_NOTE_HOTKEY => ShortcutEffect {
             phrase: tr::meeting::shortcuts::new_note_effect,
             sentence: tr::meeting::shortcuts::new_note_sentence,
+        },
+        crate::pinned_screenshots::PIN_IMAGE_HOTKEY => ShortcutEffect {
+            phrase: tr::pinned_screenshots::shortcuts::pin_image_effect,
+            sentence: tr::pinned_screenshots::shortcuts::pin_image_sentence,
+        },
+        crate::pinned_screenshots::PIN_LAST_HOTKEY => ShortcutEffect {
+            phrase: tr::pinned_screenshots::shortcuts::pin_last_effect,
+            sentence: tr::pinned_screenshots::shortcuts::pin_last_sentence,
+        },
+        crate::pinned_screenshots::TOGGLE_PINS_HOTKEY => ShortcutEffect {
+            phrase: tr::pinned_screenshots::shortcuts::toggle_effect,
+            sentence: tr::pinned_screenshots::shortcuts::toggle_sentence,
+        },
+        crate::pinned_screenshots::CLOSE_ALL_PINS_HOTKEY => ShortcutEffect {
+            phrase: tr::pinned_screenshots::shortcuts::close_all_effect,
+            sentence: tr::pinned_screenshots::shortcuts::close_all_sentence,
         },
         _ => return None,
     };
@@ -1943,6 +1973,18 @@ impl SettingsWindow {
                     None,
                     None,
                     vec![card("shortcuts-meetings", meeting, cx)],
+                )
+                .into_any_element(),
+            );
+        }
+        if !PIN_SHORTCUTS.is_empty() {
+            let pins = rows_for(PIN_SHORTCUTS, cx);
+            sections.push(
+                self.section(
+                    tr::pinned_screenshots::settings::title(),
+                    None,
+                    None,
+                    vec![card("shortcuts-pins", pins, cx)],
                 )
                 .into_any_element(),
             );
@@ -8490,9 +8532,13 @@ mod tests {
             .chain(RECORDING_SHORTCUTS.iter())
             .chain(WHILE_RECORDING_SHORTCUTS.iter())
             .chain(MEETING_SHORTCUTS.iter())
+            .chain(PIN_SHORTCUTS.iter())
             .copied()
             .collect();
-        assert_eq!(shown.len(), 18 + usize::from(crate::live_draw::SUPPORTED));
+        assert_eq!(
+            shown.len(),
+            18 + usize::from(crate::live_draw::SUPPORTED) + PIN_SHORTCUTS.len()
+        );
         let settings = store::GeneralSettings::default();
         for action in &shown {
             assert_eq!(shown.iter().filter(|other| *other == action).count(), 1);

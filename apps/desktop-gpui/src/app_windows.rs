@@ -8104,6 +8104,9 @@ pub fn screenshot_finished(
     };
 
     crate::recordings_overlay::screenshot_captured((!rule_deletes).then_some(png.as_path()), cx);
+    if !rule_deletes {
+        crate::pinned_screenshots::remember_screenshot(&png, cx);
+    }
     crate::tray::refresh_previous(cx);
     if let Some(settings) = cx.global::<AppWindows>().settings {
         settings
