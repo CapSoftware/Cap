@@ -1,0 +1,163 @@
+package so.cap.mobile.features.studio
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapTheme
+
+enum class ExportQuality(val label: Int, val longEdge: Int, val shortEdge: Int) {
+    HD(R.string.export_quality_720, 1280, 720),
+    FULL_HD(R.string.export_quality_1080, 1920, 1080),
+}
+
+@Composable
+fun StudioExportContent(
+    quality: ExportQuality,
+    progress: Float?,
+    duration: String,
+    onQuality: (ExportQuality) -> Unit,
+    onUpload: () -> Unit,
+    onShare: () -> Unit,
+    onSave: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text(
+            stringResource(R.string.export_title),
+            style = MaterialTheme.typography.titleLarge,
+            color = Color.White,
+        )
+        Text(
+            stringResource(R.string.export_summary, duration),
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color.White.copy(alpha = 0.6f),
+        )
+        AnimatedContent(progress, label = "export") { shown ->
+            if (shown == null) {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        ExportQuality.entries.forEachIndexed { index, option ->
+                            SegmentedButton(
+                                selected = option == quality,
+                                onClick = { onQuality(option) },
+                                colors =
+                                    SegmentedButtonDefaults.colors(
+                                        activeContainerColor = Color.White,
+                                        activeContentColor = Color.Black,
+                                        activeBorderColor = Color.White,
+                                        inactiveContainerColor = Color.Transparent,
+                                        inactiveContentColor = Color.White,
+                                        inactiveBorderColor = Color.White.copy(alpha = 0.2f),
+                                    ),
+                                shape =
+                                    SegmentedButtonDefaults.itemShape(
+                                        index,
+                                        ExportQuality.entries.size,
+                                    ),
+                                icon = {},
+                            ) {
+                                Text(stringResource(option.label))
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = onUpload,
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        colors =
+                            ButtonDefaults.buttonColors(
+                                containerColor = CapTheme.colors.blue,
+                                contentColor = Color.White,
+                            ),
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_arrow_upward),
+                            null,
+                            Modifier.size(20.dp),
+                        )
+                        Text(
+                            stringResource(R.string.export_upload),
+                            Modifier.padding(start = 8.dp),
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        TextButton(onClick = onShare, modifier = Modifier.weight(1f)) {
+                            Icon(painterResource(R.drawable.ic_share), null, Modifier.size(18.dp))
+                            Text(
+                                stringResource(R.string.export_share),
+                                Modifier.padding(start = 6.dp),
+                            )
+                        }
+                        TextButton(onClick = onSave, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                painterResource(R.drawable.ic_download),
+                                null,
+                                Modifier.size(18.dp),
+                            )
+                            Text(
+                                stringResource(R.string.export_save),
+                                Modifier.padding(start = 6.dp),
+                            )
+                        }
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.export_rendering),
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White,
+                        )
+                        Text(
+                            stringResource(R.string.export_percent, (shown * 100).toInt()),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White.copy(alpha = 0.7f),
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { shown },
+                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                        color = CapTheme.colors.blue,
+                        trackColor = Color.White.copy(alpha = 0.12f),
+                    )
+                    TextButton(onClick = onCancel, modifier = Modifier.align(Alignment.End)) {
+                        Text(stringResource(R.string.export_cancel))
+                    }
+                }
+            }
+        }
+    }
+}

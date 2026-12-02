@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,13 +51,16 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import kotlinx.serialization.Serializable
+import okhttp3.OkHttpClient
 import so.cap.kit.CapEditState
 import so.cap.kit.CapId
 import so.cap.kit.ShareTarget
 import so.cap.mobile.app.AppVersion
+import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapTheme
@@ -83,6 +87,9 @@ import so.cap.mobile.features.settings.OrganizationScreen
 import so.cap.mobile.features.settings.ProfileScreen
 import so.cap.mobile.features.settings.SettingsDestination
 import so.cap.mobile.features.settings.SettingsScreen
+import so.cap.mobile.features.studio.StudioRoute
+import so.cap.mobile.services.StudioRecordingService
+import so.cap.mobile.services.StudioRecordingState
 
 enum class AppTab(@StringRes val title: Int, @DrawableRes val icon: Int) {
     Caps(R.string.tab_caps, R.drawable.ic_video_library),
@@ -97,6 +104,8 @@ sealed interface Route : NavKey {
     @Serializable
     data class Cap(val id: String, val startTime: Double? = null, val commentId: String? = null) :
         Route
+
+    @Serializable data class Studio(val id: String) : Route
 
     @Serializable data class Folder(val id: String, val name: String, val spaceId: String?) : Route
 
@@ -128,11 +137,22 @@ fun MainShell(
     version: AppVersion,
     signingOut: Boolean,
     onSignOut: () -> Unit,
+    studioProjects: StudioProjects,
+    mediaClient: OkHttpClient,
+    capture: CapturePreferences,
 ) {
     var tab by rememberSaveable { mutableStateOf(AppTab.Caps) }
     var recorderOpen by rememberSaveable { mutableStateOf(false) }
     var recorderFolderId by rememberSaveable { mutableStateOf<String?>(null) }
     val capsStack = rememberNavBackStack(Route.Caps)
+    val studioRecording by StudioRecordingService.current.collectAsState()
+    LaunchedEffect(studioRecording) {
+        val saved = studioRecording as? StudioRecordingState.Saved ?: return@LaunchedEffect
+        StudioRecordingService.opened(saved.projectId)
+        recorderOpen = false
+        tab = AppTab.Caps
+        capsStack.add(Route.Studio(saved.projectId))
+    }
     val analyticsStack = rememberNavBackStack(Route.Analytics)
     val settingsStack = rememberNavBackStack(Route.Settings)
     val backStack =
@@ -349,6 +369,16 @@ fun MainShell(
                                 },
                             )
                         }
+                        entry<Route.Studio> { route ->
+                            StudioRoute(
+                                projectId = route.id,
+                                projects = studioProjects,
+                                client = mediaClient,
+                                uploads = uploads,
+                                toasts = session.toasts,
+                                onClose = { backStack.remove(route) },
+                            )
+                        }
                         entry<Route.Edit> { route ->
                             val id = checkNotNull(CapId.parse(route.id))
                             val state =
@@ -463,7 +493,14 @@ fun MainShell(
                 session = session,
                 coordinator = recordings,
                 folderId = recorderFolderId,
+                capture = capture,
+                studioProjects = studioProjects,
                 onClose = leaveRecorder,
+                onOpenStudio = { id ->
+                    recorderOpen = false
+                    tab = AppTab.Caps
+                    capsStack.add(Route.Studio(id))
+                },
                 onOpenCap = { id ->
                     leaveRecorder()
                     tab = AppTab.Caps

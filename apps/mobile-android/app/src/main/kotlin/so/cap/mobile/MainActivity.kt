@@ -43,13 +43,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 import so.cap.kit.AuthCallback
 import so.cap.mobile.app.AppModel
 import so.cap.mobile.app.AppVersion
+import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.Phase
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.LocalCapEnvironment
@@ -63,6 +66,7 @@ import so.cap.mobile.features.cap.PictureInPictureContent
 import so.cap.mobile.features.cap.PictureInPictureParamsEffect
 import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.ScreenRecordingService
+import so.cap.mobile.services.StudioRecordingService
 
 class MainActivity : ComponentActivity() {
     private val services
@@ -163,6 +167,9 @@ class MainActivity : ComponentActivity() {
                             services.uploadCenter,
                             services.recordingCoordinator,
                             services.version,
+                            services.studioProjects,
+                            services.media,
+                            services.capture,
                             ::signInWith,
                         )
                         pictureInPicture.player?.let { PictureInPictureContent(it) }
@@ -185,6 +192,7 @@ class MainActivity : ComponentActivity() {
     private fun handle(intent: Intent) {
         if (intent.component?.className == STOP_SCREEN_RECORDING) {
             ScreenRecordingService.stop(this)
+            StudioRecordingService.stop(this)
         }
         intent.dataString?.let(model::open)
     }
@@ -263,6 +271,9 @@ private fun Root(
     uploads: UploadCenter,
     recordings: RecordingCoordinator,
     version: AppVersion,
+    studioProjects: StudioProjects,
+    mediaClient: OkHttpClient,
+    capture: CapturePreferences,
     onProvider: (String) -> Unit,
 ) {
     val phase by model.phase.collectAsState()
@@ -290,6 +301,9 @@ private fun Root(
                             version = version,
                             signingOut = model.isSigningOut,
                             onSignOut = { model.signOut() },
+                            studioProjects = studioProjects,
+                            mediaClient = mediaClient,
+                            capture = capture,
                         )
                     }
         }
