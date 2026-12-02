@@ -99,24 +99,27 @@ class OverlayTest {
 
     @After
     fun close() {
-        ScreenRecordingService.stop(app)
-        StudioRecordingService.stop(app)
-        waitFor {
-            ScreenRecordingService.current.first { it == ScreenRecordingState.Idle }
-            StudioRecordingService.current.first {
-                it == StudioRecordingState.Idle || it is StudioRecordingState.Saved
+        try {
+            ScreenRecordingService.stop(app)
+            StudioRecordingService.stop(app)
+            waitFor {
+                ScreenRecordingService.current.first { it == ScreenRecordingState.Idle }
+                StudioRecordingService.current.first {
+                    it == StudioRecordingState.Idle || it is StudioRecordingState.Saved
+                }
             }
+            (StudioRecordingService.current.value as? StudioRecordingState.Saved)?.let {
+                StudioRecordingService.opened(it.projectId)
+            }
+        } finally {
+            overlay(allowed = true)
+            app.services.capture.setMode("INSTANT")
+            app.services.studioProjects.removeAll()
+            if (::scenario.isInitialized) scenario.close()
+            app.overlayFoldMillis = AUTO_HIDE_MILLIS
+            relay.close()
+            app.services.vault.clear()
         }
-        (StudioRecordingService.current.value as? StudioRecordingState.Saved)?.let {
-            StudioRecordingService.opened(it.projectId)
-        }
-        overlay(allowed = true)
-        app.services.capture.setMode("INSTANT")
-        app.services.studioProjects.removeAll()
-        if (::scenario.isInitialized) scenario.close()
-        app.overlayFoldMillis = AUTO_HIDE_MILLIS
-        relay.close()
-        app.services.vault.clear()
     }
 
     @Test
