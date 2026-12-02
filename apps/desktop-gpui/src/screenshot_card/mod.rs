@@ -632,7 +632,21 @@ fn sync_window(model: &Entity<Stack>, cx: &mut App) {
                     && !shape.folded
             });
             if only_count && cfg!(any(target_os = "macos", windows)) {
-                model.update(cx, |stack, _| stack.shape = Some(shape));
+                model.update(cx, |stack, _| {
+                    stack.shape = Some(shape);
+                    // The resize keeps the window's bottom where it is; the
+                    // stored bounds follow, since card positions count from
+                    // the top.
+                    let height = gpui::px(layout::stack_height(
+                        shape.cards,
+                        stack.prefs.card_height(),
+                    ));
+                    if let Some(placed) = &mut stack.placed {
+                        let bottom = placed.bounds.origin.y + placed.bounds.size.height;
+                        placed.bounds.origin.y = bottom - height;
+                        placed.bounds.size.height = height;
+                    }
+                });
                 resize_window(handle, shape, cx);
             } else {
                 model.update(cx, |stack, cx| {
