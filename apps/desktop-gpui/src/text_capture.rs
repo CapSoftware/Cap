@@ -1,0 +1,433 @@
+//! The picker is the screenshot one. Arming it here leaves a pending request
+//! that `screenshot::take_screenshot` hands back to [`capture`] in place of a
+//! screenshot; dismissing or re-arming the picker drops it.
+
+#[cfg(debug_assertions)]
+pub mod demo;
+mod format;
+mod settings_section;
+mod sound;
+mod toast;
+
+#[cfg(target_os = "macos")]
+#[path = "text_capture/engine_macos.rs"]
+mod engine;
+#[cfg(windows)]
+#[path = "text_capture/engine_windows.rs"]
+mod engine;
+
+#[cfg(test)]
+mod tests;
+
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use cap_recording::sources::screen_capture::ScreenCaptureTarget;
+use gpui::App;
+use serde_json::{Map, Value};
+
+use crate::app_windows::{self, AppWindows};
+use crate::main_window::TargetType;
+use crate::session::{Phase, RecordingSession};
+use crate::store;
+
+pub use format::{Clip, Recognized, clip_for};
+
+pub const SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
+
+pub const STORE_SECTION: &str = "text_recognition";
+pub const KEEP_LINE_BREAKS_KEY: &str = "keepLineBreaks";
+pub const DETECT_LINKS_KEY: &str = "detectLinks";
+pub const LANGUAGE_KEY: &str = "language";
+pub const NEVER_OPEN_LINKS_KEY: &str = "neverOpenLinks";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub keep_line_breaks: bool,
+    pub detect_links: bool,
+    pub language: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            keep_line_breaks: false,
+            detect_links: true,
+            language: None,
+        }
+    }
+}
+
+impl Settings {
+    pub fn from_map(map: &Map<String, Value>) -> Self {
+        let defaults = Self::default();
+        Self {
+            keep_line_breaks: map
+                .get(KEEP_LINE_BREAKS_KEY)
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.keep_line_breaks),
+            detect_links: map
+                .get(DETECT_LINKS_KEY)
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.detect_links),
+            language: map
+                .get(LANGUAGE_KEY)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|code| !code.is_empty())
+                .map(str::to_string),
+        }
+    }
+
+    pub fn load() -> Self {
+        Self::from_map(&store::store_section(STORE_SECTION))
+    }
+}
+
+pub fn save(key: &str, value: Value) -> bool {
+    store::set_store_setting(STORE_SECTION, key, value)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineBreaks {
+    FromSettings,
+    Keep,
+    Remove,
+}
+
+impl LineBreaks {
+    pub fn keep(self, settings: &Settings) -> bool {
+        match self {
+            Self::FromSettings => settings.keep_line_breaks,
+            Self::Keep => true,
+            Self::Remove => false,
+        }
+    }
+}
+
+static PENDING: Mutex<Option<LineBreaks>> = Mutex::new(None);
+
+fn set_pending(value: Option<LineBreaks>) -> Option<LineBreaks> {
+    match PENDING.lock() {
+        Ok(mut pending) => std::mem::replace(&mut *pending, value),
+        Err(poisoned) => std::mem::replace(&mut *poisoned.into_inner(), value),
+    }
+}
+
+pub fn start(line_breaks: LineBreaks, cx: &mut App) {
+    if !SUPPORTED {
+        return;
+    }
+    if RecordingSession::global(cx).read(cx).phase != Phase::Idle {
+        tracing::info!("capture text ignored while a recording runs");
+        return;
+    }
+    tracing::info!(?line_breaks, "capture text");
+    app_windows::arm_screenshot_picker(TargetType::Area, cx);
+    // After arming: arming drops whatever was pending before.
+    set_pending(Some(line_breaks));
+}
+
+pub fn cancel_pending() {
+    if set_pending(None).is_some() {
+        tracing::info!("capture text cancelled");
+    }
+}
+
+pub fn take_pending() -> Option<LineBreaks> {
+    set_pending(None)
+}
+
+pub fn is_pending() -> bool {
+    match PENDING.lock() {
+        Ok(pending) => pending.is_some(),
+        Err(poisoned) => poisoned.into_inner().is_some(),
+    }
+}
+
+pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut App) {
+    let settle = app_windows::prepare_for_screenshot_capture(cx);
+    let settings = Settings::load();
+    let keep_line_breaks = line_breaks.keep(&settings);
+    let task = gpui_tokio::Tokio::spawn_result(cx, async move {
+        if settle {
+            // The closed overlays need the same beat a screenshot gives them to
+            // leave the screen before the grab.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        let image = cap_recording::screenshot::capture_screenshot(target)
+            .await
+            .map_err(|error| anyhow::anyhow!("capturing the selection: {error:#}"))?;
+        let started = std::time::Instant::now();
+        let found = tokio::task::spawn_blocking(move || {
+            recognize_image(image, settings.language.as_deref())
+                .map(|found| clip_for(&found, keep_line_breaks, settings.detect_links))
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("text recognition stopped: {error}"))?
+        .map_err(|error| anyhow::anyhow!(error))?;
+        tracing::info!(
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            found = found.is_some(),
+            "text recognised"
+        );
+        Ok(found)
+    });
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| finished(result, cx));
+    })
+    .detach();
+}
+
+fn finished(result: anyhow::Result<Option<Clip>>, cx: &mut App) {
+    crate::recordings_overlay::screenshot_captured(None, cx);
+    let mut offer_link = None;
+    // Nothing shows on screen for a success (the sound plays, the result lands
+    // on the clipboard) or for an area with no text (the clipboard is left as
+    // it was). Only a real failure gets the bubble.
+    let failed = match result {
+        Ok(Some(clip)) => match write_clip(&clip, cx) {
+            Ok(()) => {
+                sound::play();
+                if let Clip::CodeLink(link) = &clip {
+                    offer_link = Some(link.clone());
+                }
+                false
+            }
+            Err(error) => {
+                tracing::error!("copying the recognised text failed: {error}");
+                true
+            }
+        },
+        Ok(None) => {
+            tracing::info!("capture text found no text");
+            false
+        }
+        Err(error) => {
+            tracing::error!("capture text failed: {error:#}");
+            true
+        }
+    };
+    if failed {
+        toast::show_failure(cx);
+    }
+
+    // Put the main window back only if it was on screen before the picker
+    // hid it, so a shortcut pressed from another app leaves that app in front.
+    let windows = cx.global_mut::<AppWindows>();
+    let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
+    let was_visible = std::mem::take(&mut windows.main_visible_before_picker);
+    if hidden && was_visible && RecordingSession::global(cx).read(cx).phase == Phase::Idle {
+        app_windows::show_main_window(cx);
+    }
+
+    if let Some(link) = offer_link {
+        offer_to_open(link, cx);
+    }
+}
+
+pub fn never_open_links() -> bool {
+    store::store_section(STORE_SECTION)
+        .get(NEVER_OPEN_LINKS_KEY)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Runs from a spawned task: the alert's modal loop re-enters gpui, which must
+/// not happen with the App borrowed.
+fn offer_to_open(link: String, cx: &mut App) {
+    if never_open_links() {
+        return;
+    }
+    cx.activate(true);
+    cx.spawn(async move |cx| {
+        let (open, never) = ask_to_open(&link);
+        if never {
+            save(NEVER_OPEN_LINKS_KEY, Value::Bool(true));
+        }
+        if open {
+            cx.update(|cx| cx.open_url(&link));
+        }
+    })
+    .detach();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn ask_to_open(link: &str) -> (bool, bool) {
+    use crate::i18n::tr;
+    let open = crate::platform::confirm_dialog(
+        tr::text_capture::link::title(),
+        link,
+        tr::text_capture::link::open(),
+        tr::text_capture::link::copy(),
+        false,
+    );
+    (open, false)
+}
+
+/// Returns whether to open the link, and whether "Never open links" was ticked.
+#[cfg(target_os = "macos")]
+fn ask_to_open(link: &str) -> (bool, bool) {
+    use crate::i18n::tr;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    const NS_ALERT_STYLE_INFORMATIONAL: usize = 1;
+    const NS_ALERT_FIRST_BUTTON_RETURN: isize = 1000;
+    const NS_CONTROL_STATE_VALUE_ON: isize = 1;
+
+    let title = NSString::from_str(tr::text_capture::link::title());
+    let open = NSString::from_str(tr::text_capture::link::open());
+    let copy = NSString::from_str(tr::text_capture::link::copy());
+    let never = NSString::from_str(tr::text_capture::link::never());
+    unsafe {
+        let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+        let _: () = msg_send![&*alert, setMessageText: &*title];
+        let _: () = msg_send![&*alert, setInformativeText: &*NSString::from_str(link)];
+        let _: () = msg_send![&*alert, setAlertStyle: NS_ALERT_STYLE_INFORMATIONAL];
+        let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*open];
+        let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*copy];
+        let _: () = msg_send![&*alert, setShowsSuppressionButton: Bool::YES];
+        let suppression: *mut AnyObject = msg_send![&*alert, suppressionButton];
+        if !suppression.is_null() {
+            let _: () = msg_send![suppression, setTitle: &*never];
+        }
+        #[cfg(debug_assertions)]
+        if demo::active() {
+            demo::press_copy_later(&alert);
+        }
+        let response: isize = msg_send![&*alert, runModal];
+        let ticked = !suppression.is_null() && {
+            let state: isize = msg_send![suppression, state];
+            state == NS_CONTROL_STATE_VALUE_ON
+        };
+        (response == NS_ALERT_FIRST_BUTTON_RETURN, ticked)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn recognize_image(
+    image: image::DynamicImage,
+    language: Option<&str>,
+) -> Result<Recognized, String> {
+    let file = tempfile::Builder::new()
+        .prefix("cap-text-")
+        .suffix(".png")
+        .tempfile()
+        .map_err(|error| format!("Could not stage the selection: {error}"))?;
+    image
+        .save_with_format(file.path(), image::ImageFormat::Png)
+        .map_err(|error| format!("Could not stage the selection: {error}"))?;
+    engine::recognize_file(file.path(), language)
+}
+
+#[cfg(windows)]
+fn recognize_image(
+    image: image::DynamicImage,
+    language: Option<&str>,
+) -> Result<Recognized, String> {
+    engine::recognize(image.into_rgba8(), language)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn recognize_image(
+    _image: image::DynamicImage,
+    _language: Option<&str>,
+) -> Result<Recognized, String> {
+    Err(unsupported())
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn unsupported() -> String {
+    "Recognizing text is not available on this platform".to_string()
+}
+
+pub fn clip_from_file(path: &Path) -> Result<Option<Clip>, String> {
+    let settings = Settings::load();
+    clip_from_file_with(path, &settings)
+}
+
+pub(crate) fn clip_from_file_with(path: &Path, settings: &Settings) -> Result<Option<Clip>, String> {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let found = engine::recognize_file(path, settings.language.as_deref())?;
+        Ok(clip_for(
+            &found,
+            settings.keep_line_breaks,
+            settings.detect_links,
+        ))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (path, settings);
+        Err(unsupported())
+    }
+}
+
+pub fn write_clip(clip: &Clip, cx: &mut App) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if let Clip::Link(link) | Clip::CodeLink(link) = clip {
+        return write_link(link);
+    }
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(clip.text().to_string()));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn write_link(link: &str) -> Result<(), String> {
+    use objc2::rc::autoreleasepool;
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    autoreleasepool(|_| unsafe {
+        let pasteboard: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+        if pasteboard.is_null() {
+            return Err(crate::i18n::tr::dialog::clipboard::unavailable().to_string());
+        }
+        let url_type = NSString::from_str("public.url");
+        let text_type = NSString::from_str("public.utf8-plain-text");
+        let value = NSString::from_str(link);
+        let _: isize = msg_send![pasteboard, clearContents];
+        let url: Bool = msg_send![pasteboard, setString: &*value, forType: &*url_type];
+        let text: Bool = msg_send![pasteboard, setString: &*value, forType: &*text_type];
+        if url.as_bool() && text.as_bool() {
+            Ok(())
+        } else {
+            Err("Could not copy the link".to_string())
+        }
+    })
+}
+
+pub fn language_codes() -> &'static [String] {
+    static CODES: OnceLock<Vec<String>> = OnceLock::new();
+    CODES.get_or_init(|| {
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let mut codes = engine::supported_languages();
+            codes.dedup();
+            codes
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            Vec::new()
+        }
+    })
+}
+
+pub fn language_name(code: &str) -> String {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        engine::language_name(code, crate::i18n::current().code())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| code.to_string())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        code.to_string()
+    }
+}

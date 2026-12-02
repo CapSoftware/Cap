@@ -4980,3 +4980,37 @@ sentence = "Schreibtischsymbole aus- oder einblenden."
 [tray.desktop_icons]
 hide = "Schreibtischsymbole ausblenden"
 show = "Schreibtischsymbole einblenden"
+
+[text_capture]
+capture_text = "Text erfassen (OCR)"
+overlay_pill = "OCR"
+
+[text_capture.link]
+copy = "In die Zwischenablage kopieren"
+never = "Links nie öffnen"
+open = "Link im Browser öffnen"
+title = "Möchten Sie diesen Link öffnen?"
+
+[text_capture.settings]
+automatic_language = "Sprache automatisch erkennen"
+description = "Wie „Text erfassen“ eine Auswahl liest. Die Erkennung läuft auf diesem Gerät."
+detect_links = "Links erkennen"
+detect_links_description = "Ist der Text ein einzelner Link, wird er als Link kopiert."
+keep_line_breaks = "Zeilenumbrüche beibehalten"
+keep_line_breaks_description = "Jede Zeile so kopieren, wie sie erscheint. Ausgeschaltet werden die Zeilen zu Absätzen verbunden."
+language = "Sprache"
+title = "Texterkennung"
+
+[text_capture.shortcuts]
+capture_text = "Text erfassen"
+capture_text_effect = "den Text in einem Bereich zu kopieren"
+capture_text_sentence = "Den Text in einem Bereich kopieren."
+with_line_breaks = "Text mit Zeilenumbrüchen erfassen"
+with_line_breaks_effect = "den Text in einem Bereich mit seinen Zeilenumbrüchen zu kopieren"
+with_line_breaks_sentence = "Den Text in einem Bereich mit seinen Zeilenumbrüchen kopieren."
+without_line_breaks = "Text ohne Zeilenumbrüche erfassen"
+without_line_breaks_effect = "den Text in einem Bereich als zusammenhängende Absätze zu kopieren"
+without_line_breaks_sentence = "Den Text in einem Bereich als zusammenhängende Absätze kopieren."
+
+[text_capture.toast]
+failed = "Der Text konnte nicht gelesen werden"

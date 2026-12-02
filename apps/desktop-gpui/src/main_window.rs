@@ -2935,6 +2935,9 @@ impl MainWindow {
         capture_mode: Option<Mode>,
         cx: &mut Context<Self>,
     ) {
+        // Re-armed for something else: a text capture waiting on the picker
+        // is over. `text_capture::start` sets its own after arming.
+        crate::text_capture::cancel_pending();
         self.capture_mode = capture_mode;
         if kind == TargetType::Window {
             self.selected_window = match auto_window_title() {

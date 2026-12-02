@@ -36,6 +36,10 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
         tracing::error!(kind = target.kind_str(), "not a screenshot target");
         return;
     }
+    if let Some(line_breaks) = crate::text_capture::take_pending() {
+        crate::text_capture::capture(target, line_breaks, cx);
+        return;
+    }
     tracing::info!(kind = target.kind_str(), "taking a screenshot");
     let (after, armed_for) = crate::screenshot_entry::take_armed();
     #[cfg(not(target_os = "linux"))]

@@ -2541,6 +2541,8 @@ pub fn lower_target_overlays(lowered: bool, cx: &mut App) {
 /// Close the overlays and disarm the cursor probe, leaving the main window's
 /// selection alone.
 pub fn close_target_overlays(cx: &mut App) {
+    // A text capture the picker was opened for ends with the picker.
+    crate::text_capture::cancel_pending();
     close_overlay_windows(cx);
     disarm_target_selection(cx);
     crate::capture_overlay::picker_closed(cx);

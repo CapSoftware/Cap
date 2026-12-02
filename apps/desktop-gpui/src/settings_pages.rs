@@ -978,6 +978,12 @@ const MEETING_SHORTCUTS: [&str; 3] = [
     crate::hotkeys::MEETING_OPEN_HOTKEY,
 ];
 
+const TEXT_CAPTURE_SHORTCUTS: [&str; 3] = [
+    crate::hotkeys::CAPTURE_TEXT_HOTKEY,
+    crate::hotkeys::CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY,
+    crate::hotkeys::CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY,
+];
+
 const SHORTCUT_SAVED_NOTICE: std::time::Duration = std::time::Duration::from_secs(6);
 
 fn page_shortcuts() -> impl Iterator<Item = &'static str> {
@@ -987,6 +993,7 @@ fn page_shortcuts() -> impl Iterator<Item = &'static str> {
         .chain(RECORDING_SHORTCUTS.iter())
         .chain(WHILE_RECORDING_SHORTCUTS.iter())
         .chain(MEETING_SHORTCUTS.iter())
+        .chain(TEXT_CAPTURE_SHORTCUTS.iter())
         .copied()
         .chain(new_screenshot_shortcuts())
 }
@@ -1207,6 +1214,13 @@ fn shortcut_label(action: &str) -> &'static str {
         crate::hotkeys::MEETING_TOGGLE_HOTKEY => tr::meeting::shortcuts::toggle(),
         crate::hotkeys::MEETING_OPEN_HOTKEY => tr::meeting::shortcuts::open(),
         crate::hotkeys::NEW_NOTE_HOTKEY => tr::meeting::shortcuts::new_note(),
+        crate::hotkeys::CAPTURE_TEXT_HOTKEY => tr::text_capture::shortcuts::capture_text(),
+        crate::hotkeys::CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY => {
+            tr::text_capture::shortcuts::with_line_breaks()
+        }
+        crate::hotkeys::CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY => {
+            tr::text_capture::shortcuts::without_line_breaks()
+        }
         other => crate::screenshot_entry::ShotAction::from_store_key(other).map_or_else(
             tr::settings::shortcuts::label::fallback,
             |action| action.settings_label(),
@@ -1378,6 +1392,18 @@ fn shortcut_effect(
         crate::hotkeys::NEW_NOTE_HOTKEY => ShortcutEffect {
             phrase: tr::meeting::shortcuts::new_note_effect,
             sentence: tr::meeting::shortcuts::new_note_sentence,
+        },
+        crate::hotkeys::CAPTURE_TEXT_HOTKEY => ShortcutEffect {
+            phrase: tr::text_capture::shortcuts::capture_text_effect,
+            sentence: tr::text_capture::shortcuts::capture_text_sentence,
+        },
+        crate::hotkeys::CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY => ShortcutEffect {
+            phrase: tr::text_capture::shortcuts::with_line_breaks_effect,
+            sentence: tr::text_capture::shortcuts::with_line_breaks_sentence,
+        },
+        crate::hotkeys::CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY => ShortcutEffect {
+            phrase: tr::text_capture::shortcuts::without_line_breaks_effect,
+            sentence: tr::text_capture::shortcuts::without_line_breaks_sentence,
         },
         other => {
             let (phrase, sentence) =
@@ -2063,6 +2089,18 @@ impl SettingsWindow {
             )
             .into_any_element(),
         );
+        if crate::text_capture::SUPPORTED {
+            let text = rows_for(&TEXT_CAPTURE_SHORTCUTS, cx);
+            sections.push(
+                self.section(
+                    tr::text_capture::settings::title(),
+                    None,
+                    None,
+                    vec![card("shortcuts-text-capture", text, cx)],
+                )
+                .into_any_element(),
+            );
+        }
         if crate::meetings_ui::live::settings(cx).is_some_and(|settings| settings.enabled) {
             let meeting = rows_for(&MEETING_SHORTCUTS, cx);
             sections.push(
@@ -6592,7 +6630,7 @@ fn action_applies_to_trigger(kind: ActionType, trigger: Trigger) -> bool {
 
 fn action_note(kind: ActionType, previous: Option<&Action>) -> Option<(&'static str, bool)> {
     match kind {
-        ActionType::RecognizeTextToClipboard => {
+        ActionType::RecognizeTextToClipboard if !crate::text_capture::SUPPORTED => {
             Some((tr::settings::automations::action_unsupported(), true))
         }
         ActionType::Notify => Some((tr::settings::automations::notify_needs_setting(), false)),
@@ -7686,10 +7724,11 @@ impl SettingsWindow {
             .iter()
             .any(|action| action_is_dangerous(action_type_of(action)));
         let compatibility_checked = self.pages.compatibility_checks.contains(&rule.id);
-        let compatibility_message = if rule
-            .actions
-            .iter()
-            .any(|action| matches!(action, Action::RecognizeTextToClipboard))
+        let compatibility_message = if !crate::text_capture::SUPPORTED
+            && rule
+                .actions
+                .iter()
+                .any(|action| matches!(action, Action::RecognizeTextToClipboard))
         {
             tr::settings::automations::compatibility_unsupported()
         } else {
@@ -8832,9 +8871,10 @@ mod tests {
             .chain(RECORDING_SHORTCUTS.iter())
             .chain(WHILE_RECORDING_SHORTCUTS.iter())
             .chain(MEETING_SHORTCUTS.iter())
+            .chain(TEXT_CAPTURE_SHORTCUTS.iter())
             .copied()
             .collect();
-        assert_eq!(shown.len(), 18 + usize::from(crate::live_draw::SUPPORTED));
+        assert_eq!(shown.len(), 21 + usize::from(crate::live_draw::SUPPORTED));
         let settings = store::GeneralSettings::default();
         for action in &shown {
             assert_eq!(shown.iter().filter(|other| *other == action).count(), 1);

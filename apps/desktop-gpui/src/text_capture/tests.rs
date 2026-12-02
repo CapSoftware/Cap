@@ -1,0 +1,444 @@
+use serde_json::json;
+
+use super::format::{Code, Recognized, TextLine, format_lines, single_link};
+use super::*;
+
+/// A line at row `row` of a page set in 20 px type with 30 px leading.
+fn line(text: &str, x: f32, row: f32) -> TextLine {
+    TextLine::new(text, x, row * 30., 500., 20.)
+}
+
+fn paragraphs() -> Vec<TextLine> {
+    vec![
+        line("Cap records your screen and", 40., 0.),
+        line("keeps every frame sharp.", 40., 1.),
+        line("Screenshots copy in one", 40., 3.),
+        line("click.", 40., 4.),
+    ]
+}
+
+#[test]
+fn line_breaks_are_kept_and_paragraphs_are_separated() {
+    assert_eq!(
+        format_lines(&paragraphs(), true),
+        "Cap records your screen and\nkeeps every frame sharp.\n\nScreenshots copy in one\nclick."
+    );
+}
+
+#[test]
+fn without_line_breaks_each_paragraph_is_one_line() {
+    assert_eq!(
+        format_lines(&paragraphs(), false),
+        "Cap records your screen and keeps every frame sharp.\n\nScreenshots copy in one click."
+    );
+}
+
+#[test]
+fn reading_order_comes_from_position_not_from_the_recogniser() {
+    let mut lines = paragraphs();
+    lines.reverse();
+    assert_eq!(
+        format_lines(&lines, true),
+        format_lines(&paragraphs(), true)
+    );
+}
+
+#[test]
+fn indented_lines_are_left_aligned() {
+    let lines = vec![line("first line", 40., 0.), line("second line", 40., 1.)];
+    let indented = vec![line("first line", 40., 0.), line("second line", 52., 1.)];
+    assert_eq!(format_lines(&indented, true), format_lines(&lines, true));
+    assert!(!format_lines(&indented, true).contains("  "));
+}
+
+#[test]
+fn pieces_on_one_baseline_join_left_to_right() {
+    let lines = vec![
+        TextLine::new("Total", 600., 100., 100., 20.),
+        TextLine::new("Price", 100., 101., 100., 20.),
+    ];
+    assert_eq!(format_lines(&lines, true), "Price Total");
+}
+
+/// The indent is judged against the text size in pixels, whatever the
+/// selection's shape: a narrow, tall capture once broke paragraphs on a few
+/// pixels of jitter, and a wide one missed real indents.
+#[test]
+fn an_indent_is_measured_against_the_text_size() {
+    for (shift, breaks) in [(8., false), (16., false), (40., true)] {
+        let lines = vec![line("first line", 40., 0.), line("second line", 40. + shift, 1.)];
+        assert_eq!(
+            format_lines(&lines, false).contains("\n\n"),
+            breaks,
+            "shift {shift}"
+        );
+    }
+}
+
+#[test]
+fn a_word_hyphenated_across_lines_is_mended_when_joined() {
+    let lines = vec![line("screen re-", 40., 0.), line("cording", 40., 1.)];
+    assert_eq!(format_lines(&lines, false), "screen recording");
+    assert_eq!(format_lines(&lines, true), "screen re-\ncording");
+    let compound = vec![line("well-", 40., 0.), line("Known", 40., 1.)];
+    assert_eq!(format_lines(&compound, false), "well- Known");
+}
+
+#[test]
+fn cjk_lines_join_without_a_space() {
+    let lines = vec![line("画面を録画して", 40., 0.), line("共有します", 40., 1.)];
+    assert_eq!(format_lines(&lines, false), "画面を録画して共有します");
+}
+
+#[test]
+fn a_heading_starts_its_own_paragraph() {
+    let lines = vec![
+        TextLine::new("Release notes", 40., 0., 500., 40.),
+        line("Faster exports.", 40., 1.6),
+        line("Sharper text.", 40., 2.6),
+    ];
+    assert_eq!(
+        format_lines(&lines, false),
+        "Release notes\n\nFaster exports. Sharper text."
+    );
+}
+
+#[test]
+fn blank_and_empty_input_gives_nothing() {
+    assert_eq!(format_lines(&[], true), "");
+    assert_eq!(format_lines(&[line("   ", 40., 0.)], true), "");
+    assert_eq!(clip_for(&Recognized::default(), true, true), None);
+}
+
+#[test]
+fn links_are_detected_only_when_the_text_is_one_link() {
+    assert_eq!(
+        single_link("https://cap.so/download"),
+        Some("https://cap.so/download".into())
+    );
+    assert_eq!(
+        single_link("  http://localhost:3000/a?b=c#d  "),
+        Some("http://localhost:3000/a?b=c#d".into())
+    );
+    assert_eq!(single_link("cap.so"), Some("https://cap.so".into()));
+    assert_eq!(
+        single_link("www.example.org/pricing."),
+        Some("https://www.example.org/pricing".into())
+    );
+    assert_eq!(
+        single_link("mailto:hello@cap.so"),
+        Some("mailto:hello@cap.so".into())
+    );
+    assert_eq!(
+        single_link("https://en.wikipedia.org/wiki/Mercury_(planet)"),
+        Some("https://en.wikipedia.org/wiki/Mercury_(planet)".into())
+    );
+    assert_eq!(
+        single_link("https://en.wikipedia.org/wiki/Mercury_(planet))."),
+        Some("https://en.wikipedia.org/wiki/Mercury_(planet)".into())
+    );
+    assert_eq!(single_link("cap.so)"), Some("https://cap.so".into()));
+    assert_eq!(single_link("notes.txt"), None);
+    assert_eq!(single_link("v1.2"), None);
+    assert_eq!(single_link("visit cap.so today"), None);
+    assert_eq!(single_link("https://"), None);
+    assert_eq!(single_link("cap.so\nhttps://x.com"), None);
+    assert_eq!(single_link(""), None);
+}
+
+#[test]
+fn a_lone_link_is_copied_as_a_link_only_when_detect_links_is_on() {
+    let found = Recognized {
+        lines: vec![line("https://cap.so", 40., 0.)],
+        codes: Vec::new(),
+    };
+    assert_eq!(
+        clip_for(&found, true, true),
+        Some(Clip::Link("https://cap.so".into()))
+    );
+    assert_eq!(
+        clip_for(&found, true, false),
+        Some(Clip::Text("https://cap.so".into()))
+    );
+}
+
+#[test]
+fn a_qr_code_alone_copies_its_link_and_offers_to_open_it() {
+    let found = Recognized {
+        lines: Vec::new(),
+        codes: vec![Code::new("https://cap.so/s/abc")],
+    };
+    let clip = clip_for(&found, false, true).unwrap();
+    assert_eq!(clip, Clip::CodeLink("https://cap.so/s/abc".into()));
+    assert_eq!(
+        clip_for(&found, false, false),
+        Some(Clip::CodeLink("https://cap.so/s/abc".into()))
+    );
+}
+
+#[test]
+fn a_code_payload_is_copied_exactly_as_decoded() {
+    for payload in ["https://cap.so/a?b=c.", "https://cap.so/s/(abc)!"] {
+        let found = Recognized {
+            lines: Vec::new(),
+            codes: vec![Code::new(payload)],
+        };
+        assert_eq!(
+            clip_for(&found, false, true),
+            Some(Clip::CodeLink(payload.into())),
+            "{payload}"
+        );
+    }
+}
+
+#[test]
+fn text_in_the_selection_wins_over_a_code() {
+    let found = Recognized {
+        lines: vec![line("QR code", 40., 0.)],
+        codes: vec![Code::new("https://cap.so/s/abc")],
+    };
+    assert_eq!(
+        clip_for(&found, false, true),
+        Some(Clip::Text("QR code".into()))
+    );
+}
+
+#[test]
+fn a_code_that_is_not_a_link_copies_as_text() {
+    for payload in ["4006381333931", "WIFI:S:cap;T:WPA;P:secret;;", "cap.so"] {
+        let found = Recognized {
+            lines: Vec::new(),
+            codes: vec![Code::new(payload)],
+        };
+        assert_eq!(
+            clip_for(&found, false, true),
+            Some(Clip::Text(payload.into())),
+            "{payload}"
+        );
+    }
+    let two = Recognized {
+        lines: Vec::new(),
+        codes: vec![Code::new("one"), Code::new("https://two.com")],
+    };
+    assert_eq!(
+        clip_for(&two, false, true),
+        Some(Clip::Text("one\nhttps://two.com".into()))
+    );
+}
+
+#[test]
+fn settings_default_to_joined_lines_detected_links_and_any_language() {
+    let defaults = Settings::default();
+    assert!(!defaults.keep_line_breaks);
+    assert!(defaults.detect_links);
+    assert_eq!(defaults.language, None);
+    // Nothing stored yet: an update changes nothing for existing users.
+    assert_eq!(Settings::from_map(&serde_json::Map::new()), defaults);
+}
+
+#[test]
+fn settings_read_back_what_was_stored() {
+    let stored = json!({
+        KEEP_LINE_BREAKS_KEY: true,
+        DETECT_LINKS_KEY: false,
+        LANGUAGE_KEY: "fr-FR",
+    });
+    let settings = Settings::from_map(stored.as_object().unwrap());
+    assert_eq!(
+        settings,
+        Settings {
+            keep_line_breaks: true,
+            detect_links: false,
+            language: Some("fr-FR".into()),
+        }
+    );
+    let cleared = json!({ LANGUAGE_KEY: null, KEEP_LINE_BREAKS_KEY: "yes", DETECT_LINKS_KEY: 1 });
+    assert_eq!(
+        Settings::from_map(cleared.as_object().unwrap()),
+        Settings::default()
+    );
+    let blank = json!({ LANGUAGE_KEY: "  " });
+    assert_eq!(Settings::from_map(blank.as_object().unwrap()).language, None);
+}
+
+#[test]
+fn the_line_break_shortcuts_override_the_setting() {
+    let off = Settings::default();
+    let on = Settings {
+        keep_line_breaks: true,
+        ..Settings::default()
+    };
+    assert!(!LineBreaks::FromSettings.keep(&off));
+    assert!(LineBreaks::FromSettings.keep(&on));
+    assert!(LineBreaks::Keep.keep(&off));
+    assert!(!LineBreaks::Remove.keep(&on));
+}
+
+#[test]
+fn a_pending_capture_is_handed_out_once_and_can_be_cancelled() {
+    set_pending(None);
+    set_pending(Some(LineBreaks::Remove));
+    assert!(is_pending());
+    assert_eq!(take_pending(), Some(LineBreaks::Remove));
+    assert!(!is_pending());
+    assert_eq!(take_pending(), None);
+    set_pending(Some(LineBreaks::Keep));
+    cancel_pending();
+    assert_eq!(take_pending(), None);
+}
+
+#[test]
+fn the_text_copied_sound_decodes() {
+    use rodio::Source as _;
+    let source = sound::source().unwrap();
+    assert!(source.channels() > 0);
+    assert!(sound::SPEED > 1.);
+    assert!((0.1..=1.).contains(&sound::VOLUME));
+}
+
+/// Real Vision on the CI Mac: text drawn by the screenshot exporter comes back
+/// as text, in reading order, with the settings applied.
+#[cfg(target_os = "macos")]
+#[test]
+fn vision_reads_rendered_text_from_an_image_file() {
+    use cap_project::{Annotation, AnnotationType, ProjectConfiguration};
+
+    let (width, height) = (1200u32, 400u32);
+    let text = |id: &str, y: f64, words: &str| Annotation {
+        id: id.into(),
+        annotation_type: AnnotationType::Text,
+        x: 40.,
+        y,
+        width: 1100.,
+        height: 48.,
+        stroke_color: "#000000".into(),
+        stroke_width: 0.,
+        fill_color: "transparent".into(),
+        opacity: 1.,
+        rotation: 0.,
+        text: Some(words.into()),
+        mask_type: None,
+        mask_level: None,
+        points: None,
+    };
+    let config = ProjectConfiguration {
+        annotations: vec![
+            text("a", 40., "Cap records your screen"),
+            text("b", 100., "and keeps every frame sharp"),
+            text("c", 260., "https://cap.so"),
+        ],
+        ..ProjectConfiguration::default()
+    };
+    let raw = crate::screenshot_export::RawFrame {
+        rgba: vec![255; (width * height * 4) as usize],
+        width,
+        height,
+        base_width: width,
+        base_height: height,
+    };
+    let out = crate::screenshot_export::composite(&raw, &config);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("text.png");
+    image::RgbaImage::from_raw(out.width, out.height, out.rgba)
+        .unwrap()
+        .save(&path)
+        .unwrap();
+
+    let settings = Settings {
+        keep_line_breaks: true,
+        ..Settings::default()
+    };
+    let clip = clip_from_file_with(&path, &settings).unwrap().unwrap();
+    let copied = clip.text().to_lowercase();
+    assert!(copied.contains("records your screen"), "{copied:?}");
+    assert!(copied.contains("every frame sharp"), "{copied:?}");
+    assert!(copied.contains("cap.so"), "{copied:?}");
+    let first = copied.find("records").unwrap();
+    let second = copied.find("frame").unwrap();
+    assert!(first < second, "{copied:?}");
+
+    let joined = clip_from_file_with(
+        &path,
+        &Settings {
+            keep_line_breaks: false,
+            ..settings
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert!(
+        joined.text().lines().count() < clip.text().lines().count(),
+        "{:?} vs {:?}",
+        joined.text(),
+        clip.text()
+    );
+}
+
+#[test]
+fn english_strings_read_as_written() {
+    use crate::i18n::tr::text_capture as t;
+    for (actual, expected) in [
+        (t::capture_text(), "Capture Text (OCR)"),
+        (t::overlay_pill(), "OCR"),
+        (t::link::title(), "Do you want to open this link?"),
+        (t::link::open(), "Open Link in Browser"),
+        (t::link::copy(), "Copy to Clipboard"),
+        (t::link::never(), "Never open links"),
+        (t::toast::failed(), "Couldn't read the text"),
+        (t::settings::title(), "Text recognition"),
+        (
+            t::settings::description(),
+            "How Capture Text reads a selection. Recognition runs on this device.",
+        ),
+        (t::settings::language(), "Language"),
+        (
+            t::settings::automatic_language(),
+            "Automatically detect language",
+        ),
+        (t::settings::keep_line_breaks(), "Keep line breaks"),
+        (
+            t::settings::keep_line_breaks_description(),
+            "Copy each line as it appears. When off, lines join into paragraphs.",
+        ),
+        (t::settings::detect_links(), "Detect links"),
+        (
+            t::settings::detect_links_description(),
+            "When the text is a single link, copy it as a link.",
+        ),
+        (t::shortcuts::capture_text(), "Capture text"),
+        (
+            t::shortcuts::with_line_breaks(),
+            "Capture text with line breaks",
+        ),
+        (
+            t::shortcuts::without_line_breaks(),
+            "Capture text without line breaks",
+        ),
+        (
+            t::shortcuts::capture_text_effect(),
+            "copy the text in an area",
+        ),
+        (
+            t::shortcuts::capture_text_sentence(),
+            "Copy the text in an area.",
+        ),
+        (
+            t::shortcuts::with_line_breaks_effect(),
+            "copy the text in an area, keeping its line breaks",
+        ),
+        (
+            t::shortcuts::with_line_breaks_sentence(),
+            "Copy the text in an area, keeping its line breaks.",
+        ),
+        (
+            t::shortcuts::without_line_breaks_effect(),
+            "copy the text in an area as joined paragraphs",
+        ),
+        (
+            t::shortcuts::without_line_breaks_sentence(),
+            "Copy the text in an area as joined paragraphs.",
+        ),
+    ] {
+        assert_eq!(actual, expected);
+    }
+}

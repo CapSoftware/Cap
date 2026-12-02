@@ -4731,7 +4731,11 @@ impl OverlayWindow {
     fn render_area_size(&self, crop: AreaRect) -> impl IntoElement {
         const HEIGHT: f32 = 24.;
         const GAP: f32 = 8.;
-        let label = format!("{} × {}", crop.width.round(), crop.height.round());
+        let label = if crate::text_capture::is_pending() {
+            tr::text_capture::overlay_pill().to_string()
+        } else {
+            format!("{} × {}", crop.width.round(), crop.height.round())
+        };
         let below = crop.bottom() + GAP + HEIGHT <= self.display_size.1;
         let top = if below {
             crop.bottom() + GAP

@@ -4980,3 +4980,37 @@ sentence = "Masquer ou afficher les icônes du bureau."
 [tray.desktop_icons]
 hide = "Masquer les icônes du bureau"
 show = "Afficher les icônes du bureau"
+
+[text_capture]
+capture_text = "Capturer le texte (OCR)"
+overlay_pill = "OCR"
+
+[text_capture.link]
+copy = "Copier dans le presse-papiers"
+never = "Ne jamais ouvrir les liens"
+open = "Ouvrir le lien dans le navigateur"
+title = "Voulez-vous ouvrir ce lien ?"
+
+[text_capture.settings]
+automatic_language = "Détecter la langue automatiquement"
+description = "Comment « Capturer le texte » lit une sélection. La reconnaissance se fait sur cet appareil."
+detect_links = "Détecter les liens"
+detect_links_description = "Si le texte est un seul lien, il est copié comme lien."
+keep_line_breaks = "Conserver les retours à la ligne"
+keep_line_breaks_description = "Copie chaque ligne telle qu'elle apparaît. Désactivé, les lignes sont réunies en paragraphes."
+language = "Langue"
+title = "Reconnaissance de texte"
+
+[text_capture.shortcuts]
+capture_text = "Capturer le texte"
+capture_text_effect = "copier le texte d'une zone"
+capture_text_sentence = "Copier le texte d'une zone."
+with_line_breaks = "Capturer le texte avec les retours à la ligne"
+with_line_breaks_effect = "copier le texte d'une zone en gardant ses retours à la ligne"
+with_line_breaks_sentence = "Copier le texte d'une zone en gardant ses retours à la ligne."
+without_line_breaks = "Capturer le texte sans les retours à la ligne"
+without_line_breaks_effect = "copier le texte d'une zone en paragraphes continus"
+without_line_breaks_sentence = "Copier le texte d'une zone en paragraphes continus."
+
+[text_capture.toast]
+failed = "Impossible de lire le texte"

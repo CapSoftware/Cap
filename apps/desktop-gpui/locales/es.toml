@@ -4980,3 +4980,37 @@ sentence = "Ocultar o mostrar los iconos del escritorio."
 [tray.desktop_icons]
 hide = "Ocultar iconos del escritorio"
 show = "Mostrar iconos del escritorio"
+
+[text_capture]
+capture_text = "Capturar texto (OCR)"
+overlay_pill = "OCR"
+
+[text_capture.link]
+copy = "Copiar al portapapeles"
+never = "No abrir nunca los enlaces"
+open = "Abrir enlace en el navegador"
+title = "¿Quieres abrir este enlace?"
+
+[text_capture.settings]
+automatic_language = "Detectar el idioma automáticamente"
+description = "Cómo lee una selección «Capturar texto». El reconocimiento se hace en este dispositivo."
+detect_links = "Detectar enlaces"
+detect_links_description = "Si el texto es un único enlace, se copia como enlace."
+keep_line_breaks = "Mantener los saltos de línea"
+keep_line_breaks_description = "Copia cada línea tal como aparece. Si lo desactivas, las líneas se unen en párrafos."
+language = "Idioma"
+title = "Reconocimiento de texto"
+
+[text_capture.shortcuts]
+capture_text = "Capturar texto"
+capture_text_effect = "copiar el texto de un área"
+capture_text_sentence = "Copiar el texto de un área."
+with_line_breaks = "Capturar texto con saltos de línea"
+with_line_breaks_effect = "copiar el texto de un área con sus saltos de línea"
+with_line_breaks_sentence = "Copiar el texto de un área con sus saltos de línea."
+without_line_breaks = "Capturar texto sin saltos de línea"
+without_line_breaks_effect = "copiar el texto de un área en párrafos unidos"
+without_line_breaks_sentence = "Copiar el texto de un área en párrafos unidos."
+
+[text_capture.toast]
+failed = "No se pudo leer el texto"

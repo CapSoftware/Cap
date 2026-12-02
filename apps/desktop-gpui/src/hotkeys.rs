@@ -63,6 +63,9 @@ pub enum HotkeyAction {
     Shot(crate::screenshot_entry::ShotAction),
     RestoreLastCapture,
     ToggleDesktopIcons,
+    CaptureText,
+    CaptureTextWithLineBreaks,
+    CaptureTextWithoutLineBreaks,
 }
 
 pub const MEETING_TOGGLE_HOTKEY: &str = "toggleMeetingNotes";
@@ -70,11 +73,14 @@ pub const MEETING_OPEN_HOTKEY: &str = "openMeetingNotes";
 pub const NEW_NOTE_HOTKEY: &str = "newNote";
 pub const RESTORE_LAST_CAPTURE_HOTKEY: &str = "restoreLastCapture";
 pub const DESKTOP_ICONS_HOTKEY: &str = "toggleDesktopIcons";
+pub const CAPTURE_TEXT_HOTKEY: &str = "captureText";
+pub const CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY: &str = "captureTextWithLineBreaks";
+pub const CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY: &str = "captureTextWithoutLineBreaks";
 
 pub const PREVIOUS_AREA_HOTKEY: &str = "screenshotPreviousArea";
 pub const SELF_TIMER_HOTKEY: &str = "screenshotSelfTimer";
 
-const ACTION_KEYS: [(&str, HotkeyAction); 23] = [
+const ACTION_KEYS: [(&str, HotkeyAction); 26] = [
     ("startRecording", HotkeyAction::StartRecording),
     ("startStudioRecording", HotkeyAction::StartStudioRecording),
     ("startInstantRecording", HotkeyAction::StartInstantRecording),
@@ -113,6 +119,15 @@ const ACTION_KEYS: [(&str, HotkeyAction); 23] = [
         HotkeyAction::RestoreLastCapture,
     ),
     (DESKTOP_ICONS_HOTKEY, HotkeyAction::ToggleDesktopIcons),
+    (CAPTURE_TEXT_HOTKEY, HotkeyAction::CaptureText),
+    (
+        CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY,
+        HotkeyAction::CaptureTextWithLineBreaks,
+    ),
+    (
+        CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY,
+        HotkeyAction::CaptureTextWithoutLineBreaks,
+    ),
 ];
 
 impl HotkeyAction {
@@ -199,7 +214,10 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
         | HotkeyAction::OpenMeetingNotes
         | HotkeyAction::NewNote
         | HotkeyAction::RestoreLastCapture
-        | HotkeyAction::ToggleDesktopIcons => ModePlan::Unrelated,
+        | HotkeyAction::ToggleDesktopIcons
+        | HotkeyAction::CaptureText
+        | HotkeyAction::CaptureTextWithLineBreaks
+        | HotkeyAction::CaptureTextWithoutLineBreaks => ModePlan::Unrelated,
     }
 }
 
@@ -1054,6 +1072,10 @@ fn registers_now(action: HotkeyAction, scopes: RecordingScopes) -> bool {
     match action {
         HotkeyAction::AddRecordingMarker => scopes.markers,
         HotkeyAction::ToggleDrawing => scopes.drawing,
+        // Unregistered where no engine exists, so the combos stay with other apps.
+        HotkeyAction::CaptureText
+        | HotkeyAction::CaptureTextWithLineBreaks
+        | HotkeyAction::CaptureTextWithoutLineBreaks => crate::text_capture::SUPPORTED,
         _ => true,
     }
 }
@@ -1253,6 +1275,15 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
         HotkeyAction::Shot(action) => crate::screenshot_entry::run(action, cx),
         HotkeyAction::RestoreLastCapture => crate::screenshot_card::restore_last(cx),
         HotkeyAction::ToggleDesktopIcons => crate::desktop_icons::toggle(cx),
+        HotkeyAction::CaptureText => {
+            crate::text_capture::start(crate::text_capture::LineBreaks::FromSettings, cx)
+        }
+        HotkeyAction::CaptureTextWithLineBreaks => {
+            crate::text_capture::start(crate::text_capture::LineBreaks::Keep, cx)
+        }
+        HotkeyAction::CaptureTextWithoutLineBreaks => {
+            crate::text_capture::start(crate::text_capture::LineBreaks::Remove, cx)
+        }
     }
 }
 
@@ -1496,23 +1527,31 @@ mod tests {
             drawing: true,
         };
         for (_, action) in ACTION_KEYS {
-            assert!(registers_now(action, both));
+            let available = crate::text_capture::SUPPORTED
+                || !matches!(
+                    action,
+                    HotkeyAction::CaptureText
+                        | HotkeyAction::CaptureTextWithLineBreaks
+                        | HotkeyAction::CaptureTextWithoutLineBreaks
+                );
+            assert_eq!(registers_now(action, both), available, "{action:?}");
             assert_eq!(
                 registers_now(action, RecordingScopes::default()),
-                !matches!(
-                    action,
-                    HotkeyAction::AddRecordingMarker | HotkeyAction::ToggleDrawing
-                ),
+                available
+                    && !matches!(
+                        action,
+                        HotkeyAction::AddRecordingMarker | HotkeyAction::ToggleDrawing
+                    ),
                 "{action:?}"
             );
             assert_eq!(
                 registers_now(action, markers),
-                action != HotkeyAction::ToggleDrawing,
+                available && action != HotkeyAction::ToggleDrawing,
                 "{action:?}"
             );
             assert_eq!(
                 registers_now(action, drawing),
-                action != HotkeyAction::AddRecordingMarker,
+                available && action != HotkeyAction::AddRecordingMarker,
                 "{action:?}"
             );
         }
@@ -1668,7 +1707,10 @@ mod tests {
                     | HotkeyAction::OpenMeetingNotes
                     | HotkeyAction::NewNote
                     | HotkeyAction::RestoreLastCapture
-                    | HotkeyAction::ToggleDesktopIcons => ModePlan::Unrelated,
+                    | HotkeyAction::ToggleDesktopIcons
+                    | HotkeyAction::CaptureText
+                    | HotkeyAction::CaptureTextWithLineBreaks
+                    | HotkeyAction::CaptureTextWithoutLineBreaks => ModePlan::Unrelated,
                 };
                 assert_eq!(
                     mode_plan(action, selected),

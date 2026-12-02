@@ -226,6 +226,7 @@ pub(crate) enum MenuKind {
     Meetings(crate::meetings_ui::settings::MeetingsMenu),
     ScreenshotOutput(screenshot_output_page::OutputMenu),
     ScreenshotCard(crate::screenshot_card::settings_ui::CardMenu),
+    TextRecognitionLanguage,
 }
 
 struct OpenMenu {
@@ -1817,6 +1818,7 @@ impl SettingsWindow {
             MenuKind::Meetings(menu) => self.meetings_menu_items(menu),
             MenuKind::ScreenshotOutput(menu) => self.output_menu_items(menu),
             MenuKind::ScreenshotCard(menu) => self.screenshot_card_menu_items(menu),
+            MenuKind::TextRecognitionLanguage => self.text_recognition_language_items(),
             kind => self.pages_menu_items(kind),
         }
     }
@@ -1884,6 +1886,7 @@ impl SettingsWindow {
             MenuKind::Meetings(menu) => self.meetings_choose(menu, index, window, cx),
             MenuKind::ScreenshotOutput(menu) => self.output_choose(menu, index, cx),
             MenuKind::ScreenshotCard(menu) => self.screenshot_card_choose(menu, index, window, cx),
+            MenuKind::TextRecognitionLanguage => self.choose_text_recognition_language(index),
             kind => self.pages_choose(kind, index, window, cx),
         }
         cx.notify();
@@ -3526,6 +3529,9 @@ impl SettingsWindow {
             self.render_recording(cx).into_any_element(),
             self.render_after_capture(cx),
             self.render_screenshot_card(cx),
+        ]);
+        sections.extend(self.render_text_recognition(cx));
+        sections.extend([
             self.render_storage(cx).into_any_element(),
             self.render_project_name(window, cx).into_any_element(),
             self.render_excluded_windows(cx).into_any_element(),
