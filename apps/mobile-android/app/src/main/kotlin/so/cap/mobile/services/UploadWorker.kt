@@ -29,7 +29,6 @@ import so.cap.kit.CapApiException
 import so.cap.kit.CapId
 import so.cap.kit.CapJson
 import so.cap.kit.PendingUpload
-import so.cap.kit.UploadError
 import so.cap.kit.UploadException
 import so.cap.kit.UploadTarget
 import so.cap.kit.withLiveTarget
@@ -38,6 +37,7 @@ import so.cap.mobile.app.LiveKind
 import so.cap.mobile.app.LivePhase
 import so.cap.mobile.app.LiveState
 import so.cap.mobile.app.LiveUpdate
+import so.cap.mobile.app.preparingTag
 
 val PendingUpload.kind: LiveKind
     get() = if (isImage) LiveKind.Image else LiveKind.Video
@@ -130,7 +130,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
             }
         } catch (error: UploadException) {
             val reason = error.error
-            if (reason is UploadError.Transport && reason.error.isRetryable) return Result.retry()
+            if (reason.isRetryable) return Result.retry()
             forget(record.capId)
             return failure(record, reason.description)
         } catch (error: CapApiException) {
@@ -193,6 +193,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
                 )
             )
+            notifications.cancel(preparingTag(record.capId))
         } catch (_: IllegalStateException) {}
     }
 
@@ -203,6 +204,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
 
     private fun finish(record: PendingUpload, state: LiveState) {
         live?.stop()
+        notifications.cancel(preparingTag(record.capId))
         notifications.post(
             record.capId,
             notifications.upload(record.title, record.kind, state, stale = false),

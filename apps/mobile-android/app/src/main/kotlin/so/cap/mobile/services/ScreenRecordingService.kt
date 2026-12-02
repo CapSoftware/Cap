@@ -2,6 +2,7 @@ package so.cap.mobile.services
 
 import android.Manifest
 import android.app.Activity
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -21,15 +22,13 @@ import androidx.core.content.IntentCompat
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import so.cap.kit.CapApiException
 import so.cap.kit.RecordedSegment
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingTrack
@@ -102,7 +101,9 @@ class ScreenRecordingService : Service() {
         when (intent?.action) {
             ACTION_START -> start(intent)
             ACTION_STOP -> stop(ScreenRecordingStop.APP)
+            ACTION_STOP_FROM_NOTIFICATION -> stop(ScreenRecordingStop.NOTIFICATION)
             ACTION_UPLOAD_FAILED -> uploadFailed(intent)
+            ACTION_DISCARD -> discard()
         }
         return START_NOT_STICKY
     }
@@ -202,9 +203,11 @@ class ScreenRecordingService : Service() {
         )
         state.value = ScreenRecordingState.Recording(startedAt)
         scope.launch {
-            try {
-                if (services.api.plan().upgraded) stops.lift()
-            } catch (_: CapApiException) {}
+            val unlimited =
+                screenRecordingIsUnlimited(services.api) {
+                    services.recordingCoordinator.session?.plan
+                }
+            if (unlimited) stops.lift()
         }
     }
 
@@ -221,6 +224,23 @@ class ScreenRecordingService : Service() {
         } else if (state.value == ScreenRecordingState.Idle) {
             stopSelf()
         }
+    }
+
+    private fun discard() {
+        val current = recording ?: return stop(ScreenRecordingStop.APP)
+        recording = null
+        current.stops.lift()
+        unregisterReceiver(screenOff)
+        current.audio?.stop()
+        current.capture.stop {
+            current.writer.cancel {
+                main.post {
+                    RecordingUploads.markActive(current.job.id, false)
+                    end()
+                }
+            }
+        }
+        releaseProjection()
     }
 
     private fun finish(reason: ScreenRecordingStop) {
@@ -245,19 +265,17 @@ class ScreenRecordingService : Service() {
     private fun conclude(job: RecordingJob, reason: ScreenRecordingStop, result: Result<Double>) {
         val uploads = services.recordingUploads
         val duration = result.getOrElse { uploads.job(job.id)?.recordedDuration ?: 0.0 }
-        RecordingUploads.markActive(job.id, false)
         scope.launch {
-            val kept =
-                withContext(Dispatchers.IO) {
-                    keepScreenRecording(uploads, services.api, job.id, duration)
-                }
+            val kept = concludeScreenRecording(uploads, services.api, job.id, duration)
             val failure = uploadFailure
             if (failure != null) {
                 notifications.post(SAVED_NOTIFICATION_ID, notifications.recordingFailed(failure))
             } else if (kept) {
                 services.recordingCoordinator.screenRecordingStopped(job.id)
                 saved(uploads.job(job.id), reason)
-            } else if (reason == ScreenRecordingStop.APP) {
+            } else if (
+                reason == ScreenRecordingStop.APP || reason == ScreenRecordingStop.NOTIFICATION
+            ) {
                 services.recordingCoordinator.screenRecordingTooShort()
             }
             end()
@@ -301,9 +319,12 @@ class ScreenRecordingService : Service() {
     companion object {
         private const val ACTION_START = "so.cap.mobile.screen-recording.start"
         private const val ACTION_STOP = "so.cap.mobile.screen-recording.stop"
+        private const val ACTION_STOP_FROM_NOTIFICATION =
+            "so.cap.mobile.screen-recording.stop-from-notification"
         private const val EXTRA_CONSENT = "consent"
         private const val EXTRA_MICROPHONE = "microphone"
         private const val ACTION_UPLOAD_FAILED = "so.cap.mobile.screen-recording.upload-failed"
+        private const val ACTION_DISCARD = "so.cap.mobile.screen-recording.discard"
         private const val EXTRA_JOB = "job"
         private const val EXTRA_MESSAGE = "message"
         private const val NOTIFICATION_ID = 3
@@ -328,6 +349,23 @@ class ScreenRecordingService : Service() {
                 Intent(context, ScreenRecordingService::class.java).setAction(ACTION_STOP)
             )
         }
+
+        suspend fun discard(context: Context) {
+            if (state.value == ScreenRecordingState.Idle) return
+            context.startService(
+                Intent(context, ScreenRecordingService::class.java).setAction(ACTION_DISCARD)
+            )
+            state.first { it == ScreenRecordingState.Idle }
+        }
+
+        fun stopFromNotification(context: Context): PendingIntent =
+            PendingIntent.getService(
+                context,
+                0,
+                Intent(context, ScreenRecordingService::class.java)
+                    .setAction(ACTION_STOP_FROM_NOTIFICATION),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
 
         fun uploadFailed(context: Context, jobId: String, message: String) {
             if (state.value == ScreenRecordingState.Idle) return

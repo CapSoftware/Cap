@@ -182,6 +182,19 @@ fun RecordScreen(
     }
     val view = LocalView.current
     val activity = LocalActivity.current
+    DisposableEffect(activity) {
+        val insets =
+            activity?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+                ?: return@DisposableEffect onDispose {}
+        val lightStatusBars = insets.isAppearanceLightStatusBars
+        val lightNavigationBars = insets.isAppearanceLightNavigationBars
+        insets.isAppearanceLightStatusBars = false
+        insets.isAppearanceLightNavigationBars = false
+        onDispose {
+            insets.isAppearanceLightStatusBars = lightStatusBars
+            insets.isAppearanceLightNavigationBars = lightNavigationBars
+        }
+    }
     val recording = model.isRecording
     DisposableEffect(recording) {
         view.keepScreenOn = recording

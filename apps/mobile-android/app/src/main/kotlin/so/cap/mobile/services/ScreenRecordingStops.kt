@@ -1,19 +1,24 @@
 package so.cap.mobile.services
 
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiException
 import so.cap.kit.CapId
+import so.cap.kit.PlanStatus
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingUploads
 
 enum class ScreenRecordingStop {
     APP,
+    NOTIFICATION,
     SYSTEM,
     LOCKED,
     LIMIT,
@@ -52,6 +57,26 @@ class ScreenRecordingStops(
         const val MINIMUM_SECONDS = 1.0
     }
 }
+
+suspend fun screenRecordingIsUnlimited(api: CapApi, saved: () -> PlanStatus?): Boolean =
+    try {
+        api.plan().upgraded
+    } catch (_: CapApiException) {
+        saved()?.upgraded == true
+    }
+
+suspend fun concludeScreenRecording(
+    uploads: RecordingUploads,
+    api: CapApi,
+    jobId: String,
+    durationSeconds: Double,
+    context: CoroutineContext = Dispatchers.IO,
+): Boolean =
+    try {
+        withContext(context) { keepScreenRecording(uploads, api, jobId, durationSeconds) }
+    } finally {
+        RecordingUploads.markActive(jobId, false)
+    }
 
 suspend fun keepScreenRecording(
     uploads: RecordingUploads,

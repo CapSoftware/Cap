@@ -143,10 +143,11 @@ class SegmentWriter(
         }
     }
 
-    fun cancel() {
+    fun cancel(cancelled: () -> Unit = {}) {
         handler.post {
             finishing = true
             release()
+            cancelled()
         }
     }
 

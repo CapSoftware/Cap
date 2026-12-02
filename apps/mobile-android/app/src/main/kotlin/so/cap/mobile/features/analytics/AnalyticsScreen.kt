@@ -83,7 +83,7 @@ fun AnalyticsScreen(
     onBack: (() -> Unit)?,
     onOpenCap: (String) -> Unit,
 ) {
-    val organizationId = session.organizationId
+    val organizationId = session.analyticsOrganizationId
     LaunchedEffect(model, organizationId) { model.organizationChanged(organizationId) }
     LaunchedEffect(model, model.key) { model.load() }
     val isOrganization = model.scope == AnalyticsScope.Organization

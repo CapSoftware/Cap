@@ -93,7 +93,18 @@ class SessionModel(
     val currentLibraryKey: LibraryKey?
         get() = organizationId?.let { LibraryKey(it, libraryScope, folderId = null) }
 
-    val analytics: AnalyticsModel by lazy { analytics(AnalyticsScope.Organization) }
+    private var organizationAnalytics: AnalyticsModel? = null
+
+    val analytics: AnalyticsModel
+        get() =
+            organizationAnalytics
+                ?: analytics(AnalyticsScope.Organization).also {
+                    it.organizationChanged(analyticsOrganizationId)
+                    organizationAnalytics = it
+                }
+
+    val analyticsOrganizationId: String?
+        get() = if (isSwitchingOrganization) null else organizationId
 
     fun analytics(of: AnalyticsScope): AnalyticsModel =
         AnalyticsModel(of, api, cache, credentials.userId, toasts, scope)
@@ -154,10 +165,14 @@ class SessionModel(
 
     fun refreshPlan(): Job = scope.launch {
         try {
-            plan = api.plan()
+            val fresh = api.plan()
+            plan = fresh
             planError = null
+            cache.write(PlanStatus.serializer(), fresh, credentials.userId, PLAN_KEY)
         } catch (failure: CapApiException) {
             planError = failure.error
+            if (plan == null)
+                plan = cache.read(PlanStatus.serializer(), credentials.userId, PLAN_KEY)
         }
     }
 
@@ -177,6 +192,7 @@ class SessionModel(
             libraries.clear()
         }
         bootstrap = fresh
+        organizationAnalytics?.organizationChanged(analyticsOrganizationId)
         val known = fresh.spaces.mapTo(mutableSetOf()) { it.id }
         if (remembered != null && remembered in known) {
             libraryScope = LibraryScope.Space(remembered)
@@ -208,6 +224,7 @@ class SessionModel(
     fun switchOrganization(organization: Organization): Job? {
         if (organization.id == organizationId || isSwitchingOrganization) return null
         isSwitchingOrganization = true
+        organizationAnalytics?.organizationChanged(null)
         return scope.launch {
             organizationWrites.withLock {
                 try {
@@ -221,6 +238,7 @@ class SessionModel(
                     toasts.show(failure.error)
                 } finally {
                     isSwitchingOrganization = false
+                    organizationAnalytics?.organizationChanged(organizationId)
                 }
             }
         }
@@ -383,6 +401,7 @@ class SessionModel(
 
     private companion object {
         const val BOOTSTRAP_KEY = "bootstrap"
+        const val PLAN_KEY = "plan"
     }
 }
 

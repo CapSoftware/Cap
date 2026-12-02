@@ -54,6 +54,10 @@
                     android:scheme="cap" />
             </intent-filter>
         </activity>
+        <activity-alias
+            android:name=".StopScreenRecording"
+            android:exported="false"
+            android:targetActivity=".MainActivity" />
         <service
             android:name=".features.cap.PlaybackService"
             android:exported="false"

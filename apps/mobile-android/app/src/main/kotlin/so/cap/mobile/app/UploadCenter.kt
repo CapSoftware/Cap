@@ -194,6 +194,9 @@ fun restoredUpload(record: PendingUpload, hasWork: Boolean): RestoredUpload =
         else -> RestoredUpload.Fail
     }
 
+fun workerHasTakenOver(info: WorkInfo): Boolean =
+    info.state.isFinished || info.progress.keyValueMap.isNotEmpty()
+
 class UploadCenter(private val services: AppServices, context: Context) {
     private val resolver = context.contentResolver
     private val notifications = services.notifications
@@ -314,6 +317,16 @@ class UploadCenter(private val services: AppServices, context: Context) {
                     temporaryBody = null,
                 )
             services.pendingUploads.add(record)
+            notifications.post(
+                preparingTag(created.id),
+                notifications.upload(
+                    job.fileName,
+                    kind,
+                    LiveState(LivePhase.Preparing),
+                    stale = false,
+                ),
+            )
+            notifications.cancel(job.id)
             UploadWorker.start(
                 services.workManager,
                 record,
@@ -436,7 +449,10 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 services.workManager
                     .getWorkInfosForUniqueWorkFlow(UploadWorker.workName(capId))
                     .mapNotNull { it.lastOrNull() }
-                    .onEach { if (it.state == WorkInfo.State.RUNNING) progress(job, it.progress) }
+                    .onEach {
+                        if (it.state == WorkInfo.State.RUNNING) progress(job, it.progress)
+                        if (workerHasTakenOver(it)) notifications.cancel(preparingTag(capId))
+                    }
                     .first { it.state.isFinished }
             when (finished.state) {
                 WorkInfo.State.SUCCEEDED -> done(job, capId)

@@ -11,6 +11,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,7 +27,11 @@ import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.CapEnvironment
+import so.cap.kit.CapJson
 import so.cap.kit.CredentialSnapshot
+import so.cap.kit.RecordingJob
+import so.cap.kit.RecordingUploads
+import so.cap.kit.UploadEngine
 import so.cap.mobile.features.auth.SignInModel
 
 class AppModelTest {
@@ -38,10 +43,12 @@ class AppModelTest {
     private val clock = ModelClock()
 
     private var server: LoopbackServer? = null
+    private var apiServer: ApiServer? = null
 
     @After
     fun stopTheServer() {
         server?.close()
+        apiServer?.close()
     }
 
     private fun serve(handler: (RecordedRequest) -> Reply): CapEnvironment {
@@ -71,6 +78,7 @@ class AppModelTest {
     private fun model(
         vault: CredentialVault,
         api: CapApi = api(vault, CapEnvironment.PRODUCTION),
+        discardUnfinishedRecordings: suspend () -> Unit = {},
     ) =
         AppModel(
             vault,
@@ -83,6 +91,7 @@ class AppModelTest {
             },
             saved = saved,
             now = { wallClock },
+            discardUnfinishedRecordings = discardUnfinishedRecordings,
         )
 
     private fun signIn(model: AppModel) = (model.phase.value as Phase.SignedOut).signIn
@@ -472,6 +481,121 @@ class AppModelTest {
         assertTrue(model.phase.value is Phase.SignedOut)
         assertNull(files.store().load())
         assertFalse(model.isSigningOut)
+    }
+
+    private fun recording(phase: RecordingJob.Phase, capId: String?) =
+        RecordingJob(
+            userId = session.userId,
+            title = "Cap Recording",
+            format = RecordingJob.Format(width = 1080, height = 1920, fps = 30),
+            organizationId = null,
+            folderId = null,
+            hasAudio = false,
+            capId = capId,
+            phase = phase,
+        )
+
+    private val discarded = CompletableDeferred<Unit>()
+
+    private fun signedInWithRecordings(
+        handler: (RecordedRequest) -> Reply
+    ): Triple<AppModel, RecordingUploads, ApiServer> {
+        val started = ApiServer(handler)
+        apiServer = started
+        val files = SessionFiles(folder.root)
+        files.store().save(credentials)
+        val vault = files.vault()
+        val api = api(vault, started.environment)
+        val root = folder.newFolder("recordings")
+        for (job in
+            listOf(
+                recording(RecordingJob.Phase.UPLOADING, "cap_uploading"),
+                recording(RecordingJob.Phase.FAILED, "cap_failed"),
+                recording(RecordingJob.Phase.COMPLETED, "cap_completed"),
+                recording(RecordingJob.Phase.RECORDING, null),
+            )) {
+            val directory = File(root, job.id).apply { mkdirs() }
+            File(directory, "job.json").writeText(CapJson.json.encodeToString(job))
+        }
+        val uploads =
+            RecordingUploads(
+                root,
+                api,
+                UploadEngine(started.environment),
+                { session.userId },
+                clock.scope,
+            )
+        val model =
+            model(vault, api) {
+                try {
+                    uploads.discardUnfinished()
+                } finally {
+                    discarded.complete(Unit)
+                }
+            }
+        return Triple(model, uploads, started)
+    }
+
+    private fun ApiServer.calls() = requests.map { "${it.method} ${it.path}" }
+
+    @Test
+    fun signingOutDeletesTheCapsOfUnfinishedRecordingsBeforeRevokingTheSession() = runBlocking {
+        val (model, uploads, server) = signedInWithRecordings { json("""{"success":true}""") }
+
+        checkNotNull(model.signOut()).join()
+
+        assertEquals(
+            setOf("DELETE /api/mobile/caps/cap_uploading", "DELETE /api/mobile/caps/cap_failed"),
+            server.calls().dropLast(1).toSet(),
+        )
+        assertEquals(3, server.requests.size)
+        assertEquals("POST /api/mobile/session/revoke", server.calls().last())
+        assertEquals(listOf("cap_completed"), uploads.jobs.map { it.capId })
+        assertTrue(model.phase.value is Phase.SignedOut)
+    }
+
+    @Test
+    fun signingOutRevokesTheSessionWhenDeletingARecordingFails() = runBlocking {
+        val (model, uploads, server) =
+            signedInWithRecordings {
+                if (it.method == "DELETE") json("{}", status = 500)
+                else json("""{"success":true}""")
+            }
+
+        checkNotNull(model.signOut()).join()
+
+        assertEquals("POST /api/mobile/session/revoke", server.calls().last())
+        assertEquals(listOf("cap_completed"), uploads.jobs.map { it.capId })
+        assertTrue(model.phase.value is Phase.SignedOut)
+        assertFalse(model.isSigningOut)
+    }
+
+    @Test
+    fun aRecordingDeleteTheServerNeverAnswersIsGivenTwoSeconds() = runBlocking {
+        val held = HeldReply(json("""{"success":true}"""))
+        val (model, _, server) =
+            signedInWithRecordings {
+                if (it.method == "DELETE") held.answer() else json("""{"success":true}""")
+            }
+
+        try {
+            val signingOut = checkNotNull(model.signOut())
+            held.arrived.await()
+            clock.advance(1999.milliseconds)
+            assertEquals(0, server.count("POST", "/api/mobile/session/revoke"))
+            assertEquals(Phase.SignedIn(credentials), model.phase.value)
+            assertFalse(discarded.isCompleted)
+
+            clock.advance(1.milliseconds)
+            assertTrue(discarded.isCompleted)
+            signingOut.join()
+
+            assertEquals("POST /api/mobile/session/revoke", server.calls().last())
+            assertTrue(model.phase.value is Phase.SignedOut)
+            assertFalse(model.isSigningOut)
+        } finally {
+            held.release.complete(Unit)
+        }
     }
 
     @Test

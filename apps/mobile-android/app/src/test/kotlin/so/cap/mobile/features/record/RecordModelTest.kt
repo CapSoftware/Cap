@@ -2,6 +2,7 @@ package so.cap.mobile.features.record
 
 import java.time.LocalDateTime
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
 import kotlinx.coroutines.CompletableDeferred
@@ -48,6 +49,8 @@ class RecordModelTest {
     private val commands = mutableListOf<RecorderCommand>()
     private var uploadsStarted = 0
     private var server: ApiServer? = null
+    private var planFails = false
+    private val cache by lazy { folder.newFolder("cache") }
 
     @After
     fun stop() {
@@ -57,6 +60,7 @@ class RecordModelTest {
 
     private fun answer(pro: Boolean): (RecordedRequest) -> Reply = { request ->
         when {
+            request.path == "/api/desktop/plan" && planFails -> json("{}", status = 503)
             request.path == "/api/desktop/plan" -> json(Samples.plan(upgraded = pro))
             request.method == "POST" && request.path == "/api/mobile/recordings" -> {
                 created.complete(Unit)
@@ -81,8 +85,7 @@ class RecordModelTest {
         val started = ApiServer(answer(pro))
         server = started
         val api = CapApi(started.environment, "Cap-Android/test", credentials = { Samples.richie })
-        val session =
-            SessionModel(api, SnapshotCache(folder.newFolder("cache")), Samples.richie, clock.scope)
+        val session = SessionModel(api, SnapshotCache(cache), Samples.richie, clock.scope)
         runBlocking { session.refreshPlan().join() }
         val recordings =
             RecordingUploads(
@@ -256,6 +259,26 @@ class RecordModelTest {
 
         assertNull(world.model.limit)
         clock.advance(2.hours)
+        assertTrue(world.model.phase is RecordPhase.Recording)
+    }
+
+    @Test
+    fun capProKeepsNoLimitWhenThePlanCannotBeFetched() {
+        val earlier = ApiServer(answer(pro = true))
+        try {
+            val api =
+                CapApi(earlier.environment, "Cap-Android/test", credentials = { Samples.richie })
+            val session = SessionModel(api, SnapshotCache(cache), Samples.richie, clock.scope)
+            runBlocking { session.refreshPlan().join() }
+        } finally {
+            earlier.close()
+        }
+        planFails = true
+        val world = world()
+        world.record()
+
+        assertNull(world.model.limit)
+        clock.advance(10.minutes)
         assertTrue(world.model.phase is RecordPhase.Recording)
     }
 
