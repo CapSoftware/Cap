@@ -205,6 +205,22 @@ fn counter_style_sample(style: CounterStyle) -> String {
     format!("{} …", labels.join(", "))
 }
 
+/// The size each tool's glyph renders at, so its drawn extent matches the
+/// reference toolbar's (measured at 1x: about 11 pt for the plain shapes,
+/// wider for spotlight and highlighter).
+fn icon_px(tool: Tool) -> f32 {
+    match tool {
+        Tool::Select => 16.,
+        Tool::Circle | Tool::Draw => 13.,
+        Tool::Line => 18.,
+        Tool::Arrow => 23.,
+        Tool::Mask | Tool::Spotlight => 20.,
+        Tool::Counter => 14.,
+        Tool::Highlighter => 17.,
+        Tool::Rectangle | Tool::FilledRectangle | Tool::Text => 15.,
+    }
+}
+
 fn rgba_hsla(color: tools::Rgba) -> Hsla {
     op_color(color)
 }
@@ -646,7 +662,7 @@ impl ScreenshotEditorWindow {
                             .cursor_pointer()
                             .when(active, |this| this.bg(theme.blue_9))
                             .when(!active, |this| this.hover(|style| style.bg(theme.gray_4)))
-                            .child(svg().path(tool.icon()).size(px(15.)).text_color(if active {
+                            .child(svg().path(tool.icon()).size(px(icon_px(tool))).text_color(if active {
                                 gpui::white()
                             } else {
                                 theme.gray_12.into()
@@ -869,7 +885,7 @@ impl ScreenshotEditorWindow {
                             .size(px(14.))
                             .rounded_full()
                             .border_1()
-                            .border_color(theme.gray_7)
+                            .border_color(gpui::white().opacity(0.85))
                             .bg(hex_hsla(&color))
                             .into_any_element(),
                         cx,
