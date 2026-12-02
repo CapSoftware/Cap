@@ -528,6 +528,8 @@ enum Phase {
 
 struct Session {
     phase: Phase,
+    /// A window picker waiting out its pause after the Window button.
+    window_pending: Option<u64>,
     _observer: Option<gpui::Subscription>,
 }
 
@@ -564,6 +566,10 @@ pub fn end(cx: &mut App) {
 /// The picker's global Escape reaches the HUD first: it closes an open ratio
 /// menu or size edit before the picker itself.
 pub fn escape(cx: &mut App) -> bool {
+    if cx.has_global::<Session>() && cx.global_mut::<Session>().window_pending.take().is_some() {
+        crate::app_windows::dismiss_target_overlays(cx);
+        return true;
+    }
     if !active(cx) {
         return false;
     }
@@ -582,11 +588,27 @@ pub fn escape(cx: &mut App) -> bool {
 pub const WINDOW_PICKER_DELAY: Duration = Duration::from_millis(195);
 
 pub fn open_window_picker(cx: &mut App) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     end(cx);
     crate::app_windows::close_target_overlays(cx);
+    if !cx.has_global::<Session>() {
+        crate::app_windows::arm_screenshot_picker(TargetType::Window, cx);
+        return;
+    }
+    // Escape still cancels during the pause, as it would with the overlays up.
+    crate::platform::register_escape_hotkey();
+    let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    cx.global_mut::<Session>().window_pending = Some(token);
     cx.spawn(async move |cx| {
         cx.background_executor().timer(WINDOW_PICKER_DELAY).await;
-        cx.update(|cx| crate::app_windows::arm_screenshot_picker(TargetType::Window, cx));
+        cx.update(|cx| {
+            let session = cx.global_mut::<Session>();
+            if session.window_pending != Some(token) {
+                return;
+            }
+            session.window_pending = None;
+            crate::app_windows::arm_screenshot_picker(TargetType::Window, cx);
+        });
     })
     .detach();
 }
@@ -611,6 +633,7 @@ pub fn open(cx: &mut App) {
         });
         cx.set_global(Session {
             phase: Phase::Closed,
+            window_pending: None,
             _observer: Some(observer),
         });
     }
@@ -621,6 +644,7 @@ pub fn open(cx: &mut App) {
     if std::env::var_os("CAP_GPUI_NO_OVERLAY_BACKDROP").is_some() {
         crate::overlay_backdrop::set_disabled(true);
     }
+    cx.global_mut::<Session>().window_pending = None;
     cx.global_mut::<Session>().phase = Phase::Opening(Instant::now());
     tracing::info!("All-In-One opened");
     crate::app_windows::arm_screenshot_picker(TargetType::Area, cx);
