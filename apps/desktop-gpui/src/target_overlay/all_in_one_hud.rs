@@ -588,6 +588,12 @@ impl OverlayWindow {
 
     fn render_size_pill(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locked = self.area_ratio.is_some();
+        let menu_lit = self.hud.ratio_menu.is_some()
+            || self
+                .hud
+                .closing_menu
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() < all_in_one::MENU_FADE_HOLD);
         let toggle = div()
             .id("aio-fullscreen-toggle")
             .size(px(28.))
@@ -616,7 +622,7 @@ impl OverlayWindow {
             .items_center()
             .gap(px(4.))
             .rounded(px(8.))
-            .when(locked || self.hud.ratio_menu.is_some(), |button| {
+            .when(locked || menu_lit, |button| {
                 button.bg(gpui::hsla(0., 0., 1., 0.1))
             })
             .hover(|style| style.bg(gpui::hsla(0., 0., 1., 0.1)))
