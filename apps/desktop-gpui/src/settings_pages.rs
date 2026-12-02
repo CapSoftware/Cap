@@ -1764,7 +1764,6 @@ impl SettingsWindow {
                 .collect::<Vec<_>>()
         };
 
-        // Scrolling capture is not offered everywhere yet.
         let screenshot_actions: Vec<&'static str> = SCREENSHOT_SHORTCUTS
             .into_iter()
             .filter(|action| {

@@ -1,35 +1,18 @@
-//! Stitches the frames of a scrolling capture into one long image.
-//!
-//! Every frame is reduced to one signature per line (a row when the content
-//! scrolls vertically): an exact hash of the line's pixels and a coarse
-//! brightness profile. Two consecutive frames are matched on those
-//! signatures to find how far the content moved, and only the lines the new
-//! frame adds are copied into the result.
-//!
-//! Lines that stay at the same place at the top and bottom of both frames
-//! while the rest moves are a fixed header and footer (a sticky toolbar, a
-//! message box). They are left out of the matching and drawn once, at the
-//! top and bottom of the result.
-//!
-//! Horizontal scrolling runs the same code on transposed frames, so nothing
-//! here depends on the direction.
+//! Frames are matched on per-line hashes and brightness profiles. Lines
+//! that stay put at the top and bottom while the rest moves are a sticky
+//! header and footer: they are left out of the matching and drawn once.
+//! Horizontal scrolling runs the same code on transposed frames.
 
 use std::cmp::Ordering;
 
-/// Brightness samples per line in a profile.
 const PROFILE_BINS: usize = 32;
-/// Fewest lines two frames must share for a shift to count.
 const MIN_OVERLAP_LINES: usize = 12;
-/// A shift is only trusted when the frames share at least this share of
-/// the moving part.
 const MIN_OVERLAP_SHARE: usize = 8;
-/// Share of the shared lines whose pixels must match exactly.
 const MIN_EXACT_SHARE: f32 = 0.5;
 /// Mean brightness difference per profile bin under which two lines are
 /// the same content drawn slightly differently (anti-aliasing, a fractional
 /// scroll position).
 const PROFILE_TOLERANCE: f32 = 3.0;
-/// Lines sampled per shift by the profile search.
 const PROFILE_SEARCH_SAMPLES: usize = 64;
 /// A moving part shorter than this is noise (a blinking caret), not a
 /// scroll.
@@ -37,17 +20,14 @@ const MIN_MOVING_LINES: usize = 16;
 /// Fewest lines with detail (not one flat colour) a match must rest on.
 /// Blank lines match each other at any shift, so they prove nothing.
 const MIN_DETAILED_LINES: usize = 4;
-/// A line whose profile spans no more than this is one flat colour.
 const FLAT_SPAN: u8 = 2;
 
-/// The direction the content scrolls in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Axis {
     Vertical,
     Horizontal,
 }
 
-/// One captured frame: packed RGBA rows, no padding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
     pub width: u32,
@@ -69,7 +49,6 @@ impl Frame {
     fn transposed(&self) -> Self {
         let (width, height) = (self.width as usize, self.height as usize);
         let mut out = vec![0u8; self.rgba.len()];
-        // Blocks keep both sides of the copy in cache.
         const BLOCK: usize = 32;
         for y0 in (0..height).step_by(BLOCK) {
             for x0 in (0..width).step_by(BLOCK) {
@@ -95,7 +74,6 @@ impl Frame {
     }
 }
 
-/// The stitched image: packed RGB rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stitched {
     pub width: u32,
@@ -103,25 +81,23 @@ pub struct Stitched {
     pub rgb: Vec<u8>,
 }
 
-/// What one frame did to the result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// The first frame.
     Started,
-    /// Nothing moved since the last frame.
     Still,
     /// The content moved `shift` lines (positive when it moved up or left,
     /// which is scrolling down or right) and `added` new lines were stitched.
-    Moved { shift: i32, added: usize },
+    Moved {
+        shift: i32,
+        added: usize,
+    },
     /// The frame could not be placed: the content moved too far since the
     /// last frame, or the frame is a different size. The last placed frame
     /// stays the reference, so scrolling back a little picks up again.
     Lost,
-    /// The result reached its size limit; nothing more is added.
     Full,
 }
 
-/// Per-line signatures of one frame.
 struct Signature {
     hashes: Vec<u64>,
     profiles: Vec<[u8; PROFILE_BINS]>,
@@ -213,8 +189,6 @@ fn profile_distance(a: &[u8; PROFILE_BINS], b: &[u8; PROFILE_BINS]) -> u32 {
         .sum()
 }
 
-/// How many lines at the top, and at the bottom, are identical in both
-/// frames.
 fn fixed_bands(prev: &Signature, cur: &Signature) -> (usize, usize) {
     let lines = prev.len();
     let top = prev
@@ -236,9 +210,6 @@ fn fixed_bands(prev: &Signature, cur: &Signature) -> (usize, usize) {
     (top, bottom)
 }
 
-/// The lines `[start, end)` of both frames that move, and the shift that
-/// lines up `cur` with `prev`: line `i` of `cur` shows what line `i + shift`
-/// of `prev` showed.
 struct Search<'a> {
     prev: &'a Signature,
     cur: &'a Signature,
@@ -257,14 +228,12 @@ impl Search<'_> {
         moving.checked_sub(overlap).filter(|max| *max > 0)
     }
 
-    /// The `cur` lines that line up with `prev` at `shift`.
     fn overlap(&self, shift: i32) -> std::ops::Range<usize> {
         let start = (self.start as i64).max(self.start as i64 - shift as i64);
         let end = (self.end as i64).min(self.end as i64 - shift as i64);
         start.max(0) as usize..end.max(0) as usize
     }
 
-    /// Share of the shared lines with detail whose pixels match exactly.
     fn exact_share(&self, shift: i32) -> f32 {
         let mut detailed = 0usize;
         let mut same = 0usize;
@@ -289,7 +258,6 @@ impl Search<'_> {
             .count()
     }
 
-    /// Mean profile difference per bin at `shift`, over every `step`th line.
     fn profile_error(&self, shift: i32, step: usize) -> f32 {
         let range = self.overlap(shift);
         let mut total = 0u64;
@@ -305,8 +273,6 @@ impl Search<'_> {
         total as f32 / (lines as f32 * PROFILE_BINS as f32)
     }
 
-    /// Shifts voted for by lines that appear exactly once in each frame,
-    /// most votes first.
     fn votes(&self, max_shift: usize) -> Vec<(i32, u32)> {
         let unique = |signature: &Signature| {
             let mut lines: Vec<(u64, usize)> = (self.start..self.end)
@@ -356,13 +322,10 @@ impl Search<'_> {
         votes
     }
 
-    /// The shift, if one lines the frames up well enough.
     fn find(&self, hint: i32) -> Option<i32> {
         let max_shift = self.max_shift()?;
         let votes = self.votes(max_shift);
 
-        // Exact matches first: content scrolled by whole pixels draws the
-        // same pixels.
         let mut candidates: Vec<i32> = votes.iter().take(4).map(|(shift, _)| *shift).collect();
         if hint.unsigned_abs() as usize <= max_shift && !candidates.contains(&hint) {
             candidates.push(hint);
@@ -380,8 +343,6 @@ impl Search<'_> {
             return Some(shift);
         }
 
-        // No exact match: search every shift on a sample of the profiles,
-        // then check the best few on every line.
         let moving = self.moving();
         let mut scored: Vec<(i32, f32)> = (-(max_shift as i32)..=max_shift as i32)
             .map(|shift| {
@@ -409,14 +370,10 @@ impl Search<'_> {
     }
 }
 
-/// Lines kept in RGB, growing at both ends.
 struct Canvas {
     line_bytes: usize,
-    /// Lines from `anchor` down, in order.
     below: Vec<u8>,
-    /// Lines above `anchor`, nearest first.
     above: Vec<u8>,
-    /// Content position of the first line of `below`.
     anchor: i64,
 }
 
@@ -450,7 +407,6 @@ impl Canvas {
         push_rgb(&mut self.above, line);
     }
 
-    /// Line `index` from the top.
     fn line(&self, index: usize) -> &[u8] {
         let above = self.above.len() / self.line_bytes;
         if index < above {
@@ -470,26 +426,19 @@ fn push_rgb(out: &mut Vec<u8>, rgba: &[u8]) {
     }
 }
 
-/// Where a placed frame sits in content coordinates, kept for the header
-/// and footer it supplies at the end.
 struct Placed {
     frame: std::sync::Arc<Frame>,
     position: i64,
 }
 
-/// Builds the long image one frame at a time.
 pub struct Stitcher {
     axis: Axis,
     max_bytes: usize,
     prev: Option<(std::sync::Arc<Frame>, Signature)>,
-    /// Content position of `prev`'s first line.
     position: i64,
-    /// Fixed lines at the top and bottom; `None` until something moved.
     bands: Option<(usize, usize)>,
     canvas: Option<Canvas>,
-    /// The frame that last extended the result upwards, for the header.
     topmost: Option<Placed>,
-    /// The frame that last extended it downwards, for the footer.
     deepest: Option<Placed>,
     last_shift: i32,
     full: bool,
@@ -521,14 +470,12 @@ impl Stitcher {
         self.full
     }
 
-    /// Lines along the scroll direction the result has now.
     pub fn length(&self) -> usize {
         let mut length = 0;
         self.for_each_line(|_| length += 1);
         length
     }
 
-    /// Bytes the RGB result takes now.
     pub fn bytes(&self) -> usize {
         self.length() * self.line_pixels() * 3
     }
@@ -539,7 +486,6 @@ impl Stitcher {
             .map_or(0, |(frame, _)| frame.width as usize)
     }
 
-    /// Adds one frame of the selected region.
     pub fn push(&mut self, frame: Frame) -> Step {
         let frame = match self.axis {
             Axis::Vertical => frame,
@@ -583,9 +529,6 @@ impl Stitcher {
         }
 
         if self.canvas.is_none() {
-            // The first movement: the previous frame's moving part starts
-            // the result, and it supplies the header and footer until a
-            // frame extends past it.
             let mut canvas = Canvas::new(prev.width as usize, header as i64);
             for i in header..lines - footer {
                 canvas.push_below(prev.line(i));
@@ -632,7 +575,6 @@ impl Stitcher {
         }
     }
 
-    /// Copies the lines of `frame` the result does not have yet.
     fn extend(&mut self, frame: &std::sync::Arc<Frame>, start: usize, end: usize) -> usize {
         let Some(canvas) = self.canvas.as_mut() else {
             return 0;
@@ -641,7 +583,6 @@ impl Stitcher {
             return 0;
         }
         let line_bytes = canvas.line_bytes;
-        // The header and footer come from whole frames on top of the canvas.
         let reserve = frame.height as usize;
         let mut added = 0;
 
@@ -680,8 +621,6 @@ impl Stitcher {
         added
     }
 
-    /// The lines of the result, top to bottom, each `line_pixels` RGBA or
-    /// RGB pixels.
     fn for_each_line(&self, mut visit: impl FnMut(LineRef<'_>)) {
         let Some(canvas) = &self.canvas else {
             if let Some((frame, _)) = &self.prev {
@@ -709,7 +648,6 @@ impl Stitcher {
         }
     }
 
-    /// The finished image.
     pub fn finish(&self) -> Option<Stitched> {
         let width = self.line_pixels();
         if width == 0 {
@@ -732,15 +670,12 @@ impl Stitcher {
         })
     }
 
-    /// A small BGRA copy of the result that fits in `max_width` x
-    /// `max_height`, for the live preview.
     pub fn preview(&self, max_width: u32, max_height: u32) -> Option<(u32, u32, Vec<u8>)> {
         let line_pixels = self.line_pixels();
         let length = self.length();
         if line_pixels == 0 || length == 0 || max_width == 0 || max_height == 0 {
             return None;
         }
-        // Along the line and across lines, in the result's own orientation.
         let (max_along, max_across) = match self.axis {
             Axis::Vertical => (max_width, max_height),
             Axis::Horizontal => (max_height, max_width),
@@ -756,7 +691,6 @@ impl Stitcher {
         self.for_each_line(|line| {
             let row = ((index as f64 * scale) as usize).min(across - 1);
             index += 1;
-            // Nearest line per preview row: the first one that lands there.
             if row > 0 && ((index - 2) as f64 * scale) as usize == row {
                 return;
             }
@@ -790,6 +724,62 @@ impl Stitcher {
     }
 }
 
+/// The direction is unknown until something moves, so frames go to a
+/// vertical and a horizontal stitcher until one of them finds a shift and the
+/// other is dropped. Vertical wins a tie.
+pub struct AnyDirection {
+    primary: Stitcher,
+    horizontal: Option<Stitcher>,
+}
+
+impl AnyDirection {
+    pub fn new(max_bytes: usize) -> Self {
+        Self {
+            primary: Stitcher::new(Axis::Vertical, max_bytes),
+            horizontal: Some(Stitcher::new(Axis::Horizontal, max_bytes)),
+        }
+    }
+
+    pub fn push(&mut self, frame: Frame) -> Step {
+        let Some(horizontal) = self.horizontal.as_mut() else {
+            return self.primary.push(frame);
+        };
+        let across = horizontal.push(frame.clone());
+        let along = self.primary.push(frame);
+        if matches!(along, Step::Moved { .. }) {
+            self.horizontal = None;
+            return along;
+        }
+        if matches!(across, Step::Moved { .. })
+            && let Some(horizontal) = self.horizontal.take()
+        {
+            self.primary = horizontal;
+            return across;
+        }
+        along
+    }
+
+    pub fn axis(&self) -> Option<Axis> {
+        self.horizontal.is_none().then(|| self.primary.axis())
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.primary.is_full()
+    }
+
+    pub fn length(&self) -> usize {
+        self.primary.length()
+    }
+
+    pub fn preview(&self, max_width: u32, max_height: u32) -> Option<(u32, u32, Vec<u8>)> {
+        self.primary.preview(max_width, max_height)
+    }
+
+    pub fn finish(&self) -> Option<Stitched> {
+        self.primary.finish()
+    }
+}
+
 #[derive(Clone, Copy)]
 enum LineRef<'a> {
     Rgb(&'a [u8]),
@@ -819,8 +809,6 @@ mod tests {
 
     const LIMIT: usize = 1 << 30;
 
-    /// A deterministic page: text-like lines, blank gaps, a repeated card
-    /// and a gradient, `width` pixels wide and `length` lines long.
     struct Page {
         width: usize,
         lines: Vec<Vec<u8>>,
@@ -842,9 +830,7 @@ mod tests {
                 let kind = noise(seed ^ block as u64) % 6;
                 let within = y % 24;
                 match kind {
-                    // Blank gap.
                     0 => {}
-                    // Repeated card: the same pixels every time it appears.
                     1 => {
                         for x in 0..width {
                             let on = within > 3 && within < 20 && (x / 7 + within) % 5 < 2;
@@ -852,14 +838,12 @@ mod tests {
                             line[x * 4..x * 4 + 3].copy_from_slice(&[v, v, 250]);
                         }
                     }
-                    // Gradient band.
                     2 => {
                         for x in 0..width {
                             let v = ((x + y) % 256) as u8;
                             line[x * 4..x * 4 + 3].copy_from_slice(&[v, 255 - v, 128]);
                         }
                     }
-                    // Text: words of random dark pixels.
                     _ => {
                         if within > 2 && within < 18 {
                             for x in 0..width {
@@ -882,7 +866,6 @@ mod tests {
         }
     }
 
-    /// A band drawn over the viewport: same pixels in every frame.
     fn band(width: usize, lines: usize, colour: [u8; 3], seed: u64) -> Vec<Vec<u8>> {
         (0..lines)
             .map(|y| {
@@ -920,8 +903,6 @@ mod tests {
             Frame::new(self.page.width as u32, self.height as u32, rgba).unwrap()
         }
 
-        /// What a perfect stitch of every position from `top` to `bottom`
-        /// looks like.
         fn expected(&self, top: usize, bottom: usize) -> Stitched {
             let mut rgb = Vec::new();
             let header = self.header.len();
@@ -1056,7 +1037,6 @@ mod tests {
         let result = stitcher.finish().unwrap();
         let expected = viewport.expected(0, *positions.last().unwrap());
         assert_same(&result, &expected);
-        // Once each: the header's first line appears only at the top.
         let line = 200 * 3;
         let header_first: Vec<u8> = {
             let mut rgb = Vec::new();
@@ -1120,10 +1100,8 @@ mod tests {
             stitcher.push(viewport.frame(100)),
             Step::Moved { shift: 100, .. }
         ));
-        // Past the viewport in one frame: nothing shared to line up on.
         assert_eq!(stitcher.push(viewport.frame(900)), Step::Lost);
         assert_eq!(stitcher.push(viewport.frame(1500)), Step::Lost);
-        // Back within reach of the last placed frame.
         assert!(matches!(
             stitcher.push(viewport.frame(350)),
             Step::Moved { shift: 250, .. }
@@ -1227,7 +1205,6 @@ mod tests {
         let positions = walk(0, &[130; 20]);
         let mut stitcher = Stitcher::new(Axis::Horizontal, LIMIT);
         for &position in &positions {
-            // The page turned on its side: lines become columns.
             stitcher.push(viewport.frame(position).transposed());
         }
         let result = stitcher.finish().unwrap();
@@ -1257,6 +1234,41 @@ mod tests {
     }
 
     #[test]
+    fn the_first_movement_picks_the_direction() {
+        let page = Page::new(160, 4000, 30);
+        let viewport = Viewport {
+            page: &page,
+            height: 500,
+            header: band(160, 24, [240, 240, 240], 31),
+            footer: Vec::new(),
+        };
+        let positions = walk(0, &[0, 0, 110, 110, 110, -60, 200]);
+
+        let mut down = AnyDirection::new(LIMIT);
+        for &position in &positions {
+            down.push(viewport.frame(position));
+        }
+        assert_eq!(down.axis(), Some(Axis::Vertical));
+        assert_same(
+            &down.finish().unwrap(),
+            &viewport.expected(0, *positions.iter().max().unwrap()),
+        );
+
+        let mut sideways = AnyDirection::new(LIMIT);
+        let first = sideways.push(viewport.frame(0).transposed());
+        assert_eq!(first, Step::Started);
+        assert_eq!(sideways.axis(), None);
+        for &position in &positions[1..] {
+            sideways.push(viewport.frame(position).transposed());
+        }
+        assert_eq!(sideways.axis(), Some(Axis::Horizontal));
+        assert_same(
+            &sideways.finish().unwrap(),
+            &transpose_rgb(&viewport.expected(0, *positions.iter().max().unwrap())),
+        );
+    }
+
+    #[test]
     fn a_full_result_stops_growing() {
         let page = Page::new(100, 6000, 21);
         let viewport = Viewport {
@@ -1276,7 +1288,6 @@ mod tests {
         assert!(full);
         assert!(stitcher.is_full());
         assert!(stitcher.bytes() <= cap);
-        // Still a valid image of the page's top.
         let result = stitcher.finish().unwrap();
         let expected = viewport.expected(0, 0);
         assert_eq!(&result.rgb[..expected.rgb.len()], expected.rgb.as_slice());
@@ -1337,7 +1348,6 @@ mod tests {
         let length = stitcher.length() as f64;
         let shape = 400. / length;
         assert!((width as f64 / height as f64 - shape).abs() < 0.02);
-        // Opaque everywhere: every preview row was drawn.
         assert!(bgra.chunks_exact(4).all(|pixel| pixel[3] == 255));
     }
 

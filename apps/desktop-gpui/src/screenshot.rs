@@ -20,7 +20,6 @@ use gpui::App;
 use crate::app_windows;
 
 pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
-    // An area drawn for a scrolling capture starts that capture instead.
     if crate::scrolling_capture::claim(&target, cx) {
         return;
     }
@@ -109,9 +108,6 @@ fn capture_without_overlays(target: ScreenCaptureTarget, cx: &mut App) {
     deliver(task, automation_target, cx);
 }
 
-/// A screenshot captured some other way (a scrolling capture's stitched
-/// image): written like any other and handed to the same finish, so the
-/// after-capture settings and automations apply to it too.
 pub(crate) fn save_captured(image: image::DynamicImage, target: ScreenCaptureTarget, cx: &mut App) {
     let automation_target = crate::automation::screenshot_target(&target);
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
