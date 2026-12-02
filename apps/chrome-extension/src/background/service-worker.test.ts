@@ -20,6 +20,7 @@ let pollReplies: Array<(response: OffscreenResponse) => void>;
 let contextReplies: Array<(contexts: object[]) => void>;
 let closeOffscreenDocument: ReturnType<typeof vi.fn>;
 let onActionClicked: (tab: chrome.tabs.Tab) => void;
+const tabEvents = new EventTarget();
 let tabsApi: Record<string, ReturnType<typeof vi.fn>>;
 let sendRuntimeMessage: ReturnType<typeof vi.fn>;
 
@@ -52,12 +53,14 @@ beforeEach(async () => {
 	};
 	tabsApi = {
 		get: vi.fn(),
-		update: vi.fn((tabId, properties, callback) =>
-			callback({ id: tabId, windowId: 1, ...properties }),
-		),
-		create: vi.fn((properties, callback) =>
-			callback({ id: 99, ...properties }),
-		),
+		update: vi.fn((tabId, properties, callback) => {
+			callback({ id: tabId, windowId: 1, ...properties });
+			tabEvents.dispatchEvent(new Event("update"));
+		}),
+		create: vi.fn((properties, callback) => {
+			callback({ id: 99, ...properties });
+			tabEvents.dispatchEvent(new Event("create"));
+		}),
 	};
 	closeOffscreenDocument = vi.fn((callback: () => void) => callback());
 	sendRuntimeMessage = vi.fn((_message, callback) => {
@@ -326,6 +329,10 @@ describe("upload destination ownership", () => {
 	};
 	let tab: { id: number; url: string; pendingUrl?: string } | null;
 
+	const waitForTab = (event: "create" | "update") =>
+		new Promise<void>((resolve) =>
+			tabEvents.addEventListener(event, () => resolve(), { once: true }),
+		);
 	const stop = () =>
 		new Promise<ServiceWorkerResponse>((resolve) => {
 			onMessage(
@@ -369,8 +376,7 @@ describe("upload destination ownership", () => {
 		"does not redirect a navigated tab with its id %s",
 		async (state) => {
 			if (state === "in memory") {
-				await stop();
-				await vi.waitFor(() => expect(tabsApi.update).toHaveBeenCalled());
+				await Promise.all([waitForTab("update"), stop()]);
 				tabsApi.update.mockClear();
 			}
 			if (!tab) throw new Error("Missing upload tab");
@@ -395,12 +401,10 @@ describe("upload destination ownership", () => {
 			? { id: 42, url: scenario.url, pendingUrl: scenario.pendingUrl }
 			: null;
 
-		await stop();
-		await vi.waitFor(() =>
-			expect(tabsApi.create).toHaveBeenCalledWith(
-				{ url: uploadUrl, active: true },
-				expect.any(Function),
-			),
+		await Promise.all([waitForTab("create"), stop()]);
+		expect(tabsApi.create).toHaveBeenCalledWith(
+			{ url: uploadUrl, active: true },
+			expect.any(Function),
 		);
 		expect(tabsApi.update).not.toHaveBeenCalled();
 	});
@@ -431,13 +435,11 @@ describe("upload destination ownership", () => {
 	it("reuses an upload page for the next recording", async () => {
 		if (!tab) throw new Error("Missing upload tab");
 		tab.url = "chrome-extension://test/uploading.html?videoId=previous-video";
-		await stop();
-		await vi.waitFor(() =>
-			expect(tabsApi.update).toHaveBeenCalledWith(
-				42,
-				{ url: uploadUrl, active: true },
-				expect.any(Function),
-			),
+		await Promise.all([waitForTab("update"), stop()]);
+		expect(tabsApi.update).toHaveBeenCalledWith(
+			42,
+			{ url: uploadUrl, active: true },
+			expect.any(Function),
 		);
 		expect(tabsApi.create).not.toHaveBeenCalled();
 	});

@@ -32,6 +32,7 @@ type MockState = {
 	videoId: string;
 	bootstrapDelayMs: number;
 	completeGate?: Promise<void>;
+	onCompleteRequest?: () => void;
 };
 
 type ChromeGlobal = typeof globalThis & {
@@ -300,6 +301,7 @@ const createMockCapServer = async () => {
 				url.pathname === "/api/upload/multipart/complete"
 			) {
 				state.completeBodies.push(await parseJsonBody(request));
+				state.onCompleteRequest?.();
 				await state.completeGate;
 				sendJson(response, 200, {
 					success: true,
@@ -910,6 +912,10 @@ test.describe("extension recording upload", () => {
 	test("keeps the user's navigation when an upload finishes", async () => {
 		if (!extension || !mockServer)
 			throw new Error("Test harness did not start");
+		const server = mockServer;
+		const received = new Promise<void>((resolve) => {
+			server.state.onCompleteRequest = resolve;
+		});
 		let finishUpload!: () => void;
 		mockServer.state.completeGate = new Promise<void>((resolve) => {
 			finishUpload = resolve;
@@ -925,7 +931,7 @@ test.describe("extension recording upload", () => {
 				target: "service-worker",
 				type: "stop-recording",
 			});
-			await expect.poll(() => mockServer?.state.completeBodies.length).toBe(1);
+			await received;
 			await expect
 				.poll(() =>
 					extension?.context
