@@ -11,8 +11,6 @@ use crate::{app_windows, i18n::tr, platform, theme::Theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Copied,
-    LinkCopied,
     NoText,
     Failed,
 }
@@ -20,8 +18,6 @@ pub enum Outcome {
 impl Outcome {
     pub fn message(self) -> &'static str {
         match self {
-            Self::Copied => tr::text_capture::toast::copied(),
-            Self::LinkCopied => tr::text_capture::toast::link_copied(),
             Self::NoText => tr::text_capture::toast::no_text(),
             Self::Failed => tr::text_capture::toast::failed(),
         }
@@ -75,9 +71,6 @@ impl Render for Toast {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let icon = match self.outcome {
-            Outcome::Copied | Outcome::LinkCopied => svg()
-                .path("icons/check.svg")
-                .text_color(gpui::rgb(0x22c55e)),
             Outcome::NoText => svg().path("icons/scan-text.svg").text_color(theme.gray_11),
             Outcome::Failed => svg().path("icons/x.svg").text_color(theme.red_11),
         };

@@ -184,31 +184,31 @@ pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut Ap
 fn finished(result: anyhow::Result<Option<Clip>>, cx: &mut App) {
     crate::recordings_overlay::screenshot_captured(None, cx);
     let mut offer_link = None;
-    let outcome = match result {
+    // A success shows nothing on screen: the sound plays and the result lands
+    // on the clipboard. Only a miss or a failure gets the bubble.
+    let failure = match result {
         Ok(Some(clip)) => match write_clip(&clip, cx) {
             Ok(()) => {
                 sound::play();
                 if let Clip::CodeLink(link) = &clip {
                     offer_link = Some(link.clone());
                 }
-                if clip.is_link() {
-                    toast::Outcome::LinkCopied
-                } else {
-                    toast::Outcome::Copied
-                }
+                None
             }
             Err(error) => {
                 tracing::error!("copying the recognised text failed: {error}");
-                toast::Outcome::Failed
+                Some(toast::Outcome::Failed)
             }
         },
-        Ok(None) => toast::Outcome::NoText,
+        Ok(None) => Some(toast::Outcome::NoText),
         Err(error) => {
             tracing::error!("capture text failed: {error:#}");
-            toast::Outcome::Failed
+            Some(toast::Outcome::Failed)
         }
     };
-    toast::show(outcome, cx);
+    if let Some(outcome) = failure {
+        toast::show(outcome, cx);
+    }
 
     // Put the main window back only if it was on screen before the picker
     // hid it, so a shortcut pressed from another app leaves that app in front.

@@ -170,7 +170,6 @@ fn a_qr_code_alone_copies_its_link_and_offers_to_open_it() {
     };
     let clip = clip_for(&found, false, true).unwrap();
     assert_eq!(clip, Clip::CodeLink("https://cap.so/s/abc".into()));
-    assert!(clip.is_link());
     assert_eq!(
         clip_for(&found, false, false),
         Some(Clip::CodeLink("https://cap.so/s/abc".into()))
@@ -385,8 +384,6 @@ fn english_strings_read_as_written() {
         (t::link::open(), "Open Link in Browser"),
         (t::link::copy(), "Copy to Clipboard"),
         (t::link::never(), "Never open links"),
-        (t::toast::copied(), "Text has been copied"),
-        (t::toast::link_copied(), "Link has been copied"),
         (t::toast::no_text(), "No text detected"),
         (t::toast::failed(), "Couldn't read the text"),
         (t::settings::title(), "Text recognition"),

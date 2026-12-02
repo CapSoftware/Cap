@@ -4699,7 +4699,5 @@ without_line_breaks_effect = "copy the text in an area as joined paragraphs"
 without_line_breaks_sentence = "Copy the text in an area as joined paragraphs."
 
 [text_capture.toast]
-copied = "Text has been copied"
 failed = "Couldn't read the text"
-link_copied = "Link has been copied"
 no_text = "No text detected"

@@ -4697,7 +4697,5 @@ without_line_breaks_effect = "範囲内のテキストを段落ごとにつな�
 without_line_breaks_sentence = "範囲内のテキストを段落ごとにつなげてコピーします。"
 
 [text_capture.toast]
-copied = "テキストをコピーしました"
 failed = "テキストを読み取れませんでした"
-link_copied = "リンクをコピーしました"
 no_text = "テキストが見つかりませんでした"

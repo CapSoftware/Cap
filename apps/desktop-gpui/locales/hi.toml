@@ -4697,7 +4697,5 @@ without_line_breaks_effect = "किसी क्षेत्र का टे�
 without_line_breaks_sentence = "किसी क्षेत्र का टेक्स्ट जुड़े हुए पैराग्राफ़ के रूप में कॉपी करें।"
 
 [text_capture.toast]
-copied = "टेक्स्ट कॉपी हो गया"
 failed = "टेक्स्ट पढ़ा नहीं जा सका"
-link_copied = "लिंक कॉपी हो गया"
 no_text = "कोई टेक्स्ट नहीं मिला"

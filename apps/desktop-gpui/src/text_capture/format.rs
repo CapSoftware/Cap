@@ -61,10 +61,6 @@ impl Clip {
             Self::Text(text) | Self::Link(text) | Self::CodeLink(text) => text,
         }
     }
-
-    pub fn is_link(&self) -> bool {
-        matches!(self, Self::Link(_) | Self::CodeLink(_))
-    }
 }
 
 /// Text wins over codes: a QR code with a caption copies the caption. A code's

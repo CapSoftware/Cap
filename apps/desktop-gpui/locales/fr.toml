@@ -4697,7 +4697,5 @@ without_line_breaks_effect = "copier le texte d'une zone en paragraphes continus
 without_line_breaks_sentence = "Copier le texte d'une zone en paragraphes continus."
 
 [text_capture.toast]
-copied = "Le texte a été copié"
 failed = "Impossible de lire le texte"
-link_copied = "Le lien a été copié"
 no_text = "Aucun texte détecté"
