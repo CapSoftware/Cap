@@ -1123,6 +1123,7 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "record_display" => TrayItem::RecordDisplay,
         "record_window" => TrayItem::RecordWindow,
         "record_area" => TrayItem::RecordArea,
+        "all_in_one" => TrayItem::AllInOne,
         "import_media" => TrayItem::ImportMedia,
         "recordings" => TrayItem::ViewAllRecordings,
         "screenshots" => TrayItem::ViewAllScreenshots,
