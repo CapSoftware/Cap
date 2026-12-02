@@ -2139,8 +2139,6 @@ impl MainWindow {
                     // synthetic clicks are dropped (as for every
                     // `CAP_GPUI_AUTO_*` hook).
                     this.process_incomplete_recording(true, window, cx);
-                } else if std::env::var("CAP_GPUI_AUTO_DISCARD").is_ok_and(|value| value == "1") {
-                    this.process_incomplete_recording(false, window, cx);
                 }
                 cx.notify();
                 window.refresh();
