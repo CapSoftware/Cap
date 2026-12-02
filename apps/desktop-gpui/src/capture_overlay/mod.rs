@@ -25,6 +25,8 @@ use crate::i18n::tr;
 use crate::main_window::{Mode, TargetType};
 
 pub mod cursor;
+#[cfg(debug_assertions)]
+pub mod demo;
 #[cfg(test)]
 mod tests;
 
@@ -742,6 +744,16 @@ mod mac_pointer {
         }
     }
 
+    pub fn warp_to(point: (f64, f64)) {
+        unsafe {
+            CGWarpMouseCursorPosition(CGPoint {
+                x: point.0,
+                y: point.1,
+            });
+            CGAssociateMouseAndMouseCursorPosition(1);
+        }
+    }
+
     pub fn move_by(delta: (f32, f32)) -> bool {
         let Some((x, y)) = location() else {
             return false;
@@ -764,10 +776,26 @@ pub(crate) fn pointer_location() -> Option<(f64, f64)> {
     mac_pointer::location()
 }
 
+/// Put the system pointer at `point` (global points), for the demo.
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub(crate) fn warp_pointer_to(point: (f64, f64)) {
+    mac_pointer::warp_to(point);
+}
+
 #[cfg(windows)]
 mod windows_pointer {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
+
+    pub fn warp_to(point: (f64, f64)) {
+        unsafe {
+            CGWarpMouseCursorPosition(CGPoint {
+                x: point.0,
+                y: point.1,
+            });
+            CGAssociateMouseAndMouseCursorPosition(1);
+        }
+    }
 
     pub fn move_by(delta: (f32, f32)) -> bool {
         let mut point = POINT { x: 0, y: 0 };

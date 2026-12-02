@@ -912,6 +912,8 @@ fn main() {
         #[cfg(debug_assertions)]
         picker_probe::run(window_handle, cx);
         #[cfg(debug_assertions)]
+        capture_overlay::demo::run(cx);
+        #[cfg(debug_assertions)]
         glass_probe::run(cx);
         if let Ok(auto) = std::env::var("CAP_GPUI_AUTO_RECORD")
             && let Some((mode, secs)) = parse_auto_record(&auto)

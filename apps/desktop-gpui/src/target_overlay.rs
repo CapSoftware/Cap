@@ -1590,6 +1590,8 @@ pub struct OverlayWindow {
     /// Space held while drawing a screenshot area: the selection follows
     /// the pointer from here instead of growing.
     space_move: Option<(f32, f32)>,
+    /// Read once when the picker opens; it does not change under it.
+    capture_settings: crate::capture_overlay::CaptureSettings,
     _main_subscription: Option<gpui::Subscription>,
 }
 
@@ -1773,6 +1775,7 @@ impl OverlayWindow {
             pointer: None,
             pointer_modifiers: gpui::Modifiers::default(),
             space_move: None,
+            capture_settings: crate::capture_overlay::CaptureSettings::load(),
             _main_subscription: main_subscription,
         }
     }
@@ -2097,6 +2100,22 @@ impl OverlayWindow {
             ProbeDrag::Release => self.area_mouse_up(position, false, cx),
         }
         self.drag.is_some()
+    }
+
+    /// The pointer at `point` with `modifiers` held, the way a real move
+    /// reports it, for the capture demo.
+    #[cfg(debug_assertions)]
+    pub(crate) fn probe_pointer(
+        &mut self,
+        point: (f32, f32),
+        modifiers: gpui::Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = gpui::point(px(point.0), px(point.1));
+        self.track_pointer(position, modifiers, window, cx);
+        self.area_mouse_move(position, false, cx);
+        repaint(window, cx);
     }
 
     /// Move the drawn area `offset` points right, the way a drag would, for
@@ -4765,7 +4784,19 @@ impl OverlayWindow {
                 self.drag.is_some(),
             ) {
                 crate::capture_overlay::PickerKey::WindowMode => {
-                    cx.defer(|cx| app_windows::arm_screenshot_picker(TargetType::Window, cx));
+                    // The window picker follows the pointer from here, with
+                    // no window picked in advance.
+                    cx.defer(|cx| {
+                        app_windows::open_target_overlays(
+                            app_windows::OverlayRequest {
+                                mode: TargetType::Window,
+                                recording_mode: Mode::Screenshot,
+                                display: None,
+                                pinned_window: None,
+                            },
+                            cx,
+                        )
+                    });
                     return true;
                 }
                 crate::capture_overlay::PickerKey::MovePointer(dx, dy)
@@ -5746,7 +5777,9 @@ impl OverlayWindow {
         let changed = self.pointer != Some(point) || self.pointer_modifiers != modifiers;
         self.pointer = Some(point);
         self.pointer_modifiers = modifiers;
-        if changed && self.drag.is_none() && self.screenshot_aids(cx) {
+        let follows_pointer = self.capture_settings.show_coordinates
+            || self.capture_settings.crosshair != crate::capture_overlay::CrosshairMode::Disabled;
+        if changed && follows_pointer && self.drag.is_none() && self.screenshot_aids(cx) {
             repaint(window, cx);
         }
     }
@@ -5756,7 +5789,7 @@ impl OverlayWindow {
         let Some(pointer) = self.pointer.filter(|_| self.is_active_display(window, cx)) else {
             return Vec::new();
         };
-        let settings = crate::capture_overlay::CaptureSettings::load();
+        let settings = self.capture_settings;
         let display = self.display_size;
         let mut aids = Vec::new();
         let crosshair = settings.crosshair.shows(self.pointer_modifiers.platform);
