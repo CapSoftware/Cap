@@ -34,6 +34,7 @@ pub fn run(cx: &mut App) {
                 "freeze" => freeze(cx).await,
                 "timer" => timer(cx).await,
                 "window" => window(cx).await,
+                "listen" => listen(cx).await,
                 other => tracing::warn!(scene = other, "capture demo: unknown scene"),
             }
             pause(cx, 1500).await;
@@ -41,6 +42,76 @@ pub fn run(cx: &mut App) {
         step("done");
     })
     .detach();
+}
+
+/// For the parity rig, which drives the pointer with the same synthetic
+/// events as the reference recording: opens a picker whenever the file named
+/// by `CAP_DEMO_TRIGGER` appears (its text: `area`, `timer`, `window` or
+/// `quit`), and appends `<host seconds> url cap://<kind>` to `$EVLOG` on the
+/// clock the recorder stamps frames with.
+async fn listen(cx: &mut AsyncApp) {
+    let Ok(trigger) = std::env::var("CAP_DEMO_TRIGGER") else {
+        tracing::warn!("capture demo: listen needs CAP_DEMO_TRIGGER");
+        return;
+    };
+    let trigger = std::path::PathBuf::from(trigger);
+    loop {
+        pause(cx, 4).await;
+        let Ok(kind) = std::fs::read_to_string(&trigger) else {
+            continue;
+        };
+        if std::fs::remove_file(&trigger).is_err() {
+            continue;
+        }
+        let kind = kind.trim().to_string();
+        log_event(&format!("url cap://{kind}"));
+        match kind.as_str() {
+            "area" => cx.update(|cx| {
+                crate::app_windows::arm_screenshot_picker(TargetType::Area, cx)
+            }),
+            "timer" => cx.update(super::start_self_timer),
+            "window" => cx.update(|cx| {
+                crate::app_windows::arm_screenshot_picker(TargetType::Window, cx)
+            }),
+            "quit" => return,
+            other => tracing::warn!(kind = other, "capture demo: unknown trigger"),
+        }
+    }
+}
+
+fn log_event(line: &str) {
+    let Ok(path) = std::env::var("EVLOG") else {
+        return;
+    };
+    let entry = format!("{:.6} {line}\n", host_seconds());
+    use std::io::Write as _;
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(entry.as_bytes());
+    }
+}
+
+/// `CACurrentMediaTime`'s clock.
+#[cfg(target_os = "macos")]
+fn host_seconds() -> f64 {
+    #[repr(C)]
+    struct Timebase {
+        numer: u32,
+        denom: u32,
+    }
+    unsafe extern "C" {
+        fn mach_absolute_time() -> u64;
+        fn mach_timebase_info(info: *mut Timebase) -> i32;
+    }
+    let mut info = Timebase { numer: 0, denom: 0 };
+    unsafe {
+        mach_timebase_info(&mut info);
+        mach_absolute_time() as f64 * info.numer as f64 / info.denom.max(1) as f64 / 1e9
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn host_seconds() -> f64 {
+    0.
 }
 
 fn set_aids(crosshair: super::CrosshairMode, magnifier: bool, freeze: bool) {
