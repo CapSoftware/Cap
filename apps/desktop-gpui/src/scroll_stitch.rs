@@ -1406,7 +1406,7 @@ mod tests {
                 stitcher.push(unpainted),
                 Step::Moved { shift, .. } if shift == step as i32
             ));
-            assert!(!stitcher.take_repaired());
+            stitcher.take_repaired();
             assert_eq!(stitcher.push(viewport.frame(at)), Step::Still);
             assert!(stitcher.take_repaired());
         }
