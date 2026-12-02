@@ -23,11 +23,14 @@ data class Transcript(
         get() = words.joinToString(" ") { it.text }
 }
 
+@Serializable
+data class SpeechAnalysis(val silences: List<EditRange>, val transcript: Transcript? = null)
+
 interface SpeechEngine {
     val id: String
     val model: String
 
-    suspend fun transcribe(audio: FloatArray): Transcript
+    suspend fun transcribe(audio: FloatArray, onProgress: (Int) -> Unit = {}): Transcript
 }
 
 class SpeechTokens(
@@ -89,7 +92,7 @@ class SpeechTokens(
             confidence = minOf(confidence, probabilities[index].toDouble())
         }
         flush()
-        return words
+        return SpeechCleanup.collapseRepeats(words)
     }
 
     companion object {
@@ -98,6 +101,49 @@ class SpeechTokens(
         private const val MILLIS = 1000.0
         private const val SPACE = ' '.code.toByte()
     }
+}
+
+object SpeechCleanup {
+    private const val SHORTEST_PHRASE = 2
+
+    fun collapseRepeats(words: List<SpokenWord>): List<SpokenWord> {
+        val kept = mutableListOf<SpokenWord>()
+        var index = 0
+        while (index < words.size) {
+            val phrase =
+                (SHORTEST_PHRASE..(words.size - index) / 2).lastOrNull {
+                    repeatsAfterNoDuration(words, index, it)
+                }
+            if (phrase == null) {
+                kept += words[index]
+                index++
+            } else {
+                index += phrase
+            }
+        }
+        return kept
+    }
+
+    private fun repeatsAfterNoDuration(words: List<SpokenWord>, from: Int, length: Int) =
+        (0 until length).all {
+            val first = words[from + it]
+            first.end <= first.start && key(first.text) == key(words[from + length + it].text)
+        }
+
+    private fun key(text: String) = text.lowercase().filter { it.isLetterOrDigit() }
+}
+
+object TranscriptionEstimate {
+    fun refine(previous: Double?, measured: Double): Double =
+        previous?.let { (it + measured) / 2 } ?: measured
+
+    fun rate(wallSeconds: Double, audioSeconds: Double): Double? =
+        if (audioSeconds > 0) wallSeconds / audioSeconds else null
+
+    fun remaining(rate: Double?, audioSeconds: Double, elapsedSeconds: Double): Double? =
+        rate?.let {
+            maxOf(0.0, audioSeconds * it - elapsedSeconds)
+        }
 }
 
 object Fillers {

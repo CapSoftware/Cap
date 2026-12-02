@@ -39,6 +39,38 @@ object SpeechCatalogue {
             bytes = 32_166_155,
             sha256 = "c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b",
         )
+
+    val BASE_EN =
+        SpeechModel(
+            id = "ggml-base.en-q5_1",
+            url = "$BASE_URL/ggml-base.en-q5_1.bin",
+            bytes = 59_721_011,
+            sha256 = "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f",
+        )
+
+    val ALL = listOf(TINY_EN, BASE_EN)
+
+    fun findsFillers(model: String): Boolean = model == BASE_EN.id.removePrefix("ggml-")
+}
+
+object SpeechModelChoice {
+    private const val MIB = 1L shl 20
+    const val SMALL_PHONE = 3L shl 30
+    val BASE_RUN = 300 * MIB
+    val TINY_RUN = 230 * MIB
+
+    fun forDownload(totalMemory: Long, lowRam: Boolean): SpeechModel =
+        if (lowRam || totalMemory < SMALL_PHONE) SpeechCatalogue.TINY_EN
+        else SpeechCatalogue.BASE_EN
+
+    fun forRun(installed: List<SpeechModel>, headroom: Long): SpeechModel? {
+        val base = SpeechCatalogue.BASE_EN.takeIf { it in installed }
+        val tiny = SpeechCatalogue.TINY_EN.takeIf { it in installed }
+        return when {
+            base != null && (headroom >= BASE_RUN || tiny == null) -> base
+            else -> tiny
+        }
+    }
 }
 
 sealed interface ModelState {
