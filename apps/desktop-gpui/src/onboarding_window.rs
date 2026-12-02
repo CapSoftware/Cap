@@ -1703,7 +1703,7 @@ impl OnboardingWindow {
                     .hover(move |el| el.bg(track))
                     .child(copy(tr::shot_entry::onboarding::set_up(), 12., ink))
                     .on_click(cx.listener(|_, _, _, cx| {
-                        crate::screenshot_shortcuts::run(cx).detach();
+                        crate::screenshot_shortcuts::run(false, cx).detach();
                     })),
             )
             .into_any_element()

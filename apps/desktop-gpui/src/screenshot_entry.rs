@@ -499,7 +499,7 @@ mod tests {
                 "Capture Window",
                 "Scrolling Capture",
                 "Self-Timer",
-                "Capture Text",
+                "Capture Text (OCR)",
             ]
         );
         let tools: Vec<Vec<_>> = MENU_TOOLS

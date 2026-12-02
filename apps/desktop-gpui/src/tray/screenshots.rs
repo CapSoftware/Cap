@@ -178,7 +178,7 @@ mod tests {
             "Capture Window",
             "Scrolling Capture",
             "Self-Timer",
-            "Capture Text",
+            "Capture Text (OCR)",
             "-",
         ];
         expected.extend(desktop_icons_row());

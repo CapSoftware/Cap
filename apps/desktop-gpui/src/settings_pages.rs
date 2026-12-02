@@ -1828,9 +1828,6 @@ impl SettingsWindow {
             }
             return self.render_shortcut_search_results(rows, cx);
         }
-        if crate::screenshot_shortcuts::SUPPORTED {
-            screenshots.push(self.render_system_defaults_row(cx));
-        }
         screenshots.push(
             self.render_outcome_panel(
                 "outcome-screenshot",
@@ -2024,6 +2021,18 @@ impl SettingsWindow {
                 .into_any_element(),
             );
         }
+        if crate::screenshot_shortcuts::SUPPORTED {
+            let options = vec![self.render_system_defaults_row(cx)];
+            sections.push(
+                self.section(
+                    tr::shot_entry::shortcuts::options_title(),
+                    None,
+                    None,
+                    vec![card("shortcuts-options", options, cx)],
+                )
+                .into_any_element(),
+            );
+        }
         sections
     }
 
@@ -2170,7 +2179,7 @@ impl SettingsWindow {
         self.shortcuts_cancel(cx);
         self.pages.system_defaults_running = true;
         self.pages.shortcut_saved = None;
-        let flow = crate::screenshot_shortcuts::run(cx);
+        let flow = crate::screenshot_shortcuts::run(true, cx);
         self.pages.hotkeys = store::hotkeys_raw();
         cx.notify();
         cx.spawn(async move |this, cx| {

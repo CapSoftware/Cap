@@ -4673,7 +4673,7 @@ capture_area = "Capture Area"
 capture_fullscreen = "Capture Fullscreen"
 capture_history = "Capture History..."
 capture_previous_area = "Capture Previous Area"
-capture_text = { text = "Capture Text", context = "Menu bar menu row: select an area and copy the text in it." }
+capture_text = "Capture Text (OCR)"
 capture_window = "Capture Window"
 hide_desktop_icons = "Hide Desktop Icons"
 open = { text = "Open...", context = "Menu bar menu row: choose an image and open it in the screenshot editor." }
@@ -4728,6 +4728,7 @@ self_timer = "Capture your screen after a short countdown."
 copy_text = "Select an area and copy the text in it."
 
 [shot_entry.shortcuts]
+options_title = "Options"
 no_results = "No shortcuts match."
 not_disabled = "It looks like you haven't disabled the macOS screenshot shortcuts."
 reserved = "Shortcut is reserved for macOS"
@@ -4737,15 +4738,19 @@ system_defaults_hint = "Use ⇧⌘3 and ⇧⌘4 for Cap screenshots."
 use_system_defaults = { text = "Use System Default Shortcuts...", context = "Button: binds ⇧⌘4 to Capture Area and ⇧⌘3 to Capture Fullscreen." }
 
 [shot_entry.defaults]
+done = "Done"
+intro_accept = "Yes!"
+intro_cancel = "No, Thanks"
+intro_message = "Do you want Cap to take over ⇧⌘3 and ⇧⌘4 for screenshots?"
+intro_title = "Set as default screenshot tool?"
+not_disabled_title = "Shortcuts not disabled"
 all_in_one_accept = "Use ⇧⌘5"
 all_in_one_cancel = "Not Now"
 all_in_one_message = "⇧⌘5 opens the macOS screenshot toolbar. Do you want it to open All-In-One in Cap instead?"
 all_in_one_title = "Use the same shortcut as macOS?"
-later = "Later"
+later = "I'll Do It Later"
 open_settings = "Open System Settings"
-ready_message = "⇧⌘3 captures your screen and ⇧⌘4 captures an area."
-ready_title = "Cap is your screenshot tool"
-steps_message = "Cap can't change this setting for you.\n\n1. Open System Settings and go to Keyboard.\n2. Click Keyboard Shortcuts...\n3. Choose Screenshots from the list on the left.\n4. Turn off every screenshot shortcut, then click Done.\n\nAs soon as you do, the same keys open Cap."
+steps_message = "1. Open System Settings.\n2. Open the Keyboard panel and click Keyboard Shortcuts...\n3. Choose Screenshots from the list on the left.\n4. Turn off all shortcuts."
 steps_title = "Turn off the macOS screenshot shortcuts"
 
 [shot_entry.onboarding]
