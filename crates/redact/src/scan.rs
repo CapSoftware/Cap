@@ -1421,11 +1421,19 @@ impl Scan {
                 })
             })
             .collect::<Vec<_>>();
+        // Runs follow the frames, so the hits are in time order: the nearest
+        // is one of the two either side of `t`, the earlier on a tie.
         let nearest_hit = |t: f64| {
-            hit_masks
-                .iter()
-                .min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs()))
-                .copied()
+            let next = hit_masks.partition_point(|hit| hit.0 < t);
+            let earlier = next.checked_sub(1).map(|index| hit_masks[index]);
+            match (earlier, hit_masks.get(next).copied()) {
+                (Some(a), Some(b)) => Some(if (b.0 - t).abs() < (a.0 - t).abs() {
+                    b
+                } else {
+                    a
+                }),
+                (a, b) => a.or(b),
+            }
         };
         let mut before: Vec<Option<Rect>> = vec![None; identity.runs.len()];
         let mut ahead: Option<(Rect, Rect, u32, f64)> = None;
