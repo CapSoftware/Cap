@@ -18,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import so.cap.kit.AnalyticsData
 import so.cap.kit.Bootstrap
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
@@ -605,6 +606,60 @@ class SessionModelTest {
 
         checkNotNull(model.switchOrganization(acme)).join()
         assertEquals(LibraryScope.Space("space_sales"), model.libraryScope)
+    }
+
+    @Test
+    fun analyticsStillLoadingWhenTheOrganisationSwitchesAreNotSavedUnderTheOneLeft() = runBlocking {
+        val analyticsArrived = CompletableDeferred<Unit>()
+        val releaseAnalytics = CompletableDeferred<Unit>()
+        val switchArrived = CompletableDeferred<Unit>()
+        val releaseSwitch = CompletableDeferred<Unit>()
+        val model =
+            model(
+                handler =
+                    organisations { request ->
+                        when (request.path.substringBefore('?')) {
+                            "/api/mobile/analytics" -> {
+                                analyticsArrived.complete(Unit)
+                                runBlocking { releaseAnalytics.await() }
+                                json(
+                                    """{"available":true,"data":{"capName":null,""" +
+                                        """"counts":{"caps":1,"views":9,"comments":0,""" +
+                                        """"reactions":0},"chart":[],"breakdowns":{}}}"""
+                                )
+                            }
+                            switchPath -> {
+                                switchArrived.complete(Unit)
+                                runBlocking { releaseSwitch.await() }
+                                null
+                            }
+                            else -> null
+                        }
+                    }
+            )
+        checkNotNull(model.start()).join()
+        val analytics = model.analytics
+        assertEquals("org_cap", analytics.organizationId)
+        val load = checkNotNull(analytics.load())
+        analyticsArrived.await()
+
+        val switch = checkNotNull(model.switchOrganization(acme))
+        switchArrived.await()
+        assertNull(analytics.organizationId)
+        assertNull(analytics.load())
+        releaseAnalytics.complete(Unit)
+        load.join()
+        releaseSwitch.complete(Unit)
+        switch.join()
+
+        assertEquals("org_acme", analytics.organizationId)
+        assertNull(
+            cache.read(
+                AnalyticsData.serializer(),
+                Samples.richie.userId,
+                "analytics-org_cap-all-7d",
+            )
+        )
     }
 
     @Test
