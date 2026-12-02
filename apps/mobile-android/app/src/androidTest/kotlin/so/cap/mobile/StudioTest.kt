@@ -1,0 +1,322 @@
+package so.cap.mobile
+
+import android.Manifest
+import android.content.Intent
+import android.graphics.Bitmap
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.os.Build
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import java.io.File
+import java.util.regex.Pattern
+import kotlin.math.abs
+import kotlin.math.max
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import so.cap.kit.BackgroundConfiguration
+import so.cap.kit.BackgroundSource
+import so.cap.kit.EditRange
+import so.cap.kit.Rgb
+import so.cap.kit.StudioLayout
+import so.cap.kit.StudioProject
+import so.cap.kit.StudioSize
+import so.cap.kit.ZoomSegment
+import so.cap.mobile.features.studio.ExportQuality
+import so.cap.mobile.features.studio.StudioExportResult
+import so.cap.mobile.features.studio.startStudioExport
+import so.cap.mobile.services.StudioRecordingService
+import so.cap.mobile.services.StudioRecordingState
+
+@RunWith(AndroidJUnit4::class)
+class StudioTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private val app = ApplicationProvider.getApplicationContext<CapApplication>()
+    private val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+    private val relay =
+        FixtureRelay(
+            InstrumentationRegistry.getArguments().getString("capFixtureUrl")
+                ?: "http://localhost:4310"
+        )
+    private lateinit var scenario: ActivityScenario<MainActivity>
+
+    @Before
+    fun openStudioMode() {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
+        automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            automation.grantRuntimePermission(
+                app.packageName,
+                Manifest.permission.POST_NOTIFICATIONS,
+            )
+        }
+        app.services.studioProjects.removeAll()
+        scenario =
+            ActivityScenario.launch(
+                Intent(app, MainActivity::class.java)
+                    .putExtra(LaunchArguments.API_BASE_URL, relay.origin)
+                    .putExtra(
+                        LaunchArguments.DEBUG_SESSION,
+                        "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie",
+                    )
+            )
+        compose.onNode(hasText("Record") and isSelectable()).performClick()
+        compose.onNode(hasContentDescription("Studio Mode")).performClick()
+    }
+
+    @After
+    fun signOut() {
+        StudioRecordingService.stop(app)
+        runBlocking {
+            StudioRecordingService.current.first { it !is StudioRecordingState.Recording }
+        }
+        app.services.capture.setMode("INSTANT")
+        scenario.close()
+        relay.close()
+        app.services.vault.clear()
+        app.services.studioProjects.removeAll()
+    }
+
+    @Test
+    fun aStudioRecordingKeepsSeparateTracksOpensTheEditorAndUploadsItsExport() {
+        val project = record()
+
+        val screen = tracks(app.services.studioProjects.screen(project.id))
+        assertEquals(listOf("audio", "video"), screen.sorted())
+        assertTrue(project.recording.duration >= 1.5)
+        assertNotNull(project.recording.camera)
+        assertEquals(listOf("video"), tracks(app.services.studioProjects.camera(project.id)))
+        assertTrue(abs(project.recording.cameraOffset) < 5.0)
+        compose.onNode(hasTestTag("studio-export")).performClick()
+        compose.onNode(hasText("Upload to Cap")).performClick()
+        compose.waitUntil(EXPORT_MILLIS) { "POST /api/mobile/uploads" in relay.requests }
+
+        val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
+        assertTrue(created, "video/mp4" in created)
+        assertTrue(app.services.studioProjects.screen(project.id).isFile)
+    }
+
+    @Test
+    fun anExportDrawsTheBackgroundZoomsAtTheRightMomentAndPutsTheCameraOnTop() {
+        val recorded = record()
+        scenario.close()
+        val duration = recorded.recording.duration
+        val stillTail =
+            duration - trackDuration(app.services.studioProjects.screen(recorded.id), "video")
+        val styled =
+            recorded.copy(
+                clips =
+                    listOf(EditRange(0.0, duration / 2 - 0.4), EditRange(duration / 2, duration)),
+                background =
+                    BackgroundConfiguration(
+                        source = BackgroundSource.Color(Rgb(255, 0, 0)),
+                        padding = 30.0,
+                        shadow = 0.0,
+                    ),
+            )
+        val first = styled.timeline.clips.first().let { it.end - it.start }
+        val output = styled.timeline.outputDuration
+        val zoomStart = first + 0.1
+        val zoomed =
+            styled.copy(
+                zoomSegments =
+                    listOf(ZoomSegment(zoomStart, output, amount = 3.0, x = 0.5, y = 0.5))
+            )
+        val withCamera = export(zoomed, "with-camera.mp4")
+        val withoutCamera =
+            export(zoomed.copy(camera = zoomed.camera.copy(hide = true)), "without-camera.mp4")
+
+        val (width, height) =
+            StudioLayout.exportSize(
+                StudioLayout.baseSize(zoomed),
+                ExportQuality.HD.longEdge,
+                ExportQuality.HD.shortEdge,
+            )
+        val retriever = MediaMetadataRetriever()
+        retriever.setDataSource(withCamera.path)
+        assertEquals(width.toString(), retriever.extractMetadata(METADATA_WIDTH))
+        assertEquals(height.toString(), retriever.extractMetadata(METADATA_HEIGHT))
+        val audio = trackDuration(withCamera, "audio")
+        assertTrue("$audio vs $output", abs(audio - output) < AUDIO_SLACK)
+        val video = trackDuration(withCamera, "video")
+        assertTrue("$video vs $output", video >= output - max(0.0, stillTail) - AUDIO_SLACK)
+        val before = frame(retriever, first / 2)
+        val during = frame(retriever, zoomStart + StudioLayout.ZOOM_RAMP + 0.2)
+        retriever.release()
+        assertTrue(isRed(before.getPixel(4, 4)))
+        assertTrue(!isRed(during.getPixel(4, 4)))
+        run {
+            val size = StudioSize(width.toDouble(), height.toDouble())
+            val camera = checkNotNull(StudioLayout.frame(zoomed, size).camera)
+            val x = (camera.x + camera.width / 2).toInt()
+            val y = (camera.y + camera.height / 2).toInt()
+            val hidden = MediaMetadataRetriever()
+            hidden.setDataSource(withoutCamera.path)
+            val shown = MediaMetadataRetriever()
+            shown.setDataSource(withCamera.path)
+            assertNotEquals(
+                frame(hidden, first / 2).getPixel(x, y),
+                frame(shown, first / 2).getPixel(x, y),
+            )
+            hidden.release()
+            shown.release()
+        }
+    }
+
+    @Test
+    fun aFailedExportSaysSoAndKeepsTheRecording() {
+        val recorded = record()
+        scenario.close()
+        val missing = File(app.cacheDir, "missing.mp4")
+        val result = CompletableDeferred<StudioExportResult>()
+        val scope = MainScope()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            startStudioExport(
+                app,
+                recorded,
+                missing,
+                null,
+                ExportQuality.HD,
+                File(app.cacheDir, "failed.mp4"),
+                scope,
+                onProgress = {},
+                onFinished = { result.complete(it) },
+            )
+        }
+
+        val finished = runBlocking { result.await() }
+        scope.cancel()
+
+        assertTrue(finished is StudioExportResult.Failed)
+        assertTrue(app.services.studioProjects.screen(recorded.id).isFile)
+        assertNotNull(app.services.studioProjects.load(recorded.id))
+    }
+
+    private fun record(): StudioProject {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        runBlocking {
+            StudioRecordingService.current.first { it is StudioRecordingState.Recording }
+        }
+        val recording = checkNotNull(app.services.studioProjects.directory("").listFiles()).single()
+        compose.waitUntil(WAIT_MILLIS) {
+            File(recording, "screen-segments").list().orEmpty().count { it.endsWith(".m4s") } >= 3
+        }
+        compose.onNode(hasContentDescription("Stop recording")).performClick()
+        compose.waitUntil(SAVE_MILLIS) {
+            compose.onAllNodes(hasTestTag("studio-export")).fetchSemanticsNodes().isNotEmpty()
+        }
+        return app.services.studioProjects.all().single()
+    }
+
+    private fun export(project: StudioProject, name: String): File {
+        val projects = app.services.studioProjects
+        val out = File(app.cacheDir, name)
+        val result = CompletableDeferred<StudioExportResult>()
+        val scope = MainScope()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            startStudioExport(
+                app,
+                project,
+                projects.screen(project.id),
+                projects.camera(project.id).takeIf { project.recording.camera != null },
+                ExportQuality.HD,
+                out,
+                scope,
+                onProgress = {},
+                onFinished = { result.complete(it) },
+            )
+        }
+        val finished = runBlocking { result.await() }
+        scope.cancel()
+        assertTrue(finished.toString(), finished is StudioExportResult.Done)
+        return out
+    }
+
+    private fun frame(retriever: MediaMetadataRetriever, seconds: Double): Bitmap =
+        checkNotNull(
+            retriever.getFrameAtTime(
+                (seconds * 1_000_000).toLong(),
+                MediaMetadataRetriever.OPTION_CLOSEST,
+            )
+        )
+
+    private fun isRed(pixel: Int): Boolean =
+        (pixel shr 16 and 0xFF) > 200 && (pixel shr 8 and 0xFF) < 60 && (pixel and 0xFF) < 60
+
+    private fun trackDuration(file: File, kind: String): Double {
+        val extractor = MediaExtractor()
+        extractor.setDataSource(file.path)
+        val format =
+            (0 until extractor.trackCount)
+                .map { extractor.getTrackFormat(it) }
+                .first { it.getString(MediaFormat.KEY_MIME)!!.startsWith(kind) }
+        extractor.release()
+        return format.getLong(MediaFormat.KEY_DURATION) / 1_000_000.0
+    }
+
+    private fun tracks(file: File): List<String> {
+        val extractor = MediaExtractor()
+        extractor.setDataSource(file.path)
+        val kinds =
+            (0 until extractor.trackCount).map {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.substringBefore('/')
+            }
+        extractor.release()
+        return kinds
+    }
+
+    private fun acceptCaptureConsent() {
+        val entireScreen = By.text(ENTIRE_SCREEN)
+        val singleApp = device.wait(Until.findObject(By.text(SINGLE_APP)), CHOICE_MILLIS)
+        if (singleApp != null) {
+            singleApp.click()
+            device.wait(Until.findObject(entireScreen), WAIT_MILLIS)?.click()
+        }
+        val start = device.wait(Until.findObject(By.text(START)), WAIT_MILLIS)
+        assertNotNull(start)
+        start.click()
+    }
+
+    private companion object {
+        const val WAIT_MILLIS = 10_000L
+        const val SAVE_MILLIS = 20_000L
+        const val EXPORT_MILLIS = 120_000L
+        const val CHOICE_MILLIS = 3_000L
+        const val METADATA_WIDTH = MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
+        const val METADATA_HEIGHT = MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
+        const val AUDIO_SLACK = 0.15
+        val SINGLE_APP: Pattern =
+            Pattern.compile("A single app|Share one app", Pattern.CASE_INSENSITIVE)
+        val ENTIRE_SCREEN: Pattern =
+            Pattern.compile("(Share )?(Entire|Full) screen", Pattern.CASE_INSENSITIVE)
+        val START: Pattern =
+            Pattern.compile("Start( now| recording)?|Share screen", Pattern.CASE_INSENSITIVE)
+    }
+}

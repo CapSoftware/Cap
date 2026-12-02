@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.MainScope
 import so.cap.kit.AnalyticsPoint
 import so.cap.kit.AnalyticsRange
 import so.cap.kit.CapApiError
@@ -77,6 +78,8 @@ import so.cap.mobile.designsystem.ToastHost
 import so.cap.mobile.designsystem.TonalButton
 import so.cap.mobile.designsystem.shimmering
 import so.cap.mobile.features.analytics.TrendCard
+import so.cap.mobile.features.record.CaptureMode
+import so.cap.mobile.features.studio.StudioEditorModel
 
 class GalleryActivity : ComponentActivity() {
     private val imageServer = GalleryImageServer()
@@ -113,7 +116,15 @@ class GalleryActivity : ComponentActivity() {
                 LocalCapEnvironment provides environment,
             ) {
                 CapTheme(darkTheme = darkTheme) {
-                    Gallery(sections = section?.let(::listOf) ?: GallerySection.entries)
+                    if (section?.fullScreen == true) {
+                        section.content(remember { ToastCenter(MainScope()) })
+                    } else {
+                        Gallery(
+                            sections =
+                                section?.let(::listOf)
+                                    ?: GallerySection.entries.filterNot { it.fullScreen }
+                        )
+                    }
                 }
             }
         }
@@ -131,16 +142,54 @@ class GalleryActivity : ComponentActivity() {
     }
 }
 
-enum class GallerySection(val title: String, val content: @Composable (ToastCenter) -> Unit) {
-    Buttons("Buttons", { ButtonSamples() }),
-    Text("Error text, section header and stat label", { TextSamples() }),
-    Badges("Badges", { BadgeSamples() }),
-    Toasts("Toasts", { ToastSamples(it) }),
-    Images("Avatar and organisation icon", { ImageSamples() }),
-    Thumbnails("Thumbnails", { ThumbnailSamples() }),
-    EmptyStates("Empty state", { EmptyStateSamples() }),
-    Skeletons("Skeleton", { SkeletonSamples() }),
-    Charts("Trend chart", { ChartSamples() }),
+enum class GallerySection(
+    val title: String,
+    val fullScreen: Boolean = false,
+    val content: @Composable (ToastCenter) -> Unit,
+) {
+    Buttons("Buttons", content = { ButtonSamples() }),
+    Text("Error text, section header and stat label", content = { TextSamples() }),
+    Badges("Badges", content = { BadgeSamples() }),
+    Toasts("Toasts", content = { ToastSamples(it) }),
+    Images("Avatar and organisation icon", content = { ImageSamples() }),
+    Thumbnails("Thumbnails", content = { ThumbnailSamples() }),
+    EmptyStates("Empty state", content = { EmptyStateSamples() }),
+    Skeletons("Skeleton", content = { SkeletonSamples() }),
+    Charts("Trend chart", content = { ChartSamples() }),
+    RecordStudio("Record, Studio mode", true, { RecordModeSample(CaptureMode.STUDIO) }),
+    StudioExport("Studio export", true, { StudioExportSample(null) }),
+    StudioExporting("Studio exporting", true, { StudioExportSample(0.62f) }),
+    StudioClips("Studio editor, clips", true, { StudioEditorSample(StudioEditorModel.Tool.CLIPS) }),
+    StudioBackground(
+        "Studio editor, background",
+        true,
+        { StudioEditorSample(StudioEditorModel.Tool.BACKGROUND) },
+    ),
+    StudioCamera(
+        "Studio editor, camera",
+        true,
+        { StudioEditorSample(StudioEditorModel.Tool.CAMERA) },
+    ),
+    StudioZoom(
+        "Studio editor, zoom",
+        true,
+        {
+            StudioEditorSample(StudioEditorModel.Tool.ZOOM) { model ->
+                model.seek(6.0)
+                model.addZoom()
+                val index = model.selectedZoom ?: return@StudioEditorSample
+                model.change(
+                    model.project.replacingZoom(
+                        index,
+                        model.project.zoomSegments[index].copy(amount = 2.0, x = 0.3, y = 0.25),
+                    )
+                )
+                model.seek(15.0)
+                model.addZoom()
+                model.selectZoom(index)
+            }
+        },
+    ),
 }
 
 @Composable
