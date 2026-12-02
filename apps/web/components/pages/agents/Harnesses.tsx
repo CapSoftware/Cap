@@ -86,7 +86,7 @@ export const Harnesses = () => {
 							label="CLI installer"
 							title="Install the CLI"
 							actions={
-								<div className="flex shrink-0 gap-0.5 rounded-full bg-[rgba(17,17,17,0.04)] p-0.5">
+								<div className="inline-flex shrink-0 gap-0.5 rounded-full bg-[rgba(17,17,17,0.04)] p-0.5">
 									{(Object.keys(OS_LABELS) as Os[]).map((item) => (
 										<button
 											key={item}

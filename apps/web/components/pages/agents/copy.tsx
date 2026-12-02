@@ -206,11 +206,15 @@ export const Snippet = ({
 			className,
 		)}
 	>
-		<div className="flex min-h-11 items-center gap-3 border-b border-[rgba(17,17,17,0.06)] py-1.5 pl-4 pr-1.5">
+		<div className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[rgba(17,17,17,0.06)] py-1.5 pl-4 pr-1.5">
 			<span className="min-w-0 flex-1 text-[13px] leading-[1.35] text-[rgba(17,17,17,0.6)]">
 				{title}
 			</span>
-			{actions}
+			{actions ? (
+				<div className="max-sm:order-last max-sm:basis-full max-sm:pb-1">
+					{actions}
+				</div>
+			) : null}
 			<CopyIconButton text={lines.join("\n")} label={label} onCopy={onCopy} />
 		</div>
 		<pre
