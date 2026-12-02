@@ -26,6 +26,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -147,6 +148,28 @@ class UploadFlowTest {
             "POST /api/mobile/uploads/$capId/progress" in relay.requests,
         )
         assertTrue(app.services.pendingUploads.records.isEmpty())
+        picked.delete()
+    }
+
+    @Test
+    fun aPhotoFromPhotosIsTitledPhotoAndNotByThePickersMediaId() {
+        launch()
+        val picked =
+            File(app.cacheDir, "31.png").apply {
+                val image = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
+                outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                image.recycle()
+            }
+        val uploads = app.services.uploadCenter
+        checkNotNull(scenario).onActivity {
+            uploads.enqueue(Uri.fromFile(picked), UploadSource.Photos, folderId = null)
+        }
+
+        await { uploads.visibleJob?.phase is UploadPhase.Done }
+
+        val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
+        assertTrue(created, created.contains("\"fileName\":\"Photo.jpg\""))
+        assertEquals("Photo", uploads.visibleJob?.fileName)
         picked.delete()
     }
 
