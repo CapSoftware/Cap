@@ -194,7 +194,13 @@ impl Default for OutputSettings {
             increment_next: 1,
             ask_for_name: false,
             retina_suffix: false,
-            clipboard_format: ClipboardFormat::FileAndImage,
+            // Linux copies the image alone until it can put files on the
+            // clipboard.
+            clipboard_format: if ClipboardFormat::choosable() {
+                ClipboardFormat::FileAndImage
+            } else {
+                ClipboardFormat::Image
+            },
             play_sounds: true,
             shutter_sound: ShutterSound::SystemDefault,
         }
