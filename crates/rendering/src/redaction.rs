@@ -278,6 +278,14 @@ pub struct Redactor {
     batches: Vec<BatchBuffers>,
 }
 
+/// One batch of a frame's regions: the reused buffers it is drawn with, its
+/// regions and their blocks in all.
+struct Batch<'a> {
+    index: usize,
+    regions: &'a [GpuRegion],
+    total_blocks: u32,
+}
+
 struct BatchBuffers {
     params: wgpu::Buffer,
     regions: Option<(wgpu::Buffer, u64)>,
@@ -473,26 +481,30 @@ impl Redactor {
                 queue,
                 encoder,
                 texture,
-                batch,
-                &regions,
-                total_blocks,
+                Batch {
+                    index: batch,
+                    regions: &regions,
+                    total_blocks,
+                },
             );
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn encode_batch(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         texture: &wgpu::Texture,
-        batch: usize,
-        regions: &[GpuRegion],
-        total_blocks: u32,
+        batch: Batch<'_>,
     ) {
+        let Batch {
+            index,
+            regions,
+            total_blocks,
+        } = batch;
         let (width, height) = (texture.width(), texture.height());
-        let buffers = &mut self.batches[batch];
+        let buffers = &mut self.batches[index];
         let region_bytes = bytemuck::cast_slice::<GpuRegion, u8>(regions);
         let region_buffer = Self::buffer(
             &mut buffers.regions,
