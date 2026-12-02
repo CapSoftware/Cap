@@ -602,7 +602,7 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
     cx.spawn(async move |cx| {
         while escape.recv_async().await.is_ok() {
             cx.update(|cx| {
-                if crate::live_draw::escape(cx) {
+                if crate::live_draw::escape(cx) || crate::scrolling_capture::escape(cx) {
                     return;
                 }
                 if TargetSelect::global(cx).read(cx).mode.is_some() && !cancel_area_drags(cx) {
@@ -2411,6 +2411,7 @@ fn keep_arranged_windows(cx: &mut App) {
 /// `new-main/index.tsx:2047-2058`). With `keepMainHiddenOnCancel` it only
 /// comes back if it was on screen when the picker opened.
 pub fn dismiss_target_overlays(cx: &mut App) {
+    crate::scrolling_capture::disarm_picker();
     restore_arranged_windows(cx);
     if RecordingSession::global(cx).read(cx).phase == Phase::Idle
         && RecordingSession::global(cx)
@@ -7735,6 +7736,7 @@ pub fn abort_editor_recording_flow(cx: &mut App) {
 /// sets the target mode on the main window and opens the overlays; here the
 /// main window owns that state, so it is armed there, as its tiles arm it.
 pub fn arm_record_picker(kind: TargetType, cx: &mut App) {
+    crate::scrolling_capture::disarm_picker();
     let main = cx.global::<AppWindows>().main;
     main.update(cx, |view, _window, cx| {
         let mode = view.mode().for_recording();
@@ -7744,6 +7746,7 @@ pub fn arm_record_picker(kind: TargetType, cx: &mut App) {
 }
 
 pub fn arm_picker(kind: TargetType, mode: Mode, cx: &mut App) {
+    crate::scrolling_capture::disarm_picker();
     let main = cx.global::<AppWindows>().main;
     main.update(cx, |view, _window, cx| view.arm_overlay_for(kind, mode, cx))
         .ok();
@@ -7752,6 +7755,7 @@ pub fn arm_picker(kind: TargetType, mode: Mode, cx: &mut App) {
 /// The "Screenshot …" shortcuts and tray items that need a picker: it takes
 /// a screenshot, and the saved mode stays as it is.
 pub fn arm_screenshot_picker(kind: TargetType, cx: &mut App) {
+    crate::scrolling_capture::disarm_picker();
     let main = cx.global::<AppWindows>().main;
     main.update(cx, |view, _window, cx| {
         view.arm_overlay_for(kind, Mode::Screenshot, cx)

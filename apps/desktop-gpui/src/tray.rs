@@ -89,6 +89,7 @@ pub enum TrayItem {
     MeetingOpenNotes,
     MeetingNewNote,
     MeetingEvent(String),
+    ScrollingCapture,
 }
 
 /// A global hotkey as the menu renders it: the NSMenuItem key equivalent on
@@ -243,6 +244,7 @@ fn row_symbol(item: &TrayItem) -> Option<&'static str> {
         TrayItem::RecordWindow | TrayItem::ScreenshotWindow => Some(window_symbol),
         TrayItem::RecordArea | TrayItem::ScreenshotArea => Some("rectangle.dashed"),
         TrayItem::TakeScreenshot => Some("camera.on.rectangle"),
+        TrayItem::ScrollingCapture => Some("scroll"),
         TrayItem::ImportMedia => Some("square.and.arrow.down"),
         TrayItem::OpenSettings => Some("gear"),
         _ => None,
@@ -615,6 +617,13 @@ pub fn build_menu(mode: Mode, previous: &[PreviousItem], version: &str) -> Vec<E
             "screenshot",
         ));
     }
+    if crate::scrolling_capture::supported() {
+        entries.push(Entry::icon_item(
+            tr::scrolling_capture::menu(),
+            TrayItem::ScrollingCapture,
+            "area",
+        ));
+    }
 
     entries.push(Entry::Separator);
     entries.push(previous_submenu(previous));
@@ -684,6 +693,7 @@ fn hotkey_action(item: &TrayItem) -> Option<HotkeyAction> {
         TrayItem::MeetingToggle => Some(HotkeyAction::ToggleMeetingNotes),
         TrayItem::MeetingOpenNotes => Some(HotkeyAction::OpenMeetingNotes),
         TrayItem::MeetingNewNote => Some(HotkeyAction::NewNote),
+        TrayItem::ScrollingCapture => Some(HotkeyAction::ScrollingCapture),
         _ => None,
     }
 }
@@ -800,6 +810,7 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
         TrayItem::TakeScreenshot | TrayItem::ScreenshotDisplay => take_display_screenshot(cx),
         TrayItem::ScreenshotWindow => app_windows::arm_screenshot_picker(TargetType::Window, cx),
         TrayItem::ScreenshotArea => app_windows::arm_screenshot_picker(TargetType::Area, cx),
+        TrayItem::ScrollingCapture => crate::scrolling_capture::start(cx),
         // `TrayItem::ImportVideo` (`src-tauri/src/tray.rs:839-911`): one
         // picker over both media filters, routed by extension.
         TrayItem::ImportMedia => crate::import::pick_and_import_media(cx),
@@ -1123,6 +1134,7 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "meeting_toggle" => TrayItem::MeetingToggle,
         "meeting_open" => TrayItem::MeetingOpenNotes,
         "meeting_new_note" => TrayItem::MeetingNewNote,
+        "scrolling_capture" => TrayItem::ScrollingCapture,
         _ => return None,
     })
 }
@@ -2796,6 +2808,7 @@ mod tests {
             TrayItem::ScreenshotWindow,
             TrayItem::ScreenshotArea,
             TrayItem::TakeScreenshot,
+            TrayItem::ScrollingCapture,
             TrayItem::ImportMedia,
             TrayItem::OpenSettings,
         ] {
