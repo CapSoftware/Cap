@@ -424,7 +424,6 @@ class ZoomDetector {
         const val SETTLE = 1.5
         const val RECENT = 1.2
         const val SPARSE = 2.0
-        const val MAX_EXTENT = 0.85
         const val MIN_EXTENT = 0.08
         const val MIN_ACTIVITY = 0.5
         const val MIN_RATE = 1.5
