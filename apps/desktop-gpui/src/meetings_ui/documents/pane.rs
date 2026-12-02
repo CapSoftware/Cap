@@ -3424,7 +3424,7 @@ impl Pane {
             let mut names = people
                 .iter()
                 .take(2)
-                .cloned()
+                .map(|person| crate::streaming_mode::contact(person).into_owned())
                 .collect::<Vec<_>>()
                 .join(", ");
             if people.len() > 2 {
@@ -3553,17 +3553,25 @@ impl Pane {
         };
         // Everyone the transcript heard, as the same badges its lines carry;
         // a click renames or merges them.
-        let people_row =
-            meeting
-                .then(|| self.transcript.read(cx).people())
-                .filter(|people| !people.is_empty())
-                .map(|people| {
-                    div().flex().flex_wrap().gap(px(6.)).children(
-                        people.into_iter().enumerate().map(|(i, (name, color))| {
+        let people_row = meeting
+            .then(|| self.transcript.read(cx).people())
+            .filter(|people| !people.is_empty())
+            .map(|people| {
+                let transcript = self.transcript.read(cx);
+                let shown: Vec<String> = people
+                    .iter()
+                    .map(|(name, _)| transcript.shown_name(name))
+                    .collect();
+                div().flex().flex_wrap().gap(px(6.)).children(
+                    people
+                        .into_iter()
+                        .zip(shown)
+                        .enumerate()
+                        .map(|(i, ((name, color), shown))| {
                             let clicked = name.clone();
                             super::transcript::speaker_badge(
                                 SharedString::from(format!("page-person-{i}")),
-                                name,
+                                shown,
                                 None,
                                 color,
                                 false,
@@ -3628,15 +3636,49 @@ impl Pane {
                             .items_center()
                             .gap(px(12.))
                             .child({
-                                let title = div().flex_1().min_w_0().child(
-                                    TextInput::bare(&theme, "document-title", &self.title)
-                                        .text_size(px(30.))
-                                        .line_height(px(38.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(palette.text)
-                                        .placeholder_color(palette.faint)
-                                        .height(px(40.)),
-                                );
+                                let title = if crate::streaming_mode::enabled() {
+                                    let kind = if meeting {
+                                        crate::streaming_mode::TitleKind::Meeting
+                                    } else {
+                                        crate::streaming_mode::TitleKind::Note
+                                    };
+                                    let real = self.title.read(cx).text().to_string();
+                                    div().flex_1().min_w_0().child(
+                                        div()
+                                            .id("document-title-hidden")
+                                            .h(px(40.))
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(30.))
+                                            .line_height(px(38.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.text)
+                                            .truncate()
+                                            .child(
+                                                crate::streaming_mode::title(kind, &real)
+                                                    .into_owned(),
+                                            )
+                                            .tooltip(|_, cx| {
+                                                crate::ui::Tooltip::new(
+                                                    &crate::theme::Theme::new(
+                                                        crate::theme::Appearance::Dark,
+                                                    ),
+                                                    tr::streaming_mode::rename_blocked(),
+                                                )
+                                                .view(cx)
+                                            }),
+                                    )
+                                } else {
+                                    div().flex_1().min_w_0().child(
+                                        TextInput::bare(&theme, "document-title", &self.title)
+                                            .text_size(px(30.))
+                                            .line_height(px(38.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.text)
+                                            .placeholder_color(palette.faint)
+                                            .height(px(40.)),
+                                    )
+                                };
                                 // The title Cap writes fades in once, when it
                                 // arrives; every other render is static.
                                 if self.title_landed > 0 && !style::reduce_motion() {
@@ -4261,7 +4303,13 @@ impl Pane {
                             div()
                                 .text_size(px(14.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(event.title.clone()),
+                                .child(
+                                    crate::streaming_mode::title(
+                                        crate::streaming_mode::TitleKind::Meeting,
+                                        &event.title,
+                                    )
+                                    .into_owned(),
+                                ),
                         )
                         .when(!when.is_empty(), |el| {
                             el.child(
@@ -4275,7 +4323,7 @@ impl Pane {
                             div()
                                 .text_size(px(12.5))
                                 .text_color(palette.muted)
-                                .child(name)
+                                .child(crate::streaming_mode::contact(&name).into_owned())
                         }))
                         .child(
                             div()
@@ -4329,16 +4377,21 @@ impl Pane {
                             .flex_col()
                             .py(px(4.))
                             .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .child(name.clone().or(email.clone()).unwrap_or_default()),
+                                div().text_size(px(13.)).child(
+                                    crate::streaming_mode::contact(
+                                        &name.clone().or(email.clone()).unwrap_or_default(),
+                                    )
+                                    .into_owned(),
+                                ),
                             )
                             .when(name.is_some() && email.is_some(), |el| {
                                 el.child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(palette.muted)
-                                        .child(email.clone().unwrap_or_default()),
+                                    div().text_size(px(12.)).text_color(palette.muted).child(
+                                        crate::streaming_mode::email(
+                                            &email.clone().unwrap_or_default(),
+                                        )
+                                        .into_owned(),
+                                    ),
                                 )
                             })
                             .into_any_element(),
@@ -4360,7 +4413,11 @@ impl Pane {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(px(13.)).child(person.clone()))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .child(crate::streaming_mode::contact(person).into_owned()),
+                            )
                             .child(
                                 div()
                                     .id(("participant-remove", i))
@@ -4600,7 +4657,7 @@ impl Pane {
                         .size(px(12.))
                         .text_color(palette.faint),
                 )
-                .child(name)
+                .child(crate::streaming_mode::contact(&name).into_owned())
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |this, _, _, cx| this.insert_mention(label.clone(), cx)))
         });

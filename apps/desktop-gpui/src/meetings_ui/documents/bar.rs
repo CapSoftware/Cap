@@ -740,7 +740,11 @@ impl Render for RecordingBar {
             let title = if other.title.trim().is_empty() {
                 tr::documents::untitled().to_string()
             } else {
-                other.title.clone()
+                crate::streaming_mode::title(
+                    crate::streaming_mode::TitleKind::Meeting,
+                    &other.title,
+                )
+                .into_owned()
             };
             return self
                 .capsule()
@@ -770,7 +774,13 @@ impl Render for RecordingBar {
             let (label, event_id) = match offer {
                 Some((title, event_id)) => (
                     tr::documents::bar::record_meeting(
-                        crate::meetings_ui::live::model::short_title(&title, 28),
+                        crate::meetings_ui::live::model::short_title(
+                            &crate::streaming_mode::title(
+                                crate::streaming_mode::TitleKind::Meeting,
+                                &title,
+                            ),
+                            28,
+                        ),
                     ),
                     event_id,
                 ),

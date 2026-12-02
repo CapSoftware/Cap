@@ -75,7 +75,10 @@ pub fn next_row(event: &model::EventSummary, now: DateTime<Utc>, recording: bool
     let title = if event.title.is_empty() {
         tr::meeting::prompt::upcoming().to_string()
     } else {
-        model::short_title(&event.title, 40)
+        model::short_title(
+            &crate::streaming_mode::title(crate::streaming_mode::TitleKind::Meeting, &event.title),
+            40,
+        )
     };
     NextRow {
         label: tr::meeting::tray::next(model::clock(event.start), title),
@@ -91,7 +94,10 @@ pub fn menu_bar_title(event: &model::EventSummary, now: DateTime<Utc>) -> Option
     let title = if event.title.is_empty() {
         tr::meeting::prompt::upcoming().to_string()
     } else {
-        model::short_title(&event.title, 12)
+        model::short_title(
+            &crate::streaming_mode::title(crate::streaming_mode::TitleKind::Meeting, &event.title),
+            12,
+        )
     };
     Some(if event.is_now(now) {
         tr::meeting::tray::title_now(title)

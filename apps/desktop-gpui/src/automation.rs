@@ -1699,8 +1699,48 @@ fn notification_text(
     title_template: &str,
     body_template: &str,
 ) -> (String, String) {
-    let fill = |template: &str| apply_body_template(&apply_filename_template(template, ctx), ctx);
+    let fill = |template: &str| {
+        let template = if crate::streaming_mode::enabled() {
+            hide_in_notification(template, ctx)
+        } else {
+            template.to_string()
+        };
+        apply_body_template(&apply_filename_template(&template, ctx), ctx)
+    };
     (fill(title_template), fill(body_template))
+}
+
+/// Streaming mode: a notification shows stand-ins for window titles, paths
+/// and links. Only the text on screen changes; every other action still
+/// fills its template with the real values.
+fn hide_in_notification(template: &str, ctx: &TriggerContext) -> String {
+    let mut result = template.to_string();
+    let mut hide = |placeholder: &str, value: Option<String>| {
+        if let Some(value) = value {
+            result = result.replace(placeholder, &crate::streaming_mode::text(&value));
+        }
+    };
+    hide("{window}", ctx.window_title.clone());
+    hide(
+        "{project_path}",
+        ctx.project_path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+    );
+    hide(
+        "{image_path}",
+        ctx.image_path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+    );
+    hide(
+        "{output_path}",
+        ctx.output_path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+    );
+    hide("{share_link}", ctx.share_link.clone());
+    result
 }
 
 fn apply_body_template(template: &str, ctx: &TriggerContext) -> String {
