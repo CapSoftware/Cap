@@ -35,6 +35,7 @@ const FORMATTED: &[&str] = &[
     "dialog.delete_recording.in_use",
     "dialog.capture.cleanup_incomplete",
     "dialog.capture.shortcut_hint",
+    "dialog.capture.stopped_updating",
     "dialog.clipboard.copy_file",
     "dialog.clipboard.copy_image",
     "dialog.clipboard.unavailable_error",
@@ -298,9 +299,18 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Recording stopped",
         ),
         (
+            tr::dialog::capture::stopped_updating_title(),
+            "Screen stopped updating",
+        ),
+        (
             tr::dialog::saving::in_background(),
             "Your recording is still saving and will appear in your library when it is done. You can start a new recording now.",
         ),
+        (
+            tr::dialog::saving::stalled(),
+            "Your recording stopped making progress while it was saving. Nothing was deleted. If it does not appear in your library, Cap will offer to recover it the next time it starts. You can start a new recording now.",
+        ),
+        (tr::dialog::saving::stalled_title(), "Not saved yet"),
         (tr::dialog::saving::title(), "Still saving"),
         (
             tr::dialog::storage::stopped_kept(),
@@ -1300,6 +1310,13 @@ fn dialog_messages_format_like_the_code_they_replaced() {
             format!(
                 "Press and release {} to start. Use the same shortcut to stop. This temporary shortcut does not change your settings.",
                 "Super+F9"
+            ),
+        ),
+        (
+            tr::dialog::capture::stopped_updating("0:20"),
+            format!(
+                "Your graphics driver stopped or restarted during this recording, so the picture stops changing at {}. Sound was recorded to the end.",
+                "0:20"
             ),
         ),
         (

@@ -578,16 +578,22 @@ class ApiClientTest {
 
     @Test
     fun sessionRequestURLUsesFixedRedirect() {
-        val url = productionApi().sessionRequestUrl(provider = "google")
+        val url =
+            productionApi().sessionRequestUrl(provider = "google", state = "abc_DEF-0123456789")
         assertEquals(
-            "https://cap.so/api/mobile/session/request?redirectUri=cap%3A%2F%2Fauth&provider=google",
+            "https://cap.so/api/mobile/session/request?redirectUri=cap%3A%2F%2Fauth&provider=google" +
+                "&state=abc_DEF-0123456789",
             url,
         )
         val parts = UrlParts.parse(url)!!
         assertEquals("cap.so", parts.host)
         assertEquals("/api/mobile/session/request", parts.path)
         assertEquals(
-            listOf("redirectUri" to "cap://auth", "provider" to "google"),
+            listOf(
+                "redirectUri" to "cap://auth",
+                "provider" to "google",
+                "state" to "abc_DEF-0123456789",
+            ),
             parts.queryItems,
         )
     }

@@ -184,10 +184,10 @@ class CapDetailModel(
         CapManagement(this, api, media, session, session.scope)
     }
 
-    internal fun capUpdated(cap: CapSummary) {
+    internal fun capUpdated(change: (CapSummary) -> CapSummary) {
         if (!scope.isActive) return
         val current = detail ?: return
-        content = Content.Loaded(current.copy(cap = cap))
+        content = Content.Loaded(current.copy(cap = change(current.cap)))
     }
 
     val isOwner: Boolean
@@ -295,6 +295,11 @@ class CapDetailModel(
     }
 
     private fun apply(fresh: CapDetail, asked: Int) {
+        show(fresh, asked)
+        startPollingIfNeeded(fresh)
+    }
+
+    private fun show(fresh: CapDetail, asked: Int) {
         val deleted = edits.deleted
         val served = fresh.comments.mapTo(HashSet()) { it.id }
         val pending = detail?.comments.orEmpty().filter { it.id in pendingCommentIds }
@@ -304,8 +309,8 @@ class CapDetailModel(
                 it.id !in deleted && it.parentCommentId !in deleted
             }
         content = Content.Loaded(fresh.copy(comments = comments))
-        if (fresh.cap.isOwned(session.credentials.userId)) session.capChanged(fresh.cap)
-        startPollingIfNeeded(fresh)
+        if (fresh.cap.isOwned(session.credentials.userId))
+            session.capChanged(fresh.cap.id) { fresh.cap }
     }
 
     private fun startPollingIfNeeded(detail: CapDetail) {
@@ -327,9 +332,8 @@ class CapDetailModel(
                         } catch (_: CapApiException) {
                             return@repeat
                         }
-                    poll = null
                     val attached = mediaUrl != null
-                    apply(fresh, asked)
+                    show(fresh, asked)
                     attachPlaybackIfNeeded(fresh)
                     if (
                         fresh.transcriptionStatus == TranscriptionStatus.COMPLETE &&
@@ -339,9 +343,13 @@ class CapDetailModel(
                         transcript = Transcript.Idle
                         loadTranscriptIfNeeded()
                     }
-                    if (poll != null || !fresh.isWaiting) return@launch
+                    if (!fresh.isWaiting) {
+                        poll = null
+                        return@launch
+                    }
                     wait = (wait * 2).coerceAtMost(POLL_LONGEST)
                 }
+                poll = null
             }
     }
 
@@ -594,7 +602,7 @@ class CapDetailModel(
         unlockError = null
         return scope.launch {
             try {
-                api.unlockCap(id, trimmed.take(MAX_PASSWORD))
+                api.unlockCap(id, trimmed.take(CapManagement.MAX_PASSWORD))
                 content = Content.Loading
                 performLoad()
             } catch (failure: CapApiException) {
@@ -654,7 +662,6 @@ class CapDetailModel(
     }
 
     private companion object {
-        const val MAX_PASSWORD = 512
         const val MIN_FEEDBACK_TIME = 0.5
         const val MAX_BURSTS = 12
         const val MAX_BURSTS_PER_STEP = 3

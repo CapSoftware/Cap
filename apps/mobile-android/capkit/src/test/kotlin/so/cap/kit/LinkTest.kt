@@ -65,6 +65,23 @@ class AuthCallbackTest {
             AuthCallback.session("cap://auth?error_description=&user_id=user_123")
         }
     }
+
+    @Test
+    fun readsTheStateOnlyWhenItAppearsOnce() {
+        assertEquals(
+            "abc_DEF-0123456789",
+            AuthCallback.state("cap://auth?api_key=$key&state=abc_DEF-0123456789"),
+        )
+        assertNull(AuthCallback.state("cap://auth?api_key=$key"))
+        assertNull(AuthCallback.state("cap://auth?state=one&state=two"))
+    }
+
+    @Test
+    fun makesAnUnguessableUrlSafeState() {
+        val states = List(64) { AuthCallback.newState() }
+        assertEquals(states.size, states.toSet().size)
+        states.forEach { assertTrue(it, Regex("[A-Za-z0-9_-]{32}").matches(it)) }
+    }
 }
 
 class DeepLinkTest {
