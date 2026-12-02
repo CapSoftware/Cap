@@ -445,9 +445,11 @@ impl Transform {
         transform
     }
 
-    /// The on-mount clamp: a project whose whole duration fits in fewer than
-    /// 80 px per second is zoomed in until it does not
-    /// (`TL/index.tsx:689-703`). `desiredZoom = timelineBounds.width / 80`.
+    /// The view a project opens on: the whole recording, however long. The
+    /// source zoomed in to 80 px per second here (`TL/index.tsx:689-703`),
+    /// which opened a long recording on its first few seconds with no sense
+    /// of its length. A view the user already set while the recording was
+    /// still preparing is kept.
     pub fn fit_on_mount(&mut self, content_width: f32, total_duration: f64) {
         if content_width <= 0. {
             return;
@@ -456,10 +458,6 @@ impl Transform {
         // the viewport uninitialized even after the project is ready.
         if self.zoom <= 0. {
             *self = Self::initial(total_duration);
-        }
-        let desired = content_width as f64 / 80.;
-        if self.zoom > desired {
-            self.update_zoom(desired, 0., total_duration);
         }
     }
 
@@ -2118,6 +2116,9 @@ impl Default for TimelineView {
 pub struct SegmentUi<'a> {
     /// `editorState.timeline.selection`.
     pub selection: Option<&'a Selection>,
+    /// A marquee across several tracks: one selection per track, drawn the
+    /// same way as `selection`.
+    pub group: &'a [Selection],
     /// `editorState.timeline.interactMode === "split"`, which swaps the cursor
     /// and turns a segment press into a cut.
     pub split_mode: bool,
@@ -2152,6 +2153,10 @@ impl SegmentUi<'_> {
     fn is_selected(&self, kind: TrackKind, index: usize) -> bool {
         self.selection
             .is_some_and(|selection| selection.contains(kind, index))
+            || self
+                .group
+                .iter()
+                .any(|selection| selection.contains(kind, index))
     }
 
     fn is_hovered(&self, kind: TrackKind, lane: u32, index: usize) -> bool {
@@ -2159,16 +2164,19 @@ impl SegmentUi<'_> {
     }
 
     fn row_selected(&self, model: &TimelineModel, row: TrackRow) -> bool {
-        self.selection.is_some_and(|selection| {
-            selection.track == row.kind
-                && model
-                    .segments_for(row)
-                    .iter()
-                    .enumerate()
-                    .any(|(index, segment)| {
-                        segment.lane == row.lane && selection.indices.contains(&index)
-                    })
-        })
+        self.selection
+            .into_iter()
+            .chain(self.group)
+            .any(|selection| {
+                selection.track == row.kind
+                    && model
+                        .segments_for(row)
+                        .iter()
+                        .enumerate()
+                        .any(|(index, segment)| {
+                            segment.lane == row.lane && selection.indices.contains(&index)
+                        })
+            })
     }
 }
 
@@ -2560,7 +2568,7 @@ pub fn render_segment_glows(
     ui: SegmentUi<'_>,
     scroll_y: f32,
 ) -> Vec<AnyElement> {
-    if ui.selection.is_none() && ui.hovered.is_none() {
+    if ui.selection.is_none() && ui.group.is_empty() && ui.hovered.is_none() {
         return Vec::new();
     }
     let width = content_width(viewport_width);
@@ -5151,22 +5159,13 @@ mod tests {
     }
 
     #[test]
-    fn the_on_mount_fit_leaves_a_short_project_alone() {
-        // 1111px of content and 15.9s: 15.9 < 1111/80 = 13.9? No -- 15.9 is
-        // larger, so it zooms in to 13.89.
-        let total = 15.9;
-        let mut transform = Transform::initial(total);
-        transform.fit_on_mount(1111., total);
-        assert!(
-            (transform.zoom - 1111. / 80.).abs() < 1e-9,
-            "{}",
-            transform.zoom
-        );
-        // A project that already fits is untouched.
-        let mut wide = Transform::initial(5.0);
-        let before = wide.zoom;
-        wide.fit_on_mount(1111., 5.0);
-        assert_eq!(wide.zoom, before);
+    fn a_project_opens_on_the_whole_recording() {
+        for total in [5.0, 15.9, 2_520.0, 8_637.0] {
+            let mut transform = Transform::initial(total);
+            transform.fit_on_mount(1111., total);
+            assert_eq!(transform.zoom, total, "duration {total}");
+            assert_eq!(transform.position, 0.0, "duration {total}");
+        }
     }
 
     #[test]
