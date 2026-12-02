@@ -52,13 +52,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -72,14 +73,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -90,15 +87,24 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import kotlinx.coroutines.delay
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import so.cap.media.CameraCapture.Facing
 import so.cap.mobile.R
+import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.services.ScreenCaptureConsent
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
+import so.cap.mobile.services.StudioRecordingService
+import so.cap.mobile.services.StudioRecordingState
 
 private val Glass = Color.White.copy(alpha = 0.16f)
 private val Selected = Color.White.copy(alpha = 0.22f)
@@ -108,11 +114,44 @@ fun RecordScreen(
     session: SessionModel,
     coordinator: RecordingCoordinator,
     folderId: String?,
+    capture: CapturePreferences,
+    studioProjects: StudioProjects,
     onClose: () -> Unit,
     onOpenCap: (String) -> Unit,
+    onOpenStudio: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var captureMode by rememberSaveable { mutableStateOf(CaptureMode.INSTANT) }
+    var modeRestored by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(capture) {
+        if (modeRestored) return@LaunchedEffect
+        modeRestored = true
+        capture
+            .mode()
+            ?.let { saved -> CaptureMode.entries.firstOrNull { it.name == saved } }
+            ?.let {
+                captureMode = it
+            }
+    }
+    val chooseMode: (CaptureMode) -> Unit = { mode ->
+        captureMode = mode
+        capture.setMode(mode.name)
+    }
+    var studioCamera by rememberSaveable { mutableStateOf(true) }
+    var studioMicrophone by rememberSaveable { mutableStateOf(true) }
+    val studio by StudioRecordingService.current.collectAsState()
+    val studioConsent =
+        rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
+            if (granted != null) {
+                StudioRecordingService.start(context, granted, studioCamera, studioMicrophone)
+            }
+        }
+    var lastProject by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(captureMode, studio) {
+        if (captureMode != CaptureMode.STUDIO) return@LaunchedEffect
+        lastProject = withContext(Dispatchers.IO) { studioProjects.all().firstOrNull()?.id }
+    }
     val model = remember {
         RecordModel(session, coordinator.recordings, coordinator, folderId, scope)
     }
@@ -150,16 +189,18 @@ fun RecordScreen(
     val permissions =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             granted ->
-            model.prepare(
-                granted[Manifest.permission.CAMERA] == true,
-                granted[Manifest.permission.RECORD_AUDIO] == true,
-            )
+            if (captureMode == CaptureMode.INSTANT) {
+                model.prepare(
+                    granted[Manifest.permission.CAMERA] == true,
+                    granted[Manifest.permission.RECORD_AUDIO] == true,
+                )
+            }
         }
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         val camera = isGranted(context, Manifest.permission.CAMERA)
         val microphone = isGranted(context, Manifest.permission.RECORD_AUDIO)
         if ((camera && microphone) || asked) {
-            model.prepare(camera, microphone)
+            if (captureMode == CaptureMode.INSTANT) model.prepare(camera, microphone)
         } else {
             asked = true
             permissions.launch(
@@ -168,6 +209,20 @@ fun RecordScreen(
         }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.pause() }
+    LaunchedEffect(model) {
+        snapshotFlow { captureMode }
+            .drop(1)
+            .collect { mode ->
+                if (mode != CaptureMode.INSTANT) {
+                    model.pause()
+                } else if (asked || isGranted(context, Manifest.permission.CAMERA)) {
+                    model.prepare(
+                        isGranted(context, Manifest.permission.CAMERA),
+                        isGranted(context, Manifest.permission.RECORD_AUDIO),
+                    )
+                }
+            }
+    }
     DisposableEffect(model) {
         coordinator.isRecorderVisible = true
         onDispose {
@@ -248,7 +303,7 @@ fun RecordScreen(
         }
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
             val phase = model.phase
-            val camera = model.mode == RecordMode.CAMERA
+            val camera = captureMode == CaptureMode.INSTANT && model.mode == RecordMode.CAMERA
             val live =
                 camera &&
                     (phase == RecordPhase.Ready ||
@@ -278,6 +333,24 @@ fun RecordScreen(
             Controls(
                 model,
                 coordinator,
+                captureMode,
+                chooseMode,
+                StudioControls(
+                    state = studio,
+                    camera = studioCamera,
+                    microphone = studioMicrophone,
+                    lastProject = lastProject,
+                    onToggleCamera = { studioCamera = !studioCamera },
+                    onToggleMicrophone = { studioMicrophone = !studioMicrophone },
+                    onRecord = {
+                        if (studio is StudioRecordingState.Recording) {
+                            StudioRecordingService.stop(context)
+                        } else {
+                            studioConsent.launch(Unit)
+                        }
+                    },
+                    onResume = onOpenStudio,
+                ),
                 onOpenCap,
                 close,
             )
@@ -285,13 +358,28 @@ fun RecordScreen(
     }
 }
 
+private class StudioControls(
+    val state: StudioRecordingState,
+    val camera: Boolean,
+    val microphone: Boolean,
+    val lastProject: String?,
+    val onToggleCamera: () -> Unit,
+    val onToggleMicrophone: () -> Unit,
+    val onRecord: () -> Unit,
+    val onResume: (String) -> Unit,
+)
+
 @Composable
 private fun Controls(
     model: RecordModel,
     coordinator: RecordingCoordinator,
+    captureMode: CaptureMode,
+    onCaptureMode: (CaptureMode) -> Unit,
+    studio: StudioControls,
     onOpenCap: (String) -> Unit,
     onClose: () -> Unit,
 ) {
+    val instant = captureMode == CaptureMode.INSTANT
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
     val phase = model.phase
@@ -318,7 +406,22 @@ private fun Controls(
             BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 when {
                     phase is RecordPhase.Recording -> RecordTimer(phase.startedAt, model.limit)
-                    !finishing -> CaptureModeSwitch(compact = maxWidth < 240.dp)
+                    studio.state is StudioRecordingState.Recording -> {
+                        val startedAt = studio.state.startedAt
+                        val mark =
+                            remember(startedAt) {
+                                TimeSource.Monotonic.markNow() -
+                                    (System.currentTimeMillis() - startedAt).milliseconds
+                            }
+                        RecordTimer(mark, model.limit)
+                    }
+                    studio.state == StudioRecordingState.Saving -> Unit
+                    !finishing ->
+                        CaptureModeSwitch(
+                            captureMode,
+                            compact = maxWidth < 240.dp,
+                            onChoose = onCaptureMode,
+                        )
                 }
             }
             Spacer(Modifier.size(44.dp))
@@ -335,14 +438,24 @@ private fun Controls(
             )
         }
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            if (model.mode == RecordMode.SCREEN) {
-                ScreenModePanel(
-                    capturing = model.screen is ScreenRecordingState.Recording,
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                )
+            when {
+                captureMode == CaptureMode.STUDIO ->
+                    StudioModePanel(
+                        camera = studio.camera,
+                        microphone = studio.microphone,
+                        onToggleCamera = studio.onToggleCamera,
+                        onToggleMicrophone = studio.onToggleMicrophone,
+                        onResume = studio.lastProject?.let { id -> { studio.onResume(id) } },
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                    )
+                model.mode == RecordMode.SCREEN ->
+                    ScreenModePanel(
+                        capturing = model.screen is ScreenRecordingState.Recording,
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                    )
             }
         }
-        if (model.limit != null && !model.isRecording && !finishing) {
+        if (instant && model.limit != null && !model.isRecording && !finishing) {
             Text(
                 stringResource(R.string.recorder_free_limit),
                 modifier = Modifier.padding(start = 32.dp, end = 32.dp, bottom = 14.dp),
@@ -352,10 +465,10 @@ private fun Controls(
             )
         }
         val screenIdle = model.screen == ScreenRecordingState.Idle
-        if (!model.isRecording && !finishing && screenIdle) {
+        if (instant && !model.isRecording && !finishing && screenIdle) {
             ModePicker(model.mode, model::choose, Modifier.padding(bottom = 20.dp))
         }
-        if (model.mode == RecordMode.SCREEN && screenIdle) {
+        if (instant && model.mode == RecordMode.SCREEN && screenIdle) {
             MicrophoneChip(
                 on = model.screenMicrophone,
                 onClick = {
@@ -364,7 +477,12 @@ private fun Controls(
                 },
             )
         }
-        if (model.mode == RecordMode.CAMERA && !model.hasMicrophone && phase == RecordPhase.Ready) {
+        if (
+            instant &&
+                model.mode == RecordMode.CAMERA &&
+                !model.hasMicrophone &&
+                phase == RecordPhase.Ready
+        ) {
             Row(
                 Modifier.padding(bottom = 18.dp)
                     .clip(CircleShape)
@@ -401,6 +519,21 @@ private fun Controls(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Spacer(Modifier.size(52.dp))
+            if (captureMode == CaptureMode.STUDIO) {
+                val recording = studio.state is StudioRecordingState.Recording
+                RecordButton(
+                    isRecording = recording,
+                    isBusy = studio.state == StudioRecordingState.Saving,
+                    enabled = studio.state != StudioRecordingState.Saving,
+                ) {
+                    haptics.performHapticFeedback(
+                        if (recording) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn
+                    )
+                    studio.onRecord()
+                }
+                Spacer(Modifier.size(52.dp))
+                return@Row
+            }
             if (model.mode == RecordMode.SCREEN) {
                 val capturing = model.screen is ScreenRecordingState.Recording
                 RecordButton(
@@ -506,118 +639,6 @@ private fun GlassIconButton(
             modifier = Modifier.size(20.dp).graphicsLayer { rotationY = turn },
             tint = Color.White,
         )
-    }
-}
-
-private enum class CaptureMode(
-    @StringRes val title: Int,
-    @StringRes val shortTitle: Int,
-    @DrawableRes val icon: Int,
-) {
-    Instant(
-        R.string.recorder_mode_instant,
-        R.string.recorder_mode_instant_short,
-        R.drawable.ic_bolt,
-    ),
-    Studio(R.string.recorder_mode_studio, R.string.recorder_mode_studio, R.drawable.ic_movie),
-    Screenshot(
-        R.string.recorder_mode_screenshot,
-        R.string.recorder_mode_screenshot,
-        R.drawable.ic_screenshot_frame,
-    ),
-}
-
-@Composable
-private fun CaptureModeSwitch(compact: Boolean) {
-    val haptics = LocalHapticFeedback.current
-    var comingSoon by remember { mutableStateOf<CaptureMode?>(null) }
-    var taps by remember { mutableIntStateOf(0) }
-    LaunchedEffect(taps) {
-        if (comingSoon == null) return@LaunchedEffect
-        delay(COMING_SOON_MILLIS)
-        comingSoon = null
-    }
-    val switchAlpha by animateFloatAsState(if (comingSoon == null) 1f else 0f, tween(200))
-    Box(
-        Modifier.clip(CircleShape).background(Glass).padding(4.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            Modifier.alpha(switchAlpha)
-                .then(if (comingSoon == null) Modifier else Modifier.clearAndSetSemantics {}),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val instant = stringResource(CaptureMode.Instant.title)
-            Row(
-                Modifier.height(36.dp)
-                    .clip(CircleShape)
-                    .background(Selected)
-                    .padding(horizontal = 12.dp)
-                    .clearAndSetSemantics {
-                        contentDescription = instant
-                        selected = true
-                    },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    painterResource(CaptureMode.Instant.icon),
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = Color.White,
-                )
-                Text(
-                    stringResource(
-                        if (compact) CaptureMode.Instant.shortTitle else CaptureMode.Instant.title
-                    ),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-            for (option in listOf(CaptureMode.Studio, CaptureMode.Screenshot)) {
-                val title = stringResource(option.title)
-                val soon = stringResource(R.string.recorder_coming_soon)
-                Box(
-                    Modifier.size(width = 40.dp, height = 36.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = comingSoon == null, role = Role.Button) {
-                            comingSoon = option
-                            taps++
-                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        }
-                        .semantics {
-                            contentDescription = title
-                            stateDescription = soon
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painterResource(option.icon),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = Color.White.copy(alpha = 0.55f),
-                    )
-                }
-            }
-        }
-        val shown = comingSoon
-        if (shown != null) {
-            Text(
-                stringResource(R.string.recorder_mode_coming_soon, stringResource(shown.title)),
-                modifier =
-                    Modifier.padding(horizontal = 8.dp).semantics {
-                        liveRegion = LiveRegionMode.Polite
-                    },
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-                maxLines = 1,
-            )
-        }
     }
 }
 
@@ -742,5 +763,3 @@ private fun openSettings(context: Context) {
             .setData(Uri.fromParts("package", context.packageName, null))
     )
 }
-
-private const val COMING_SOON_MILLIS = 2400L

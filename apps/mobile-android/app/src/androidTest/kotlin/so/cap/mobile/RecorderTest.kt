@@ -4,9 +4,6 @@ import android.Manifest
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
@@ -64,6 +61,7 @@ class RecorderTest {
 
     @After
     fun signOut() {
+        app.services.capture.setMode("INSTANT")
         scenario.close()
         app.services.vault.clear()
     }
@@ -105,16 +103,17 @@ class RecorderTest {
     }
 
     @Test
-    fun theOtherCaptureModesSayTheyAreComingSoon() {
-        compose
-            .onNode(hasContentDescription("Studio Mode"))
-            .assert(
-                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Coming soon")
-            )
-            .performClick()
+    fun choosingStudioShowsItsOwnControlsAndIsRememberedNextTime() {
+        compose.onNode(hasContentDescription("Studio Mode")).performClick()
 
-        compose.onNode(hasText("Studio Mode is coming soon")).assertIsDisplayed()
-        compose.onNode(hasContentDescription("Studio Mode")).assertDoesNotExist()
+        compose.onNode(hasContentDescription("Studio Mode")).assertIsSelected()
+        compose.onNode(hasText("Camera on")).assertIsDisplayed()
+        compose.onNode(hasText("Camera")).assertDoesNotExist()
+
+        compose.onNode(hasContentDescription("Close")).performClick()
+        compose.onNode(hasText("Record") and isSelectable()).performClick()
+
+        compose.onNode(hasContentDescription("Studio Mode")).assertIsSelected()
     }
 
     @Test

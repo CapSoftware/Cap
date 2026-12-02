@@ -4,9 +4,11 @@
     <string name="recorder_mode_instant">Instant Mode</string>
     <string name="recorder_mode_instant_short">Instant</string>
     <string name="recorder_mode_studio">Studio Mode</string>
-    <string name="recorder_mode_screenshot">Screenshot Mode</string>
-    <string name="recorder_coming_soon">Coming soon</string>
-    <string name="recorder_mode_coming_soon">%1$s is coming soon</string>
+    <string name="recorder_mode_studio_short">Studio</string>
+    <string name="studio_panel_title">Studio Mode</string>
+    <string name="studio_panel_message">Records your screen, camera and voice as separate tracks on this phone. Style and trim it before anything uploads.</string>
+    <string name="studio_panel_camera_on">Camera on</string>
+    <string name="studio_panel_camera_off">Camera off</string>
     <string name="recorder_mode_camera">Camera</string>
     <string name="recorder_mode_screen">Screen</string>
     <string name="recorder_start">Start recording</string>
