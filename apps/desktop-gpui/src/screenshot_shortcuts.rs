@@ -521,7 +521,7 @@ pub fn demo_from_env(cx: &mut App) {
         cx.spawn(async move |cx| {
             // Yes!, then Done while macOS still has the keys (the warning),
             // then Done again once the rig has turned them off.
-            for (at, label) in [(3.5, "yes"), (4., "done"), (8., "done again")] {
+            for (at, label) in [(3.5, "yes"), (4., "done"), (11., "done again")] {
                 presses.timer(Duration::from_secs_f64(at)).await;
                 tracing::info!(label, "demo: press");
                 cx.update(|cx| crate::screenshot_tool_window::demo_press(true, cx));
