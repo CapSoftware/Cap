@@ -710,7 +710,9 @@ pub fn handles(annotation: &Annotation, handle_size: f64) -> Vec<(Handle, (f64, 
     }
 
     let rect = selection_rect(annotation, handle_size);
-    let corners: &[(Handle, f64, f64)] = if annotation.annotation_type == AnnotationType::Text {
+    let corners: &[(Handle, f64, f64)] = if annotation.annotation_type == AnnotationType::Text
+        || annotation.style.is_some()
+    {
         &[
             (Handle::Nw, 0., 0.),
             (Handle::Ne, 1., 0.),
@@ -4728,6 +4730,10 @@ fn paint_selection(
         }
         return;
     }
+    if annotation.style.is_some() {
+        paint_tool_selection(annotation, origin, scale, handle_size, window);
+        return;
+    }
     if is_text {
         let rect = screen_rect(origin, scale, selection_rect(annotation, handle_size));
         let mut fill = PathBuilder::fill();
@@ -4767,6 +4773,37 @@ fn paint_selection(
             },
             window,
         );
+    }
+}
+
+/// The toolbar tools' selection, measured off the reference: a 4 pt
+/// translucent blue outline round boxes, and 12 pt blue grips in a 2 pt
+/// white ring.
+const TOOL_SELECTION: (u8, u8, u8) = (109, 165, 250);
+const TOOL_GRIP: f32 = 12.;
+
+fn paint_tool_selection(
+    annotation: &Annotation,
+    origin: Point<Pixels>,
+    scale: f32,
+    handle_size: f64,
+    window: &mut Window,
+) {
+    let blue = op_color((
+        [TOOL_SELECTION.0, TOOL_SELECTION.1, TOOL_SELECTION.2],
+        1.,
+    ));
+    if annotation.annotation_type != AnnotationType::Arrow {
+        let rect = screen_rect(origin, scale, selection_rect(annotation, handle_size));
+        let mut outline = PathBuilder::stroke(px(4.));
+        push_rounded_rect(&mut outline, rect, 0.);
+        paint_fill(outline, blue.opacity(0.45), window);
+    }
+    let radius = TOOL_GRIP / 2.;
+    for (_, (x, y)) in handles(annotation, handle_size) {
+        let center = map_point(origin, scale, x, y);
+        paint_disc(window, center, radius + 2., gpui::white());
+        paint_disc(window, center, radius, blue);
     }
 }
 

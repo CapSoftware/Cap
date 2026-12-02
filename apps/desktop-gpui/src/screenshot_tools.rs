@@ -110,8 +110,11 @@ pub fn is_kind(annotation: &Annotation, kind: AnnotationKind) -> bool {
 // ---------------------------------------------------------------------------
 
 /// The six line weights the size menu lists and keys 1-6 pick.
-pub const STROKE_WIDTHS: [f64; 6] = [2., 4., 6., 8., 12., 16.];
-pub const HIGHLIGHTER_WIDTHS: [f64; 6] = [8., 14., 20., 28., 36., 48.];
+/// The default (third) weight is the reference's measured 7 pt; the others
+/// keep the proportions of its weight menu.
+pub const STROKE_WIDTHS: [f64; 6] = [3., 4., 7., 9., 10., 13.];
+/// The default highlighter band is the reference's measured 14 pt.
+pub const HIGHLIGHTER_WIDTHS: [f64; 6] = [6., 10., 14., 20., 28., 36.];
 /// A counter badge's diameter per size.
 pub const COUNTER_DIAMETERS: [f64; 6] = [18., 22., 28., 34., 42., 52.];
 /// The text size menu.
@@ -127,7 +130,8 @@ pub const DEFAULT_TEXT_SIZE: f64 = 30.;
 pub const DEFAULT_REDACT_LEVEL: f64 = 16.;
 pub const REDACT_RANGE: (f64, f64) = (4., 50.);
 pub const DEFAULT_SPOTLIGHT_DIM: f64 = 0.45;
-pub const DEFAULT_HIGHLIGHTER_OPACITY: f64 = 0.4;
+/// Measured: the reference band composites at about 29%.
+pub const DEFAULT_HIGHLIGHTER_OPACITY: f64 = 0.3;
 /// A curved arrow's default bow; negative bows to the left of its direction.
 pub const DEFAULT_BEND: f64 = -0.22;
 /// How many colours the favourites row keeps.
@@ -164,18 +168,18 @@ pub fn step_size(values: &[f64], value: f64, up: bool) -> f64 {
 
 /// The swatch column, top to bottom, with the names "Show color names" shows.
 pub const PALETTE: [(&str, fn() -> &'static str); 10] = [
-    ("#000000", crate::i18n::tr::screenshot_tools::color::black),
-    ("#F05656", crate::i18n::tr::screenshot_tools::color::red),
-    ("#F2994A", crate::i18n::tr::screenshot_tools::color::orange),
-    ("#F5D547", crate::i18n::tr::screenshot_tools::color::yellow),
-    ("#6FCF6A", crate::i18n::tr::screenshot_tools::color::green),
-    ("#5CC8C2", crate::i18n::tr::screenshot_tools::color::teal),
-    ("#3B82F6", crate::i18n::tr::screenshot_tools::color::blue),
-    ("#8B5CF6", crate::i18n::tr::screenshot_tools::color::purple),
-    ("#E8497A", crate::i18n::tr::screenshot_tools::color::pink),
-    ("#FFFFFF", crate::i18n::tr::screenshot_tools::color::white),
+    ("#020202", crate::i18n::tr::screenshot_tools::color::black),
+    ("#E3675B", crate::i18n::tr::screenshot_tools::color::red),
+    ("#EDA541", crate::i18n::tr::screenshot_tools::color::orange),
+    ("#F9E45E", crate::i18n::tr::screenshot_tools::color::yellow),
+    ("#91D679", crate::i18n::tr::screenshot_tools::color::green),
+    ("#89D3CE", crate::i18n::tr::screenshot_tools::color::teal),
+    ("#5695F9", crate::i18n::tr::screenshot_tools::color::blue),
+    ("#937BF8", crate::i18n::tr::screenshot_tools::color::purple),
+    ("#E76880", crate::i18n::tr::screenshot_tools::color::pink),
+    ("#F8F8F8", crate::i18n::tr::screenshot_tools::color::white),
 ];
-pub const DEFAULT_COLOR: &str = "#F05656";
+pub const DEFAULT_COLOR: &str = "#E3675B";
 
 /// `#RRGGBB` from bytes.
 pub fn hex(rgb: [u8; 3]) -> String {
@@ -1018,7 +1022,7 @@ fn polygon_path(points: &[(f64, f64)]) -> Vec<Cmd> {
 }
 
 /// The corner radius of a filled rectangle.
-pub const FILLED_RECT_RADIUS: f64 = 3.;
+pub const FILLED_RECT_RADIUS: f64 = 4.;
 
 /// What a styled annotation paints, minus text and the spotlight dim (which
 /// the painters draw themselves). Empty for anything the original painter

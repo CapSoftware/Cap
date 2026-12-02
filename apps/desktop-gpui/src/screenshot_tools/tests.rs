@@ -80,13 +80,13 @@ fn number_keys_pick_the_six_sizes() {
 
 #[test]
 fn plus_and_minus_step_through_the_sizes_and_stop_at_the_ends() {
-    assert_eq!(step_size(&STROKE_WIDTHS, 6., true), 8.);
-    assert_eq!(step_size(&STROKE_WIDTHS, 6., false), 4.);
-    assert_eq!(step_size(&STROKE_WIDTHS, 16., true), 16.);
-    assert_eq!(step_size(&STROKE_WIDTHS, 2., false), 2.);
+    assert_eq!(step_size(&STROKE_WIDTHS, 7., true), 9.);
+    assert_eq!(step_size(&STROKE_WIDTHS, 7., false), 4.);
+    assert_eq!(step_size(&STROKE_WIDTHS, 13., true), 13.);
+    assert_eq!(step_size(&STROKE_WIDTHS, 3., false), 3.);
     assert_eq!(step_size(&TEXT_SIZES, 30., true), 36.);
     // A size between two entries steps from the nearest.
-    assert_eq!(step_size(&STROKE_WIDTHS, 7.2, true), 12.);
+    assert_eq!(step_size(&STROKE_WIDTHS, 7.2, true), 9.);
 }
 
 #[test]
