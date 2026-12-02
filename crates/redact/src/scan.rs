@@ -888,8 +888,11 @@ impl Scan {
     }
 
     /// Whether `new`, a confident read, shows other text on a line that was
-    /// sensitive only as an address: it has no "@" and is not a piece of the
-    /// address (typed, deleted, scrolled in or half behind a window). Lines
+    /// sensitive only as an address: it has no "@", is not a piece of the
+    /// address (typed, deleted, scrolled in or half behind a window) and is
+    /// not the line as read with the address cut short inside it (deleted
+    /// from its end behind a label, four characters of it left, the caret
+    /// at its end possibly read as one more character). Lines
     /// sensitive in any other category keep their identity, since names,
     /// numbers and places are often read differently while they move.
     fn is_other_text(&self, identity: usize, new: u32) -> bool {
@@ -923,6 +926,17 @@ impl Scan {
                 }
                 let address = plain(&text[finding.start..end].iter().collect::<String>());
                 if address.contains(&new_plain) || new_plain.contains(&address) {
+                    return false;
+                }
+                let before = plain(&text[..finding.start].iter().collect::<String>());
+                let line = format!("{before}{address}");
+                let cut_short = |piece: &str| {
+                    piece.chars().count() >= before.chars().count() + NEW_TEXT_MIN_CHARS
+                        && line.starts_with(piece)
+                };
+                let mut caret = new_plain.chars();
+                caret.next_back();
+                if cut_short(&new_plain) || cut_short(caret.as_str()) {
                     return false;
                 }
                 addresses += 1;
@@ -2792,6 +2806,99 @@ mod tests {
         for (t0, chars) in pieces.into_iter().filter(|&(_, chars)| chars >= 4) {
             let t = t0 + 0.18;
             let piece = line(chars);
+            let covered = regions
+                .iter()
+                .filter_map(|region| region.rect_at(t))
+                .any(|m| {
+                    m.x * 1000.0 <= piece.x + 0.5
+                        && (m.x + m.w) * 1000.0 >= piece.right() - 0.5
+                        && m.y * 500.0 <= piece.y + 0.5
+                        && (m.y + m.h) * 500.0 >= piece.bottom() - 0.5
+                });
+            assert!(covered, "{chars} characters at {t}: {regions:?}");
+        }
+    }
+
+    #[test]
+    fn an_address_deleted_a_character_at_a_time_stays_masked() {
+        // "Email: jordan.whitfield@example.com" read whole, then the address
+        // deleted with backspace one character every 35 ms at 41 fps, the
+        // blinking caret read as a '|' on every other read. Each read joins
+        // the line the way the tracker does (a new line when it shows other
+        // text): every piece of the address left of four characters or more
+        // is covered until the field is empty.
+        let mut scan = Scan::new(0, 1000, 500, 960);
+        scan.fps_estimate = 41.0;
+        scan.end_time = Some(3.0);
+        scan.frame_times = (0..123).map(|i| f64::from(i) / 41.0).collect();
+        let label = "Email: ";
+        let address = "jordan.whitfield@example.com";
+        let char_w = 12.0;
+        let read = |text: String, own: Vec<Finding>| {
+            let chars = text.chars().count();
+            Reading {
+                text,
+                spans: (0..chars)
+                    .map(|i| (i as f32 / chars as f32, (i + 1) as f32 / chars as f32))
+                    .collect(),
+                own,
+                cut_left: false,
+                cut_right: false,
+                confidence: 0.95,
+            }
+        };
+        let hit = Finding {
+            category: RedactCategory::Email,
+            start: label.len(),
+            end: label.len() + address.len(),
+        };
+        scan.readings
+            .push(read(format!("{label}{address}"), vec![hit]));
+        let mut identity = Identity::default();
+        identity.findings.insert(0, vec![hit]);
+        identity.runs.push(Run {
+            t0: 0.0,
+            t1: 1.0,
+            rect: Rect::new(
+                100.0,
+                100.0,
+                char_w * (label.len() + address.len()) as f32,
+                20.0,
+            ),
+            reading: 0,
+        });
+        scan.identities.push(identity);
+        let mut line = 0;
+        let mut pieces = Vec::new();
+        for (index, left) in (0..address.len()).rev().enumerate() {
+            let t0 = 1.0 + 1.0 / 41.0 + index as f64 * 0.035;
+            let reading = scan.readings.len() as u32;
+            let caret = if index % 2 == 0 { "|" } else { "" };
+            scan.readings.push(read(
+                format!("{label}{}{caret}", &address[..left]),
+                Vec::new(),
+            ));
+            if scan.is_other_text(line, reading) {
+                scan.identities.push(Identity::default());
+                line = scan.identities.len() - 1;
+            }
+            scan.identities[line].runs.push(Run {
+                t0,
+                t1: t0 + 0.035 - 0.001,
+                rect: Rect::new(100.0, 100.0, char_w * (label.len() + left) as f32, 20.0),
+                reading,
+            });
+            pieces.push((t0, left));
+        }
+        let regions = scan.regions();
+        for (t0, chars) in pieces.into_iter().filter(|&(_, chars)| chars >= 4) {
+            let t = t0 + 0.0175;
+            let piece = Rect::new(
+                100.0 + char_w * label.len() as f32,
+                100.0,
+                char_w * chars as f32,
+                20.0,
+            );
             let covered = regions
                 .iter()
                 .filter_map(|region| region.rect_at(t))
