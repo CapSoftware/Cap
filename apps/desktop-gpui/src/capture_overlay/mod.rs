@@ -183,6 +183,61 @@ impl CaptureSettings {
     }
 }
 
+const SEEDED_KEY: &str = "defaultsSeeded";
+
+/// What an install from before these settings keeps: the picker exactly as
+/// it was, with no frozen screen and no magnifier. New installs get the new
+/// defaults. Dropping an entry here gives existing installs that default too.
+const EXISTING_INSTALL_DEFAULTS: [(&str, bool); 2] = [(FREEZE_KEY, false), (MAGNIFIER_KEY, false)];
+
+/// An install that has been through first launch before: the same signal
+/// the window screenshot defaults use for their existing users.
+pub fn existing_install(general: &Map<String, Value>) -> bool {
+    let flag = |key: &str| general.get(key).and_then(Value::as_bool) == Some(true);
+    flag("hasCompletedStartup") || flag("hasCompletedOnboarding")
+}
+
+/// The capture section after its one-time seeding, or `None` when it was
+/// seeded already. An existing install gets the old picker's values written
+/// out, so a later change of default cannot change its picker; a value
+/// already stored is kept.
+pub fn seeded_section(
+    section: &Map<String, Value>,
+    general: &Map<String, Value>,
+) -> Option<Map<String, Value>> {
+    if section.get(SEEDED_KEY).and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let mut next = section.clone();
+    if existing_install(general) {
+        for (key, value) in EXISTING_INSTALL_DEFAULTS {
+            next.entry(key.to_string()).or_insert(Value::Bool(value));
+        }
+    }
+    next.insert(SEEDED_KEY.into(), Value::Bool(true));
+    Some(next)
+}
+
+/// Run once at launch, before first-launch flags can be written.
+pub fn seed_defaults() {
+    let general = crate::store::store_section(crate::store::GENERAL_SETTINGS);
+    let written = crate::store::update_store_section(STORE, |section| {
+        match seeded_section(section, &general) {
+            Some(next) => {
+                *section = next;
+                true
+            }
+            None => false,
+        }
+    });
+    if written {
+        tracing::info!(
+            existing = existing_install(&general),
+            "screenshot capture defaults seeded"
+        );
+    }
+}
+
 pub fn clamp_timer(seconds: u32) -> u32 {
     seconds.clamp(TIMER_MIN, TIMER_MAX)
 }
