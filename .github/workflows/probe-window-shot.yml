@@ -69,7 +69,14 @@ jobs:
               sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$service','$client',1,2,4,1,'UNUSED',0,$now);"
             done
           done
+          user_db="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          for client in /bin/bash /usr/bin/osascript /Users/runner/bin/Runner.Worker; do
+            for target_db in "$db" "$user_db"; do
+              sudo sqlite3 "$target_db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier_type,indirect_object_identifier,flags,last_modified) VALUES ('kTCCServiceAppleEvents','$client',1,2,4,1,0,'com.apple.systemevents',0,$now);" || true
+            done
+          done
           sudo killall tccd || true
+          killall tccd || true
           sleep 2
 
       - name: Probe
