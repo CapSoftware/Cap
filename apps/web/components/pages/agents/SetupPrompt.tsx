@@ -97,7 +97,7 @@ export const SetupPrompt = () => {
 						onClick={() => setOpen((value) => !value)}
 						className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-full px-1 text-[14px] text-[rgba(17,17,17,0.64)] transition-colors duration-200 hover:text-[#111111] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] lg:self-auto"
 					>
-						{open ? "Hide the prompt" : "Read the prompt first"}
+						{open ? "Show less" : "Show the full prompt"}
 						<ChevronDown
 							className={classNames(
 								"size-4 transition-transform duration-200",
@@ -107,24 +107,32 @@ export const SetupPrompt = () => {
 					</button>
 				</div>
 
-				{open ? (
-					<div className="ht-fade-in px-6 pb-6 lg:px-8 lg:pb-8">
-						<Snippet
-							lines={[CAP_AGENT_PROMPT]}
-							label="setup prompt"
-							title="Cap setup prompt"
-							prompt={false}
-							onCopy={() =>
-								trackEvent("agents_prompt_copied", {
-									source_page: "agents_setup",
-									cta_location: "prompt_viewer",
-									variant: "full",
-								})
-							}
-							preClassName="max-h-[420px] overflow-y-auto"
+				<div className="relative px-6 pb-6 lg:px-8 lg:pb-8">
+					<Snippet
+						lines={[CAP_AGENT_PROMPT]}
+						label="setup prompt"
+						title="Cap setup prompt"
+						prompt={false}
+						onCopy={() =>
+							trackEvent("agents_prompt_copied", {
+								source_page: "agents_setup",
+								cta_location: "prompt_viewer",
+								variant: "full",
+							})
+						}
+						preClassName={
+							open
+								? "max-h-[480px] overflow-y-auto"
+								: "max-h-[132px] overflow-hidden"
+						}
+					/>
+					{open ? null : (
+						<div
+							aria-hidden="true"
+							className="pointer-events-none absolute inset-x-6 bottom-6 h-16 rounded-b-[16px] bg-gradient-to-t from-[#F4F6F9] to-transparent lg:inset-x-8 lg:bottom-8"
 						/>
-					</div>
-				) : null}
+					)}
+				</div>
 			</Panel>
 		</Section>
 	);
