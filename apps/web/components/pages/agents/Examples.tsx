@@ -21,6 +21,7 @@ import {
 import { MONO } from "@/components/pages/HomeTwo/theme";
 import { ANCHORS, type ExampleKey, examples } from "./content";
 import { CopyLabelButton } from "./copy";
+import { Tokens } from "./tokens";
 
 const ICONS: Record<ExampleKey, ReactNode> = {
 	record: <Video />,
@@ -63,7 +64,7 @@ export const Examples = () => (
 							"mt-5 block break-words rounded-[10px] bg-[#F4F6F9] px-3 py-2 text-[12px] leading-[1.55] text-[rgba(17,17,17,0.6)]",
 						)}
 					>
-						{example.command}
+						<Tokens text={example.command} />
 					</code>
 					<CopyLabelButton
 						text={example.prompt}

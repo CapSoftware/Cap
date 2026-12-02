@@ -19,6 +19,7 @@ import {
 	VERIFY_LINES,
 } from "./content";
 import { Snippet } from "./copy";
+import { WithCode } from "./tokens";
 
 type Os = keyof typeof INSTALLERS;
 
@@ -87,7 +88,9 @@ export const Harnesses = () => {
 						<Snippet
 							lines={terminal}
 							label={`${active.label} install commands`}
-							title="Run in your terminal"
+							title={
+								<span className="max-sm:hidden">Run in your terminal</span>
+							}
 							actions={
 								<div className="flex shrink-0 gap-0.5 rounded-full bg-[rgba(17,17,17,0.04)] p-0.5">
 									{(Object.keys(OS_LABELS) as Os[]).map((item) => (
@@ -130,7 +133,7 @@ export const Harnesses = () => {
 						<p
 							className={`${BODY_TEXT} text-[15px] leading-[1.5] text-[rgba(17,17,17,0.64)]`}
 						>
-							{active.after}
+							<WithCode text={active.after} />
 						</p>
 					</div>
 

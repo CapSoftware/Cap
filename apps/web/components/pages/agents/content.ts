@@ -61,7 +61,7 @@ export const harnesses: readonly Harness[] = [
 			{ label: "MCP server", value: "~/.claude.json" },
 		],
 		after:
-			"Restart Claude Code to load it. Swap --yes for --dry-run to see every file it would touch first.",
+			"Restart Claude Code to load it. Swap `--yes` for `--dry-run` to see every file it would touch first.",
 	},
 	{
 		key: "codex",
@@ -72,7 +72,7 @@ export const harnesses: readonly Harness[] = [
 			{ label: "MCP server", value: "~/.codex/config.toml" },
 		],
 		after:
-			"Restart Codex to load it. CODEX_HOME is respected, and --dry-run previews every change first.",
+			"Restart Codex to load it. `CODEX_HOME` is respected, and `--dry-run` previews every change first.",
 	},
 	{
 		key: "cursor",
@@ -83,7 +83,7 @@ export const harnesses: readonly Harness[] = [
 			{ label: "MCP server", value: "~/.cursor/mcp.json" },
 		],
 		after:
-			"Restart Cursor to load it. Swap --yes for --dry-run to see every file it would touch first.",
+			"Restart Cursor to load it. Swap `--yes` for `--dry-run` to see every file it would touch first.",
 	},
 	{
 		key: "opencode",
@@ -105,7 +105,7 @@ export const harnesses: readonly Harness[] = [
 		},
 		changes: [{ label: "MCP server", value: "opencode.json" }],
 		after:
-			"Merge the entry without touching your other settings, restart OpenCode, then check it with opencode mcp list.",
+			"Merge the entry without touching your other settings, restart OpenCode, then check it with `opencode mcp list`.",
 	},
 	{
 		key: "mcp",
@@ -116,7 +116,7 @@ export const harnesses: readonly Harness[] = [
 		},
 		changes: [{ label: "Transport", value: "Local stdio" }],
 		after:
-			"No MCP? Anything that can run a shell can use the CLI directly. cap guide --json lists every command.",
+			"No MCP? Anything that can run a shell can use the CLI directly. `cap guide --json` lists every command.",
 	},
 ];
 

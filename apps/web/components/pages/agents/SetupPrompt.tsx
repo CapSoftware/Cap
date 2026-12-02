@@ -68,11 +68,11 @@ export const SetupPrompt = () => {
 				<div className="flex flex-col gap-4 border-t border-[#E3E8EE] px-6 py-5 lg:flex-row lg:items-center lg:justify-between lg:px-8">
 					<div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 text-[14px] text-[rgba(17,17,17,0.64)]">
 						<span>Or send your agent this</span>
-						<span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-[#F4F6F9] py-0.5 pl-3.5 pr-0.5 shadow-[inset_0_0_0_1px_rgba(17,17,17,0.05)]">
+						<span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-[14px] bg-[#F4F6F9] py-0.5 pl-3.5 pr-0.5 shadow-[inset_0_0_0_1px_rgba(17,17,17,0.05)]">
 							<span
 								className={classNames(
 									MONO,
-									"min-w-0 truncate text-[12.5px] text-[#111111]",
+									"min-w-0 break-words py-1 text-[12.5px] leading-[1.5] text-[#111111]",
 								)}
 							>
 								{POINTER_PROMPT}
