@@ -121,14 +121,18 @@ impl SettingsWindow {
             },
         );
 
+        // Linux has no way to read held keys outside an event, so the
+        // Shift and Alt shortcuts are not offered there.
         let description = if cfg!(target_os = "macos") {
-            tr::capture_output::window_description_mac()
+            Some(tr::capture_output::window_description_mac())
+        } else if cfg!(target_os = "windows") {
+            Some(tr::capture_output::window_description())
         } else {
-            tr::capture_output::window_description()
+            None
         };
         self.section(
             tr::capture_output::window_title(),
-            Some(description),
+            description,
             Some(reset),
             vec![
                 self.rows(vec![

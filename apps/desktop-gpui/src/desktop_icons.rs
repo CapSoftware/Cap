@@ -33,6 +33,8 @@ struct DesktopIcons {
     waiting: Vec<flume::Sender<()>>,
     shown: bool,
     painted: bool,
+    #[cfg(target_os = "windows")]
+    hid_icon_list: bool,
     #[cfg(target_os = "macos")]
     covers: Vec<gpui::WindowHandle<IconCover>>,
     #[cfg(target_os = "macos")]
@@ -162,20 +164,25 @@ fn mark_painted(cx: &mut App) {
 
 #[cfg(target_os = "windows")]
 fn show(cx: &mut App) {
-    if windows_listview::set_visible(false) {
+    let hid = windows_listview::set_visible(false);
+    if hid {
         write_marker(true);
     }
-    state(cx).shown = true;
+    let state = state(cx);
+    state.hid_icon_list = hid;
+    state.shown = true;
     mark_painted(cx);
 }
 
 #[cfg(target_os = "windows")]
 fn hide(cx: &mut App) {
-    windows_listview::set_visible(true);
-    write_marker(false);
     let state = state(cx);
     state.shown = false;
     state.painted = false;
+    if std::mem::take(&mut state.hid_icon_list) {
+        windows_listview::set_visible(true);
+        write_marker(false);
+    }
 }
 
 /// Puts the icons back if a previous run hid them and did not get to. Also
@@ -189,10 +196,10 @@ pub fn init(cx: &mut App) {
             write_marker(false);
         }
         cx.on_app_quit(|cx| {
-            let shown = cx
+            let hid = cx
                 .try_global::<DesktopIcons>()
-                .is_some_and(|state| state.shown);
-            if shown {
+                .is_some_and(|state| state.hid_icon_list);
+            if hid {
                 windows_listview::set_visible(true);
                 write_marker(false);
             }
@@ -598,32 +605,91 @@ pub fn wallpaper_changed(cx: &mut App) {
 }
 
 #[cfg(target_os = "macos")]
+static DROPS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(target_os = "macos")]
 fn move_to_desktop(paths: &[PathBuf]) {
     let Some(desktop) = dirs_desktop() else {
         tracing::warn!("no Desktop folder for the dropped files");
         return;
     };
+    let _one_drop_at_a_time = DROPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for path in paths {
         if path.parent() == Some(desktop.as_path()) {
             continue;
         }
-        let Some(name) = path.file_name() else {
-            continue;
-        };
-        let destination = unique_destination(&desktop, Path::new(name));
-        let moved = std::fs::rename(path, &destination).or_else(|_| {
-            if path.is_dir() {
-                Err(std::io::Error::other(
-                    "folders are only moved within a volume",
-                ))
-            } else {
-                std::fs::copy(path, &destination).map(|_| ())
-            }
-        });
-        if let Err(error) = moved {
+        if let Err(error) = place_in(path, &desktop) {
             tracing::warn!(from = %path.display(), "dropping on the desktop failed: {error}");
         }
     }
+}
+
+/// Moves `path` into `folder` under a name nothing else has, like Finder: a
+/// move on the same volume, a copy from another. Never replaces a file.
+#[cfg(any(target_os = "macos", all(unix, test)))]
+fn place_in(path: &Path, folder: &Path) -> std::io::Result<PathBuf> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("no file name"))?;
+    for _ in 0..1000 {
+        let destination = unique_destination(folder, Path::new(name));
+        let placed = match rename_exclusive(path, &destination) {
+            Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+                copy_exclusive(path, &destination)
+            }
+            other => other,
+        };
+        match placed {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            other => return other.map(|()| destination),
+        }
+    }
+    Err(std::io::Error::other("no free name"))
+}
+
+#[cfg(target_os = "macos")]
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(all(unix, test, not(target_os = "macos")))]
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(from, to)
+}
+
+#[cfg(any(target_os = "macos", all(unix, test)))]
+fn copy_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    let metadata = std::fs::symlink_metadata(from)?;
+    if metadata.file_type().is_symlink() {
+        return std::os::unix::fs::symlink(std::fs::read_link(from)?, to);
+    }
+    if metadata.is_dir() {
+        std::fs::create_dir(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_exclusive(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    let mut source = std::fs::File::open(from)?;
+    let mut target = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    std::io::copy(&mut source, &mut target)?;
+    target.set_permissions(metadata.permissions())
 }
 
 #[cfg(target_os = "macos")]
@@ -657,6 +723,52 @@ pub fn unique_destination(folder: &Path, name: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cap-drop-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_drop_never_replaces_a_file_on_the_desktop() {
+        let root = scratch("replace");
+        let desktop = root.join("Desktop");
+        let source = root.join("in");
+        std::fs::create_dir_all(&desktop).unwrap();
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(desktop.join("a.txt"), b"kept").unwrap();
+        std::fs::write(source.join("a.txt"), b"dropped").unwrap();
+
+        let placed = place_in(&source.join("a.txt"), &desktop).unwrap();
+        assert_eq!(placed, desktop.join("a 2.txt"));
+        assert_eq!(std::fs::read(desktop.join("a.txt")).unwrap(), b"kept");
+        assert_eq!(std::fs::read(&placed).unwrap(), b"dropped");
+        assert!(!source.join("a.txt").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copying_a_folder_brings_everything_and_refuses_to_replace() {
+        let root = scratch("folder");
+        let from = root.join("photos");
+        std::fs::create_dir_all(from.join("2026")).unwrap();
+        std::fs::write(from.join("2026/one.png"), b"1").unwrap();
+        std::fs::write(from.join("cover.png"), b"c").unwrap();
+
+        let to = root.join("copy");
+        copy_exclusive(&from, &to).unwrap();
+        assert_eq!(std::fs::read(to.join("2026/one.png")).unwrap(), b"1");
+        assert_eq!(std::fs::read(to.join("cover.png")).unwrap(), b"c");
+        assert!(from.join("cover.png").exists());
+
+        let error = copy_exclusive(&from, &to).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn hiding_while_capturing_is_off_unless_turned_on() {
