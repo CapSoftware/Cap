@@ -533,8 +533,8 @@ pub fn active(cx: &App) -> bool {
 /// End the session without touching the picker: a mode handed off to
 /// another picker or capture.
 pub fn end(cx: &mut App) {
-    if let Some(session) = cx.try_global_mut::<Session>() {
-        session.phase = Phase::Closed;
+    if cx.has_global::<Session>() {
+        cx.global_mut::<Session>().phase = Phase::Closed;
     }
 }
 
