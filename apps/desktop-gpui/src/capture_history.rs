@@ -505,6 +505,8 @@ const BLUE: u32 = 0x0a84ffff;
 const BAND_FILL: u32 = 0x161618e0;
 /// Darkens the blurred desktop so the cards read over any wallpaper.
 const BAND_TINT: u32 = 0x0c0c0e8c;
+/// The desktop above and below the band.
+const DIM: u32 = 0x00000059;
 const PILL_HEIGHT: f32 = 36.;
 const BAND_PAD: f32 = 30.;
 const PILL_GAP: f32 = 28.;
@@ -1268,7 +1270,6 @@ impl Render for HistoryView {
             .locale_font()
             .relative()
             .size_full()
-            .bg(rgba(0x00000059))
             .text_color(rgba(0xffffffff))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -1280,6 +1281,9 @@ impl Render for HistoryView {
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.defer(close))
             .child(self.backdrop.layer())
+            // Over the backdrop layer, which paints the undimmed desktop a
+            // little past the band for the blur to sample.
+            .child(div().absolute().inset_0().bg(rgba(DIM)))
             .child(band)
             .children(self.render_preview(width, height))
     }
