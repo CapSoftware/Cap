@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit,
-    ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, SharedString,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, SharedString,
     StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Window, div, img,
     prelude::FluentBuilder as _, px, svg,
 };
@@ -96,6 +96,10 @@ pub struct CardView {
     /// Set by a pill or corner button on mouse-down, before the card sees
     /// it: a press that starts on a control never becomes a file drag.
     control_pressed: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The card the left button is held on. gpui reports a pressed element
+    /// as not hovered once the pointer moves, but the card keeps its hover
+    /// (and a pressed control stays pressed) until the button comes up.
+    held: Option<u64>,
     /// The card a two-finger swipe started on. The card slides away under
     /// the pointer as it goes, so the rest of the gesture is followed from
     /// the window, not the card.
@@ -113,6 +117,7 @@ impl CardView {
             theme,
             press: None,
             control_pressed: Default::default(),
+            held: None,
             swiping: None,
             _observe: observe,
         }
@@ -616,11 +621,28 @@ impl CardView {
             })
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let hovered = *hovered;
+                if !hovered && this.held == Some(id) {
+                    return;
+                }
                 this.update_stack(cx, |stack, cx| stack.set_hovered(id, hovered, cx));
             }))
+            .capture_any_mouse_up(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                if this.held.take() == Some(id) {
+                    this.update_stack(cx, |stack, cx| stack.set_hovered(id, true, cx));
+                }
+            }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    if this.held.take() == Some(id) {
+                        this.update_stack(cx, |stack, cx| stack.set_hovered(id, false, cx));
+                    }
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    this.held = Some(id);
                     if this.control_pressed.replace(false) {
                         this.press = None;
                         return;
@@ -649,7 +671,11 @@ impl CardView {
                 };
                 if native::begin_file_drag(window, id, &file, &image, size) {
                     tracing::info!("screenshot card drag started");
-                    this.update_stack(cx, |stack, cx| stack.drag_started(id, cx));
+                    this.held = None;
+                    this.update_stack(cx, |stack, cx| {
+                        stack.set_hovered(id, false, cx);
+                        stack.drag_started(id, cx);
+                    });
                 }
             }))
             .on_mouse_down(
