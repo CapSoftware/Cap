@@ -61,6 +61,22 @@ class SpeechTest {
     }
 
     @Test
+    fun aSymbolThatOpensAWordStartsANewWord() {
+        val words =
+            tokens(
+                    Token(" um", 0, 300),
+                    Token(" costs", 300, 600),
+                    Token(" $", 700, 750),
+                    Token("5", 750, 1000),
+                )
+                .words()
+
+        assertEquals(listOf("um", "costs", "$5"), words.map { it.text })
+        assertEquals(listOf(true, false, false), words.map { it.filler })
+        assertEquals(0.75, words[2].start, 1e-9)
+    }
+
+    @Test
     fun keepsCharactersSplitAcrossTokens() {
         val accent = "é".encodeToByteArray()
         val words =

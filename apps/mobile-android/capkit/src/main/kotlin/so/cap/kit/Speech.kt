@@ -80,7 +80,7 @@ class SpeechTokens(
             from = to
             val opensWord = piece.firstOrNull() == SPACE || tokenSegment != segment
             val spoken = piece.decodeToString().any { it.isLetterOrDigit() }
-            if (opensWord && spoken) flush()
+            if (opensWord) flush()
             segment = tokenSegment
             bytes.write(piece)
             if (!spoken) continue
