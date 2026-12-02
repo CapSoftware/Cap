@@ -225,11 +225,11 @@ impl OverlayWindow {
         self.hud_commit_edit(cx);
         let items = self.hud_ratio_items();
         self.hud.closing_menu = None;
-        // Measured: the menu drops 5 pt below the pill and 6 pt left of the
+        // Measured: the menu drops 5 pt below the pill and 4 pt left of the
         // button, which is 14 pt further down than the button's own bottom.
         let anchor = gpui::Bounds::new(
-            gpui::point(button.origin.x - px(6.), button.origin.y),
-            gpui::size(button.size.width + px(6.), button.size.height + px(14.)),
+            gpui::point(button.origin.x - px(4.), button.origin.y),
+            gpui::size(button.size.width + px(4.), button.size.height + px(14.)),
         );
         self.hud.ratio_menu = Some(crate::ui::MenuState::anchored(anchor, &items));
         cx.notify();
