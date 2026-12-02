@@ -9585,6 +9585,62 @@ mod tests {
             );
         }
 
+        /// A Stop reaches the pipeline after the request and the source's
+        /// frame channel closes with it: the still tail ends at the request.
+        #[cfg(windows)]
+        #[tokio::test]
+        async fn late_stop_cut_bounds_the_tail_when_the_channel_closes_with_the_stop() {
+            let (log, _guard) = CapturedLog::start();
+            let temp_dir = tempfile::tempdir().unwrap();
+            let cut = StopCut::default();
+            let (sender, receiver) = flume::bounded(16);
+            let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let pipeline = cut
+                .clone()
+                .scope(
+                    OutputPipeline::builder(temp_dir.path().join("closed.mp4"))
+                        .with_video::<ChannelVideoSource<StaticFrame>>(
+                            ChannelVideoSourceConfig::new(
+                                VideoInfo::from_raw(
+                                    cap_media_info::RawVideoFormat::Bgra,
+                                    16,
+                                    16,
+                                    30,
+                                ),
+                                receiver,
+                            ),
+                        )
+                        .with_timestamps(Timestamps::now())
+                        .build::<ObservedMuxer>(sent.clone()),
+                )
+                .await
+                .unwrap();
+
+            let first = Instant::now();
+            sender
+                .send_async(StaticFrame {
+                    timestamp: Timestamp::Instant(first),
+                })
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(cut.mark());
+            let request = cut.instant().unwrap().duration_since(first);
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            drop(sender);
+            pipeline.stop().await.unwrap();
+
+            let muxed = sent.lock().unwrap().clone();
+            assert!(log.contains(CHANNEL_CLOSED));
+            assert_eq!(muxed.len(), 3, "{muxed:?}");
+            let final_frame = *muxed.last().unwrap();
+            assert!(final_frame > request.saturating_sub(Duration::from_millis(100)));
+            assert!(
+                final_frame <= request + Duration::from_nanos(33_333_334),
+                "the tail ends at the request ({request:?}): {muxed:?}"
+            );
+        }
+
         /// A Stop that reaches the pipeline long after the user asked to stop
         /// keeps nothing captured after the request: frames captured before it
         /// are kept even when delivered late, later frames are dropped, and the
