@@ -864,9 +864,13 @@ test("an AppDir extracted with 0700 directories becomes packable like chmod -R a
 	await writeFile(path.join(appDir, "usr/lib/libssl.so.3"), "lib", {
 		mode: 0o600,
 	});
-	await writeFile(path.join(appDir, "usr/lib/Cap/assets/backgrounds/orange/1.jpg"), "jpg", {
-		mode: 0o640,
-	});
+	await writeFile(
+		path.join(appDir, "usr/lib/Cap/assets/backgrounds/orange/1.jpg"),
+		"jpg",
+		{
+			mode: 0o640,
+		},
+	);
 	await writeFile(path.join(appDir, "usr/bin/helper"), "setuid", {
 		mode: 0o700,
 	});
