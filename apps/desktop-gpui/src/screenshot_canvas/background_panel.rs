@@ -78,6 +78,21 @@ pub(crate) struct PanelState {
     pub(crate) align_state: Option<AlignState>,
     inset_track: ui::SliderTrack,
     pub(crate) inset_drag: Option<u32>,
+    blurred: Vec<Arc<RenderImage>>,
+    blurred_task: Option<gpui::Task<()>>,
+}
+
+/// Thumbnails for the Blurred row: the screenshot, cover-fitted to a tile
+/// and blurred at each strength.
+fn blurred_thumbnails(path: &std::path::Path) -> Option<Vec<Arc<RenderImage>>> {
+    let image = cap_gpui_kernels::codec::open_image(path).ok()?;
+    let tile = image.resize_to_fill(88, 80, image::imageops::FilterType::Triangle).into_rgba8();
+    Some(
+        [2.0f32, 4.0, 8.0]
+            .into_iter()
+            .map(|sigma| crate::library::rgba_to_render_image(image::imageops::blur(&tile, sigma)))
+            .collect(),
+    )
 }
 
 pub fn alignment_shift(
@@ -101,7 +116,31 @@ fn rgb(value: [u8; 3]) -> Hsla {
 }
 
 impl ScreenshotEditorWindow {
+    fn ensure_blurred_thumbnails(&mut self, cx: &mut Context<Self>) {
+        if !self.canvas.panel.blurred.is_empty() || self.canvas.panel.blurred_task.is_some() {
+            return;
+        }
+        let Some(path) = crate::screenshot_editor::bundle_image_path(&self.bundle) else {
+            return;
+        };
+        self.canvas.panel.blurred_task = Some(cx.spawn(async move |this, cx| {
+            let thumbs = cx
+                .background_executor()
+                .spawn(async move { blurred_thumbnails(&path) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.canvas.panel.blurred_task = None;
+                if let Some(thumbs) = thumbs {
+                    this.canvas.panel.blurred = thumbs;
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     pub(crate) fn ensure_panel_wallpapers(&mut self, cx: &mut Context<Self>) {
+        self.ensure_blurred_thumbnails(cx);
         let wanted: Vec<&'static str> = PANEL_WALLPAPERS
             .into_iter()
             .filter(|id| !self.canvas.panel.wallpapers.contains_key(id))
@@ -517,7 +556,7 @@ impl ScreenshotEditorWindow {
             .gap(px(6.))
             .child(super::anchored(
                 presets_cell,
-                ui::EditorButton::plain(&theme, "screenshot-canvas-presets")
+                super::pill(&theme, ui::EditorButton::plain(&theme, "screenshot-canvas-presets")
                     .label(tr::screenshot_canvas::background::presets())
                     .right_icon("icons/chevron-down.svg")
                     .right_icon_end(true)
@@ -527,7 +566,7 @@ impl ScreenshotEditorWindow {
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.toggle_canvas_menu(CanvasMenu::Presets, CanvasAnchor::Presets, window, cx);
-                    })),
+                    }))),
             ))
             .child(
                 ui::EditorButton::plain(&theme, "screenshot-canvas-add-preset")
@@ -701,18 +740,16 @@ impl ScreenshotEditorWindow {
                         .h(px(40.))
                         .when(index == 0, |tile| tile.rounded_l(px(6.)))
                         .when(index + 1 == background::BLUR_LEVELS.len(), |tile| tile.rounded_r(px(6.)))
+                        .overflow_hidden()
                         .cursor_pointer()
                         .bg(theme.gray_5)
                         .flex()
                         .items_center()
                         .justify_center(),
                 )
-                .child(
-                    gpui::svg()
-                        .path("icons/bg-blur.svg")
-                        .size(px(12. + 4. * index as f32))
-                        .text_color(theme.gray_11),
-                )
+                .when_some(self.canvas.panel.blurred.get(index).cloned(), |tile, thumb| {
+                    tile.child(img(thumb).size_full())
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.pick_source(BackgroundSource::Image { path: Some(path.clone()) }, Some(level), window, cx);
@@ -917,7 +954,7 @@ impl ScreenshotEditorWindow {
         let ratio_cell = self.canvas.anchor(CanvasAnchor::BackgroundRatio);
         let ratio = super::anchored(
             ratio_cell,
-            ui::EditorButton::plain(&theme, "screenshot-canvas-bg-ratio")
+            super::pill(&theme, ui::EditorButton::plain(&theme, "screenshot-canvas-bg-ratio")
                 .label(background::ratio_label(&self.project.aspect_ratio))
                 .right_icon("icons/chevron-down.svg")
                 .right_icon_end(true)
@@ -927,7 +964,7 @@ impl ScreenshotEditorWindow {
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.toggle_canvas_menu(CanvasMenu::BackgroundRatio, CanvasAnchor::BackgroundRatio, window, cx);
-                })),
+                }))),
         );
         let align_ratio = div()
             .flex()
@@ -1001,7 +1038,8 @@ impl ScreenshotEditorWindow {
             .border_r_1()
             .border_color(theme.gray_3)
             .bg(if theme.is_dark() { theme.gray_2 } else { theme.gray_1 })
-            .px(px(15.))
+            .pl(px(15.))
+            .pr(px(14.))
             .py(px(12.))
             .gap(px(14.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

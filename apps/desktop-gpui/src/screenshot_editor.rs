@@ -4175,12 +4175,7 @@ impl ScreenshotEditorWindow {
                                 }
                                 bounds
                             },
-                            move |_, bounds, window, _cx| {
-                                let Some(tile) = checker.clone() else {
-                                    return;
-                                };
-                                paint_checkerboard(window, bounds, tile);
-                            },
+                            |_, _, _, _| {},
                         )
                         .absolute()
                         .size_full(),
@@ -4264,6 +4259,20 @@ impl ScreenshotEditorWindow {
                                                 },
                                             ])
                                         })
+                                        // The checkerboard shows only where
+                                        // the image itself is see-through.
+                                        .child(
+                                            canvas(
+                                                |_, _, _| {},
+                                                move |bounds, _, window, _cx| {
+                                                    if let Some(tile) = checker.clone() {
+                                                        paint_checkerboard(window, bounds, tile);
+                                                    }
+                                                },
+                                            )
+                                            .absolute()
+                                            .size_full(),
+                                        )
                                         .child(img(frame).size_full())
                                         .children(self.render_annotation_layer(
                                             geometry.scaled,

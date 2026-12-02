@@ -236,6 +236,18 @@ pub(crate) fn anchored(cell: BoundsCell, child: impl gpui::IntoElement) -> gpui:
         .into_any_element()
 }
 
+/// The filled, rounded chrome the reference puts behind its dropdowns and
+/// icon buttons.
+pub(crate) fn pill(theme: &crate::theme::Theme, child: impl gpui::IntoElement) -> gpui::AnyElement {
+    use gpui::{IntoElement as _, ParentElement as _, Styled as _, div, px};
+    div()
+        .flex_shrink_0()
+        .rounded(px(7.))
+        .bg(theme.gray_3)
+        .child(child)
+        .into_any_element()
+}
+
 impl ScreenshotEditorWindow {
     pub(crate) fn canvas_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.canvas.info = canvas_info(&self.bundle);

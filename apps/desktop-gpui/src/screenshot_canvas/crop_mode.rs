@@ -18,7 +18,7 @@ use crate::theme::Theme;
 use crate::ui;
 
 const TOOLBAR_HEIGHT: f32 = 52.;
-const CANVAS_MARGIN: f32 = 56.;
+const CANVAS_MARGIN: f32 = 40.;
 const HANDLE_HIT: f32 = 16.;
 const SNAP_SCREEN_DISTANCE: f64 = 8.;
 
@@ -61,7 +61,7 @@ pub(crate) fn fit_view(area: Bounds<Pixels>, image: (u32, u32), rect: IRect) -> 
     let avail_h = (f32::from(area.size.height) - CANVAS_MARGIN * 2.).max(40.);
     let scale = (avail_w / union.width.max(1) as f32)
         .min(avail_h / union.height.max(1) as f32)
-        .min(4.);
+        .min(1.);
     let centre = (
         f32::from(area.origin.x) + f32::from(area.size.width) / 2.,
         f32::from(area.origin.y) + f32::from(area.size.height) / 2.,
@@ -750,7 +750,7 @@ impl ScreenshotEditorWindow {
             )
             .child(super::anchored(
                 ratio_cell,
-                ui::EditorButton::plain(&theme, "screenshot-canvas-crop-ratio")
+                super::pill(&theme, ui::EditorButton::plain(&theme, "screenshot-canvas-crop-ratio")
                     .label(ratio_label)
                     .right_icon("icons/chevron-down.svg")
                     .right_icon_end(true)
@@ -761,7 +761,7 @@ impl ScreenshotEditorWindow {
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.toggle_canvas_menu(CanvasMenu::CropRatio, CanvasAnchor::CropRatio, window, cx);
-                    })),
+                    }))),
             ))
             .child(field(SizeField::CropWidth))
             .child(
@@ -773,7 +773,7 @@ impl ScreenshotEditorWindow {
             .child(field(SizeField::CropHeight))
             .child(super::anchored(
                 fill_cell,
-                ui::EditorButton::plain(&theme, "screenshot-canvas-crop-fill")
+                super::pill(&theme, ui::EditorButton::plain(&theme, "screenshot-canvas-crop-fill")
                     .left_icon(if fill_swatch.is_some() {
                         "icons/circle.svg"
                     } else {
@@ -787,10 +787,11 @@ impl ScreenshotEditorWindow {
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.toggle_canvas_menu(CanvasMenu::CropFill, CanvasAnchor::CropFill, window, cx);
-                    })),
+                    }))),
             ))
             .child(separator())
-            .child(
+            .child(super::pill(
+                &theme,
                 ui::EditorButton::plain(&theme, "screenshot-canvas-rotate")
                     .left_icon("icons/rotate-ccw.svg")
                     .icon_size(px(16.))
@@ -801,8 +802,9 @@ impl ScreenshotEditorWindow {
                         cx.stop_propagation();
                         this.rotate_crop(false, window, cx);
                     })),
-            )
-            .child(
+            ))
+            .child(super::pill(
+                &theme,
                 ui::EditorButton::plain(&theme, "screenshot-canvas-flip-h")
                     .left_icon("icons/flip-horizontal-2.svg")
                     .icon_size(px(16.))
@@ -813,7 +815,7 @@ impl ScreenshotEditorWindow {
                         cx.stop_propagation();
                         this.flip_crop(true, window, cx);
                     })),
-            )
+            ))
             .child(separator())
             .child(
                 div()
@@ -823,7 +825,7 @@ impl ScreenshotEditorWindow {
             )
             .child(super::anchored(
                 size_cell,
-                ui::EditorButton::plain(&theme, "screenshot-canvas-image-size")
+                super::pill(&theme, ui::EditorButton::plain(&theme, "screenshot-canvas-image-size")
                     .label(tr::screenshot_canvas::crop::image_size(out_w, out_h))
                     .right_icon("icons/chevron-down.svg")
                     .icon_size(px(12.))
@@ -835,7 +837,7 @@ impl ScreenshotEditorWindow {
                             mode.image_size_open = !mode.image_size_open;
                         }
                         cx.notify();
-                    })),
+                    }))),
             ));
 
         let right = div()
@@ -1296,11 +1298,11 @@ mod tests {
     fn the_view_fits_the_image_and_an_expanded_crop() {
         let area = Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(1112.), px(612.)));
         let view = fit_view(area, (600, 300), IRect::of_size((600, 300)));
-        assert!((view.scale - 5. / 3.).abs() < 1e-4, "{view:?}");
+        assert!((view.scale - 1.).abs() < 1e-4, "{view:?}");
         let (x, y) = view.to_screen(300., 150.);
         assert!((x - 556.).abs() < 0.01 && (y - 306.).abs() < 0.01);
 
-        let wide = fit_view(area, (600, 300), IRect::new(0, 0, 700, 300));
+        let wide = fit_view(area, (1200, 300), IRect::new(0, 0, 1300, 300));
         assert!(wide.scale < view.scale);
     }
 }

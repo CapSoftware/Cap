@@ -100,7 +100,7 @@ impl ScreenshotEditorWindow {
         let zoom_cell = self.canvas.anchor(CanvasAnchor::Zoom);
         let zoom_button = super::anchored(
             zoom_cell,
-            ui::EditorButton::plain(&theme, "screenshot-canvas-zoom")
+            super::pill(&theme, ui::EditorButton::plain(&theme, "screenshot-canvas-zoom")
                 .label(format!("{percent}%"))
                 .right_icon("icons/chevron-down.svg")
                 .right_icon_end(true)
@@ -111,7 +111,7 @@ impl ScreenshotEditorWindow {
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.toggle_canvas_menu(CanvasMenu::Zoom, CanvasAnchor::Zoom, window, cx);
-                })),
+                }))),
         );
 
         let (left_extra, middle, right) = match self.render_crop_bottom(cx) {
@@ -254,7 +254,7 @@ impl ScreenshotEditorWindow {
             let cell = self.canvas.anchor(CanvasAnchor::MoveImage);
             buttons.push(super::anchored(
                 cell,
-                button(
+                super::pill(&theme, button(
                     "screenshot-canvas-move-image",
                     "icons/move.svg",
                     tr::screenshot_canvas::add::move_image().into(),
@@ -262,7 +262,7 @@ impl ScreenshotEditorWindow {
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.toggle_canvas_menu(CanvasMenu::MoveImage, CanvasAnchor::MoveImage, window, cx);
-                })),
+                }))),
             ));
         }
         #[cfg(target_os = "macos")]
@@ -270,7 +270,7 @@ impl ScreenshotEditorWindow {
             let cell = self.canvas.anchor(CanvasAnchor::Share);
             buttons.push(super::anchored(
                 cell,
-                button(
+                super::pill(&theme, button(
                     "screenshot-canvas-share",
                     "icons/share.svg",
                     tr::screenshot_canvas::bottom::share().into(),
@@ -278,11 +278,12 @@ impl ScreenshotEditorWindow {
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.share_output(window, cx);
-                })),
+                }))),
             ));
         }
         if super::output::pin_hook(cx).is_some() {
-            buttons.push(
+            buttons.push(super::pill(
+                &theme,
                 button(
                     "screenshot-canvas-pin",
                     "icons/pin.svg",
@@ -291,11 +292,11 @@ impl ScreenshotEditorWindow {
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.pin_output(window, cx);
-                }))
-                .into_any_element(),
-            );
+                })),
+            ));
         }
-        buttons.push(
+        buttons.push(super::pill(
+            &theme,
             button(
                 "screenshot-canvas-copy",
                 "icons/copy.svg",
@@ -304,17 +305,16 @@ impl ScreenshotEditorWindow {
             .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
                 this.copy_output(window, cx);
-            }))
-            .into_any_element(),
-        );
-        buttons.push(
+            })),
+        ));
+        buttons.push(super::pill(
+            &theme,
             button("screenshot-canvas-upload", "icons/cloud-upload.svg", upload_tooltip.into())
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.upload_output(window, cx);
-                }))
-                .into_any_element(),
-        );
+                })),
+        ));
         buttons
     }
 
@@ -360,7 +360,7 @@ impl ScreenshotEditorWindow {
         vec![
             super::anchored(
                 cell,
-                ui::EditorButton::plain(&theme, "screenshot-canvas-save-as")
+                super::pill(&theme, ui::EditorButton::plain(&theme, "screenshot-canvas-save-as")
                     .left_icon("icons/save.svg")
                     .icon_size(px(16.))
                     .label(tr::screenshot_canvas::save::save_as())
@@ -369,7 +369,7 @@ impl ScreenshotEditorWindow {
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.toggle_canvas_menu(CanvasMenu::SaveAs, CanvasAnchor::SaveAs, window, cx);
-                    })),
+                    }))),
             ),
             ui::Button::plain(&theme, "screenshot-canvas-done", ui::ButtonVariant::Blue, ui::ButtonSize::Sm)
                 .label(tr::screenshot_editor::annotation::done())
