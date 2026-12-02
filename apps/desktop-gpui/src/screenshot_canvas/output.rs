@@ -27,11 +27,15 @@ struct OutputHooks {
 impl Global for OutputHooks {}
 
 /// Route Done and quick saves through the screenshot output settings.
+/// Registered at startup by the output settings module.
+#[allow(dead_code)]
 pub fn register_save_hook(hook: SaveImageHook, cx: &mut App) {
     cx.default_global::<OutputHooks>().save = Some(hook);
 }
 
-/// Turn on the bottom bar's Pin button.
+/// Turn on the bottom bar's Pin button. Registered at startup by the pin
+/// module.
+#[allow(dead_code)]
 pub fn register_pin_hook(hook: PinHook, cx: &mut App) {
     cx.default_global::<OutputHooks>().pin = Some(hook);
 }

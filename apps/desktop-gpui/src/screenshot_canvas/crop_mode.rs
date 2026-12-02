@@ -860,7 +860,7 @@ impl ScreenshotEditorWindow {
                     })),
             )
             .child(
-                ui::Button::plain(&theme, "screenshot-canvas-crop-commit", ui::ButtonVariant::Primary, ui::ButtonSize::Sm)
+                ui::Button::plain(&theme, "screenshot-canvas-crop-commit", ui::ButtonVariant::Blue, ui::ButtonSize::Sm)
                     .label(tr::screenshot_canvas::crop::crop())
                     .disabled(self.canvas.reloading)
                     .on_click(cx.listener(|this, _, window, cx| {

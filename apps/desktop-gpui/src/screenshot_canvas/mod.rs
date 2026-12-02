@@ -47,7 +47,6 @@ pub struct CanvasInfo {
     pub original: (u32, u32),
     pub layer_sizes: Vec<(u32, u32)>,
     pub transform: Affine,
-    pub output: (u32, u32),
 }
 
 fn infos() -> &'static Mutex<HashMap<PathBuf, CanvasInfo>> {
@@ -85,7 +84,6 @@ pub fn apply_canvas(
                 original,
                 layer_sizes: Vec::new(),
                 transform: Affine::IDENTITY,
-                output: original,
             },
         );
         return Ok(image);
@@ -108,7 +106,6 @@ pub fn apply_canvas(
     });
     let layer_sizes = layers.iter().map(|(image, _, _)| image.dimensions()).collect();
     let out = model::render(image.into_rgba8(), &layers, &edit, inset)?;
-    let output = out.image.dimensions();
     record(
         bundle,
         CanvasInfo {
@@ -117,7 +114,6 @@ pub fn apply_canvas(
             original,
             layer_sizes,
             transform: out.transform,
-            output,
         },
     );
     Ok(image::DynamicImage::ImageRgba8(out.image))
@@ -385,6 +381,18 @@ impl ScreenshotEditorWindow {
             self.canvas.space_held = false;
             cx.notify();
         }
+    }
+
+    /// The canvas edit leaves see-through areas (combined images, or a crop
+    /// expanded with a transparent fill).
+    pub(crate) fn canvas_has_transparent_gaps(&self) -> bool {
+        self.canvas.info.as_ref().is_some_and(|info| {
+            let expanded = info.edit.fill == model::CanvasFill::Transparent
+                && info.edit.crop.is_some_and(|crop| {
+                    crop.expands(model::turned_size(info.original, info.edit.quarter_turns))
+                });
+            !info.edit.layers.is_empty() || expanded
+        })
     }
 
     /// The preview's press hook: with Space held, a left press pans.

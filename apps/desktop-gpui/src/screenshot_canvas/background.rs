@@ -16,11 +16,6 @@ const DEFAULT_KEY: &str = "default";
 /// The inset slider's range, in source pixels.
 pub const MAX_INSET: u32 = 200;
 
-/// Padding a first background pick gets when padding is zero. The live tool
-/// gave a 600x300 shot about 88 pt a side; Cap's padding is a percentage of
-/// the longer side times 0.4, so 88 / (600 * 0.4) is about 37.
-pub const FIRST_PICK_PADDING: f64 = 37.;
-
 /// One cell of the 3 x 3 alignment grid. `col`/`row` are 0, 1 or 2.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Alignment {
@@ -272,6 +267,7 @@ impl Presets {
 
 /// For the screenshot output settings: the saved presets' names, so its
 /// "Background preset" menu can offer them.
+#[allow(dead_code)]
 pub fn preset_names() -> Vec<String> {
     Presets::load()
         .presets
@@ -282,6 +278,7 @@ pub fn preset_names() -> Vec<String> {
 
 /// For the capture path: put the named preset on a new screenshot's config.
 /// Returns false when no preset has that name.
+#[allow(dead_code)]
 pub fn apply_named_preset(name: &str, config: &mut ProjectConfiguration) -> bool {
     match Presets::load().find(name) {
         Some(preset) => {

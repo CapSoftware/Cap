@@ -4112,6 +4112,9 @@ impl ScreenshotEditorWindow {
         let viewport_cell = self.viewport.clone();
         let entity = cx.entity().downgrade();
         let zoom = self.zoom;
+        // Combined images and transparent expansions leave see-through
+        // canvas, which the frame shadow would grey out.
+        let canvas_gaps = self.canvas_has_transparent_gaps();
         let panning = self.panning.is_some();
         let image_rect = annotations::image_rect(
             (self.frame_size.0 as f64, self.frame_size.1 as f64),
@@ -4226,7 +4229,7 @@ impl ScreenshotEditorWindow {
                                         // `imageShadow()` -- dropped past 100%,
                                         // where the picture is bigger than its
                                         // viewport and the shadow would smear.
-                                        .when(zoom <= 1., |this| {
+                                        .when(zoom <= 1. && !canvas_gaps, |this| {
                                             this.shadow(vec![
                                                 gpui::BoxShadow {
                                                     color: Theme::with_alpha(
