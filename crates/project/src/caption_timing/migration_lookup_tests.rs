@@ -28,6 +28,7 @@ fn fixture(clips: usize, words_per_clip: usize) -> (ProjectConfiguration, Vec<f6
             end: words.last().unwrap().end,
             text: caption_text_from_words(words),
             words: words.to_vec(),
+            recording_clip: None,
         })
         .collect();
     (
@@ -318,6 +319,7 @@ fn baseline_synchronize(project: &mut ProjectConfiguration, recording_durations:
                     end,
                     text: caption.text.clone(),
                     words,
+                    recording_clip: None,
                 })
             })
             .collect();
@@ -366,6 +368,7 @@ fn legacy_caption_ending_at_a_reordered_cut_keeps_its_source_end() {
                 captions: Some(CaptionsData {
                     segments: vec![CaptionSegment {
                         id: "at-cut".into(),
+                        recording_clip: None,
                         start: end - 1.0,
                         end,
                         text: "hello".into(),
