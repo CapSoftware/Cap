@@ -88,6 +88,75 @@ class StudioTest {
     }
 
     @Test
+    fun suggestionsLandOnTheEditedTimelineAndSkipWhatWasCut() {
+        val cut = project.copy(clips = listOf(EditRange(0.0, 5.0), EditRange(8.0, 20.0)))
+        val suggested =
+            cut.suggestingZooms(
+                listOf(
+                    ZoomSegment(2.0, 4.0, 2.0, 0.3, 0.4, suggested = true),
+                    ZoomSegment(5.5, 7.5, suggested = true),
+                    ZoomSegment(9.0, 12.0, suggested = true),
+                    ZoomSegment(3.0, 10.0, suggested = true),
+                )
+            )
+        assertEquals(
+            listOf(
+                ZoomSegment(2.0, 4.0, 2.0, 0.3, 0.4, suggested = true),
+                ZoomSegment(6.0, 9.0, suggested = true),
+            ),
+            suggested.zoomSegments,
+        )
+    }
+
+    @Test
+    fun suggestingAgainReplacesOnlySuggestionsThatWereNotKept() {
+        val edited =
+            project.copy(
+                zoomSegments =
+                    listOf(
+                        ZoomSegment(0.0, 2.0),
+                        ZoomSegment(5.0, 7.0, suggested = true),
+                        ZoomSegment(10.0, 12.0),
+                    )
+            )
+        val again =
+            edited.suggestingZooms(
+                listOf(
+                    ZoomSegment(1.0, 3.0, suggested = true),
+                    ZoomSegment(6.0, 8.0, suggested = true),
+                    ZoomSegment(11.0, 13.0, suggested = true),
+                    ZoomSegment(14.0, 16.0, suggested = true),
+                )
+            )
+        assertEquals(
+            listOf(
+                ZoomSegment(0.0, 2.0),
+                ZoomSegment(6.0, 8.0, suggested = true),
+                ZoomSegment(10.0, 12.0),
+                ZoomSegment(14.0, 16.0, suggested = true),
+            ),
+            again.zoomSegments,
+        )
+    }
+
+    @Test
+    fun keepingOrEditingASuggestionMakesItAnOrdinaryZoom() {
+        val suggested =
+            project.copy(
+                zoomSegments =
+                    listOf(
+                        ZoomSegment(1.0, 3.0, suggested = true),
+                        ZoomSegment(5.0, 7.0, suggested = true),
+                    )
+            )
+        assertEquals(ZoomSegment(1.0, 3.0), suggested.keepingZoom(0).zoomSegments[0])
+        assertTrue(suggested.keepingZoom(0).zoomSegments[1].suggested)
+        val edited = suggested.replacingZoom(1, suggested.zoomSegments[1].copy(amount = 2.0))
+        assertEquals(ZoomSegment(5.0, 7.0, amount = 2.0), edited.zoomSegments[1])
+        assertEquals(ZoomSegment(5.5, 7.0), suggested.movingZoom(1, 5.5, 7.0).zoomSegments[1])
+    }
+
+    @Test
     fun trimmingTheTimelineDropsZoomsPastTheNewEnd() {
         val zoomed = project.addingZoom(at = 2.0)!!.addingZoom(at = 14.0)!!.addingZoom(at = 17.0)!!
         val trimmed = zoomed.editing(zoomed.timeline.trimmingEnd(0, 15.0))
