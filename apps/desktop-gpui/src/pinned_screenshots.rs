@@ -105,7 +105,7 @@ mod curves {
         Curve::new(155, Easing::CubicBezier(0.82, 0.1, 0.6, 0.2)).delayed(22);
     pub const CLOSE_ALPHA: Curve = Curve::new(170, Easing::CubicBezier(0.91, 0.06, 0.68, 0.2));
 }
-const CORNER_RADIUS: f32 = 15.;
+const CORNER_RADIUS: f32 = 18.;
 const BUTTON_SIZE: f32 = 22.;
 const BUTTON_INSET: f32 = 10.;
 const BADGE_SIZE: (f32, f32) = (35., 20.);
