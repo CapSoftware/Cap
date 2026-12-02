@@ -184,30 +184,34 @@ pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut Ap
 fn finished(result: anyhow::Result<Option<Clip>>, cx: &mut App) {
     crate::recordings_overlay::screenshot_captured(None, cx);
     let mut offer_link = None;
-    // A success shows nothing on screen: the sound plays and the result lands
-    // on the clipboard. Only a miss or a failure gets the bubble.
-    let failure = match result {
+    // Nothing shows on screen for a success (the sound plays, the result lands
+    // on the clipboard) or for an area with no text (the clipboard is left as
+    // it was). Only a real failure gets the bubble.
+    let failed = match result {
         Ok(Some(clip)) => match write_clip(&clip, cx) {
             Ok(()) => {
                 sound::play();
                 if let Clip::CodeLink(link) = &clip {
                     offer_link = Some(link.clone());
                 }
-                None
+                false
             }
             Err(error) => {
                 tracing::error!("copying the recognised text failed: {error}");
-                Some(toast::Outcome::Failed)
+                true
             }
         },
-        Ok(None) => Some(toast::Outcome::NoText),
+        Ok(None) => {
+            tracing::info!("capture text found no text");
+            false
+        }
         Err(error) => {
             tracing::error!("capture text failed: {error:#}");
-            Some(toast::Outcome::Failed)
+            true
         }
     };
-    if let Some(outcome) = failure {
-        toast::show(outcome, cx);
+    if failed {
+        toast::show_failure(cx);
     }
 
     // Put the main window back only if it was on screen before the picker

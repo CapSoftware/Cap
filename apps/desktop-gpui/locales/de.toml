@@ -4698,4 +4698,3 @@ without_line_breaks_sentence = "Den Text in einem Bereich als zusammenhängende 
 
 [text_capture.toast]
 failed = "Der Text konnte nicht gelesen werden"
-no_text = "Kein Text erkannt"

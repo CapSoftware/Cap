@@ -9,21 +9,6 @@ use gpui::{
 
 use crate::{app_windows, i18n::tr, platform, theme::Theme};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outcome {
-    NoText,
-    Failed,
-}
-
-impl Outcome {
-    pub fn message(self) -> &'static str {
-        match self {
-            Self::NoText => tr::text_capture::toast::no_text(),
-            Self::Failed => tr::text_capture::toast::failed(),
-        }
-    }
-}
-
 const WIDTH: f32 = 400.;
 const HEIGHT: f32 = 72.;
 const INSET: f32 = 16.;
@@ -39,13 +24,12 @@ impl Global for ToastWindow {}
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 struct Toast {
-    outcome: Outcome,
     theme: Theme,
     _dismiss: Task<()>,
 }
 
 impl Toast {
-    fn new(outcome: Outcome, generation: u64, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(generation: u64, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::theme::bind_window(window, cx);
         // A newer bubble replaces this one and runs its own timer.
         let dismiss = cx.spawn(async move |_, cx| {
@@ -60,7 +44,6 @@ impl Toast {
             });
         });
         Self {
-            outcome,
             theme: Theme::for_window(window, cx, false),
             _dismiss: dismiss,
         }
@@ -70,10 +53,6 @@ impl Toast {
 impl Render for Toast {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let icon = match self.outcome {
-            Outcome::NoText => svg().path("icons/scan-text.svg").text_color(theme.gray_11),
-            Outcome::Failed => svg().path("icons/x.svg").text_color(theme.red_11),
-        };
         div()
             .size_full()
             .flex()
@@ -100,13 +79,19 @@ impl Render for Toast {
                     }])
                     .text_size(px(14.))
                     .text_color(theme.gray_12)
-                    .child(icon.size(px(16.)).flex_shrink_0())
-                    .child(self.outcome.message()),
+                    .child(
+                        svg()
+                            .path("icons/x.svg")
+                            .text_color(theme.red_11)
+                            .size(px(16.))
+                            .flex_shrink_0(),
+                    )
+                    .child(tr::text_capture::toast::failed()),
             )
     }
 }
 
-pub fn show(outcome: Outcome, cx: &mut App) {
+pub fn show_failure(cx: &mut App) {
     close(cx);
     let display = scap_targets::Display::get_containing_cursor();
     let display_id = app_windows::gpui_display_id(display.as_ref(), cx);
@@ -136,7 +121,7 @@ pub fn show(outcome: Outcome, cx: &mut App) {
             window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
-        move |window, cx| cx.new(|cx| Toast::new(outcome, generation, window, cx)),
+        move |window, cx| cx.new(|cx| Toast::new(generation, window, cx)),
     );
     let handle = match opened {
         Ok(handle) => handle,

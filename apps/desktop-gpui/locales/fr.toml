@@ -4698,4 +4698,3 @@ without_line_breaks_sentence = "Copier le texte d'une zone en paragraphes contin
 
 [text_capture.toast]
 failed = "Impossible de lire le texte"
-no_text = "Aucun texte détecté"

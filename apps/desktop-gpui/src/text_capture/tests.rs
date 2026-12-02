@@ -384,7 +384,6 @@ fn english_strings_read_as_written() {
         (t::link::open(), "Open Link in Browser"),
         (t::link::copy(), "Copy to Clipboard"),
         (t::link::never(), "Never open links"),
-        (t::toast::no_text(), "No text detected"),
         (t::toast::failed(), "Couldn't read the text"),
         (t::settings::title(), "Text recognition"),
         (

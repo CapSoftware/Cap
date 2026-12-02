@@ -4698,4 +4698,3 @@ without_line_breaks_sentence = "範囲内のテキストを段落ごとにつな
 
 [text_capture.toast]
 failed = "テキストを読み取れませんでした"
-no_text = "テキストが見つかりませんでした"

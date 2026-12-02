@@ -4698,4 +4698,3 @@ without_line_breaks_sentence = "将区域中的文字合并为段落后复制。
 
 [text_capture.toast]
 failed = "无法读取文字"
-no_text = "未检测到文字"
