@@ -199,12 +199,7 @@ fn utterance(id: &str, source: Source, start_ms: u64, text: &str, is_final: bool
     }
 }
 
-fn voice(
-    id: u32,
-    track: cap_diarize::Track,
-    first_ms: u64,
-    is_user: bool,
-) -> cap_diarize::SpeakerInfo {
+fn voice(id: u32, track: cap_diarize::Track, first_ms: u64, is_user: bool) -> cap_diarize::SpeakerInfo {
     cap_diarize::SpeakerInfo {
         id: cap_diarize::SpeakerId(id),
         track,
@@ -222,13 +217,7 @@ fn voiced(id: &str, source: Source, start_ms: u64, text: &str, speaker: u32) -> 
     LogLine::Upsert { utterance }
 }
 
-fn named_line(
-    id: &str,
-    source: Source,
-    start_ms: u64,
-    name: &str,
-    speaker: Option<u32>,
-) -> LogLine {
+fn named_line(id: &str, source: Source, start_ms: u64, name: &str, speaker: Option<u32>) -> LogLine {
     let LogLine::Upsert { mut utterance } = utterance(id, source, start_ms, "Words.", true) else {
         unreachable!()
     };
@@ -335,42 +324,22 @@ fn speaker_colours_are_the_same_live_and_after_a_relaunch() {
     };
     // Live, before the voices are told apart.
     say(&mut live, utterance("m1", Source::Mic, 0, "Morning.", true));
-    say(
-        &mut live,
-        utterance("s1", Source::System, 5_000, "Hi, Dana here.", true),
-    );
-    say(
-        &mut live,
-        utterance("s2", Source::System, 10_000, "And Sam", false),
-    );
+    say(&mut live, utterance("s1", Source::System, 5_000, "Hi, Dana here.", true));
+    say(&mut live, utterance("s2", Source::System, 10_000, "And Sam", false));
     let early = colours(&live);
     assert_eq!(early[0].2, None, "the user is the accent");
     // The voices arrive.
     say(&mut live, voiced("m1", Source::Mic, 0, "Morning.", 1));
-    say(
-        &mut live,
-        voiced("s1", Source::System, 5_000, "Hi, Dana here.", 2),
-    );
-    say(
-        &mut live,
-        voiced("s2", Source::System, 10_000, "And Sam.", 3),
-    );
-    say(
-        &mut live,
-        voiced("s3", Source::System, 15_000, "Back to Dana.", 2),
-    );
+    say(&mut live, voiced("s1", Source::System, 5_000, "Hi, Dana here.", 2));
+    say(&mut live, voiced("s2", Source::System, 10_000, "And Sam.", 3));
+    say(&mut live, voiced("s3", Source::System, 15_000, "Back to Dana.", 2));
     let mut names = SpeakerNames::new(None);
     names.observe(&[
         info(1, Track::Mic, 0, true),
         info(2, Track::System, 5_000, false),
         info(3, Track::System, 10_000, false),
     ]);
-    say(
-        &mut live,
-        LogLine::SpeakerNames {
-            names: names.clone(),
-        },
-    );
+    say(&mut live, LogLine::SpeakerNames { names: names.clone() });
     let voices = colours(&live);
     assert_eq!(voices[1].1, "Person 1");
     let person_1 = colour_of(&voices, 2);
@@ -383,20 +352,13 @@ fn speaker_colours_are_the_same_live_and_after_a_relaunch() {
     say(&mut live, LogLine::SpeakerNames { names });
     let renamed = colours(&live);
     assert_eq!(renamed[1].1, "Dana");
-    assert_eq!(
-        colour_of(&renamed, 2),
-        person_1,
-        "a rename keeps the colour"
-    );
+    assert_eq!(colour_of(&renamed, 2), person_1, "a rename keeps the colour");
     assert_eq!(colour_of(&renamed, 3), person_2);
 
     // Relaunch: the same note read back from disk, as the live log was
     // written and as a compacted log.
     let dir = tempfile::tempdir().unwrap();
-    for (name, lines) in [
-        ("live.jsonl", log.clone()),
-        ("compact.jsonl", live.to_log_lines()),
-    ] {
+    for (name, lines) in [("live.jsonl", log.clone()), ("compact.jsonl", live.to_log_lines())] {
         let path = dir.path().join(name);
         let text: String = lines
             .iter()
@@ -415,8 +377,8 @@ fn speaker_colours_are_the_same_live_and_after_a_relaunch() {
 
 #[test]
 fn no_two_speakers_share_a_colour_until_the_palette_runs_out() {
-    use super::style::SPEAKER_COLOURS;
     use cap_diarize::{FinalPass, SpeakerId, SpeakerNames, Track};
+    use super::style::SPEAKER_COLOURS;
 
     // Live: the computer's audio arrives as "Others" first, then one to
     // eight told-apart voices.
@@ -461,21 +423,12 @@ fn no_two_speakers_share_a_colour_until_the_palette_runs_out() {
     });
     let mut t = Transcript::new();
     for id in [2u32, 5, 6, 7, 8] {
-        t.apply(voiced(
-            &format!("s{id}"),
-            Source::System,
-            u64::from(id) * 1_000,
-            "Words.",
-            id,
-        ));
+        t.apply(voiced(&format!("s{id}"), Source::System, u64::from(id) * 1_000, "Words.", id));
     }
     t.apply(LogLine::SpeakerNames { names });
     let after = speaker_colours(&t, None);
     assert_eq!(
-        after
-            .iter()
-            .map(|(label, _)| label.as_str())
-            .collect::<Vec<_>>(),
+        after.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
         ["Person 1", "Person 4", "Person 5", "Person 6", "Person 7"]
     );
     assert_eq!(distinct_colours(&after), (5, 5), "{after:?}");
@@ -515,10 +468,7 @@ fn no_two_speakers_share_a_colour_until_the_palette_runs_out() {
             .cloned()
             .collect::<Vec<_>>(),
     );
-    assert_eq!(
-        coloured, distinct,
-        "Dana, Person 2, Person 3, Sam, Lee: {moved:?}"
-    );
+    assert_eq!(coloured, distinct, "Dana, Person 2, Person 3, Sam, Lee: {moved:?}");
 }
 
 #[test]
@@ -933,10 +883,7 @@ fn leaving_an_empty_note_removes_it_and_keeps_everything_else() {
 fn the_sidebar_is_shown_until_the_person_hides_it() {
     use super::window::sidebar_default;
     assert!(sidebar_default(None), "a new person sees the sidebar");
-    assert!(
-        !sidebar_default(Some(false)),
-        "a hidden sidebar stays hidden"
-    );
+    assert!(!sidebar_default(Some(false)), "a hidden sidebar stays hidden");
     assert!(sidebar_default(Some(true)));
 }
 
@@ -1878,11 +1825,7 @@ impl gpui::Render for PageSummary {
         div()
             .debug_selector(move || selector.into())
             .w_full()
-            .h(px(if self.tall {
-                self.height * 3.
-            } else {
-                self.height
-            }))
+            .h(px(if self.tall { self.height * 3. } else { self.height }))
     }
 }
 
@@ -2086,11 +2029,7 @@ fn drawn_pane<'a>(
     let mut ids = Vec::new();
     for (i, (kind, notes, summary)) in docs.iter().enumerate() {
         let mut meta = library
-            .create(
-                kind.clone(),
-                now - ChronoDuration::minutes(i as i64),
-                i as u64,
-            )
+            .create(kind.clone(), now - ChronoDuration::minutes(i as i64), i as u64)
             .unwrap();
         // A note written "untitled: ..." is left without a title.
         let (title, notes) = match notes.strip_prefix("untitled: ") {
@@ -2473,24 +2412,10 @@ fn the_real_page_header_and_summary_float_over_the_lines(cx: &mut TestAppContext
     for block in &mut summary.blocks {
         block.origin = cap_notes::Origin::Generated;
     }
-    library
-        .write_enhanced(&meta.id, &summary.to_json())
-        .unwrap();
+    library.write_enhanced(&meta.id, &summary.to_json()).unwrap();
     let mut lines = Transcript::new();
-    lines.apply(utterance(
-        "u1",
-        Source::Mic,
-        0,
-        "We shipped the page today.",
-        true,
-    ));
-    lines.apply(utterance(
-        "u2",
-        Source::System,
-        4_000,
-        "Great work, everyone.",
-        true,
-    ));
+    lines.apply(utterance("u1", Source::Mic, 0, "We shipped the page today.", true));
+    lines.apply(utterance("u2", Source::System, 4_000, "Great work, everyone.", true));
     let lib = library.clone();
     let (host, cx) = cx.add_window_view(|window, cx| {
         let store = cx.new(|cx| DocStore::with_library(Some(lib), cx));
@@ -2520,10 +2445,7 @@ fn the_real_page_header_and_summary_float_over_the_lines(cx: &mut TestAppContext
     );
     let (header_h, summary_h) =
         transcript.read_with(cx, |t, _| (t.float_height(0), t.float_height(1)));
-    assert!(
-        header_h > px(0.) && summary_h > px(0.),
-        "both float over the lines"
-    );
+    assert!(header_h > px(0.) && summary_h > px(0.), "both float over the lines");
 
     let lines = |cx: &mut VisualTestContext| transcript.read_with(cx, |t, cx| t.lines_renders(cx));
     let headers = |cx: &mut VisualTestContext| pane.read_with(cx, |p, cx| p.header_renders(cx));
@@ -2531,11 +2453,7 @@ fn the_real_page_header_and_summary_float_over_the_lines(cx: &mut TestAppContext
     let enhanced = pane.read_with(cx, |p, _| p.enhanced.clone());
     enhanced.update(cx, |e, cx| e.apply(|ed| ed.insert_text("Also "), cx));
     cx.run_until_parked();
-    assert_eq!(
-        lines(cx),
-        lines_before,
-        "a summary key leaves the lines alone"
-    );
+    assert_eq!(lines(cx), lines_before, "a summary key leaves the lines alone");
     assert_eq!(headers(cx), headers_before, "and the header");
 
     pane.update_in(cx, |p, window, cx| p.focus_title(window, cx));
@@ -2543,10 +2461,7 @@ fn the_real_page_header_and_summary_float_over_the_lines(cx: &mut TestAppContext
     let headers_before = headers(cx);
     cx.simulate_input("!");
     cx.run_until_parked();
-    assert!(
-        headers(cx) > headers_before,
-        "a title key redraws the header"
-    );
+    assert!(headers(cx) > headers_before, "a title key redraws the header");
     assert_eq!(
         pane.read_with(cx, |p, cx| p.title.read(cx).text().to_string()),
         "Weekly sync!"
@@ -2618,9 +2533,7 @@ fn a_title_typed_just_before_quitting_is_saved(cx: &mut TestAppContext) {
     let id = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
     let title = f.pane.read_with(cx, |p, _| p.title.clone());
     cx.update(|window, cx| {
-        title.update(cx, |t, cx| {
-            t.replace_text_in_range(None, " renamed", window, cx)
-        })
+        title.update(cx, |t, cx| t.replace_text_in_range(None, " renamed", window, cx))
     });
     // Quit lands inside the title's debounce: only the flush runs.
     f.pane.update_in(cx, |p, _, cx| p.flush_saves(cx));
