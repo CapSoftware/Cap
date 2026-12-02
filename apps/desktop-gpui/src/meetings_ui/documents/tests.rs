@@ -262,7 +262,7 @@ fn transcript_rows_mark_you_partial_lines_and_stable_colours() {
     let TRow::Turn(you) = &rows[1] else {
         panic!("expected a turn")
     };
-    assert_eq!(you.label, "You");
+    assert_eq!(you.label, "Me");
     assert_eq!(you.color, None);
     assert!(
         you.placeholder,
@@ -397,7 +397,7 @@ fn no_two_speakers_share_a_colour_until_the_palette_runs_out() {
         names.observe(&voices);
         t.apply(LogLine::SpeakerNames { names });
         let speakers = speaker_colours(&t, None);
-        assert_eq!(speakers[0], ("You".to_string(), None));
+        assert_eq!(speakers[0], ("Me".to_string(), None));
         let (coloured, distinct) = distinct_colours(&speakers);
         assert_eq!(coloured, count as usize + 1, "{speakers:?}");
         assert_eq!(

@@ -42,7 +42,7 @@ pub struct TurnRow {
     pub speaker: Option<String>,
     pub speaker_id: Option<u32>,
     pub label: String,
-    /// The label is a stand-in ("Person 2", "You"), not someone's name, so
+    /// The label is a stand-in ("Person 2", "Me"), not someone's name, so
     /// renaming starts with it selected and typing replaces it.
     pub placeholder: bool,
     pub color: Option<usize>,

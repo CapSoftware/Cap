@@ -4191,7 +4191,7 @@ names_offer_allow = "Allow"
 names_offer = "Cap can name the speakers from Zoom, Teams and Meet when it may read their windows."
 maybe = { text = "{name}?", context = "A suggested name for a speaker, shown beside Person 2 in a transcript. Click to use it." }
 same_as = "Same person as"
-you = "You"
+you = { text = "Me", context = "Speaker label for the user's own lines in a meeting transcript and its export, when they have not set a name." }
 captured = { text = "Everything Cap captured", context = "Heading above a meeting transcript shown in place of AI notes." }
 others = "Others"
 empty = "No transcript yet."
