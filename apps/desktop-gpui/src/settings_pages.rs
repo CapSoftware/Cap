@@ -912,6 +912,9 @@ impl SettingsWindow {
 
 const SCREENSHOT_SHORTCUTS: [&str; 3] = ["screenshotArea", "screenshotWindow", "screenshotDisplay"];
 
+/// Listed under the screenshot shortcuts, after them.
+const SCREENSHOT_CARD_SHORTCUTS: [&str; 1] = [crate::hotkeys::RESTORE_LAST_CAPTURE_HOTKEY];
+
 const RECORDING_SHORTCUTS: [&str; 8] = [
     "startRecording",
     "startStudioRecording",
@@ -952,6 +955,7 @@ const SHORTCUT_SAVED_NOTICE: std::time::Duration = std::time::Duration::from_sec
 fn page_shortcuts() -> impl Iterator<Item = &'static str> {
     SCREENSHOT_SHORTCUTS
         .iter()
+        .chain(SCREENSHOT_CARD_SHORTCUTS.iter())
         .chain(RECORDING_SHORTCUTS.iter())
         .chain(WHILE_RECORDING_SHORTCUTS.iter())
         .chain(MEETING_SHORTCUTS.iter())
@@ -1145,6 +1149,7 @@ fn shortcut_label(action: &str) -> &'static str {
         crate::hotkeys::MEETING_TOGGLE_HOTKEY => tr::meeting::shortcuts::toggle(),
         crate::hotkeys::MEETING_OPEN_HOTKEY => tr::meeting::shortcuts::open(),
         crate::hotkeys::NEW_NOTE_HOTKEY => tr::meeting::shortcuts::new_note(),
+        crate::hotkeys::RESTORE_LAST_CAPTURE_HOTKEY => tr::screenshot_card::restore_last(),
         _ => tr::settings::shortcuts::label::fallback(),
     }
 }
@@ -1305,6 +1310,10 @@ fn shortcut_effect(
         crate::hotkeys::NEW_NOTE_HOTKEY => ShortcutEffect {
             phrase: tr::meeting::shortcuts::new_note_effect,
             sentence: tr::meeting::shortcuts::new_note_sentence,
+        },
+        crate::hotkeys::RESTORE_LAST_CAPTURE_HOTKEY => ShortcutEffect {
+            phrase: tr::screenshot_card::restore_last_effect,
+            sentence: tr::screenshot_card::restore_last_sentence,
         },
         _ => return None,
     };
@@ -1755,6 +1764,7 @@ impl SettingsWindow {
         };
 
         let mut screenshots = rows_for(&SCREENSHOT_SHORTCUTS, cx);
+        screenshots.extend(rows_for(&SCREENSHOT_CARD_SHORTCUTS, cx));
         screenshots.push(
             self.render_outcome_panel(
                 "outcome-screenshot",
@@ -1768,9 +1778,13 @@ impl SettingsWindow {
                     .collect::<Vec<_>>(),
                 |this, index, cx| {
                     if let Some((value, _)) = SCREENSHOT_OUTCOMES.get(index) {
-                        this.settings.post_screenshot_behaviour = *value;
-                        this.write_enum("postScreenshotBehaviour", *value, cx);
+                        use crate::screenshot_card::settings as after_capture;
+                        let next = after_capture::Settings::load().after.with_legacy(*value);
+                        if after_capture::set_after_capture(next) {
+                            this.settings.post_screenshot_behaviour = *value;
+                        }
                         cx.defer(crate::app_windows::reload_main_screenshot_prefs);
+                        cx.notify();
                     }
                 },
                 cx,
@@ -8487,12 +8501,13 @@ mod tests {
     fn every_hotkey_action_appears_once_with_a_label_and_effect() {
         let shown: Vec<&str> = SCREENSHOT_SHORTCUTS
             .iter()
+            .chain(SCREENSHOT_CARD_SHORTCUTS.iter())
             .chain(RECORDING_SHORTCUTS.iter())
             .chain(WHILE_RECORDING_SHORTCUTS.iter())
             .chain(MEETING_SHORTCUTS.iter())
             .copied()
             .collect();
-        assert_eq!(shown.len(), 18 + usize::from(crate::live_draw::SUPPORTED));
+        assert_eq!(shown.len(), 19 + usize::from(crate::live_draw::SUPPORTED));
         let settings = store::GeneralSettings::default();
         for action in &shown {
             assert_eq!(shown.iter().filter(|other| *other == action).count(), 1);

@@ -96,16 +96,6 @@ const BASE_CONTROLS_HEIGHT: f32 = 168.;
 const SCREENSHOT_SHORTCUT_ACTIONS: [&str; 3] =
     ["screenshotDisplay", "screenshotWindow", "screenshotArea"];
 
-/// What the two "After a screenshot" switches add up to.
-fn after_screenshot_behaviour(copy: bool, editor: bool) -> crate::store::PostScreenshotBehaviour {
-    match (copy, editor) {
-        (true, true) => crate::store::PostScreenshotBehaviour::CopyAndOpenEditor,
-        (true, false) => crate::store::PostScreenshotBehaviour::Copy,
-        (false, true) => crate::store::PostScreenshotBehaviour::OpenEditor,
-        (false, false) => crate::store::PostScreenshotBehaviour::Save,
-    }
-}
-
 /// The screenshot shortcut the "Keyboard shortcuts" row starts recording:
 /// the first one unbound in tile order, else Area.
 fn first_unbound_screenshot_action(bound: [bool; 3]) -> &'static str {
@@ -1342,7 +1332,7 @@ pub struct MainWindow {
     base_controls_height: Rc<Cell<f32>>,
     /// Screenshot mode's "After a screenshot" rows and tile shortcut chips,
     /// read from the store and refreshed when Settings changes them.
-    post_screenshot: crate::store::PostScreenshotBehaviour,
+    post_screenshot: crate::screenshot_card::settings::AfterCapture,
     screenshot_hotkeys: [Option<crate::store::Hotkey>; 3],
     pub(crate) devices: DeviceSnapshot,
     camera: Option<CameraOption>,
@@ -1737,7 +1727,7 @@ impl MainWindow {
             tile_morph_level: 0.,
             tile_morph_started: false,
             base_controls_height: Rc::new(Cell::new(BASE_CONTROLS_HEIGHT)),
-            post_screenshot: crate::store::GeneralSettings::load().post_screenshot_behaviour,
+            post_screenshot: crate::screenshot_card::settings::Settings::load().after,
             screenshot_hotkeys: load_screenshot_hotkeys(),
             devices: DeviceSnapshot::default(),
             camera: None,
@@ -8280,29 +8270,34 @@ impl MainWindow {
     /// Settings' "After a screenshot" choice and the screenshot shortcuts,
     /// read again whenever either may have changed.
     pub(crate) fn reload_screenshot_prefs(&mut self, cx: &mut Context<Self>) {
-        self.post_screenshot = crate::store::GeneralSettings::load().post_screenshot_behaviour;
+        self.post_screenshot = crate::screenshot_card::settings::Settings::load().after;
         self.screenshot_hotkeys = load_screenshot_hotkeys();
         cx.notify();
     }
 
-    fn set_after_screenshot(&mut self, copy: bool, editor: bool, cx: &mut Context<Self>) {
-        use crate::store::SettingsEnum as _;
-        let behaviour = after_screenshot_behaviour(copy, editor);
-        self.post_screenshot = behaviour;
-        crate::store::set_store_setting(
-            crate::store::GENERAL_SETTINGS,
-            "postScreenshotBehaviour",
-            serde_json::Value::String(behaviour.as_json().to_string()),
-        );
-        cx.defer(app_windows::reload_open_settings);
+    /// The Copy and Editor rows switch the same after-capture actions as
+    /// Settings; one that would leave nothing happening is refused.
+    fn set_after_screenshot(
+        &mut self,
+        action: crate::screenshot_card::settings::Action,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(next) =
+            crate::screenshot_card::settings_ui::switch_from_main_window(action, on)
+        {
+            self.post_screenshot = next;
+            cx.defer(app_windows::reload_open_settings);
+        }
         cx.notify();
     }
 
     /// Where the device rows sit in the other modes: what happens after a
     /// capture, and the way to its shortcuts, in the same row style.
     fn render_after_screenshot(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let copies = self.post_screenshot.copies();
-        let opens = self.post_screenshot.opens_editor();
+        use crate::screenshot_card::settings::Action;
+        let copies = self.post_screenshot.copy;
+        let opens = self.post_screenshot.open_editor;
         let bound = self
             .screenshot_hotkeys
             .iter()
@@ -8340,7 +8335,7 @@ impl MainWindow {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_after_screenshot(!copies, opens, cx);
+                            this.set_after_screenshot(Action::Copy, !copies, cx);
                         })),
                     )
                     .child(
@@ -8353,7 +8348,7 @@ impl MainWindow {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_after_screenshot(copies, !opens, cx);
+                            this.set_after_screenshot(Action::OpenEditor, !opens, cx);
                         })),
                     )
                     .child(
@@ -9921,22 +9916,24 @@ mod tile_key_tests {
 #[cfg(test)]
 mod after_screenshot_tests {
     use super::*;
-    use crate::store::PostScreenshotBehaviour;
+    use crate::screenshot_card::settings::{Action, AfterCapture};
 
     #[test]
-    fn the_two_switches_map_onto_every_behaviour_and_back() {
-        for (copy, editor, behaviour) in [
-            (true, true, PostScreenshotBehaviour::CopyAndOpenEditor),
-            (true, false, PostScreenshotBehaviour::Copy),
-            (false, true, PostScreenshotBehaviour::OpenEditor),
-            (false, false, PostScreenshotBehaviour::Save),
-        ] {
-            assert_eq!(after_screenshot_behaviour(copy, editor), behaviour);
-            assert_eq!(
-                (behaviour.copies(), behaviour.opens_editor()),
-                (copy, editor)
-            );
-        }
+    fn the_two_switches_change_only_their_own_action() {
+        let card = AfterCapture::NEW_INSTALL;
+        let copying = card.with(Action::Copy, true).expect("allowed");
+        assert!(copying.copy && copying.show_card && !copying.open_editor);
+        let both = copying.with(Action::OpenEditor, true).expect("allowed");
+        assert!(both.copy && both.open_editor && both.show_card);
+        assert_eq!(both.with(Action::Copy, false), Some(AfterCapture {
+            copy: false,
+            ..both
+        }));
+        let only_copy = AfterCapture {
+            copy: true,
+            ..AfterCapture::NONE
+        };
+        assert_eq!(only_copy.with(Action::Copy, false), None);
     }
 
     #[test]

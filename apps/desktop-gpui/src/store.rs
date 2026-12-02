@@ -1721,11 +1721,22 @@ impl GeneralSettings {
         let store = cached_store(&tauri_store_path()).unwrap_or_default();
         let empty = Map::new();
         let section = |name: &str| store.get(name).and_then(Value::as_object).unwrap_or(&empty);
-        Self::from_sections(
+        let mut settings = Self::from_sections(
             section(GENERAL_SETTINGS),
             section(RECORDING_START_SAFETY),
             section(AUDIO_ENHANCEMENT),
+        );
+        // The after-capture settings decide what a screenshot does now; this
+        // older field follows them for the readers that still describe it.
+        settings.post_screenshot_behaviour = crate::screenshot_card::settings::Settings::parse(
+            section(crate::screenshot_card::settings::SECTION),
+            Some(settings.post_screenshot_behaviour)
+                .filter(|_| section(GENERAL_SETTINGS).contains_key("postScreenshotBehaviour")),
+            !section(GENERAL_SETTINGS).is_empty(),
         )
+        .after
+        .legacy();
+        settings
     }
 
     fn from_sections(
