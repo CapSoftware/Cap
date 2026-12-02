@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
@@ -132,5 +133,20 @@ class ScreenshotProjectsTest {
         assertEquals(edited, ScreenshotProjects(root, folder.root).load(first.id))
         assertEquals(listOf<Byte>(7), projects.source(first.id).readBytes().toList())
         assertEquals(listOf(first.id), root.list()?.toList())
+    }
+
+    @Test
+    fun everyExportIsItsOwnFileSoOneAlreadySharedNeverChanges() {
+        val projects = ScreenshotProjects(folder.newFolder("shots"), folder.newFolder("exports"))
+        val created = projects.create(10, 10) { it.write(0) }
+        val shared = projects.export(created.id).apply { writeText("first") }
+
+        val next = projects.export(created.id).apply { writeText("second") }
+
+        assertNotEquals(shared, next)
+        assertEquals("Screenshot.png", next.name)
+        assertEquals("first", shared.readText())
+        projects.removeAll()
+        assertFalse(shared.exists() || next.exists())
     }
 }

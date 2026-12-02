@@ -136,7 +136,8 @@ class ScreenshotTest {
         compose.waitUntil(WAIT_MILLIS) {
             compose.onAllNodes(hasText("Upload to Cap")).fetchSemanticsNodes().isNotEmpty()
         }
-        val export = File(app.cacheDir, "exports/screenshots/${folder.name}/Screenshot.png")
+        val export =
+            File(app.cacheDir, "exports/screenshots/${folder.name}").walk().single { it.isFile }
         val rendered = checkNotNull(BitmapFactory.decodeFile(export.path))
         assertTrue(rendered.width > source.width && rendered.height > source.height)
         compose.onNode(hasText("Upload to Cap")).performClick()

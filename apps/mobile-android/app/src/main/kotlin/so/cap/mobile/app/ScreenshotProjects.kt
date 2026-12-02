@@ -56,7 +56,11 @@ class ScreenshotProjects(
 
     fun source(id: String): File = File(directory(id), "source.png")
 
-    fun export(id: String): File = File(File(exports, id).apply { mkdirs() }, "Screenshot.png")
+    fun export(id: String): File =
+        File(
+            File(File(exports, id), UUID.randomUUID().toString()).apply { mkdirs() },
+            "Screenshot.png",
+        )
 
     fun load(id: String): ScreenshotProject? =
         pending[id]
