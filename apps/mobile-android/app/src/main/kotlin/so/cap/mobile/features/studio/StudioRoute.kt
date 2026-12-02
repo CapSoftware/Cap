@@ -71,7 +71,8 @@ fun StudioRoute(
 ) {
     val project by
         produceState<StudioProject?>(null, projectId) {
-            value = withContext(Dispatchers.IO) { projects.load(projectId) }
+            val found = withContext(Dispatchers.IO) { projects.load(projectId) }
+            if (found == null) onClose() else value = found
         }
     val loaded = project
     if (loaded == null) {

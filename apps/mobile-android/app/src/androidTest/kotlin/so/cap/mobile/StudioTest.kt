@@ -255,6 +255,15 @@ class StudioTest {
         assertEquals(emptyList<String>(), projects.unfinished())
     }
 
+    @Test
+    fun aStudioProjectThatIsGoneClosesInsteadOfLoadingForever() {
+        StudioRecordingService.finished("missing")
+
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasText("My Caps")).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
     private fun record(): StudioProject {
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
