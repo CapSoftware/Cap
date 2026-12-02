@@ -42,6 +42,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
         val type: String,
         val length: Long,
         val write: (OutputStream) -> Unit,
+        val close: () -> Unit = {},
     ) {
         constructor(
             status: Int,
@@ -129,10 +130,14 @@ class FixtureRelay(private val fixture: String) : Closeable {
         val head =
             "HTTP/1.1 ${reply.status} \r\nContent-Type: ${reply.type}\r\n" +
                 "${length}Connection: close\r\n\r\n"
-        val output = connection.getOutputStream()
-        output.write(head.toByteArray(Charsets.ISO_8859_1))
-        reply.write(output)
-        output.flush()
+        try {
+            val output = connection.getOutputStream()
+            output.write(head.toByteArray(Charsets.ISO_8859_1))
+            reply.write(output)
+            output.flush()
+        } finally {
+            reply.close()
+        }
     }
 
     private fun reply(
@@ -172,9 +177,13 @@ class FixtureRelay(private val fixture: String) : Closeable {
         val response = client.newCall(forwarded.build()).execute()
         val type = response.header("Content-Type") ?: "application/octet-stream"
         if (!type.startsWith("application/json")) {
-            return Reply(response.code, type, response.body.contentLength()) { output ->
-                response.use { it.body.byteStream().copyTo(output) }
-            }
+            return Reply(
+                response.code,
+                type,
+                response.body.contentLength(),
+                { response.body.byteStream().copyTo(it) },
+                response::close,
+            )
         }
         return response.use {
             val text = response.body.string().replace(fixture, origin)
