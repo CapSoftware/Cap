@@ -222,6 +222,26 @@ class NotificationSettingsModelTest {
     }
 
     @Test
+    fun aReadThatOverlapsASaveAndAnswersLastDoesNotUndoIt() = runBlocking {
+        val model = model()
+        model.load().join()
+        val first = hold()
+        val read = Gate().also(reads::add)
+
+        val saving = checkNotNull(model.set(Kind.VIEWS, enabled = false))
+        first.arrived.await()
+        val refresh = model.load()
+        read.arrived.await()
+        first.release.complete(Unit)
+        saving.join()
+        assertEquals(preferences(views = false), model.preferences)
+        read.release.complete(Unit)
+        refresh.join()
+
+        assertEquals(preferences(views = false), model.preferences)
+    }
+
+    @Test
     fun aFailedSaveDropsTheQueueAndShowsTheServerState() = runBlocking {
         val model = model()
         model.load().join()

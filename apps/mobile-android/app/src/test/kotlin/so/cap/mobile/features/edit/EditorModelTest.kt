@@ -1,6 +1,5 @@
 package so.cap.mobile.features.edit
 
-import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -64,17 +63,39 @@ class EditorModelTest {
         model.split()
         assertEquals(EditorModel.Leaving.AskFirst, model.leaving())
 
-        val save = async { model.save() }
+        val save = checkNotNull(model.save())
         saving.arrived.await()
         assertEquals(EditorModel.Leaving.NotYet, model.leaving())
         saving.release.complete(Unit)
-        assertTrue(save.await())
+        save.join()
+        assertEquals(EditorOutcome.Saved, model.takeOutcome())
 
-        val restore = async { model.restoreOriginal() }
+        val restore = checkNotNull(model.restoreOriginal())
         restoring.arrived.await()
         assertEquals(EditorModel.Leaving.NotYet, model.leaving())
         restoring.release.complete(Unit)
-        assertTrue(restore.await())
+        restore.join()
+        assertEquals(EditorOutcome.Restored, model.takeOutcome())
+    }
+
+    @Test
+    fun aSaveFinishesAfterTheScreenThatStartedItCloses() = runBlocking {
+        val saving = HeldReply(json("""{"success":true}"""))
+        val model = model { request ->
+            if (request.method == "POST") saving.answer() else json(MP4)
+        }
+        model.seek(20.0)
+        model.split()
+
+        val save = checkNotNull(model.save())
+        saving.arrived.await()
+        model.close()
+        assertNull(model.outcome)
+        saving.release.complete(Unit)
+        save.join()
+
+        assertEquals(EditorOutcome.Saved, model.takeOutcome())
+        assertNull(model.outcome)
     }
 
     @Test
@@ -224,8 +245,9 @@ class EditorModelTest {
         model.select(0)
         model.deleteSelected()
 
-        assertTrue(model.save())
+        checkNotNull(model.save()).join()
 
+        assertEquals(EditorOutcome.Saved, model.outcome)
         val body = checkNotNull(server).requests.single { it.method == "POST" }
         assertEquals("/api/mobile/caps/cap_a/edit", body.path)
         assertEquals(
@@ -241,7 +263,7 @@ class EditorModelTest {
     fun anUnchangedEditIsNotSaved() = runBlocking {
         val model = model()
 
-        assertFalse(model.save())
+        assertNull(model.save())
 
         assertEquals(0, checkNotNull(server).count("POST", "/api/mobile/caps/cap_a/edit"))
     }
@@ -254,8 +276,9 @@ class EditorModelTest {
         model.select(1)
         model.deleteSelected()
 
-        assertFalse(model.save())
+        checkNotNull(model.save()).join()
 
+        assertNull(model.outcome)
         assertEquals(
             "An edit is already processing for this Cap. Try again when it's finished.",
             model.errorMessage,
@@ -266,8 +289,9 @@ class EditorModelTest {
     fun restoringPostsWithoutABody() = runBlocking {
         val model = model { json("""{"success":true}""") }
 
-        assertTrue(model.restoreOriginal())
+        checkNotNull(model.restoreOriginal()).join()
 
+        assertEquals(EditorOutcome.Restored, model.outcome)
         val request = checkNotNull(server).requests.single()
         assertEquals("POST", request.method)
         assertEquals("/api/mobile/caps/cap_a/edit/restore", request.path)

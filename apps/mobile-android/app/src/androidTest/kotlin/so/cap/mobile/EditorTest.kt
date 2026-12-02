@@ -205,6 +205,33 @@ class EditorTest {
     }
 
     @Test
+    fun aSaveFinishesAfterTheActivityIsRecreated() {
+        val editor = openEditor()
+        split(editor)
+        val hold = FixtureRelay.Hold()
+        relay.editHold = hold
+
+        compose.onNode(hasContentDescription("Save")).performClick()
+        await { hold.isHolding }
+        checkNotNull(scenario).recreate()
+        hold.release()
+        await { checkNotNull(sessions.session).toasts.current.value?.message == SAVING }
+
+        compose.onNode(hasText(SAVING)).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Split")).assertDoesNotExist()
+    }
+
+    @Test
+    fun aPreviewThatCantPlayKeepsItsSurfaceForTheNextBuild() {
+        relay.refusesMedia = true
+        val editor = openEditor()
+        await { editor.previewUnavailable }
+
+        compose.onNode(hasText("This video can't play right now.")).assertIsDisplayed()
+        compose.onNode(hasTestTag("editor-preview")).assertExists()
+    }
+
+    @Test
     fun aPreviewThatCantPlayStillSplitsAndDeletes() {
         relay.refusesMedia = true
         val editor = openEditor()

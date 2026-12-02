@@ -105,6 +105,32 @@ class SettingsRequestsTest {
         assertEquals("Ricardo", session.bootstrap?.user?.name)
     }
 
+    @Test
+    fun aPhotoChangeFromAnEarlierVisitCannotUndoANameSavedOnTheNext() = runBlocking {
+        val photo = HeldReply(json(user("Richie")))
+        val answered = CopyOnWriteArrayList<String>()
+        val session = session { request ->
+            when (request.path) {
+                "/api/mobile/user/profile/image" -> photo.answer()
+                "/api/mobile/user/profile" -> json(user("Ricardo"))
+                else -> null
+            }?.also { answered += request.method }
+        }
+        session.start()?.join()
+
+        val removing =
+            ProfileModel(session).updateImage({ session.api.removeProfileImage() }, "Removed")
+        photo.arrived.await()
+        val saving = checkNotNull(ProfileModel(session).save("Ricardo", "", "Invalid", "Saved"))
+        session.api.plan()
+        photo.release.complete(Unit)
+        removing.join()
+        saving.join()
+
+        assertEquals(listOf("DELETE", "PATCH"), answered)
+        assertEquals("Ricardo", session.bootstrap?.user?.name)
+    }
+
     private fun user(name: String) =
         Samples.bootstrap(userName = name)
             .substringAfter("\"user\":")
