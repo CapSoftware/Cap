@@ -81,6 +81,7 @@ class ScreenRecordingService : Service() {
 
     private var startedAt = 0L
     private var projection: MediaProjection? = null
+    private var failedStarts = 0
     private var recording: Recording? = null
     private var uploadFailure: String? = null
 
@@ -202,9 +203,18 @@ class ScreenRecordingService : Service() {
                                 getString(R.string.screen_recording_start_failed)
                             ),
                         )
+                        failedStarts++
                         scope.launch {
-                            concludeScreenRecording(uploads, services.api, job.id, 0.0)
-                            if (projection == null) stopSelf()
+                            try {
+                                concludeScreenRecording(uploads, services.api, job.id, 0.0)
+                            } finally {
+                                failedStarts--
+                                if (
+                                    projection == null && state.value == ScreenRecordingState.Idle
+                                ) {
+                                    stopWhenDone()
+                                }
+                            }
                         }
                     }
                 }
@@ -242,7 +252,7 @@ class ScreenRecordingService : Service() {
         if (current != null) {
             current.stops.stop(reason)
         } else if (state.value == ScreenRecordingState.Idle) {
-            stopSelf()
+            stopWhenDone()
         }
     }
 
@@ -340,7 +350,11 @@ class ScreenRecordingService : Service() {
         releaseProjection()
         state.value = ScreenRecordingState.Idle
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        stopWhenDone()
+    }
+
+    private fun stopWhenDone() {
+        if (failedStarts == 0) stopSelf()
     }
 
     companion object {
