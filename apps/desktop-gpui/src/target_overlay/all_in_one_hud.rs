@@ -3,15 +3,15 @@ use crate::all_in_one::{self, HudKey, HudMode, RememberedArea, SizeEdit, SizeFie
 
 const BUTTON_WIDTH: f32 = 64.;
 const BUTTON_HEIGHT: f32 = 48.;
-const PILL_PADDING: f32 = 6.;
+const PILL_PADDING: f32 = 3.;
 const PILL_HEIGHT: f32 = BUTTON_HEIGHT + PILL_PADDING * 2.;
 const PILL_RADIUS: f32 = 16.;
 const PILL_GAP: f32 = 10.;
-const DIVIDER_WIDTH: f32 = 9.;
+const DIVIDER_WIDTH: f32 = 2.;
 const MODE_BAR_WIDTH: f32 = BUTTON_WIDTH * 7. + DIVIDER_WIDTH * 2. + PILL_PADDING * 2.;
 const FIELD_WIDTH: f32 = 42.;
 const FIELD_HEIGHT: f32 = 24.;
-const SIZE_PILL_WIDTH: f32 = 228.;
+const SIZE_PILL_WIDTH: f32 = 218.;
 const HUD_WIDTH: f32 = MODE_BAR_WIDTH + PILL_GAP + SIZE_PILL_WIDTH;
 
 #[derive(Default)]
@@ -473,7 +473,7 @@ impl OverlayWindow {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(4.))
+                .gap(px(2.))
                 .rounded(px(10.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(ready, |button| {
@@ -494,9 +494,9 @@ impl OverlayWindow {
                 )
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(px(11.5))
                         .font_weight(FontWeight::NORMAL)
-                        .text_color(gpui::hsla(0., 0., 1., 0.82))
+                        .text_color(gpui::hsla(0., 0., 1., 0.68))
                         .whitespace_nowrap()
                         .child(mode_label(mode)),
                 );

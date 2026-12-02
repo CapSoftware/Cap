@@ -273,7 +273,10 @@ fn fit(rect: AreaRect, display: (f32, f32)) -> AreaRect {
     }
 }
 
-pub const SELECTION_GAP: f32 = 30.;
+/// Measured: the pills' visible edge sits 36 pt below the selection (a HUD
+/// window 30 pt below, its pills inset 6 pt). Cap's glass rim draws 1 pt
+/// outside the pill, so the pill itself starts 1 pt lower.
+pub const SELECTION_GAP: f32 = 37.;
 pub const EDGE_MARGIN: f32 = 14.;
 
 pub fn hud_position(selection: Option<AreaRect>, hud: (f32, f32), work: AreaRect) -> (f32, f32) {
@@ -953,9 +956,9 @@ mod tests {
         let work = rect(0., 25., 1440., 800.);
         let hud = (800., 64.);
         let (x, y) = hud_position(Some(rect(320., 100., 800., 300.)), hud, work);
-        assert_eq!((x, y), (320., 430.));
+        assert_eq!((x, y), (320., 437.));
         let (_, y) = hud_position(Some(rect(320., 500., 800., 300.)), hud, work);
-        assert_eq!(y, 500. - 30. - 64.);
+        assert_eq!(y, 500. - 37. - 64.);
         let (_, y) = hud_position(Some(rect(0., 25., 1440., 800.)), hud, work);
         assert_eq!(y, 825. - 64. - EDGE_MARGIN);
     }
