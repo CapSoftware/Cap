@@ -52,6 +52,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var createsFolders = false
 
+    @Volatile var listsFolders = true
+
     @Volatile
     var capTitles: List<String> = emptyList()
         private set
@@ -165,10 +167,11 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     private fun paged(list: String, target: String): String {
         val json = JSONObject(list)
+        if (!listsFolders) json.put("folders", JSONArray())
         val caps = json.getJSONArray("caps")
         val all = (0 until caps.length()).map(caps::getJSONObject)
         capTitles = all.map { it.getString("title") }
-        val size = pageSize ?: return list
+        val size = pageSize ?: return json.toString()
         val page =
             target
                 .substringAfter('?', "")

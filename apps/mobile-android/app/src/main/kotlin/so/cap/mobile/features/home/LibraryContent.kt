@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,6 +73,18 @@ fun LibraryContent(
     val context = LocalContext.current
     var isRefreshing by remember { mutableStateOf(false) }
     var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+    val folders = library.folders
+    val showsFolders = library.key.folderId == null && folders.isNotEmpty()
+    var showedFolders by remember { mutableStateOf(showsFolders) }
+    SideEffect {
+        // The list keeps its first visible item in place by key, so a folder strip that
+        // appears above the first Cap would otherwise land above the viewport.
+        if (showsFolders && !showedFolders && !listState.canScrollBackward) {
+            listState.requestScrollToItem(0)
+        }
+        showedFolders = showsFolders
+    }
     caps
         .firstOrNull { it.id == pendingDeleteId }
         ?.let { cap ->
@@ -99,11 +113,11 @@ fun LibraryContent(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
+            state = listState,
             contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
-            val folders = library.folders
-            if (library.key.folderId == null && folders.isNotEmpty()) {
+            if (showsFolders) {
                 item(key = "folders", contentType = "folders") {
                     FolderStrip(folders = folders, onOpen = onOpenFolder)
                 }

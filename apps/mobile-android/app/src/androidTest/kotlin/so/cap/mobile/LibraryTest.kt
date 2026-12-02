@@ -365,6 +365,21 @@ class LibraryTest {
     }
 
     @Test
+    fun aNewFolderShowsAtOnceInALibraryThatHadNone() {
+        relay.listsFolders = false
+        relay.createsFolders = true
+        launch()
+        compose.onNode(card(relay.capTitles.first())).assertIsDisplayed()
+
+        openFromTheAddMenu("New folder")
+        field().performTextInput("Launch plans")
+        button("Create").assertIsDisplayed().performClick()
+
+        awaitToast("Folder created")
+        compose.onNode(hasContentDescription("Launch plans folder, 0 Caps")).assertIsDisplayed()
+    }
+
+    @Test
     fun aFolderTheServerRefusesKeepsTheSheetAndSaysWhy() {
         val hold = FixtureRelay.Hold()
         relay.folderHold = hold
