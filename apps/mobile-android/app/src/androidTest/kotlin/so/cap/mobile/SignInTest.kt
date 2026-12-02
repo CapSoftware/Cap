@@ -36,8 +36,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.AuthCallback
-import so.cap.kit.CapApiError
-import so.cap.kit.CapApiException
 import so.cap.kit.CredentialSnapshot
 import so.cap.mobile.app.AppModel
 import so.cap.mobile.app.Phase

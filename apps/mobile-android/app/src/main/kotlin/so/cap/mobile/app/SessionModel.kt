@@ -271,8 +271,19 @@ class SessionModel(
                     val restricted = updated.isPublic && updated.linkRestricted == true
                     if (linkAccess != null) {
                         if (restricted) {
-                            toasts.show("Only your organization's emails can view", R.drawable.ic_group)
+                            toasts.show(
+                                "Only your organization's emails can view",
+                                R.drawable.ic_group,
+                            )
                         } else if (updated.isPublic) {
+                            toasts.show("Anyone with the link can view", R.drawable.ic_public)
+                        }
+                    } else if (restricted) {
+                        toasts.show(
+                            "Only your organization's emails can view",
+                            R.drawable.ic_public,
+                        )
+                    } else if (isPublic) {
                         toasts.show("Anyone with the link can view", R.drawable.ic_public)
                     } else {
                         toasts.show("Only you and your team can view", R.drawable.ic_lock)
