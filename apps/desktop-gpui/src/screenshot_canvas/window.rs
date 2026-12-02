@@ -82,11 +82,24 @@ const MIN_WINDOW_WIDTH: f32 = 990.;
 const CANVAS_MARGIN: f32 = 50.;
 const CHROME_HEIGHT: f32 = 104.;
 
-pub(crate) fn grow_for_panel(window: &mut Window) {
+/// Grow downward, keeping the title bar where it is (AppKit's own resize
+/// keeps the bottom edge instead).
+pub(crate) fn grow_for_panel(window: &mut Window, cx: &mut gpui::App) {
     let size = window.bounds().size;
-    if f32::from(size.height) < PANEL_WINDOW_HEIGHT {
-        window.resize(gpui::size(size.width, gpui::px(PANEL_WINDOW_HEIGHT)));
+    if f32::from(size.height) >= PANEL_WINDOW_HEIGHT {
+        return;
     }
+    #[cfg(target_os = "macos")]
+    if let Some(native) = crate::platform::native_window(window) {
+        let (x, y, width, height) = crate::platform::window_frame(&native);
+        let grow = f64::from(PANEL_WINDOW_HEIGHT) - height;
+        cx.defer(move |_| {
+            crate::platform::set_window_frame(&native, x, y - grow, width, height + grow);
+        });
+        return;
+    }
+    let _ = cx;
+    window.resize(gpui::size(size.width, gpui::px(PANEL_WINDOW_HEIGHT)));
 }
 
 pub fn opening_size(image_points: (f32, f32)) -> (f32, f32) {

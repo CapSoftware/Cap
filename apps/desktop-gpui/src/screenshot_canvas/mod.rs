@@ -399,7 +399,7 @@ impl ScreenshotEditorWindow {
             self.canvas.panel_closing = None;
             self.canvas.panel_close_task = None;
             self.ensure_panel_wallpapers(cx);
-            window::grow_for_panel(window);
+            window::grow_for_panel(window, cx);
         } else {
             self.start_panel_close(window, cx);
         }
