@@ -67,6 +67,7 @@ beforeEach(() => {
 			email: "owner@example.com",
 		},
 	]);
+	mocks.update.mockResolvedValue([{ affectedRows: 1 }]);
 	mocks.aiEnabled.mockResolvedValue(true);
 	mocks.startAiGeneration.mockResolvedValue({ success: true, message: "ok" });
 });
