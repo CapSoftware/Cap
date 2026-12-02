@@ -3,8 +3,9 @@
 //!
 //! - **Background**: the wallpaper ([`crate::capture_wallpaper`]) or
 //!   transparent. Holding Shift while capturing picks transparent.
-//! - **Padding**: points of background around the window (and its shadow),
-//!   scaled to the window's display.
+//! - **Padding**: background around the window (and its shadow), as a share
+//!   of the window's shorter side, so a small window and a large one look
+//!   alike.
 //! - **Shadow**: on macOS the window server's own shadow, captured with the
 //!   window; elsewhere, or when that capture fails, one drawn here. Holding
 //!   Option (Alt) while capturing leaves it out.
@@ -29,11 +30,11 @@ pub const BACKGROUND_KEY: &str = "windowScreenshotBackground";
 pub const PADDING_KEY: &str = "windowScreenshotPadding";
 pub const SHADOW_KEY: &str = "windowScreenshotShadow";
 
-/// The padding slider's range and step, in points. Seven stops; the default
-/// sits a third of the way along.
-pub const PADDING_MAX: u32 = 120;
-pub const PADDING_STEP: u32 = 20;
-pub const DEFAULT_PADDING: u32 = 40;
+/// The padding slider's range and step, in percent of the window's shorter
+/// side. Seven stops; the default is the third.
+pub const PADDING_MAX: u32 = 30;
+pub const PADDING_STEP: u32 = 5;
+pub const DEFAULT_PADDING: u32 = 10;
 
 /// The bare window, kept beside `original.png` when it was placed on
 /// anything.
@@ -67,7 +68,7 @@ impl Background {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub background: Background,
-    /// Points, `0..=PADDING_MAX`.
+    /// Percent of the window's shorter side, `0..=PADDING_MAX`.
     pub padding: u32,
     pub shadow: bool,
 }
@@ -143,6 +144,13 @@ impl Settings {
             && self.padding == 0
             && (!self.shadow || has_system_shadow)
     }
+}
+
+/// The padding in pixels for a window whose frame (without any shadow) is
+/// `frame` pixels.
+pub fn padding_px(percent: u32, frame: (u32, u32)) -> u32 {
+    let shorter = frame.0.min(frame.1) as f32;
+    (shorter * percent as f32 / 100.).round() as u32
 }
 
 pub fn clamp_padding(padding: u32) -> u32 {
@@ -351,13 +359,16 @@ pub fn layout(window: (u32, u32), padding_px: u32, drawn_shadow: Option<ShadowSt
     }
 }
 
-/// Place `window` on its background. `scale` is pixels per point on the
-/// window's display; `has_system_shadow` says the capture already carries
-/// one; `wallpaper` is what [`Background::Wallpaper`] draws, falling back to
-/// transparent when it could not be had.
+/// Place `window` on its background. `has_system_shadow` says the capture
+/// already carries one; `frame` is the window's own size in pixels, without
+/// that shadow, which the padding is measured against; `scale` is pixels per
+/// point on the window's display; `wallpaper` is what
+/// [`Background::Wallpaper`] draws, falling back to transparent when it could
+/// not be had.
 pub fn compose(
     window: &RgbaImage,
     has_system_shadow: bool,
+    frame: (u32, u32),
     scale: f32,
     settings: Settings,
     wallpaper: Option<&RgbImage>,
@@ -372,7 +383,7 @@ pub fn compose(
     };
     let drawn_shadow =
         (settings.shadow && !has_system_shadow).then(|| ShadowStyle::POINTS.scaled(scale));
-    let padding_px = (settings.padding as f32 * scale).round() as u32;
+    let padding_px = padding_px(settings.padding, frame);
     let layout = layout(window.dimensions(), padding_px, drawn_shadow);
 
     let mut canvas = match (settings.background, wallpaper) {
@@ -558,6 +569,21 @@ pub async fn capture(
     tokio::task::spawn_blocking(move || {
         let window = shot.image.into_rgba8();
         let scale = window_scale(&id);
+        // The system shadow's margins are not part of the window: measure
+        // the padding against the window's own frame.
+        let frame = if shot.has_system_shadow {
+            scap_targets::Window::from_id(&id)
+                .and_then(|target| target.logical_size())
+                .map(|size| {
+                    (
+                        (size.width() as f32 * scale).round() as u32,
+                        (size.height() as f32 * scale).round() as u32,
+                    )
+                })
+                .unwrap_or(window.dimensions())
+        } else {
+            window.dimensions()
+        };
         let display = scap_targets::Window::from_id(&id)
             .and_then(|window| window.display())
             .map(|display| display.id());
@@ -570,13 +596,14 @@ pub async fn capture(
         let composed = compose(
             &window,
             shot.has_system_shadow,
+            frame,
             scale,
             settings,
             wallpaper.as_ref(),
         );
         let drawn_shadow =
             (settings.shadow && !shot.has_system_shadow).then(|| ShadowStyle::POINTS.scaled(scale));
-        let padding_px = (settings.padding as f32 * scale).round() as u32;
+        let padding_px = padding_px(settings.padding, frame);
         let placed = layout(window.dimensions(), padding_px, drawn_shadow);
         let meta = SidecarMeta {
             background: settings.background.as_json().to_string(),
@@ -630,7 +657,7 @@ mod tests {
         let settings = Settings::from_section(&Map::new());
         assert_eq!(settings, Settings::default());
         assert_eq!(settings.background, Background::Wallpaper);
-        assert_eq!(settings.padding, 40);
+        assert_eq!(settings.padding, 10);
         assert!(settings.shadow);
         assert_eq!(PADDING_MAX / settings.padding, 3);
     }
@@ -639,14 +666,14 @@ mod tests {
     fn stored_keys_are_read_one_by_one() {
         let settings = Settings::from_section(&section(json!({
             BACKGROUND_KEY: "transparent",
-            PADDING_KEY: 80,
+            PADDING_KEY: 20,
             SHADOW_KEY: false,
         })));
         assert_eq!(
             settings,
             Settings {
                 background: Background::Transparent,
-                padding: 80,
+                padding: 20,
                 shadow: false,
             }
         );
@@ -673,11 +700,13 @@ mod tests {
     #[test]
     fn padding_snaps_to_the_slider_stops_and_clamps() {
         assert_eq!(clamp_padding(0), 0);
-        assert_eq!(clamp_padding(9), 0);
-        assert_eq!(clamp_padding(10), 20);
-        assert_eq!(clamp_padding(41), 40);
-        assert_eq!(clamp_padding(119), 120);
+        assert_eq!(clamp_padding(2), 0);
+        assert_eq!(clamp_padding(3), 5);
+        assert_eq!(clamp_padding(11), 10);
+        assert_eq!(clamp_padding(29), 30);
         assert_eq!(clamp_padding(5000), PADDING_MAX);
+        // Seven stops.
+        assert_eq!(PADDING_MAX / PADDING_STEP + 1, 7);
         let stored = Settings::from_section(&section(json!({ PADDING_KEY: 9999 })));
         assert_eq!(stored.padding, PADDING_MAX);
     }
@@ -770,26 +799,26 @@ mod tests {
             shadow: false,
         };
         assert!(settings.is_bare());
-        assert_eq!(compose(&win, false, 2., settings, None), win);
+        assert_eq!(compose(&win, false, (8, 6), 2., settings, None), win);
     }
 
     #[test]
     fn wallpaper_fills_the_padding_and_shows_through_corners() {
-        let mut win = window(4, 4, [200, 0, 0, 255]);
+        let mut win = window(20, 20, [200, 0, 0, 255]);
         win.put_pixel(0, 0, image::Rgba([0, 0, 0, 0]));
         let wallpaper = RgbImage::from_pixel(10, 10, image::Rgb([0, 0, 255]));
         let settings = Settings {
             background: Background::Wallpaper,
-            padding: 3,
+            padding: 10,
             shadow: false,
         };
-        let out = compose(&win, false, 1., settings, Some(&wallpaper));
-        assert_eq!(out.dimensions(), (10, 10));
+        let out = compose(&win, false, (20, 20), 1., settings, Some(&wallpaper));
+        assert_eq!(out.dimensions(), (24, 24));
         assert_eq!(out.get_pixel(0, 0).0, [0, 0, 255, 255]);
         // The transparent corner shows the wallpaper.
-        assert_eq!(out.get_pixel(3, 3).0, [0, 0, 255, 255]);
-        assert_eq!(out.get_pixel(4, 3).0, [200, 0, 0, 255]);
-        assert_eq!(out.get_pixel(6, 6).0, [200, 0, 0, 255]);
+        assert_eq!(out.get_pixel(2, 2).0, [0, 0, 255, 255]);
+        assert_eq!(out.get_pixel(3, 2).0, [200, 0, 0, 255]);
+        assert_eq!(out.get_pixel(12, 12).0, [200, 0, 0, 255]);
     }
 
     #[test]
@@ -843,28 +872,44 @@ mod tests {
     }
 
     #[test]
-    fn padding_is_in_points() {
-        let win = window(4, 4, [1, 2, 3, 255]);
+    fn padding_is_a_share_of_the_shorter_side() {
+        // The reference measurement: a 1900 x 1410 window at the default.
+        assert_eq!(padding_px(DEFAULT_PADDING, (1900, 1410)), 141);
+        assert_eq!(padding_px(0, (1900, 1410)), 0);
+        assert_eq!(padding_px(PADDING_MAX, (300, 900)), 90);
+
+        let win = window(200, 100, [1, 2, 3, 255]);
         let settings = Settings {
             background: Background::Transparent,
-            padding: 5,
+            padding: 10,
             shadow: false,
         };
         assert_eq!(
-            compose(&win, false, 2., settings, None).dimensions(),
-            (24, 24)
+            compose(&win, false, (200, 100), 2., settings, None).dimensions(),
+            (220, 120)
+        );
+        // A system shadow's margins do not count towards the window's size.
+        let shadowed = window(260, 160, [1, 2, 3, 255]);
+        let with_shadow = Settings {
+            shadow: true,
+            ..settings
+        };
+        assert_eq!(
+            compose(&shadowed, true, (200, 100), 2., with_shadow, None).dimensions(),
+            (280, 180)
         );
     }
 
     #[test]
     fn missing_wallpaper_falls_back_to_transparent() {
-        let win = window(2, 2, [9, 9, 9, 255]);
+        let win = window(100, 100, [9, 9, 9, 255]);
         let settings = Settings {
             background: Background::Wallpaper,
-            padding: 1,
+            padding: 10,
             shadow: false,
         };
-        let out = compose(&win, false, 1., settings, None);
+        let out = compose(&win, false, (100, 100), 1., settings, None);
+        assert_eq!(out.dimensions(), (120, 120));
         assert_eq!(out.get_pixel(0, 0).0[3], 0);
     }
 
@@ -877,10 +922,10 @@ mod tests {
             shadow: true,
         };
         // The capture already has the system's shadow: nothing is added.
-        let with_system = compose(&win, true, 1., settings, None);
+        let with_system = compose(&win, true, (20, 20), 1., settings, None);
         assert_eq!(with_system, win);
         // Without it, room is made and a shadow is drawn.
-        let drawn = compose(&win, false, 1., settings, None);
+        let drawn = compose(&win, false, (20, 20), 1., settings, None);
         assert!(drawn.width() > win.width());
         let layout = layout((20, 20), 0, Some(ShadowStyle::POINTS));
         // Darker below the window than above it: the shadow falls down.
