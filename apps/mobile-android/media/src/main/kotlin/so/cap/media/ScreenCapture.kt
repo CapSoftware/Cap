@@ -54,6 +54,9 @@ internal class FramePacer(fps: Int?, repeatsStillFrames: Boolean = false) {
     private var nextNs = 0L
     private var lastNs: Long? = null
 
+    val repeats: Boolean
+        get() = lateNs != null
+
     fun admit(timeNs: Long): Boolean {
         val interval = intervalNs ?: return true
         if (timeNs < nextNs - TOLERANCE_NS) return false

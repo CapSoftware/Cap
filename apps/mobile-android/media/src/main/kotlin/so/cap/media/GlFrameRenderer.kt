@@ -72,8 +72,8 @@ class GlFrameRenderer {
     private val handler = Handler(thread.looper)
     private val matrix = FloatArray(16)
     private val hold = Runnable {
-        val time = pacer.held(CaptureClock.nowNs())
-        if (time != null) encode(time) else scheduleHold()
+        repeatMissed()
+        if (encoder != null) scheduleHold()
     }
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -268,6 +268,7 @@ class GlFrameRenderer {
         val source = source
         val clock = clock
         if (released || frames == null) return
+        if (pacer.repeats) repeatMissed()
         try {
             frames.updateTexImage()
         } catch (_: RuntimeException) {
@@ -277,27 +278,34 @@ class GlFrameRenderer {
         frames.getTransformMatrix(matrix)
         frame = Frame(FrameGeometry.sensorSampling(Affine.fromColumnMajor(matrix)), source)
         val time = clock.stamp(frames.timestamp, CaptureClock.nowNs())
-        if (pacer.admit(time)) encode(time)
+        if (pacer.admit(time) && encode(time)) scheduleHold()
         show()
     }
 
-    private fun encode(timeNs: Long) {
-        val output = encoder ?: return
-        val frame = frame
-        if (frame != null && timeNs > lastEncodedNs) {
-            val drawn =
-                draw(frame, output.surface, output.width, output.height, mirrored = false) &&
-                    EGLExt.eglPresentationTimeANDROID(display, output.surface, timeNs) &&
-                    EGL14.eglSwapBuffers(display, output.surface) &&
-                    output.relay?.forward() != false
-            if (!drawn) {
-                dropEncoder()
-                return output.failed()
-            }
-            lastEncodedNs = timeNs
-            pacer.encoded(timeNs)
+    private fun repeatMissed() {
+        while (true) {
+            val time = pacer.held(CaptureClock.nowNs()) ?: return
+            if (!encode(time)) return
         }
-        scheduleHold()
+    }
+
+    private fun encode(timeNs: Long): Boolean {
+        val output = encoder ?: return false
+        val frame = frame
+        if (frame == null || timeNs <= lastEncodedNs) return false
+        val drawn =
+            draw(frame, output.surface, output.width, output.height, mirrored = false) &&
+                EGLExt.eglPresentationTimeANDROID(display, output.surface, timeNs) &&
+                EGL14.eglSwapBuffers(display, output.surface) &&
+                output.relay?.forward() != false
+        if (!drawn) {
+            dropEncoder()
+            output.failed()
+            return false
+        }
+        lastEncodedNs = timeNs
+        pacer.encoded(timeNs)
+        return true
     }
 
     private fun show() {

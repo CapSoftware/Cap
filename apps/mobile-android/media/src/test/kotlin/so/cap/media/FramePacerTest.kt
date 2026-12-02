@@ -15,7 +15,8 @@ class FramePacerTest {
     private class Screen(private val pacer: FramePacer) {
         val encoded = ArrayList<Long>()
 
-        fun frame(timeNs: Long) {
+        fun frame(timeNs: Long, nowNs: Long = timeNs) {
+            if (pacer.repeats) repeatMissed(nowNs)
             if (pacer.admit(timeNs)) encode(timeNs)
         }
 
@@ -24,8 +25,12 @@ class FramePacerTest {
                 delay(pacer.holdDelayMillis(now()))
                 val time = now()
                 if (time >= untilNs) return
-                pacer.held(time)?.let(::encode)
+                repeatMissed(time)
             }
+        }
+
+        private fun repeatMissed(nowNs: Long) {
+            while (true) encode(pacer.held(nowNs) ?: return)
         }
 
         private fun encode(timeNs: Long) {
@@ -126,6 +131,18 @@ class FramePacerTest {
     }
 
     @Test
+    fun aRealFrameAfterAStallRepeatsTheSlotsItMissedFirst() = runTest {
+        val screen = Screen(FramePacer(30, repeatsStillFrames = true))
+        screen.frame(0)
+        screen.hold({ nowNs() }, 1_000 * MS)
+        delay(STALL_MILLIS)
+        screen.frame(nowNs() - 5 * MS, nowNs())
+        screen.hold({ nowNs() }, 2_000 * MS)
+        val gaps = screen.encoded.zipWithNext { a, b -> b - a }
+        assertTrue("${gaps.max()}", gaps.all { it in 1..48 * MS })
+    }
+
+    @Test
     fun withoutARateEveryFrameIsKept() {
         val pacer = FramePacer(null)
         assertTrue((0 until 120).all { pacer.admit(it * 8 * MS) })
@@ -154,6 +171,7 @@ class FramePacerTest {
 
     private companion object {
         const val MS = 1_000_000L
+        const val STALL_MILLIS = 150L
         val SPS = byteArrayOf(0x67, 0x64, 0x00, 0x28, 0x11, 0x22)
         val PPS = byteArrayOf(0x68, 0x33, 0x44)
         val SAMPLE = byteArrayOf(0, 0, 0, 1, 0x65)
