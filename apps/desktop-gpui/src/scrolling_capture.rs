@@ -1195,6 +1195,8 @@ fn open(region: Region, target: ScreenCaptureTarget, phase: Phase, cx: &mut App)
         BUTTONS_WIDTH as f64
     };
     let controls = controls_row(display, selection, controls_width);
+    let (region, target) = keep_controls_out(region, target, controls);
+    let selection = region.local;
     let preview_box = preview_frame(display, selection);
     let status_top = status_top(display, selection, controls);
     let scale = scap_targets::Display::from_id(&region.display)
@@ -1299,6 +1301,40 @@ fn open(region: Region, target: ScreenCaptureTarget, phase: Phase, cx: &mut App)
     if phase == Phase::Capturing {
         session.update(cx, |session, cx| session.start_capture(cx));
     }
+}
+
+/// A region as tall as the display leaves the controls inside it. Where
+/// frames are not grabbed from beneath Cap's panels, the region ends above
+/// them so they never enter the image.
+fn keep_controls_out(
+    mut region: Region,
+    target: ScreenCaptureTarget,
+    controls: Rect,
+) -> (Region, ScreenCaptureTarget) {
+    if IN_REGION_PANELS {
+        return (region, target);
+    }
+    let Some(height) = trimmed_height(region.local, controls) else {
+        return (region, target);
+    };
+    region.local.height = height;
+    let target = match target {
+        ScreenCaptureTarget::Area { screen, bounds } => ScreenCaptureTarget::Area {
+            screen,
+            bounds: scap_targets::bounds::LogicalBounds::new(
+                bounds.position(),
+                scap_targets::bounds::LogicalSize::new(bounds.size().width(), height),
+            ),
+        },
+        other => other,
+    };
+    (region, target)
+}
+
+fn trimmed_height(selection: Rect, controls: Rect) -> Option<f64> {
+    let inside = controls.y < selection.bottom() && controls.bottom() > selection.y;
+    let height = (controls.y - CONTROLS_GAP as f64 / 2. - selection.y).floor();
+    (inside && height >= 16.).then_some(height)
 }
 
 /// The chip and the scroll indicator sit inside the captured region, so
@@ -1989,8 +2025,12 @@ fn open_guide(then: GuideThen, display: Option<Rect>, cx: &mut App) {
         .ok()
         .flatten()
     {
-        // Above the picker and capture panels, which sit over the menu bar.
-        platform::set_panel_level(&native, platform::target_overlay_level() + 1);
+        // Above the picker and capture panels, which sit over the menu bar on
+        // macOS and are topmost on Windows. Raised from a fresh turn, as
+        // AppKit re-enters gpui while it orders a window.
+        let level = platform::target_overlay_level() + 1;
+        cx.spawn(async move |_| platform::raise_panel_native(&native, level))
+            .detach();
     }
     cx.activate(true);
     cx.set_global(GuideWindow(handle));
@@ -2589,6 +2629,17 @@ mod tests {
         assert_eq!(guide_page(0).2.len(), 3);
         assert_eq!(guide_page(2).2.len(), 2);
         assert!(guide_page(0).2[0].works() && !guide_page(0).2[1].works());
+    }
+
+    #[test]
+    fn a_full_height_region_ends_above_controls_inside_it() {
+        let full = rect(0., 0., 1440., 900.);
+        let controls = controls_row(DISPLAY, full, BUTTONS_WIDTH as f64);
+        let height = trimmed_height(full, controls).unwrap();
+        assert!(full.y + height < controls.y);
+        let roomy = rect(300., 100., 600., 500.);
+        let below = controls_row(DISPLAY, roomy, BUTTONS_WIDTH as f64);
+        assert_eq!(trimmed_height(roomy, below), None);
     }
 
     #[test]
