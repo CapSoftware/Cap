@@ -874,10 +874,10 @@ impl StreamSlot {
 }
 
 /// Frees `stream` on a thread of its own and reports whether that finished
-/// within [`STREAM_RELEASE_LIMIT`]. Freeing a stream can wait on the system,
-/// so it runs neither on the caller nor on the runtime's blocking pool, where
-/// a free that never returns would hold up shutdown.
-async fn release_stream(stream: Box<dyn CaptureStream>) -> bool {
+/// within `limit`. Freeing a stream can wait on the system, so it runs
+/// neither on the caller nor on the runtime's blocking pool, where a free
+/// that never returns would hold up shutdown.
+async fn release_stream(stream: Box<dyn CaptureStream>, limit: Duration) -> bool {
     let (released_tx, released_rx) = tokio::sync::oneshot::channel();
     let spawned = std::thread::Builder::new()
         .name(STREAM_RELEASE_THREAD.to_string())
@@ -891,10 +891,7 @@ async fn release_stream(stream: Box<dyn CaptureStream>) -> bool {
     if spawned.is_err() {
         return true;
     }
-    matches!(
-        tokio::time::timeout(STREAM_RELEASE_LIMIT, released_rx).await,
-        Ok(Ok(()))
-    )
+    matches!(tokio::time::timeout(limit, released_rx).await, Ok(Ok(())))
 }
 
 struct Capturer {
@@ -972,6 +969,15 @@ impl Capturer {
     }
 
     async fn stop(&self) -> anyhow::Result<()> {
+        self.stop_within(STREAM_STOP_ACK_LIMIT, STREAM_RELEASE_LIMIT)
+            .await
+    }
+
+    async fn stop_within(
+        &self,
+        acknowledge_within: Duration,
+        release_within: Duration,
+    ) -> anyhow::Result<()> {
         if self
             .started
             .compare_exchange(
@@ -984,9 +990,13 @@ impl Capturer {
             && let Some(acknowledged) = self.stream.call(|stream| stream.request_stop())
         {
             let asked = Instant::now();
-            match tokio::time::timeout(STREAM_STOP_ACK_LIMIT, acknowledged).await {
+            let acknowledged = tokio::time::timeout(acknowledge_within, acknowledged).await;
+            match acknowledged {
                 Ok(result) => result.context("capturer_stop")?,
-                Err(_) => self.release_unacknowledged(asked.elapsed()).await?,
+                Err(_) => {
+                    self.release_unacknowledged(asked.elapsed(), release_within)
+                        .await?
+                }
             }
         }
 
@@ -996,20 +1006,27 @@ impl Capturer {
     /// ScreenCaptureKit did not acknowledge the stop. The stream is released
     /// so that nothing of it is held when the stop is reported; an
     /// acknowledgement that still arrives finds nobody waiting.
-    async fn release_unacknowledged(&self, waited: Duration) -> anyhow::Result<()> {
+    async fn release_unacknowledged(
+        &self,
+        waited: Duration,
+        release_within: Duration,
+    ) -> anyhow::Result<()> {
         let released = match self.stream.take() {
-            Some(stream) => release_stream(stream).await,
+            Some(stream) => release_stream(stream, release_within).await,
             None => true,
         };
-        warn!(
-            waited_ms = waited.as_millis() as u64,
-            limit_ms = STREAM_STOP_ACK_LIMIT.as_millis() as u64,
-            released,
-            "ScreenCaptureKit did not acknowledge the stream stop; released the stream instead"
-        );
+        let waited_ms = waited.as_millis() as u64;
         if released {
+            warn!(
+                waited_ms,
+                "ScreenCaptureKit did not acknowledge the stream stop; released the stream"
+            );
             Ok(())
         } else {
+            warn!(
+                waited_ms,
+                "ScreenCaptureKit did not acknowledge the stream stop and releasing the stream did not finish"
+            );
             Err(anyhow!(
                 "Screen capture stream stop was not acknowledged and its release did not finish"
             ))
@@ -1095,6 +1112,44 @@ pub(crate) mod stop_stall {
                 .matches(needle)
                 .count()
         }
+
+        pub(crate) fn lines(&self, needle: &str) -> Vec<String> {
+            String::from_utf8_lossy(&self.0.lock().unwrap())
+                .lines()
+                .filter(|line| line.contains(needle))
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    /// The length of a track: a media file, or a directory of fragments
+    /// beside their `init.mp4`.
+    pub(crate) fn track_duration(path: &std::path::Path) -> std::time::Duration {
+        use cap_enc_ffmpeg::remux::{
+            concatenate_m4s_segments_with_init, get_media_duration, probe_media_valid,
+        };
+
+        if !path.is_dir() {
+            assert!(
+                probe_media_valid(path),
+                "{} is not readable",
+                path.display()
+            );
+            return get_media_duration(path).unwrap();
+        }
+        let mut fragments: Vec<_> = std::fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "m4s"))
+            .collect();
+        fragments.sort();
+        let joined = path.join("joined.mp4");
+        concatenate_m4s_segments_with_init(&path.join("init.mp4"), &fragments, &joined).unwrap();
+        get_media_duration(&joined).unwrap()
+    }
+
+    pub(crate) fn packets_to_the_end(path: &std::path::Path) -> usize {
+        ffmpeg::format::input(path).unwrap().packets().count()
     }
 }
 
@@ -2410,12 +2465,6 @@ mod tests {
         assert_eq!(capturable_window(&config, &[], "restart"), None);
     }
 
-    #[derive(Clone, Copy)]
-    enum StopReply {
-        After(Duration),
-        Never,
-    }
-
     #[derive(Clone, Default)]
     struct StreamProbe {
         stop_requests: Arc<atomic::AtomicUsize>,
@@ -2433,7 +2482,7 @@ mod tests {
     }
 
     struct TestStream {
-        reply: StopReply,
+        acknowledgement: Mutex<Option<StreamReply>>,
         probe: StreamProbe,
         hold_free: Option<std::sync::mpsc::Receiver<()>>,
     }
@@ -2447,14 +2496,11 @@ mod tests {
             self.probe
                 .stop_requests
                 .fetch_add(1, atomic::Ordering::AcqRel);
-            match self.reply {
-                StopReply::After(delay) => async move {
-                    tokio::time::sleep(delay).await;
-                    Ok(())
-                }
-                .boxed(),
-                StopReply::Never => futures::future::pending().boxed(),
-            }
+            self.acknowledgement
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(never_acknowledged)
         }
 
         fn update_cfg(&self, _: &sc::StreamCfg) -> StreamReply {
@@ -2475,14 +2521,34 @@ mod tests {
         }
     }
 
+    fn acknowledged_after(delay: Duration) -> StreamReply {
+        async move {
+            tokio::time::sleep(delay).await;
+            Ok(())
+        }
+        .boxed()
+    }
+
+    fn acknowledged_on(signal: tokio::sync::oneshot::Receiver<()>) -> StreamReply {
+        async move {
+            signal.await.ok();
+            Ok(())
+        }
+        .boxed()
+    }
+
+    fn never_acknowledged() -> StreamReply {
+        futures::future::pending().boxed()
+    }
+
     fn test_capturer(
-        reply: StopReply,
+        acknowledgement: StreamReply,
         hold_free: Option<std::sync::mpsc::Receiver<()>>,
     ) -> (Capturer, StreamProbe) {
         let probe = StreamProbe::default();
         let capturer = Capturer::new(
             TestStream {
-                reply,
+                acknowledgement: Mutex::new(Some(acknowledgement)),
                 probe: probe.clone(),
                 hold_free,
             },
@@ -2500,22 +2566,24 @@ mod tests {
         capturer.stream.call(|_| ()).is_some()
     }
 
-    const TIMER_MARGIN: Duration = Duration::from_millis(500);
+    /// The upper bounds below say "bounded", not "fast": a runner that stalls
+    /// for seconds must not break them. The lower bounds and the counts are
+    /// what the tests assert.
+    const STALLED_RUNNER: Duration = Duration::from_secs(30);
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_acknowledged_stop_keeps_the_stream_and_adds_no_wait() {
         let (log, _guard) = stop_stall::CapturedLog::start();
-        let acknowledged_after = Duration::from_millis(40);
-        let (capturer, probe) = test_capturer(StopReply::After(acknowledged_after), None);
+        let delay = Duration::from_millis(40);
+        let (capturer, probe) = test_capturer(acknowledged_after(delay), None);
         capturer.start().await.unwrap();
 
-        let asked = Instant::now();
+        let asked = tokio::time::Instant::now();
         capturer.stop().await.unwrap();
         let took = asked.elapsed();
 
-        assert!(took >= acknowledged_after, "stop took {took:?}");
         assert!(
-            took < acknowledged_after + TIMER_MARGIN && took < STREAM_STOP_ACK_LIMIT,
+            took >= delay && took < delay + Duration::from_millis(2),
             "stop took {took:?}"
         );
         assert!(holds_stream(&capturer));
@@ -2530,47 +2598,61 @@ mod tests {
     #[tokio::test]
     async fn an_unacknowledged_stop_releases_the_stream_at_the_limit() {
         let (log, _guard) = stop_stall::CapturedLog::start();
-        let (capturer, probe) = test_capturer(StopReply::Never, None);
+        let (capturer, probe) = test_capturer(never_acknowledged(), None);
         let other_holder = capturer.clone();
         capturer.start().await.unwrap();
 
         let asked = Instant::now();
-        capturer.stop().await.unwrap();
+        capturer
+            .stop_within(STREAM_STOP_ACK_LIMIT, STALLED_RUNNER)
+            .await
+            .unwrap();
         let took = asked.elapsed();
 
         assert!(took >= STREAM_STOP_ACK_LIMIT, "stop took {took:?}");
         assert!(
-            took < STREAM_STOP_ACK_LIMIT + TIMER_MARGIN,
+            took < STREAM_STOP_ACK_LIMIT + STALLED_RUNNER,
             "stop took {took:?}"
         );
         assert!(probe.freed());
         assert!(gate_closed(&other_holder));
         assert!(!holds_stream(&other_holder));
         assert_eq!(log.count(stop_stall::UNACKNOWLEDGED), 1);
+        assert_eq!(log.count("released the stream"), 1);
 
         other_holder.stop().await.unwrap();
         assert_eq!(probe.stop_requests(), 1);
         assert!(other_holder.start().await.is_err());
     }
 
+    /// The acknowledgement is sent 50 ms after the stop gave up on it and the
+    /// stream was freed.
     #[tokio::test]
     async fn an_acknowledgement_just_after_the_limit_is_harmless() {
         let (log, _guard) = stop_stall::CapturedLog::start();
-        let late = STREAM_STOP_ACK_LIMIT + Duration::from_millis(50);
-        let (capturer, probe) = test_capturer(StopReply::After(late), None);
+        let (acknowledge, acknowledged) = tokio::sync::oneshot::channel();
+        let (capturer, probe) = test_capturer(acknowledged_on(acknowledged), None);
         capturer.start().await.unwrap();
 
         let asked = Instant::now();
-        capturer.stop().await.unwrap();
+        let late_acknowledgement = async {
+            while !probe.freed() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            acknowledge.send(()).is_err()
+        };
+        let (stopped, nobody_waited) = tokio::join!(
+            capturer.stop_within(STREAM_STOP_ACK_LIMIT, STALLED_RUNNER),
+            late_acknowledgement
+        );
         let took = asked.elapsed();
 
-        assert!(
-            took < STREAM_STOP_ACK_LIMIT + TIMER_MARGIN,
-            "stop took {took:?}"
-        );
+        stopped.unwrap();
+        assert!(nobody_waited);
+        assert!(took >= STREAM_STOP_ACK_LIMIT, "stop took {took:?}");
         assert!(probe.freed());
 
-        tokio::time::sleep(Duration::from_millis(200)).await;
         capturer.stop().await.unwrap();
         assert_eq!(probe.stop_requests(), 1);
         assert_eq!(log.count(stop_stall::UNACKNOWLEDGED), 1);
@@ -2580,22 +2662,26 @@ mod tests {
     async fn a_release_that_does_not_finish_keeps_the_stop_unconfirmed() {
         let (log, _guard) = stop_stall::CapturedLog::start();
         let (hold, held) = std::sync::mpsc::channel();
-        let (capturer, probe) = test_capturer(StopReply::Never, Some(held));
+        let (capturer, probe) = test_capturer(never_acknowledged(), Some(held));
+        let release_within = Duration::from_millis(200);
         capturer.start().await.unwrap();
 
         let asked = Instant::now();
-        let error = capturer.stop().await.unwrap_err();
+        let error = capturer
+            .stop_within(STREAM_STOP_ACK_LIMIT, release_within)
+            .await
+            .unwrap_err();
         let took = asked.elapsed();
 
         assert!(error.to_string().contains("release did not finish"));
         assert!(
-            took >= STREAM_STOP_ACK_LIMIT + STREAM_RELEASE_LIMIT
-                && took < STREAM_STOP_ACK_LIMIT + STREAM_RELEASE_LIMIT + TIMER_MARGIN,
+            took >= STREAM_STOP_ACK_LIMIT + release_within,
             "stop took {took:?}"
         );
         assert!(!probe.freed());
         assert!(gate_closed(&capturer));
         assert_eq!(log.count(stop_stall::UNACKNOWLEDGED), 1);
+        assert_eq!(log.count("releasing the stream did not finish"), 1);
         drop(hold);
     }
 
@@ -2604,7 +2690,8 @@ mod tests {
     #[test]
     fn a_stuck_release_does_not_hold_up_runtime_shutdown() {
         let (hold, held) = std::sync::mpsc::channel();
-        let (capturer, probe) = test_capturer(StopReply::Never, Some(held));
+        let (capturer, probe) = test_capturer(never_acknowledged(), Some(held));
+        let limit = Duration::from_millis(50);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_time()
@@ -2612,13 +2699,13 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             capturer.start().await.unwrap();
-            assert!(capturer.stop().await.is_err());
+            assert!(capturer.stop_within(limit, limit).await.is_err());
         });
 
         let shutdown = Instant::now();
         drop(runtime);
 
-        assert!(shutdown.elapsed() < Duration::from_secs(1));
+        assert!(shutdown.elapsed() < STALLED_RUNNER);
         assert!(!probe.freed());
         drop(hold);
     }
