@@ -39,6 +39,12 @@ export async function setVideoPassword(
 			throw new Error("Unauthorized");
 		}
 
+		// A blank password would silently replace a working one with an empty
+		// password; removing a password has its own action.
+		if (!password.trim()) {
+			return { success: false, error: "Enter a password" };
+		}
+
 		const hashed = await hashPassword(password);
 		await db()
 			.update(videos)
@@ -106,8 +112,8 @@ export async function verifyVideoPassword(
 			await isPasswordAttemptLimited(
 				{
 					perClient: RATE_LIMIT_IDS.VIDEO_PASSWORD,
-					perViewer: RATE_LIMIT_IDS.VIDEO_PASSWORD_PER_VIEWER,
-					perResource: RATE_LIMIT_IDS.VIDEO_PASSWORD_PER_VIDEO,
+					perViewer: RATE_LIMIT_IDS.PASSWORD_PER_VIEWER,
+					perResource: RATE_LIMIT_IDS.PASSWORD_PER_RESOURCE,
 				},
 				`video:${resourceKey}`,
 			)
