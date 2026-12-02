@@ -991,6 +991,15 @@ pub fn describe_menu(entries: &[Entry]) -> String {
 /// that.
 ///
 /// `CAP_GPUI_TRAY_DUMP=<path>` writes [`describe_menu`] of the live menu.
+/// The demo hook's way to show the menu; see `mac::demo_open_menu`.
+#[cfg(debug_assertions)]
+pub fn demo_open_menu(hold: f64, cx: &App) {
+    #[cfg(target_os = "macos")]
+    mac::demo_open_menu(hold, cx);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (hold, cx);
+}
+
 pub fn drive_from_env(cx: &mut App) {
     #[cfg(all(debug_assertions, target_os = "macos"))]
     timeline_from_env(cx);
@@ -1024,6 +1033,14 @@ pub fn drive_from_env(cx: &mut App) {
             }
             let Some(spec) = spec else { return };
             for spec in spec.split(';').filter(|spec| !spec.is_empty()) {
+                #[cfg(all(debug_assertions, target_os = "macos"))]
+                if let Some(hold) = spec
+                    .strip_prefix("open_menu:")
+                    .and_then(|hold| hold.parse::<f64>().ok())
+                {
+                    mac::demo_open_menu(hold, cx);
+                    continue;
+                }
                 match harness_item(spec, cx) {
                     Some(item) => handle_item(item, cx),
                     None if spec == "stop" => stop_recording(cx),
@@ -1719,6 +1736,42 @@ mod mac {
         image.setTemplate(true);
         item.setImage(Some(&image));
         crate::platform::set_nsmenu_item_prefers_visible_image(item);
+    }
+
+    /// `CAP_GPUI_AUTO_TRAY=open_menu:<seconds>`: open the menu as a click on the
+    /// status item would, and close it after `hold` seconds, for recording
+    /// the menu on a machine where synthetic clicks are dropped.
+    #[cfg(debug_assertions)]
+    pub(super) fn demo_open_menu(hold: f64, cx: &App) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let Some(tray) = cx.try_global::<Tray>() else {
+            return;
+        };
+        let Some(button) = tray.status_item.button(mtm) else {
+            return;
+        };
+        if let Some(menu) = tray.menu.clone() {
+            let block = block2::RcBlock::new(move |_timer: NonNull<NSTimer>| {
+                menu.cancelTracking();
+            });
+            let timer =
+                unsafe { NSTimer::timerWithTimeInterval_repeats_block(hold, false, &block) };
+            unsafe {
+                NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSEventTrackingRunLoopMode);
+            }
+        }
+        // After this update returns: the click runs the menu's own tracking
+        // loop, which must not run under a gpui borrow.
+        unsafe {
+            let _: () = msg_send![
+                &*button,
+                performSelector: sel!(performClick:),
+                withObject: None::<&objc2::runtime::AnyObject>,
+                afterDelay: 0.0f64
+            ];
+        }
     }
 
     pub(super) fn start_option_tracking() {

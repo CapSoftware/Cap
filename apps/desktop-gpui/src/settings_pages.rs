@@ -2172,6 +2172,15 @@ impl SettingsWindow {
             .into_any_element()
     }
 
+    /// The demo hook types into the search field.
+    #[cfg(debug_assertions)]
+    pub(crate) fn demo_search_shortcuts(&mut self, text: &str, cx: &mut Context<Self>) {
+        let text = text.to_string();
+        self.pages
+            .shortcut_search
+            .update(cx, |input, cx| input.set_text(text, cx));
+    }
+
     pub(crate) fn use_system_default_shortcuts(&mut self, cx: &mut Context<Self>) {
         if self.pages.system_defaults_running {
             return;

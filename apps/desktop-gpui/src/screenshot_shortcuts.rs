@@ -469,6 +469,64 @@ pub fn show_steps_from(cx: &mut App) {
     .detach();
 }
 
+/// `CAP_GPUI_DEMO_SHORTCUTS=1` (debug builds): the menu with its shortcuts,
+/// Settings › Shortcuts with a search, the system default flow, then the
+/// menu again. The dialogs wait for Return like any modal alert.
+#[cfg(debug_assertions)]
+pub fn demo_from_env(cx: &mut App) {
+    use std::time::Duration;
+
+    use crate::settings_window::Page;
+
+    if std::env::var("CAP_GPUI_DEMO_SHORTCUTS").ok().as_deref() != Some("1") {
+        return;
+    }
+    fn settings(
+        cx: &App,
+    ) -> Option<gpui::WindowHandle<crate::settings_window::SettingsWindow>> {
+        cx.global::<crate::app_windows::AppWindows>().settings
+    }
+    fn search(text: &'static str, cx: &mut App) {
+        if let Some(window) = settings(cx) {
+            window
+                .update(cx, |view, _, cx| view.demo_search_shortcuts(text, cx))
+                .ok();
+        }
+    }
+    cx.spawn(async move |cx| {
+        let executor = cx.background_executor().clone();
+        let wait = |secs: f64| executor.timer(Duration::from_secs_f64(secs));
+        wait(4.).await;
+        tracing::info!("demo: menu");
+        cx.update(|cx| crate::tray::demo_open_menu(7., cx));
+        wait(8.5).await;
+        tracing::info!("demo: shortcuts tab");
+        cx.update(|cx| {
+            crate::app_windows::open_settings(Page::Shortcuts, cx);
+            cx.activate(true);
+        });
+        wait(5.).await;
+        cx.update(|cx| search("area", cx));
+        wait(5.).await;
+        cx.update(|cx| search("", cx));
+        wait(2.).await;
+        tracing::info!("demo: system default flow");
+        let flow = cx.update(|cx| run(true, cx));
+        flow.await;
+        tracing::info!("demo: flow finished");
+        cx.update(|cx| {
+            crate::app_windows::open_settings(Page::General, cx);
+            crate::app_windows::open_settings(Page::Shortcuts, cx);
+        });
+        wait(5.).await;
+        tracing::info!("demo: menu with the new shortcuts");
+        cx.update(|cx| crate::tray::demo_open_menu(7., cx));
+        wait(9.).await;
+        tracing::info!("demo: done");
+    })
+    .detach();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
