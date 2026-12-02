@@ -290,6 +290,11 @@ impl OverlayWindow {
             cx.notify();
             return true;
         }
+        // Mid-drag keys belong to the picker (Escape puts the area back,
+        // Space moves a selection being drawn).
+        if self.drag.is_some() {
+            return false;
+        }
         let modifiers = &keystroke.modifiers;
         let other = modifiers.alt
             || modifiers.shift
@@ -301,13 +306,9 @@ impl OverlayWindow {
             };
         match all_in_one::key_action(key, modifiers.secondary(), other) {
             Some(HudKey::CopySelection) => self.hud_copy(cx),
-            Some(HudKey::Capture) => {
-                if self.drag.is_none() {
-                    self.hud_pick(HudMode::Area, cx);
-                }
-            }
+            Some(HudKey::Capture) => self.hud_pick(HudMode::Area, cx),
             Some(HudKey::Mode(mode)) => {
-                if self.drag.is_none() && self.hud_mode_enabled(mode, cx) {
+                if self.hud_mode_enabled(mode, cx) {
                     self.hud_pick(mode, cx);
                 }
             }
