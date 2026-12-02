@@ -73,6 +73,12 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var extraReplies: Map<String, Int> = emptyMap()
 
+    @Volatile var listsFolders = true
+
+    @Volatile var emptyFirstPage = false
+
+    @Volatile var refusesLaterPages = false
+
     @Volatile
     var capTitles: List<String> = emptyList()
         private set
@@ -192,6 +198,9 @@ class FixtureRelay(private val fixture: String) : Closeable {
                 cap.toString().replace(fixture, origin).toByteArray(),
             )
         }
+        if (refusesLaterPages && isRootList(method, target) && pageOf(target) > 1) {
+            return Reply(500, "application/json", "{}".toByteArray())
+        }
         val forwarded =
             Request.Builder()
                 .url(fixture + target)
@@ -212,17 +221,13 @@ class FixtureRelay(private val fixture: String) : Closeable {
         }
         return response.use {
             val text = response.body.string().replace(fixture, origin)
-            val isRootList =
-                method == "GET" &&
-                    target.substringBefore('?') == "/api/mobile/caps" &&
-                    "folderId=" !in target
             val isDetail =
                 method == "GET" &&
                     target.startsWith("/api/mobile/caps/") &&
                     target.substringBefore('?').count { it == '/' } == 4
             val body =
                 when {
-                    isRootList -> paged(text, target)
+                    isRootList(method, target) -> paged(text, target)
                     isDetail && extraReplies.isNotEmpty() -> withReplies(text)
                     else -> text
                 }
@@ -254,19 +259,32 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     private fun success() = Reply(200, "application/json", """{"success":true}""".toByteArray())
 
+    private fun isRootList(method: String, target: String) =
+        method == "GET" &&
+            target.substringBefore('?') == "/api/mobile/caps" &&
+            "folderId=" !in target
+
+    private fun pageOf(target: String) =
+        target
+            .substringAfter('?', "")
+            .split('&')
+            .firstOrNull { it.startsWith("page=") }
+            ?.substringAfter('=')
+            ?.toIntOrNull() ?: 1
+
     private fun paged(list: String, target: String): String {
         val json = JSONObject(list)
+        if (!listsFolders) json.put("folders", JSONArray())
         val caps = json.getJSONArray("caps")
         val all = (0 until caps.length()).map(caps::getJSONObject)
         capTitles = all.map { it.getString("title") }
-        val size = pageSize ?: return list
-        val page =
-            target
-                .substringAfter('?', "")
-                .split('&')
-                .firstOrNull { it.startsWith("page=") }
-                ?.substringAfter('=')
-                ?.toIntOrNull() ?: 1
+        val page = pageOf(target)
+        if (emptyFirstPage && page == 1) {
+            json.put("caps", JSONArray())
+            json.put("hasMore", true)
+            return json.toString()
+        }
+        val size = pageSize ?: return json.toString()
         val from = (page - 1) * size
         json.put("caps", JSONArray(all.drop(from).take(size)))
         json.put("page", page)
