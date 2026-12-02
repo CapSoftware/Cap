@@ -22,6 +22,9 @@ class ZoomDetector {
         val fit: Double
             get() = 1 / (extent + MARGIN)
 
+        val area: Double
+            get() = (right - left) * (bottom - top)
+
         fun near(other: Region) =
             other.left - right <= NEAR &&
                 left - other.right <= NEAR &&
@@ -48,7 +51,11 @@ class ZoomDetector {
         val regions: List<Region>,
     ) : Change
 
-    private class Break(override val from: Double, override val to: Double) : Change
+    private class Break(
+        override val from: Double,
+        override val to: Double,
+        val settling: Boolean = false,
+    ) : Change
 
     private class Cluster(
         val floor: Double,
@@ -103,10 +110,11 @@ class ZoomDetector {
         val candidates = mutableListOf<Candidate>()
         val open = mutableListOf<Cluster>()
         var floor = 0.0
+        var quietUntil = 0.0
         fun close(closing: Cluster, limit: Double) {
             val active = closing.last.to - closing.first.from
             val rate = (closing.count - 1) / (closing.last.to - closing.first.to)
-            if (active < MIN_ACTIVITY || closing.count < 2 || rate < MIN_RATE) return
+            if (active < MIN_ACTIVITY || closing.count < 3 || rate < MIN_RATE) return
             val region = closing.region
             if (region.extent < MIN_EXTENT || region.fit < MIN_AMOUNT) return
             val start = maxOf(closing.floor, closing.first.from - LEAD)
@@ -120,18 +128,25 @@ class ZoomDetector {
                     open.forEach { close(it, change.from) }
                     open.clear()
                     floor = change.to
+                    if (change.settling) quietUntil = change.to + SETTLE
                 }
                 is Activity -> {
+                    if (change.from < quietUntil) continue
                     val stale = open.filter { change.from - it.last.to > MERGE_GAP }
                     stale.forEach { close(it, duration) }
                     open -= stale.toSet()
                     val joined = mutableSetOf<Cluster>()
                     for (region in change.regions) {
-                        val cluster = open.firstOrNull {
-                            it !in joined &&
-                                it.region.near(region) &&
-                                it.region.union(region).extent <= MAX_EXTENT
-                        }
+                        val cluster =
+                            open
+                                .filter {
+                                    it !in joined &&
+                                        it.region.near(region) &&
+                                        it.region.union(region).fit >= MIN_AMOUNT &&
+                                        it.region.union(region).area <=
+                                            (it.region.area + region.area) * SPARSE
+                                }
+                                .maxByOrNull { it.last.to }
                         if (cluster == null) {
                             open += Cluster(floor, change, change, region).also { joined += it }
                             continue
@@ -146,7 +161,7 @@ class ZoomDetector {
         }
         open.forEach { close(it, duration) }
         val kept = mutableListOf<Candidate>()
-        for (candidate in candidates.sortedByDescending { it.count * it.region.fit }) {
+        for (candidate in candidates.sortedByDescending { it.count }) {
             var start = candidate.start
             var end = candidate.end
             for (taken in kept.sortedBy { it.start }) {
@@ -218,11 +233,13 @@ class ZoomDetector {
         inBand = false
         val limit = keyboardTop ?: height
         val box = bounds(changed, width, limit) ?: return null
-        if (scrolled(before, after, box)) return Break(before.time, after.time)
+        if (scrolled(before, after, box)) {
+            return Break(before.time, after.time)
+        }
         val visible = (0 until limit).sumOf { rows[it] }
         if (visible > width * limit * TRANSITION_SHARE) {
             keyboardTop = null
-            return Break(before.time, after.time)
+            return Break(before.time, after.time, settling = true)
         }
         fun same(frame: LumaFrame?, index: Int) =
             frame != null &&
@@ -388,6 +405,8 @@ class ZoomDetector {
         const val NEAR = 0.05
         const val MAX_PLACES = 4
         const val SYSTEM_BAR = 0.05
+        const val SETTLE = 1.5
+        const val SPARSE = 2.0
         const val MAX_EXTENT = 0.85
         const val MIN_EXTENT = 0.08
         const val MIN_ACTIVITY = 0.5

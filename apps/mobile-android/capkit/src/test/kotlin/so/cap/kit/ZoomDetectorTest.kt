@@ -260,6 +260,79 @@ class ZoomDetectorTest {
     }
 
     @Test
+    fun aNewPageStillAnimatingAfterATransitionSuggestsNoZoom() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 1.0)
+        screen.fill(0, 0, screen.width, screen.height, 20)
+        detector.hold(screen, 1.0, 1.2)
+        var time = 1.2
+        repeat(6) { index ->
+            screen.fill(36 + index * 3, 90, 3, 12, 200)
+            detector.add(screen.frame(time))
+            time += STEP
+        }
+        detector.hold(screen, time, 6.0)
+
+        assertEquals(emptyList<ZoomSegment>(), detector.suggestions(6.0))
+    }
+
+    @Test
+    fun twoChangesAloneSuggestNoZoom() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 1.0)
+        screen.fill(12, 63, 4, 8, 30)
+        detector.hold(screen, 1.0, 1.6)
+        screen.fill(18, 63, 4, 8, 30)
+        detector.hold(screen, 1.6, 6.0)
+
+        assertEquals(emptyList<ZoomSegment>(), detector.suggestions(6.0))
+    }
+
+    @Test
+    fun typingThatReachesABriefChangeNearbyStaysWithTheField() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 1.0)
+        var time = 1.0
+        repeat(10) { index ->
+            if (index < 4) screen.fill(50 + index * 8, 40, 8, 16, 30)
+            screen.fill(12 + index * 6, 63, 4, 8, 30)
+            detector.add(screen.frame(time))
+            time += STEP
+        }
+        detector.hold(screen, time, 7.0)
+
+        val suggestions = detector.suggestions(7.0)
+
+        assertEquals(1, suggestions.size)
+        suggestions.single().focusesOn(10, 60, 70, 14, screen)
+    }
+
+    @Test
+    fun twoStripsMeetingAtACornerNeverZoomOnTheEmptySpaceBetween() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 1.0)
+        var time = 1.0
+        repeat(10) { index ->
+            if (index % 2 == 0) screen.fill(80, 40 + index * 8, 3, 16, 30)
+            else screen.fill(76 - index * 6, 120, 12, 3, 30)
+            detector.add(screen.frame(time))
+            time += STEP
+        }
+        detector.hold(screen, time, 7.0)
+
+        for (suggestion in detector.suggestions(7.0)) {
+            val onStrip =
+                suggestion.x * screen.width in 78.0..86.0 ||
+                    suggestion.y * screen.height in 116.0..126.0
+            assertTrue("${suggestion.x},${suggestion.y}", onStrip)
+        }
+    }
+
+    @Test
     fun changesHoppingAroundTheScreenSuggestNoZoom() {
         val screen = Screen()
         val detector = ZoomDetector()
@@ -347,11 +420,11 @@ class ZoomDetectorTest {
         detector.hold(screen, typed, 3.0)
         screen.fill(0, 0, screen.width, screen.height, 20)
         screen.fill(10, 150, 70, 14, 90)
-        detector.hold(screen, 3.0, 3.2)
-        val second = detector.type(screen, 3.2, 8, 12, 153)
-        detector.hold(screen, second, 7.0)
+        detector.hold(screen, 3.0, 4.6)
+        val second = detector.type(screen, 4.6, 8, 12, 153)
+        detector.hold(screen, second, 9.0)
 
-        val suggestions = detector.suggestions(7.0)
+        val suggestions = detector.suggestions(9.0)
 
         assertEquals(2, suggestions.size)
         val (first, last) = suggestions
