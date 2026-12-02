@@ -116,11 +116,14 @@ pub fn export_bounds(scaled: &[Annotation], canvas: (u32, u32)) -> ExportBounds 
                 include(rect.x, rect.y, rect.width, rect.height);
             }
             if annotation.annotation_type == AnnotationType::Text {
-                styled_text(annotation, |rect| include(rect.x, rect.y, rect.width, rect.height), |at, size, color| {
+                let boxed = styled_text(annotation, |at, size, color| {
                     if color[3] > 0 {
                         include(at.0.round(), at.1.round(), f64::from(size.0), f64::from(size.1));
                     }
                 });
+                if let Some(rect) = boxed {
+                    include(rect.x, rect.y, rect.width, rect.height);
+                }
             }
             continue;
         }
@@ -563,7 +566,7 @@ fn draw_styled(pixmap: &mut tiny_skia::PixmapMut<'_>, annotation: &Annotation, l
     let canvas_size = (pixmap.width(), pixmap.height());
     if annotation.annotation_type == AnnotationType::Text {
         let mut glyphs: Vec<((f64, f64), (u32, u32), [u8; 4])> = Vec::new();
-        styled_text(annotation, |_| {}, |at, size, color| {
+        styled_text(annotation, |at, size, color| {
             glyphs.push((at, size, color));
         });
         for op in styled_text_box_ops(annotation) {
@@ -640,34 +643,27 @@ fn styled_text_box_ops(annotation: &Annotation) -> Vec<tools::Op> {
     ops
 }
 
-/// A styled text's pieces: `boxed` gets the box rect when the style has one,
-/// `pixel` every glyph pixel run of the shadow, the outline ring and the run
-/// itself, in paint order.
+/// A styled text's glyph pixels -- the shadow, the outline ring and the run
+/// itself, in paint order -- and the rect of its box when the style has one.
 fn styled_text(
     annotation: &Annotation,
-    mut boxed: impl FnMut(Rect),
     mut pixel: impl FnMut((f64, f64), (u32, u32), [u8; 4]),
-) {
-    let Some(text) = annotation.text.as_deref().filter(|text| !text.is_empty()) else {
-        return;
-    };
-    let Some(color) = annotations::parse_css_rgba(&annotation.stroke_color, annotation.opacity)
-    else {
-        return;
-    };
+) -> Option<Rect> {
+    let text = annotation.text.as_deref().filter(|text| !text.is_empty())?;
+    let color = annotations::parse_css_rgba(&annotation.stroke_color, annotation.opacity)?;
     let style = tools::text_style_of(annotation).unwrap_or(cap_project::TextStyle::Standard);
     let look = tools::text_look(style, color, annotation.height);
     let size = (annotation.height as f32).max(1.);
     let baseline = annotation.y + annotation.height;
-    if look.boxed.is_some() {
+    let boxed = look.boxed.map(|_| {
         let measured = measure_run(text, look.family, look.bold, size);
-        boxed(tools::text_box(
+        tools::text_box(
             annotation.x,
             baseline,
             measured.max(annotation.height * 0.5),
             annotation.height,
-        ));
-    }
+        )
+    });
     let shadow = annotation.style.as_ref().and_then(|style| style.shadow) == Some(true);
     if shadow && look.boxed.is_none() {
         let offset = tools::shadow_offset(annotation);
@@ -704,6 +700,7 @@ fn styled_text(
         look.color,
         &mut pixel,
     );
+    boxed
 }
 
 fn draw_one(pixmap: &mut tiny_skia::PixmapMut<'_>, annotation: &Annotation) {
