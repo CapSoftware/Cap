@@ -182,7 +182,7 @@ export const examples: readonly Example[] = [
 		title: "Reply to comments",
 		prompt:
 			"Draft a reply to the latest comment on this Cap and post it once I approve.",
-		command: 'cap caps comments add <id> "<reply>" --yes --json',
+		command: 'cap caps comments reply <id> <comment-id> "<reply>" --yes --json',
 	},
 	{
 		key: "analytics",
