@@ -308,8 +308,8 @@ impl ScreenshotEditorWindow {
                     Ok(image) => then(this, image, window, cx),
                     Err(error) => {
                         tracing::error!("rendering the screenshot failed: {error}");
-                        if let Some(native) = crate::platform::native_window(window) {
-                            crate::platform::set_window_alpha(&native, 1.);
+                        if let Some(native) = super::window::fade_handle(window) {
+                            native.set(1.);
                         }
                         this.toast_error(error, window, cx);
                     }
@@ -331,8 +331,8 @@ impl ScreenshotEditorWindow {
             && self.export_tx.is_some()
             && !self.canvas.output.busy
             && !self.exporting;
-        if hidden && let Some(native) = crate::platform::native_window(window) {
-            crate::platform::set_window_alpha(&native, 0.);
+        if hidden && let Some(native) = super::window::fade_handle(window) {
+            native.set(0.);
         }
         self.with_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
@@ -345,9 +345,9 @@ impl ScreenshotEditorWindow {
                 };
                 this.update_in(cx, |this, window, cx| {
                     if !matches!(saved, Ok(true))
-                        && let Some(native) = crate::platform::native_window(window)
+                        && let Some(native) = super::window::fade_handle(window)
                     {
-                        crate::platform::set_window_alpha(&native, 1.);
+                        native.set(1.);
                     }
                     match saved {
                         Ok(true) => this.close_editor(window, cx),
@@ -475,7 +475,7 @@ impl ScreenshotEditorWindow {
 
     /// Copy, then close with the reference's fade (motion row 54).
     pub(crate) fn copy_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.exporting || self.canvas.output.close_after_copy {
+        if self.exporting || self.export_tx.is_none() || self.canvas.output.close_after_copy {
             return;
         }
         self.canvas.output.copy_succeeded = false;
@@ -486,7 +486,7 @@ impl ScreenshotEditorWindow {
     }
 
     fn start_close_fade(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(native) = crate::platform::native_window(window) else {
+        let Some(native) = super::window::fade_handle(window) else {
             self.canvas.output.fade_done = true;
             return;
         };
@@ -494,9 +494,9 @@ impl ScreenshotEditorWindow {
             let start = std::time::Instant::now();
             loop {
                 let progress = close_fade_progress(start.elapsed().as_secs_f64());
-                crate::platform::set_window_alpha(&native, 1. - progress);
+                native.set(1. - progress);
                 if progress >= CLOSE_FADE_END {
-                    crate::platform::set_window_alpha(&native, 0.);
+                    native.set(0.);
                     break;
                 }
                 cx.background_executor().timer(std::time::Duration::from_millis(8)).await;
@@ -519,8 +519,8 @@ impl ScreenshotEditorWindow {
         } else {
             self.canvas.output.close_after_copy = false;
             self.canvas.output.fade_task = None;
-            if let Some(native) = crate::platform::native_window(window) {
-                crate::platform::set_window_alpha(&native, 1.);
+            if let Some(native) = super::window::fade_handle(window) {
+                native.set(1.);
             }
         }
     }

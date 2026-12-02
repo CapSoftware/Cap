@@ -123,3 +123,36 @@ mod tests {
         assert_eq!(super::opening_size((1400., 700.)), (1500., 904.));
     }
 }
+
+/// Window opacity for the close fade. The platform helper keeps a 45% floor
+/// for the teleprompter; this one reaches zero.
+#[cfg(target_os = "macos")]
+pub(crate) struct FadeHandle(objc2::rc::Retained<objc2_app_kit::NSWindow>);
+
+#[cfg(target_os = "macos")]
+impl FadeHandle {
+    pub(crate) fn set(&self, alpha: f64) {
+        let alpha = alpha.clamp(0., 1.);
+        unsafe {
+            let _: () = objc2::msg_send![&*self.0, setAlphaValue: alpha];
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn fade_handle(window: &Window) -> Option<FadeHandle> {
+    crate::platform::ns_window(window).map(FadeHandle)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) struct FadeHandle;
+
+#[cfg(not(target_os = "macos"))]
+impl FadeHandle {
+    pub(crate) fn set(&self, _alpha: f64) {}
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn fade_handle(_window: &Window) -> Option<FadeHandle> {
+    None
+}
