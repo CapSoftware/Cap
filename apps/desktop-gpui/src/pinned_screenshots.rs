@@ -98,8 +98,8 @@ mod curves {
     pub const APPEAR_SCALE: Curve = Curve::new(225, Easing::CubicBezier(0., 0.8, 0.05, 0.9));
     pub const APPEAR_ALPHA: Curve = Curve::new(225, Easing::CubicBezier(0., 0.5, 0.07, 0.84));
     pub const CHROME_IN: Curve = Curve::new(211, CSS_EASE);
-    pub const CHROME_OUT: Curve = Curve::new(176, Easing::CubicBezier(0.4, 0.43, 0.29, 0.89));
-    pub const LOCKED_FADE: Curve = Curve::new(203, CSS_EASE);
+    pub const CHROME_OUT: Curve = Curve::new(164, Easing::CubicBezier(0.4, 0.43, 0.29, 0.89));
+    pub const LOCKED_FADE: Curve = Curve::new(188, CSS_EASE);
     pub const LOCKED_RESTORE: Curve = Curve::new(205, CSS_EASE);
     pub const CLOSE_TO_SCALE: f32 = 0.4;
     pub const CLOSE_SCALE: Curve = Curve::new(155, Easing::CubicBezier(0.82, 0.1, 0.6, 0.2)).delayed(15);
@@ -1163,15 +1163,19 @@ impl PinView {
         } else {
             curves::CHROME_OUT
         };
-        self.chrome.set(if shown { 1. } else { 0. }, chrome_curve, now);
+        retarget(&mut self.chrome, if shown { 1. } else { 0. }, chrome_curve, now);
         let dimmed = self.locked && self.locked_hover && self.dim_armed;
         let dim_curve = if dimmed {
             curves::LOCKED_FADE
         } else {
             curves::LOCKED_RESTORE
         };
-        self.locked_dim
-            .set(if dimmed { LOCKED_HOVER_OPACITY } else { 1. }, dim_curve, now);
+        retarget(
+            &mut self.locked_dim,
+            if dimmed { LOCKED_HOVER_OPACITY } else { 1. },
+            dim_curve,
+            now,
+        );
         self.drive(cx);
     }
 
@@ -1311,9 +1315,8 @@ impl PinView {
             return;
         }
         let now = std::time::Instant::now();
-        self.scale
-            .set(curves::CLOSE_TO_SCALE, curves::CLOSE_SCALE, now);
-        self.alpha.set(0., curves::CLOSE_ALPHA, now);
+        retarget(&mut self.scale, curves::CLOSE_TO_SCALE, curves::CLOSE_SCALE, now);
+        retarget(&mut self.alpha, 0., curves::CLOSE_ALPHA, now);
         self.sync_transitions(cx);
         let done = curves::CLOSE_SCALE.total().max(curves::CLOSE_ALPHA.total());
         cx.spawn_in(window, async move |this, cx| {
@@ -1672,8 +1675,23 @@ impl PinView {
 
 fn appear_tween(from: f32, curve: crate::motion::Curve) -> crate::motion::Tween {
     let mut tween = crate::motion::Tween::at(from);
-    tween.set(1., curve, std::time::Instant::now());
+    retarget(&mut tween, 1., curve, std::time::Instant::now());
     tween
+}
+
+/// Head for `target`, with the clock starting on the first frame drawn after
+/// the change, as the reference's animations do.
+fn retarget(
+    tween: &mut crate::motion::Tween,
+    target: f32,
+    curve: crate::motion::Curve,
+    now: std::time::Instant,
+) {
+    let before = tween.target();
+    tween.set(target, curve, now);
+    if tween.target() != before {
+        tween.start_on_next_frame();
+    }
 }
 
 fn control_shadow() -> Vec<gpui::BoxShadow> {
@@ -1781,10 +1799,10 @@ impl Render for PinView {
         } else {
             px(0.)
         };
-        let chrome = crate::motion::value(&self.chrome, cx);
-        let dim = crate::motion::value(&self.locked_dim, cx);
-        let scale = crate::motion::value(&self.scale, cx);
-        let alpha = crate::motion::value(&self.alpha, cx);
+        let chrome = crate::motion::frame_value(&mut self.chrome, cx);
+        let dim = crate::motion::frame_value(&mut self.locked_dim, cx);
+        let scale = crate::motion::frame_value(&mut self.scale, cx);
+        let alpha = crate::motion::frame_value(&mut self.alpha, cx);
         // AppKit keeps a borderless window's shadow from when it was last
         // computed, so a fading or shrinking pin would keep a full-strength
         // outline; recompute it on every frame the content changes.
@@ -1818,6 +1836,25 @@ impl Render for PinView {
             width * scale,
             height * scale,
         );
+        // A locked pin closing under the pointer shrinks away from it, and
+        // stops dimming once it no longer covers it.
+        if self.closing && self.locked_dim.target() < 1. {
+            let bounds = window.bounds();
+            let covered = global_pointer(window).is_some_and(|pointer| {
+                let x = pointer.0 - f32::from(bounds.origin.x) - stage.0;
+                let y = pointer.1 - f32::from(bounds.origin.y) - stage.1;
+                x >= 0. && y >= 0. && x < stage.2 && y < stage.3
+            });
+            if !covered {
+                retarget(
+                    &mut self.locked_dim,
+                    1.,
+                    curves::LOCKED_RESTORE,
+                    std::time::Instant::now(),
+                );
+                self.drive(cx);
+            }
+        }
         let theme = self.theme;
         let ink = gpui::rgb(0x151616);
 
