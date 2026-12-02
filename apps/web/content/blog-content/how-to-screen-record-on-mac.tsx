@@ -3,7 +3,7 @@ export const howToScreenRecordOnMacContent = {
 	title: "How to screen record on a Mac",
 	description:
 		"Open the Screenshot app by pressing Shift, Command and 5, then click the Record button. Here are Apple's built-in steps, and how to record with your voice, your camera and a share link in Cap.",
-	seoTitle: "How to screen record on a Mac, with audio | Cap",
+	seoTitle: "How to screen record on a Mac | Cap",
 	seoDescription:
 		"Apple's built-in steps for screen recording on a Mac, plus how to record with your voice and camera in Cap and share a link.",
 	publishedAt: "2026-12-02",
