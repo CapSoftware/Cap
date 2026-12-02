@@ -248,7 +248,8 @@ pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
 /// `upload`, `annotate`, `close`, `restore`, `fold`, `unfold`, `preview`,
 /// `swipe:<dx>:<dy>`, `key:<copy|save|annotate|upload|close|preview>`
 /// (through the held keys, as a press would arrive), `drag_end`,
-/// `drag_end_keep`, and `wait` to let a second go by.
+/// `drag_end_keep`, `wait` to let a second go by, and `after:<path>` to hold
+/// the next step until that file exists.
 #[cfg(debug_assertions)]
 fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -266,6 +267,14 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
         .collect();
     cx.spawn(async move |cx| {
         for step in steps {
+            if let Some(path) = step.strip_prefix("after:") {
+                while !Path::new(path).exists() {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
+                }
+                continue;
+            }
             cx.background_executor().timer(Duration::from_secs(1)).await;
             tracing::info!(step = %step, "screenshot card auto action");
             cx.update(|cx| {
