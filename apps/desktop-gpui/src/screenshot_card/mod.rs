@@ -394,7 +394,9 @@ pub fn restore_last(cx: &mut App) {
         if stack.prefs.follow_active_screen {
             stack.display = active_display();
         }
+        // A fold still sliding down would otherwise hide what comes back.
         stack.folded = false;
+        stack.fold_anim = None;
         stack.add(png, true, cx);
     });
 }
@@ -1014,7 +1016,7 @@ impl Stack {
         if self.hovered == Some(id) {
             self.release_keys(cx);
         }
-        if !visible {
+        if !visible || cx.reduce_motion() {
             self.remove_now(id, cx);
             return;
         }
@@ -1050,6 +1052,7 @@ impl Stack {
         }
         if self.visible_cards().next().is_none() {
             self.folded = false;
+            self.fold_anim = None;
         }
         cx.notify();
     }
@@ -1062,6 +1065,11 @@ impl Stack {
                 return;
             }
             self.release_keys(cx);
+            if cx.reduce_motion() {
+                self.folded = true;
+                cx.notify();
+                return;
+            }
             let now = Instant::now();
             self.fold_anim = Some((now, true));
             cx.spawn(async move |this, cx| {
@@ -1146,7 +1154,8 @@ impl Stack {
         let Some(card) = self.card(id) else {
             return false;
         };
-        if card.state.is_busy() || card.leaving.is_some() {
+        // A card showing ✓ is about to leave; a new job would be cut off.
+        if card.state.is_busy() || card.leaving.is_some() || card.check.is_some() {
             return false;
         }
         if !card.png.exists() {
@@ -1170,14 +1179,12 @@ impl Stack {
         if result.is_ok() && visible && matches!(job, Job::Copy | Job::Save) {
             crate::app_sounds::play_notification();
             let now = Instant::now();
-            if let Some(card) = self.card_mut(id) {
-                card.state = CardState::Idle;
-                card.settle = None;
-                card.check = Some((job, now));
-            }
-            cx.spawn(async move |this, cx| {
+            let task = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(anim::CHECK).await;
                 this.update(cx, |stack, cx| {
+                    if let Some(card) = stack.card_mut(id) {
+                        card.settle = None;
+                    }
                     if then == Then::Close {
                         stack.close(id, cx);
                     } else if let Some(card) = stack.card_mut(id)
@@ -1188,8 +1195,13 @@ impl Stack {
                     }
                 })
                 .ok();
-            })
-            .detach();
+            });
+            if let Some(card) = self.card_mut(id) {
+                card.state = CardState::Idle;
+                card.check = Some((job, now));
+                // Held here so the card going away first cancels it.
+                card.settle = Some(task);
+            }
             cx.notify();
             return;
         }

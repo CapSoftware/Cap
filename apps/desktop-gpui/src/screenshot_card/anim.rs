@@ -113,11 +113,11 @@ pub fn outline(elapsed: Duration) -> f32 {
     if elapsed < OUTLINE_IN {
         return EASE_OUT.at(elapsed.as_secs_f32() / OUTLINE_IN.as_secs_f32());
     }
-    let after_in = elapsed - OUTLINE_IN;
+    let after_in = elapsed.saturating_sub(OUTLINE_IN);
     if after_in < OUTLINE_HOLD {
         return 1.;
     }
-    let fading = after_in - OUTLINE_HOLD;
+    let fading = after_in.saturating_sub(OUTLINE_HOLD);
     (1. - fading.as_secs_f32() / OUTLINE_OUT.as_secs_f32()).clamp(0., 1.)
 }
 

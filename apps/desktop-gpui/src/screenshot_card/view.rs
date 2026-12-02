@@ -342,9 +342,12 @@ impl CardView {
             0.
         };
 
-        animating |= !card.hover.settled(now);
+        animating |= !reduce && !card.hover.settled(now);
         let hover = if shown_hovered && card.leaving.is_none() {
             1.
+        } else if reduce {
+            // Straight to where it is going.
+            card.hover.level(now + anim::HOVER_IN)
         } else {
             card.hover.level(now)
         };
@@ -358,8 +361,14 @@ impl CardView {
             None => layout::swipe_offset(card.swipe_dx, side),
         };
 
-        let opacity = super::dim_opacity(card.dim, now);
-        if let Some((since, _, _, length, spring)) = card.dim {
+        let opacity = if reduce {
+            card.dim.map_or(1., |(_, _, to, _, _)| to)
+        } else {
+            super::dim_opacity(card.dim, now)
+        };
+        if let Some((since, _, _, length, spring)) = card.dim
+            && !reduce
+        {
             let length = if spring { length * 2 } else { length };
             animating |= now.saturating_duration_since(since) < length;
         }
