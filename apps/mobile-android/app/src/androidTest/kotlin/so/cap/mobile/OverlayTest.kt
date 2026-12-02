@@ -308,24 +308,28 @@ class OverlayTest {
         overlay(allowed = true)
         startInstant()
         assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
-        shell(
-            "am start -W -n ${instrumentation.context.packageName}/${FakeBrowserActivity::class.java.name}"
-        )
+        val browser = instrumentation.context.packageName
+        shell("am start -W -n $browser/${FakeBrowserActivity::class.java.name}")
         try {
-            device.setOrientationLandscape()
-            device.waitForIdle()
+            try {
+                device.setOrientationLandscape()
+                device.waitForIdle()
+                val width = device.displayWidth
+                val height = device.displayHeight
+                assertTrue(width > height)
+                await { frame(BUBBLE_WINDOW)?.let { it.onRightEdgeInside(width, height) } == true }
+                assertTrue(window(BUBBLE_WINDOW)!!.contains("isOnScreen=true"))
+                save("overlay-landscape")
+            } finally {
+                device.setOrientationNatural()
+            }
             val width = device.displayWidth
             val height = device.displayHeight
-            assertTrue(width > height)
             await { frame(BUBBLE_WINDOW)?.let { it.onRightEdgeInside(width, height) } == true }
-            assertTrue(window(BUBBLE_WINDOW)!!.contains("isOnScreen=true"))
-            save("overlay-landscape")
         } finally {
-            device.setOrientationNatural()
+            device.pressBack()
+            assertTrue(device.wait(Until.gone(By.pkg(browser)), WAIT_MILLIS))
         }
-        val width = device.displayWidth
-        val height = device.displayHeight
-        await { frame(BUBBLE_WINDOW)?.let { it.onRightEdgeInside(width, height) } == true }
     }
 
     @Test
