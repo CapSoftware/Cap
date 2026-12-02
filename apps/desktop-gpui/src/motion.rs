@@ -18,6 +18,10 @@ use gpui::{App, Context, Task, Window};
 /// How often a [`Driver`] marks its view dirty: under one 120 Hz frame, so
 /// every display refresh has a new frame to draw.
 const DRIVE_INTERVAL: Duration = Duration::from_millis(4);
+/// How long a [`Driver`] keeps going past the last tween's end, so a tween
+/// that starts on its first drawn frame (a few frames after it was set) still
+/// gets its last frames.
+const DRIVE_MARGIN: Duration = Duration::from_millis(80);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Easing {
@@ -122,6 +126,9 @@ pub struct Tween {
     target: f32,
     since: Option<Instant>,
     curve: Curve,
+    /// Restart the clock on the next sampled frame: see
+    /// [`Tween::start_on_next_frame`].
+    pending: bool,
 }
 
 impl Tween {
@@ -131,6 +138,7 @@ impl Tween {
             target: value,
             since: None,
             curve: Curve::INSTANT,
+            pending: false,
         }
     }
 
@@ -165,6 +173,24 @@ impl Tween {
         self.target = target;
         self.curve = curve;
         self.since = Some(now);
+        self.pending = false;
+    }
+
+    /// Start the current transition's clock on the first frame drawn after
+    /// this, read with [`frame_value`], rather than when it was set. A view
+    /// that changes state on an event shows its first frame a few frames
+    /// later; starting there keeps the start of the curve on screen.
+    pub fn start_on_next_frame(&mut self) {
+        if self.since.is_some() {
+            self.pending = true;
+        }
+    }
+
+    fn begin_frame(&mut self, now: Instant) {
+        if self.pending {
+            self.pending = false;
+            self.since = Some(now);
+        }
     }
 
     /// When the tween stops moving, or `None` if it is at rest.
@@ -205,6 +231,13 @@ pub fn value(tween: &Tween, cx: &App) -> f32 {
     tween.sample(Instant::now()).0
 }
 
+/// Like [`value`], for a tween that may be waiting to start on this frame
+/// ([`Tween::start_on_next_frame`]).
+pub fn frame_value(tween: &mut Tween, cx: &App) -> f32 {
+    tween.begin_frame(Instant::now());
+    value(tween, cx)
+}
+
 /// Redraws a view at the display rate while its tweens move. Plain dirty
 /// redraws are not throttled in windows that are not key, unlike frames asked
 /// for with `request_animation_frame`.
@@ -222,7 +255,12 @@ impl Driver {
             return;
         }
         let now = Instant::now();
-        let Some(until) = tweens.iter().filter_map(|tween| tween.settles_at(now)).max() else {
+        let Some(until) = tweens
+            .iter()
+            .filter_map(|tween| tween.settles_at(now))
+            .max()
+            .map(|until| until + DRIVE_MARGIN)
+        else {
             return;
         };
         if self.task.is_some() && self.until.is_some_and(|current| current >= until) {
@@ -307,6 +345,18 @@ mod tests {
             Some(start + Duration::from_millis(120))
         );
         assert_eq!(tween.settles_at(start + Duration::from_millis(130)), None);
+    }
+
+    #[test]
+    fn a_deferred_start_runs_from_the_first_frame() {
+        let set_at = Instant::now();
+        let mut tween = Tween::at(0.);
+        tween.set(1., Curve::new(100, Easing::Linear), set_at);
+        tween.start_on_next_frame();
+        let first_frame = set_at + Duration::from_millis(40);
+        tween.begin_frame(first_frame);
+        let (value, moving) = tween.sample(first_frame + Duration::from_millis(50));
+        assert!(close(value, 0.5) && moving);
     }
 
     #[test]
