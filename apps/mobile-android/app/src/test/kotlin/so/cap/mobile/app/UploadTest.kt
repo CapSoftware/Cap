@@ -8,6 +8,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -76,6 +77,13 @@ class UploadTest {
         assertTrue(workerHasTakenOver(info(WorkInfo.State.SUCCEEDED)))
         assertTrue(workerHasTakenOver(info(WorkInfo.State.FAILED)))
         assertTrue(workerHasTakenOver(info(WorkInfo.State.CANCELLED)))
+    }
+
+    @Test
+    fun thePreparationNotificationIsFoundByItsCapAfterARestart() {
+        assertEquals(preparingTag("cap_a"), preparingTag("cap_a"))
+        assertNotEquals("cap_a", preparingTag("cap_a"))
+        assertNotEquals(preparingTag("cap_a"), preparingTag("cap_b"))
     }
 
     @Test

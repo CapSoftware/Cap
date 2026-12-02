@@ -317,6 +317,16 @@ class UploadCenter(private val services: AppServices, context: Context) {
                     temporaryBody = null,
                 )
             services.pendingUploads.add(record)
+            notifications.post(
+                preparingTag(created.id),
+                notifications.upload(
+                    job.fileName,
+                    kind,
+                    LiveState(LivePhase.Preparing),
+                    stale = false,
+                ),
+            )
+            notifications.cancel(job.id)
             UploadWorker.start(
                 services.workManager,
                 record,
@@ -338,7 +348,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
             failed(job, kind, NOT_SAVED)
         } finally {
             if (!handedOff) prepared?.file?.delete()
-            if (!handedOff && job.phase !is UploadPhase.Failed) notifications.cancel(job.id)
+            if (job.phase !is UploadPhase.Failed) notifications.cancel(job.id)
         }
     }
 
@@ -441,7 +451,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                     .mapNotNull { it.lastOrNull() }
                     .onEach {
                         if (it.state == WorkInfo.State.RUNNING) progress(job, it.progress)
-                        if (workerHasTakenOver(it)) notifications.cancel(job.id)
+                        if (workerHasTakenOver(it)) notifications.cancel(preparingTag(capId))
                     }
                     .first { it.state.isFinished }
             when (finished.state) {
