@@ -119,6 +119,8 @@ pub(crate) struct Card {
     pub swiping: bool,
     /// A save panel is open for it: auto-close and the stack limit leave it.
     choosing: bool,
+    /// After Capture's Save is still writing; counts as work in flight.
+    saving: bool,
     job: Option<Task<()>>,
     settle: Option<Task<()>>,
     auto_close: Option<Task<()>>,
@@ -435,27 +437,49 @@ pub fn show_after(capture: Capture, cx: &mut App) {
 }
 
 /// See `recordings_overlay::empty_for_screenshot`: Wayland animates a closing
-/// window, so the stack draws nothing first.
+/// window, so the stack and any preview draw nothing first. One receiver per
+/// window, each resolving once its empty frame is on screen.
 #[cfg(target_os = "linux")]
-pub fn empty_for_screenshot(cx: &mut App) -> Option<tokio::sync::oneshot::Receiver<()>> {
-    let model = existing_model(cx)?;
-    let handle = model.read(cx).window?;
-    model.update(cx, |stack, cx| {
-        stack.emptied_for_screenshot = true;
-        cx.notify();
-    });
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    handle
-        .update(cx, |_, window, cx| {
-            cx.notify();
-            window.on_next_frame(move |window, _| {
-                window.on_next_frame(move |_, _| {
-                    let _ = sender.send(());
-                });
+pub fn empty_for_screenshot(cx: &mut App) -> Vec<tokio::sync::oneshot::Receiver<()>> {
+    fn next_frames(window: &mut gpui::Window) -> tokio::sync::oneshot::Receiver<()> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |_, _| {
+                let _ = sender.send(());
             });
+        });
+        receiver
+    }
+    let Some(model) = existing_model(cx) else {
+        return Vec::new();
+    };
+    let (window, preview) = {
+        let stack = model.read(cx);
+        (stack.window, stack.preview)
+    };
+    let mut shown = Vec::new();
+    if let Some(handle) = window {
+        model.update(cx, |stack, cx| {
+            stack.emptied_for_screenshot = true;
+            cx.notify();
+        });
+        if let Ok(receiver) = handle.update(cx, |_, window, cx| {
+            cx.notify();
+            next_frames(window)
+        }) {
+            shown.push(receiver);
+        }
+    }
+    if let Some((_, handle)) = preview
+        && let Ok(receiver) = handle.update(cx, |view, window, cx| {
+            view.empty = true;
+            cx.notify();
+            next_frames(window)
         })
-        .ok()?;
-    Some(receiver)
+    {
+        shown.push(receiver);
+    }
+    shown
 }
 
 /// A save or upload is still running.
@@ -465,7 +489,7 @@ pub fn work_in_flight(cx: &App) -> bool {
             .read(cx)
             .cards
             .iter()
-            .any(|card| card.state.is_busy())
+            .any(|card| card.state.is_busy() || card.saving)
     })
 }
 
@@ -772,7 +796,7 @@ impl Stack {
         let busy: Vec<bool> = self
             .cards
             .iter()
-            .map(|card| card.state.is_busy() || card.choosing || !card.visible)
+            .map(|card| card.state.is_busy() || card.choosing || card.saving || !card.visible)
             .collect();
         let mut dropped = layout::overflow(&busy, limit);
         dropped.sort_unstable_by(|a, b| b.cmp(a));
@@ -834,6 +858,7 @@ impl Stack {
                 swipe_dy: 0.,
                 swiping: false,
                 choosing: false,
+                saving: false,
                 job: None,
                 settle: None,
                 auto_close: None,
@@ -981,8 +1006,7 @@ impl Stack {
         if let Some(linger) = linger {
             if !visible {
                 // Nothing on screen to show it on.
-                self.cards.retain(|card| card.id != id || card.state.is_busy());
-                cx.notify();
+                self.drop_if_spent(id, cx);
                 return;
             }
             let task = cx.spawn(async move |this, cx| {
@@ -1089,39 +1113,62 @@ impl Stack {
             return;
         };
         let dir = settings::export_dir(&self.prefs);
+        if let Some(card) = self.card_mut(id) {
+            card.saving = true;
+        }
         let write = cx
             .background_executor()
             .spawn(async move { write_into_folder(&png, &dir, &stem) });
         cx.spawn(async move |this, cx| {
             let result = write.await;
-            this.update(cx, |stack, cx| match result {
-                Ok(destination) => {
-                    tracing::info!(path = %destination.display(), "screenshot saved after capture");
-                    if let Some(card) = stack.card_mut(id) {
-                        card.saved_to = Some(destination);
-                    }
+            this.update(cx, |stack, cx| {
+                if let Some(card) = stack.card_mut(id) {
+                    card.saving = false;
                 }
-                Err(error) => {
-                    tracing::error!(error, "saving the screenshot after capture failed");
-                    if stack.card(id).is_some_and(|card| !card.state.is_busy()) {
-                        stack.set_state(
-                            id,
-                            CardState::Failed(
-                                Job::Save,
-                                crate::recordings_overlay::failure_message(
-                                    crate::recordings_overlay::ActionKind::Save,
-                                    error,
-                                ),
-                            ),
-                            Then::Stay,
-                            cx,
-                        );
-                    }
-                }
+                stack.after_capture_saved(id, result, cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    fn after_capture_saved(
+        &mut self,
+        id: u64,
+        result: Result<PathBuf, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(destination) => {
+                tracing::info!(path = %destination.display(), "screenshot saved after capture");
+                if let Some(card) = self.card_mut(id) {
+                    card.saved_to = Some(destination);
+                }
+            }
+            Err(error) => {
+                tracing::error!(error, "saving the screenshot after capture failed");
+                if self.card(id).is_some_and(|card| !card.state.is_busy()) {
+                    let message = crate::recordings_overlay::failure_message(
+                        crate::recordings_overlay::ActionKind::Save,
+                        error,
+                    );
+                    self.set_state(id, CardState::Failed(Job::Save, message), Then::Stay, cx);
+                }
+            }
+        }
+        self.drop_if_spent(id, cx);
+    }
+
+    /// A card kept only to run After Capture jobs, with "Show card" off,
+    /// goes once none of them is running.
+    fn drop_if_spent(&mut self, id: u64, cx: &mut Context<Self>) {
+        let before = self.cards.len();
+        self.cards.retain(|card| {
+            card.id != id || card.visible || card.state.is_busy() || card.saving
+        });
+        if self.cards.len() != before {
+            cx.notify();
+        }
     }
 
     /// While a save panel is open the card stays, whatever auto-close says.

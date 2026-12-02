@@ -8044,7 +8044,7 @@ pub fn empty_overlays_for_screenshot(cx: &mut App) -> Option<impl Future<Output 
         .collect();
     let recordings = crate::recordings_overlay::empty_for_screenshot(cx);
     let cards = crate::screenshot_card::empty_for_screenshot(cx);
-    if overlays.is_empty() && recordings.is_none() && cards.is_none() {
+    if overlays.is_empty() && recordings.is_none() && cards.is_empty() {
         return None;
     }
     let mut shown: Vec<_> = recordings.into_iter().chain(cards).collect();

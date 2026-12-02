@@ -45,10 +45,15 @@ pub struct PreviewView {
     /// The card's centre, from the top of this window, for the arrow.
     arrow_y: f32,
     on_close: Box<dyn Fn(&mut App)>,
+    /// Drawn empty for a Wayland screenshot, before the window closes.
+    pub empty: bool,
 }
 
 impl Render for PreviewView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.empty {
+            return div().id("screenshot-card-preview").size_full();
+        }
         let arrow_top = (self.arrow_y - ARROW).clamp(RADIUS, HEIGHT - RADIUS - ARROW * 2.);
         let arrow = div()
             .absolute()
@@ -135,6 +140,7 @@ pub fn open(
                     side,
                     arrow_y,
                     on_close: Box::new(on_close),
+                    empty: false,
                 })
             },
         )
