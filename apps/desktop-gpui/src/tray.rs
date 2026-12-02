@@ -89,6 +89,7 @@ pub enum TrayItem {
     MeetingOpenNotes,
     MeetingNewNote,
     MeetingEvent(String),
+    Shot(crate::screenshot_entry::ShotAction),
 }
 
 /// A global hotkey as the menu renders it: the NSMenuItem key equivalent on
@@ -245,6 +246,7 @@ fn row_symbol(item: &TrayItem) -> Option<&'static str> {
         TrayItem::TakeScreenshot => Some("camera.on.rectangle"),
         TrayItem::ImportMedia => Some("square.and.arrow.down"),
         TrayItem::OpenSettings => Some("gear"),
+        TrayItem::Shot(action) => Some(screenshots::symbol(*action, false)),
         _ => None,
     }
 }
@@ -684,6 +686,7 @@ fn hotkey_action(item: &TrayItem) -> Option<HotkeyAction> {
         TrayItem::MeetingToggle => Some(HotkeyAction::ToggleMeetingNotes),
         TrayItem::MeetingOpenNotes => Some(HotkeyAction::OpenMeetingNotes),
         TrayItem::MeetingNewNote => Some(HotkeyAction::NewNote),
+        TrayItem::Shot(action) => Some(HotkeyAction::for_shot(*action)),
         _ => None,
     }
 }
@@ -714,6 +717,7 @@ fn current_menu_entries(cx: &App, mode: Mode, previous: &[PreviousItem]) -> Vec<
     if LOGS_UPLOADING.load(Ordering::Acquire) {
         mark_logs_uploading(&mut entries);
     }
+    screenshots::insert(&mut entries, screenshots::entries(&screenshots::state(cx)));
     let meeting = meetings::state(cx);
     meetings::remember_started(&meeting);
     meetings::insert(&mut entries, meetings::entries(&meeting));
@@ -850,6 +854,7 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
         TrayItem::MeetingEvent(id) => {
             crate::meetings_ui::live::start_or_set_up(crate::meetings::StartSource::Event(id), cx)
         }
+        TrayItem::Shot(action) => crate::screenshot_entry::run(action, cx),
     }
 }
 
@@ -986,6 +991,15 @@ pub fn describe_menu(entries: &[Entry]) -> String {
 /// that.
 ///
 /// `CAP_GPUI_TRAY_DUMP=<path>` writes [`describe_menu`] of the live menu.
+/// The demo hook's way to show the menu; see `mac::demo_open_menu`.
+#[cfg(debug_assertions)]
+pub fn demo_open_menu(hold: f64, cx: &App) {
+    #[cfg(target_os = "macos")]
+    mac::demo_open_menu(hold, cx);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (hold, cx);
+}
+
 pub fn drive_from_env(cx: &mut App) {
     #[cfg(all(debug_assertions, target_os = "macos"))]
     timeline_from_env(cx);
@@ -1019,6 +1033,14 @@ pub fn drive_from_env(cx: &mut App) {
             }
             let Some(spec) = spec else { return };
             for spec in spec.split(';').filter(|spec| !spec.is_empty()) {
+                #[cfg(all(debug_assertions, target_os = "macos"))]
+                if let Some(hold) = spec
+                    .strip_prefix("open_menu:")
+                    .and_then(|hold| hold.parse::<f64>().ok())
+                {
+                    mac::demo_open_menu(hold, cx);
+                    continue;
+                }
                 match harness_item(spec, cx) {
                     Some(item) => handle_item(item, cx),
                     None if spec == "stop" => stop_recording(cx),
@@ -1100,6 +1122,9 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
             .and_then(|next| next.event_id)
             .map(TrayItem::MeetingEvent);
     }
+    if let Some(key) = spec.strip_prefix("shot:") {
+        return crate::screenshot_entry::ShotAction::from_store_key(key).map(TrayItem::Shot);
+    }
     if let Some(index) = spec.strip_prefix("previous:") {
         let index: usize = index.parse().ok()?;
         let item = previous_items(cx).into_iter().nth(index)?;
@@ -1132,6 +1157,7 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
 // ---------------------------------------------------------------------------
 
 pub mod meetings;
+pub mod screenshots;
 
 #[cfg(target_os = "macos")]
 pub use mac::*;
@@ -1710,6 +1736,42 @@ mod mac {
         image.setTemplate(true);
         item.setImage(Some(&image));
         crate::platform::set_nsmenu_item_prefers_visible_image(item);
+    }
+
+    /// `CAP_GPUI_AUTO_TRAY=open_menu:<seconds>`: open the menu as a click on the
+    /// status item would, and close it after `hold` seconds, for recording
+    /// the menu on a machine where synthetic clicks are dropped.
+    #[cfg(debug_assertions)]
+    pub(super) fn demo_open_menu(hold: f64, cx: &App) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let Some(tray) = cx.try_global::<Tray>() else {
+            return;
+        };
+        let Some(button) = tray.status_item.button(mtm) else {
+            return;
+        };
+        if let Some(menu) = tray.menu.clone() {
+            let block = block2::RcBlock::new(move |_timer: NonNull<NSTimer>| {
+                menu.cancelTracking();
+            });
+            let timer =
+                unsafe { NSTimer::timerWithTimeInterval_repeats_block(hold, false, &block) };
+            unsafe {
+                NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSEventTrackingRunLoopMode);
+            }
+        }
+        // After this update returns: the click runs the menu's own tracking
+        // loop, which must not run under a gpui borrow.
+        unsafe {
+            let _: () = msg_send![
+                &*button,
+                performSelector: sel!(performClick:),
+                withObject: None::<&objc2::runtime::AnyObject>,
+                afterDelay: 0.0f64
+            ];
+        }
     }
 
     pub(super) fn start_option_tracking() {

@@ -8092,6 +8092,7 @@ pub fn screenshot_finished(
     captured: Option<PathBuf>,
     editor_choice: Option<bool>,
     rule_deletes: bool,
+    after_capture: Option<crate::screenshot_entry::AfterCapture>,
     cx: &mut App,
 ) {
     let Some(png) = captured else {
@@ -8114,7 +8115,14 @@ pub fn screenshot_finished(
     main.update(cx, |view, window, cx| view.refresh_open_library(window, cx))
         .ok();
 
-    let behaviour = crate::store::GeneralSettings::load().post_screenshot_behaviour;
+    let behaviour = after_capture.map_or_else(
+        || crate::store::GeneralSettings::load().post_screenshot_behaviour,
+        |after| after.behaviour(),
+    );
+    let editor_choice = editor_choice.filter(|_| after_capture.is_none());
+    if let Some(after) = after_capture {
+        crate::screenshot_entry::after_capture_extras(after, &png, cx);
+    }
     if behaviour.copies() {
         let copied = platform::copy_image_to_clipboard(png.clone(), cx);
         cx.spawn(async move |_| {
