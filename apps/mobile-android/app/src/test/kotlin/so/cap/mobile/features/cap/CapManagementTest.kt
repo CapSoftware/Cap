@@ -485,6 +485,21 @@ class CapManagementTest {
     }
 
     @Test
+    fun aPasswordTooLongToUnlockIsNotSent() = runBlocking {
+        val model = loaded {
+            if (it.path.endsWith("/password")) json(isProtected(Samples.cap("cap_a"))) else null
+        }
+
+        assertNull(model.management.setPassword("p".repeat(CapManagement.MAX_PASSWORD + 1)))
+        assertTrue(
+            checkNotNull(model.management.setPassword("p".repeat(CapManagement.MAX_PASSWORD)))
+                .await()
+        )
+
+        assertEquals(1, sent("PATCH", "/api/mobile/caps/cap_a/password").size)
+    }
+
+    @Test
     fun aRefusedPasswordKeepsTheSheetOpenAndSaysWhy() = runBlocking {
         val model = loaded {
             if (it.path.endsWith("/password")) json("{}", status = 400) else null

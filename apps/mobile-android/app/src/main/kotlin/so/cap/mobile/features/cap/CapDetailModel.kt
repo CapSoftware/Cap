@@ -595,7 +595,7 @@ class CapDetailModel(
         unlockError = null
         return scope.launch {
             try {
-                api.unlockCap(id, trimmed.take(MAX_PASSWORD))
+                api.unlockCap(id, trimmed.take(CapManagement.MAX_PASSWORD))
                 content = Content.Loading
                 performLoad()
             } catch (failure: CapApiException) {
@@ -655,7 +655,6 @@ class CapDetailModel(
     }
 
     private companion object {
-        const val MAX_PASSWORD = 512
         const val MIN_FEEDBACK_TIME = 0.5
         const val MAX_BURSTS = 12
         const val MAX_BURSTS_PER_STEP = 3

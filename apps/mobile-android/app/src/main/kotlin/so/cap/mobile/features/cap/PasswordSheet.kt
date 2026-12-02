@@ -21,6 +21,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -40,6 +41,7 @@ internal fun PasswordSheet(
     onDismiss: () -> Unit,
 ) {
     val password = rememberTextFieldState()
+    val tooLong = password.text.trim().length > CapManagement.MAX_PASSWORD
     val scope = rememberCoroutineScope()
     val save: (String?) -> Unit = { value ->
         if (!isSaving) scope.launch { if (onSave(value?.trim()?.ifEmpty { null })) onDismiss() }
@@ -64,7 +66,7 @@ internal fun PasswordSheet(
                     ),
                 confirmLabel = stringResource(R.string.action_save),
                 confirmIcon = R.drawable.ic_check,
-                confirmEnabled = password.text.isNotBlank(),
+                confirmEnabled = password.text.isNotBlank() && !tooLong,
                 isWorking = isSaving,
                 onCancel = onDismiss,
                 onConfirm = { save(password.text.toString()) },
@@ -88,9 +90,21 @@ internal fun PasswordSheet(
                     imeAction = ImeAction.Done,
                     modifier = Modifier.focusRequester(focus),
                     onSubmit = {
-                        if (password.text.isNotBlank()) save(password.text.toString())
+                        if (password.text.isNotBlank() && !tooLong) save(password.text.toString())
                     },
                 )
+                if (tooLong) {
+                    Text(
+                        text =
+                            pluralStringResource(
+                                R.plurals.cap_password_too_long,
+                                CapManagement.MAX_PASSWORD,
+                                CapManagement.MAX_PASSWORD,
+                            ),
+                        color = MaterialTheme.colorScheme.error,
+                        style = CapType.footnote,
+                    )
+                }
                 Text(
                     text = stringResource(R.string.cap_password_footer),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

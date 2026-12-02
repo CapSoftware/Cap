@@ -94,6 +94,7 @@ class CapManagement(
 
     fun setPassword(password: String?): Deferred<Boolean>? {
         if (model.detail == null || savingPassword) return null
+        if (password != null && password.length > MAX_PASSWORD) return null
         savingPassword = true
         return scope.async {
             try {
@@ -183,7 +184,8 @@ class CapManagement(
         }
     }
 
-    private companion object {
-        const val MAX_TITLE = 255
+    internal companion object {
+        private const val MAX_TITLE = 255
+        const val MAX_PASSWORD = 512
     }
 }
