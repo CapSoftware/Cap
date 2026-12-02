@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
@@ -57,6 +58,8 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.google.common.collect.ImmutableList
 import java.io.File
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -69,6 +72,8 @@ import so.cap.kit.BackgroundSource
 import so.cap.kit.CameraShape
 import so.cap.kit.DeviceFrames
 import so.cap.kit.InsetSpan
+import so.cap.kit.Rgb
+import so.cap.kit.ScreenInsets
 import so.cap.kit.StatusBars
 import so.cap.kit.StudioFrame
 import so.cap.kit.StudioLayout
@@ -378,7 +383,7 @@ private fun draw(image: ImageBitmap, width: Int, height: Int, block: DrawScope.(
         )
 
 @OptIn(UnstableApi::class)
-private fun deviceOverlay(
+internal fun deviceOverlay(
     context: Context,
     project: StudioProject,
     frame: StudioFrame,
@@ -388,51 +393,105 @@ private fun deviceOverlay(
     val style = project.background.device
     val hole = frame.device != null && style.punchHole
     if (!hole && !style.cleanStatusBar) return null
-    val spans = project.recording.insets.map { it.copy(start = 0.0) }.distinct()
-    if (!hole && spans.isEmpty()) return null
+    val looks = project.recording.insets.map { it.look(style.cleanStatusBar) }.distinct()
+    if (!hole && looks.isEmpty()) return null
     val text = exportTextMeasurer(context)
     val track = project.recording.screen
     val display = frame.display
     val scale = display.width / track.width
-    val bitmaps =
-        spans
+    val drawn =
+        looks
             .ifEmpty { listOf(null) }
-            .associateWith { span ->
-                val image = ImageBitmap(width, height)
-                draw(image, width, height) {
-                    val statusBar =
-                        span
-                            ?.let { StatusBars.geometry(it.insets, track) }
-                            ?.placed(scale, display.x, display.y)
-                    if (style.cleanStatusBar && statusBar != null) {
-                        clipPath(
-                            Path().apply {
-                                addRoundRect(
-                                    RoundRect(
-                                        display.toRect(),
-                                        CornerRadius(frame.displayRadius.toFloat()),
+            .associateWith { look ->
+                val statusBar =
+                    look
+                        ?.let { StatusBars.geometry(it.insets, track) }
+                        ?.placed(scale, display.x, display.y)
+                val bar = statusBar?.takeIf { style.cleanStatusBar }
+                val punch = if (hole) DeviceFrames.punchHole(display, statusBar) else null
+                val areas =
+                    listOfNotNull(
+                        bar?.bar,
+                        punch?.let {
+                            StudioRect(
+                                it.x - it.radius,
+                                it.y - it.radius,
+                                2 * it.radius,
+                                2 * it.radius,
+                            )
+                        },
+                    )
+                val left =
+                    areas.minOfOrNull { it.x }?.let { floor(it).toInt() }?.coerceIn(0, width - 1)
+                        ?: 0
+                val top =
+                    areas.minOfOrNull { it.y }?.let { floor(it).toInt() }?.coerceIn(0, height - 1)
+                        ?: 0
+                val right =
+                    areas
+                        .maxOfOrNull { it.right }
+                        ?.let { ceil(it).toInt() }
+                        ?.coerceIn(left + 1, width) ?: 1
+                val bottom =
+                    areas
+                        .maxOfOrNull { it.bottom }
+                        ?.let { ceil(it).toInt() }
+                        ?.coerceIn(top + 1, height) ?: 1
+                val image = ImageBitmap(right - left, bottom - top)
+                draw(image, right - left, bottom - top) {
+                    translate(-left.toFloat(), -top.toFloat()) {
+                        if (bar != null) {
+                            clipPath(
+                                Path().apply {
+                                    addRoundRect(
+                                        RoundRect(
+                                            display.toRect(),
+                                            CornerRadius(frame.displayRadius.toFloat()),
+                                        )
                                     )
-                                )
+                                }
+                            ) {
+                                drawStatusBar(StatusBars.layout(bar), look.barColor, text)
                             }
-                        ) {
-                            drawStatusBar(StatusBars.layout(statusBar), span.barColor, text)
                         }
+                        if (punch != null) drawPunchHole(punch)
                     }
-                    if (hole) drawPunchHole(DeviceFrames.punchHole(display, statusBar))
                 }
-                image.asAndroidBitmap()
+                PlacedBitmap(
+                    image.asAndroidBitmap(),
+                    StaticOverlaySettings.Builder()
+                        .setBackgroundFrameAnchor(
+                            (left + right).toFloat() / width - 1,
+                            1 - (top + bottom).toFloat() / height,
+                        )
+                        .build(),
+                )
             }
-    return InsetOverlay(project, bitmaps)
+    return InsetOverlay(project, style.cleanStatusBar, drawn)
 }
+
+private data class BarLook(val insets: ScreenInsets, val barColor: Rgb?)
+
+private fun InsetSpan.look(withColor: Boolean): BarLook =
+    BarLook(insets, barColor.takeIf { withColor })
+
+@OptIn(UnstableApi::class)
+private class PlacedBitmap(val bitmap: Bitmap, val settings: OverlaySettings)
 
 @OptIn(UnstableApi::class)
 private class InsetOverlay(
     private val project: StudioProject,
-    private val bitmaps: Map<InsetSpan?, Bitmap>,
+    private val withColor: Boolean,
+    private val drawn: Map<BarLook?, PlacedBitmap>,
 ) : BitmapOverlay() {
-    override fun getBitmap(presentationTimeUs: Long): Bitmap =
-        bitmaps[project.insetsAt(presentationTimeUs / MICROS)?.copy(start = 0.0)]
-            ?: bitmaps.values.first()
+    private fun at(presentationTimeUs: Long): PlacedBitmap =
+        drawn[project.insetsAt(presentationTimeUs / MICROS)?.look(withColor)]
+            ?: drawn.values.first()
+
+    override fun getBitmap(presentationTimeUs: Long): Bitmap = at(presentationTimeUs).bitmap
+
+    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
+        at(presentationTimeUs).settings
 }
 
 @OptIn(UnstableApi::class)

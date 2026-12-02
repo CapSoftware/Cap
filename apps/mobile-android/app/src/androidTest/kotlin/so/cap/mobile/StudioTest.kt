@@ -9,6 +9,7 @@ import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import android.view.Surface
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -46,6 +47,7 @@ import org.junit.runner.RunWith
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
 import so.cap.kit.DeviceFinish
+import so.cap.kit.DeviceFrames
 import so.cap.kit.DeviceStyle
 import so.cap.kit.EditRange
 import so.cap.kit.Rgb
@@ -204,14 +206,25 @@ class StudioTest {
     }
 
     @Test
-    fun anExportWithAPhoneFrameDrawsTheBezelAroundTheScreenAndACleanStatusBar() {
+    fun anExportWithAPhoneFrameDrawsTheBezelTheCameraHoleAndEachStretchsOwnCleanBar() {
         val recorded = record()
         scenario.close()
         val captured = recorded.recording.insets.first()
         assertEquals(0.0, captured.start, 0.0)
         assertTrue(captured.insets.statusBar > 0)
+        assertNotNull(captured.barColor)
+        val green = Rgb(0, 255, 0)
+        val blue = Rgb(0, 0, 255)
         val framed =
             recorded.copy(
+                recording =
+                    recorded.recording.copy(
+                        insets =
+                            listOf(
+                                captured.copy(barColor = green),
+                                captured.copy(start = SECOND_STRETCH, barColor = blue),
+                            )
+                    ),
                 background =
                     BackgroundConfiguration(
                         source = BackgroundSource.Color(Rgb(255, 0, 0)),
@@ -221,7 +234,7 @@ class StudioTest {
                             DeviceStyle(
                                 frame = true,
                                 finish = DeviceFinish.DARK,
-                                punchHole = false,
+                                punchHole = true,
                                 cleanStatusBar = true,
                             ),
                     ),
@@ -241,35 +254,50 @@ class StudioTest {
         val screen = layout.display
         val retriever = MediaMetadataRetriever()
         retriever.setDataSource(file.path)
-        val image = frame(retriever, 0.5)
+        val first = frame(retriever, 0.5)
+        val second = frame(retriever, SECOND_STRETCH + 1.0)
         retriever.release()
         val middle = (screen.y + screen.height / 2).toInt()
-        val bezel = image.getPixel(((body.x + screen.x) / 2).toInt(), middle)
+        val bezel = first.getPixel(((body.x + screen.x) / 2).toInt(), middle)
         assertTrue(
             Integer.toHexString(bezel),
             listOf(bezel shr 16, bezel shr 8, bezel).all { (it and 0xFF) < 70 },
         )
-        assertTrue(isRed(image.getPixel((body.x - 6).toInt(), middle)))
+        assertTrue(isRed(first.getPixel((body.x - 6).toInt(), middle)))
         val track = framed.recording.screen
-        val bar =
-            StatusBars.layout(
-                checkNotNull(StatusBars.geometry(captured.insets, track))
-                    .placed(screen.width / track.width, screen.x, screen.y)
-            )
+        val statusBar =
+            checkNotNull(StatusBars.geometry(captured.insets, track))
+                .placed(screen.width / track.width, screen.x, screen.y)
+        val bar = StatusBars.layout(statusBar)
+        val hole = DeviceFrames.punchHole(screen, statusBar)
         val time = checkNotNull(bar.time)
-        val signal = checkNotNull(bar.signal)
-        val gap =
-            image.getPixel(
-                ((time.right + signal.x) / 2).toInt(),
-                (bar.bar.y + bar.bar.height / 2).toInt(),
-            )
-        val expected = captured.barColor ?: Rgb(0, 0, 0)
-        assertTrue(
-            "${Integer.toHexString(gap)} vs $expected",
-            abs((gap shr 16 and 0xFF) - expected.red) < 40 &&
-                abs((gap shr 8 and 0xFF) - expected.green) < 40 &&
-                abs((gap and 0xFF) - expected.blue) < 40,
-        )
+        val gapX = ((time.right + hole.x - hole.radius) / 2).toInt()
+        val gapY = (bar.bar.y + bar.bar.height / 2).toInt()
+        assertTrue(time.right < hole.x - hole.radius)
+        assertColour(green, first.getPixel(gapX, gapY))
+        assertColour(blue, second.getPixel(gapX, gapY))
+        assertColour(Rgb(0, 0, 0), first.getPixel(hole.x.toInt(), hole.y.toInt()))
+    }
+
+    @Test
+    fun turningThePhoneMidRecordingStartsAStretchWithItsOwnInsets() {
+        val project = record(turn = true)
+        val spans = project.recording.insets
+        spans.forEach { Log.i("CapRotation", it.toString()) }
+        assertTrue(spans.toString(), spans.size >= 3)
+        val upright = spans.first()
+        val turned = spans.first { it.insets.width > it.insets.height }
+        assertTrue(spans.toString(), spans.last().insets.height > spans.last().insets.width)
+        assertTrue(upright.toString(), upright.insets.height > upright.insets.width)
+        assertTrue(turned.toString(), turned.insets.width > turned.insets.height)
+        assertTrue(turned.toString(), turned.start > 0 && turned.start < project.recording.duration)
+        assertTrue(upright.insets.statusBar > 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            assertTrue(turned.toString(), turned.insets.statusBar > 0)
+            assertNotNull(turned.barColor)
+        } else {
+            assertEquals(0, turned.insets.statusBar)
+        }
     }
 
     @Test
@@ -463,15 +491,31 @@ class StudioTest {
         }
     }
 
-    private fun record(): StudioProject {
+    private fun record(turn: Boolean = false): StudioProject {
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         runBlocking {
             StudioRecordingService.current.first { it is StudioRecordingState.Recording }
         }
         val recording = checkNotNull(app.services.studioProjects.directory("").listFiles()).single()
-        compose.waitUntil(WAIT_MILLIS) {
-            File(recording, "screen-segments").list().orEmpty().count { it.endsWith(".m4s") } >= 3
+        val segments = {
+            File(recording, "screen-segments").list().orEmpty().count { it.endsWith(".m4s") }
+        }
+        compose.waitUntil(WAIT_MILLIS) { segments() >= 3 }
+        if (turn) {
+            val tests = InstrumentationRegistry.getInstrumentation().context
+            app.startActivity(
+                Intent()
+                    .setClassName(tests.packageName, TurnedActivity::class.java.name)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            compose.waitUntil(WAIT_MILLIS) { device.displayRotation % 2 == 1 }
+            val turnedAt = segments()
+            compose.waitUntil(WAIT_MILLIS) { segments() >= turnedAt + 2 }
+            device.pressBack()
+            compose.waitUntil(WAIT_MILLIS) { device.displayRotation == Surface.ROTATION_0 }
+            val backAt = segments()
+            compose.waitUntil(WAIT_MILLIS) { segments() >= backAt + 1 }
         }
         compose.onNode(hasContentDescription("Stop recording")).performClick()
         compose.waitUntil(SAVE_MILLIS) {
@@ -510,6 +554,14 @@ class StudioTest {
                 (seconds * 1_000_000).toLong(),
                 MediaMetadataRetriever.OPTION_CLOSEST,
             )
+        )
+
+    private fun assertColour(expected: Rgb, pixel: Int) =
+        assertTrue(
+            "${Integer.toHexString(pixel)} vs $expected",
+            abs((pixel shr 16 and 0xFF) - expected.red) < 40 &&
+                abs((pixel shr 8 and 0xFF) - expected.green) < 40 &&
+                abs((pixel and 0xFF) - expected.blue) < 40,
         )
 
     private fun isRed(pixel: Int): Boolean =
@@ -552,6 +604,7 @@ class StudioTest {
     private companion object {
         const val WAIT_MILLIS = 10_000L
         const val SAVE_MILLIS = 20_000L
+        const val SECOND_STRETCH = 1.5
         const val EXPORT_MILLIS = 120_000L
         const val CHOICE_MILLIS = 3_000L
         const val METADATA_WIDTH = MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH

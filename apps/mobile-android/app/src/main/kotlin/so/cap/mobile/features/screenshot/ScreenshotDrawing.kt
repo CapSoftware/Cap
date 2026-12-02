@@ -54,6 +54,7 @@ import so.cap.kit.ScreenshotProject
 import so.cap.kit.ScreenshotRect
 import so.cap.kit.StatusBarGeometry
 import so.cap.kit.StatusBars
+import so.cap.kit.StudioCircle
 import so.cap.kit.StudioLayout
 import so.cap.kit.StudioRect
 import so.cap.kit.StudioSize
@@ -107,6 +108,9 @@ class ScreenshotGeometry(
         val origin = toCanvas(0.0, 0.0)
         return project.statusBar?.placed(scale, origin.x.toDouble(), origin.y.toDouble())
     }
+
+    fun punchHole(project: ScreenshotProject): StudioCircle? =
+        if (visible.y > 0.0) null else DeviceFrames.punchHole(display, statusBar(project))
 
     fun toCanvas(x: Double, y: Double): Offset =
         Offset(
@@ -248,7 +252,9 @@ fun DrawScope.drawScreenshot(
             }
         }
     }
-    if (device != null && style.punchHole) drawPunchHole(DeviceFrames.punchHole(display, statusBar))
+    if (device != null && style.punchHole) {
+        geometry.punchHole(project)?.let { hole -> clipPath(clip) { drawPunchHole(hole) } }
+    }
 }
 
 private fun DrawScope.drawSource(

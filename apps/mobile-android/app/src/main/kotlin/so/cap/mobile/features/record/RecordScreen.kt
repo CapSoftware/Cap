@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
@@ -107,7 +108,9 @@ import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.Toast
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.screenshot.importScreenshot
+import so.cap.mobile.services.AppStatusBar
 import so.cap.mobile.services.ScreenCaptureConsent
+import so.cap.mobile.services.ScreenInsetsProbe
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.ScreenshotService
@@ -154,8 +157,12 @@ fun RecordScreen(
     val studio by StudioRecordingService.current.collectAsState()
     val view = LocalView.current
     val statusBar = {
-        ViewCompat.getRootWindowInsets(view)?.getInsets(WindowInsetsCompat.Type.statusBars())?.top
-            ?: 0
+        AppStatusBar(
+            ViewCompat.getRootWindowInsets(view)
+                ?.getInsets(WindowInsetsCompat.Type.statusBars())
+                ?.top ?: 0,
+            ScreenInsetsProbe.isTurned(view.display?.rotation ?: Surface.ROTATION_0),
+        )
     }
     val studioConsent =
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->

@@ -59,7 +59,7 @@ class ScreenshotService : Service() {
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
     private var saving: Job? = null
-    private var statusBar = 0
+    private var statusBar = AppStatusBar(0, false)
 
     private val projectionStopped =
         object : MediaProjection.Callback() {
@@ -90,7 +90,11 @@ class ScreenshotService : Service() {
         if (projection != null) return
         val consent = IntentCompat.getParcelableExtra(intent, EXTRA_CONSENT, Intent::class.java)
         val delayMillis = intent.getIntExtra(EXTRA_DELAY, 0) * 1000L
-        statusBar = intent.getIntExtra(EXTRA_STATUS_BAR, 0)
+        statusBar =
+            AppStatusBar(
+                intent.getIntExtra(EXTRA_STATUS_BAR, 0),
+                intent.getBooleanExtra(EXTRA_STATUS_BAR_TURNED, false),
+            )
         val captureAt = System.currentTimeMillis() + delayMillis
         startForeground(
             NOTIFICATION_ID,
@@ -237,6 +241,7 @@ class ScreenshotService : Service() {
         private const val EXTRA_CONSENT = "consent"
         private const val EXTRA_DELAY = "delay"
         private const val EXTRA_STATUS_BAR = "status-bar"
+        private const val EXTRA_STATUS_BAR_TURNED = "status-bar-turned"
         private const val NOTIFICATION_ID = 7
         private const val READY_NOTIFICATION_ID = 8
         private const val FRAME_TIMEOUT_MILLIS = 3_000L
@@ -244,13 +249,14 @@ class ScreenshotService : Service() {
         private val state = MutableStateFlow<ScreenshotState>(ScreenshotState.Idle)
         val current: StateFlow<ScreenshotState> = state.asStateFlow()
 
-        fun start(context: Context, consent: Intent, delaySeconds: Int, statusBar: Int) {
+        fun start(context: Context, consent: Intent, delaySeconds: Int, statusBar: AppStatusBar) {
             context.startForegroundService(
                 Intent(context, ScreenshotService::class.java)
                     .setAction(ACTION_START)
                     .putExtra(EXTRA_CONSENT, consent)
                     .putExtra(EXTRA_DELAY, delaySeconds)
-                    .putExtra(EXTRA_STATUS_BAR, statusBar)
+                    .putExtra(EXTRA_STATUS_BAR, statusBar.height)
+                    .putExtra(EXTRA_STATUS_BAR_TURNED, statusBar.turned)
             )
         }
 

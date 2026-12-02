@@ -67,7 +67,7 @@ object StudioAssembly {
         return StudioAssembled.Saved(project)
     }
 
-    private fun withBarColors(draft: StudioProject, screen: File): List<InsetSpan> {
+    internal fun withBarColors(draft: StudioProject, screen: File): List<InsetSpan> {
         val spans = draft.recording.insets
         if (spans.isEmpty()) return spans
         val retriever = MediaMetadataRetriever()
@@ -78,7 +78,7 @@ object StudioAssembly {
                 val frame =
                     retriever.getFrameAtTime(
                         ((span.start + COLOR_SAMPLE_DELAY) * 1_000_000).toLong(),
-                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        MediaMetadataRetriever.OPTION_CLOSEST,
                     )
                 val color =
                     if (bar == null || frame == null) null
