@@ -63,4 +63,23 @@ class VideoTimelineTest {
     fun finishBeforeAnySampleIsZero() {
         assertEquals(0L, timeline.finish(9_000_000))
     }
+
+    @Test
+    fun aPauseIsCutOutOfTheTimeline() {
+        timeline.ticks(1_000_000)
+        timeline.ticks(1_033_333)
+        timeline.resume(9_000_000)
+        assertEquals(7_933_334L, timeline.pausedUs)
+        assertEquals(6_000L, timeline.ticks(9_000_000))
+        assertEquals(9_000L, timeline.ticks(9_033_333))
+        assertEquals(133_332L, timeline.endUs)
+        assertEquals(266_666L, timeline.finish(9_200_000))
+    }
+
+    @Test
+    fun aResumeBeforeTheFirstSampleChangesNothing() {
+        timeline.resume(4_000_000)
+        assertEquals(0L, timeline.pausedUs)
+        assertEquals(0L, timeline.ticks(5_000_000))
+    }
 }
