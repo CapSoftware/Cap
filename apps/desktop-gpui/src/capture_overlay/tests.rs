@@ -550,3 +550,76 @@ fn the_tint_covers_only_what_windows_in_front_leave_visible() {
     let parts = visible_parts(whole, &[(10., 10., 20., 20.), (50., 0., 10., 100.)]);
     assert_eq!(area(&parts), 10_000. - 400. - 1_000.);
 }
+
+#[test]
+fn new_installs_get_freeze_and_the_magnifier_and_existing_ones_keep_the_old_picker() {
+    let fresh = seeded_section(&serde_json::Map::new(), &serde_json::Map::new()).unwrap();
+    let settings = CaptureSettings::from_section(&fresh);
+    assert!(settings.freeze && settings.magnifier);
+    assert_eq!(seeded_section(&fresh, &serde_json::Map::new()), None);
+
+    for flag in ["hasCompletedStartup", "hasCompletedOnboarding"] {
+        let general = section(json!({ flag: true }));
+        let existing = seeded_section(&serde_json::Map::new(), &general).unwrap();
+        let settings = CaptureSettings::from_section(&existing);
+        assert!(!settings.freeze && !settings.magnifier, "{flag}");
+        assert_eq!(existing.get("freezeScreen"), Some(&json!(false)));
+        assert_eq!(existing.get("showMagnifier"), Some(&json!(false)));
+        // Seeded once: a second launch changes nothing.
+        assert_eq!(seeded_section(&existing, &general), None);
+    }
+}
+
+#[test]
+fn seeding_keeps_a_value_already_chosen() {
+    let general = section(json!({ "hasCompletedOnboarding": true }));
+    let chosen = section(json!({ "freezeScreen": true }));
+    let seeded = seeded_section(&chosen, &general).unwrap();
+    let settings = CaptureSettings::from_section(&seeded);
+    assert!(settings.freeze);
+    assert!(!settings.magnifier);
+}
+
+struct TempStore(std::path::PathBuf);
+
+impl TempStore {
+    fn new(contents: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "cap-capture-defaults-{}.json",
+            crate::store::new_uuid_v4()
+        ));
+        std::fs::write(&path, contents).unwrap();
+        crate::store::set_test_tauri_store_path(Some(path.clone()));
+        Self(path)
+    }
+}
+
+impl Drop for TempStore {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        crate::store::set_test_tauri_store_path(None);
+    }
+}
+
+#[test]
+fn launch_seeding_through_the_store_is_written_once() {
+    {
+        let _store = TempStore::new("{}");
+        seed_defaults();
+        let first = CaptureSettings::load();
+        assert!(first.freeze && first.magnifier);
+        seed_defaults();
+        assert_eq!(CaptureSettings::load(), first);
+    }
+    {
+        let _store = TempStore::new(r#"{"general_settings":{"hasCompletedOnboarding":true}}"#);
+        seed_defaults();
+        let first = CaptureSettings::load();
+        assert!(!first.freeze && !first.magnifier);
+        // The person turns freeze on; a later launch keeps it.
+        set_freeze(true);
+        seed_defaults();
+        let later = CaptureSettings::load();
+        assert!(later.freeze && !later.magnifier);
+    }
+}
