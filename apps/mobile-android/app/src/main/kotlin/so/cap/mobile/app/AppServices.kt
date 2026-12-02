@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.work.WorkManager
+import androidx.work.await
 import coil3.ImageLoader
 import coil3.disk.DiskCache
 import java.io.IOException
@@ -148,7 +149,7 @@ class AppServices(
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenshotService.discard(context) }
         cache.removeAll()
         workManager.cancelAllWorkByTag(UploadWorker.TAG)
-        workManager.cancelAllWorkByTag(TranscriptionWorker.TAG)
+        workManager.cancelAllWorkByTag(TranscriptionWorker.TAG).await()
         withContext(Dispatchers.IO) {
             try {
                 pendingUploads.removeAll()

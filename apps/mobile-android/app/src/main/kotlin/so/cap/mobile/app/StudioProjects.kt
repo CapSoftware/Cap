@@ -100,6 +100,12 @@ class StudioProjects(
 
     fun transcribing(id: String): File = File(directory(id), TRANSCRIBING)
 
+    fun markTranscribing(id: String) =
+        synchronized(WRITES) {
+            if (!directory(id).isDirectory) throw IOException("The project was deleted")
+            transcribing(id).createNewFile()
+        }
+
     fun saveLater(project: StudioProject, onFailure: () -> Unit) {
         pending[project.id] = project
         edits.trySend(Edit(project, onFailure))
@@ -110,13 +116,13 @@ class StudioProjects(
 
     fun delete(id: String) {
         pending.remove(id)
-        directory(id).deleteRecursively()
+        synchronized(WRITES) { directory(id).deleteRecursively() }
         File(exports, id).deleteRecursively()
     }
 
     fun removeAll() {
         pending.clear()
-        root.deleteRecursively()
+        synchronized(WRITES) { root.deleteRecursively() }
         exports.deleteRecursively()
     }
 

@@ -1,6 +1,10 @@
 package so.cap.mobile.app
 
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -103,6 +107,36 @@ class StudioProjectsTest {
             projects.saveSpeech(id, SpeechAnalysis(emptyList()))
         }
         assertFalse(projects.directory(id).exists())
+    }
+
+    @Test
+    fun aTranscriptSavedWhileTheProjectIsBeingDeletedNeverOutlivesIt() {
+        val projects = StudioProjects(folder.newFolder("studio"), folder.newFolder("exports"))
+        val analysis = SpeechAnalysis(List(2_000) { EditRange(it.toDouble(), it + 0.5) })
+        repeat(200) {
+            val id = projects.create().also { projects.save(project(it, 1)) }
+            repeat(200) { index -> File(projects.directory(id), "segment-$index").writeText("x") }
+            val started = CountDownLatch(1)
+            val deleted = AtomicBoolean(false)
+            val writer = thread {
+                started.countDown()
+                while (!deleted.get()) {
+                    try {
+                        projects.saveSpeech(id, analysis)
+                        projects.markTranscribing(id)
+                    } catch (_: IOException) {
+                        break
+                    }
+                }
+            }
+            started.await()
+
+            projects.delete(id)
+            deleted.set(true)
+            writer.join()
+
+            assertFalse(projects.directory(id).exists())
+        }
     }
 
     @Test

@@ -74,7 +74,7 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
             val transcript =
                 services.speechModels.forRun()?.let { (model, file) ->
                     try {
-                        withContext(Dispatchers.IO) { marker.createNewFile() }
+                        withContext(Dispatchers.IO) { projects.markTranscribing(projectId) }
                         transcribe(model, file, audio)
                     } finally {
                         withContext(NonCancellable + Dispatchers.IO) { marker.delete() }
