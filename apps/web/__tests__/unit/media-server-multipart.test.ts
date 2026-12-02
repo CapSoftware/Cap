@@ -165,14 +165,12 @@ describe("media-server multipart fencing", () => {
 			}),
 		);
 		mocks.abort.mockReset().mockReturnValue(Effect.void);
-		mocks.head
-			.mockReset()
-			.mockReturnValue(
-				Effect.succeed({
-					ETag: '"head-etag"',
-					ContentLength: 5 * 1024 * 1024 + 1024,
-				}),
-			);
+		mocks.head.mockReset().mockReturnValue(
+			Effect.succeed({
+				ETag: '"head-etag"',
+				ContentLength: 5 * 1024 * 1024 + 1024,
+			}),
+		);
 		useStorage();
 		vi.spyOn(console, "error").mockImplementation(() => undefined);
 	});
