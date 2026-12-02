@@ -1,14 +1,17 @@
 package so.cap.mobile.services
 
 import java.io.File
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -132,6 +135,31 @@ class ScreenRecordingStopsTest {
             assertFalse(keepScreenRecording(uploads, api, job.id, 4.0))
             assertNull(uploads.job(job.id))
             assertFalse(File(uploads.root, job.id).exists())
+        }
+    }
+
+    @Test
+    fun aRecordingBeingConcludedIsLeftAloneByResumeAll() = runBlocking {
+        val unavailableAfterCreating = { request: RecordedRequest ->
+            if (request.method == "POST" && request.path == "/api/mobile/recordings") {
+                created(request)
+            } else {
+                Reply(503)
+            }
+        }
+        recorder(unavailableAfterCreating) { uploads, api, job ->
+            RecordingUploads.markActive(job.id, true)
+            val resumeFirst =
+                object : CoroutineDispatcher() {
+                    override fun dispatch(context: CoroutineContext, block: Runnable) {
+                        runBlocking { uploads.resumeAll() }
+                        Dispatchers.IO.dispatch(context, block)
+                    }
+                }
+
+            assertTrue(concludeScreenRecording(uploads, api, job.id, 4.0, resumeFirst))
+            assertEquals(4.0, uploads.job(job.id)?.durationSeconds)
+            assertFalse(RecordingUploads.isActive(job.id))
         }
     }
 

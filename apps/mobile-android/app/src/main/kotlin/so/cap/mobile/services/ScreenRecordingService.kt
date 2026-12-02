@@ -21,14 +21,12 @@ import androidx.core.content.IntentCompat
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import so.cap.kit.CapApiException
 import so.cap.kit.RecordedSegment
 import so.cap.kit.RecordingJob
@@ -245,12 +243,8 @@ class ScreenRecordingService : Service() {
     private fun conclude(job: RecordingJob, reason: ScreenRecordingStop, result: Result<Double>) {
         val uploads = services.recordingUploads
         val duration = result.getOrElse { uploads.job(job.id)?.recordedDuration ?: 0.0 }
-        RecordingUploads.markActive(job.id, false)
         scope.launch {
-            val kept =
-                withContext(Dispatchers.IO) {
-                    keepScreenRecording(uploads, services.api, job.id, duration)
-                }
+            val kept = concludeScreenRecording(uploads, services.api, job.id, duration)
             val failure = uploadFailure
             if (failure != null) {
                 notifications.post(SAVED_NOTIFICATION_ID, notifications.recordingFailed(failure))
