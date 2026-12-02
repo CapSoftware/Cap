@@ -1,0 +1,91 @@
+name: Probe window shots (throwaway)
+
+on:
+  push:
+    branches:
+      - probe/window-shot-d
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: Window shot probe (macOS)
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust setup
+        uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: aarch64-apple-darwin
+
+      - name: Prepare GPUI dependency
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+
+      - name: Build the app
+        shell: bash
+        run: |
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked \
+            --target aarch64-apple-darwin --bin cap-gpui
+          for frameworks in "$GITHUB_WORKSPACE/apps/desktop-gpui/target/aarch64-apple-darwin/debug/Frameworks" \
+            "$GITHUB_WORKSPACE/apps/desktop-gpui/target/aarch64-apple-darwin/Frameworks"; do
+            mkdir -p "$frameworks"
+            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$frameworks/Spacedrive.framework"
+          done
+
+      - name: Mouse tool
+        run: swiftc -O scripts/probe-window-shot/mouse.swift -o "$RUNNER_TEMP/mouse"
+
+      - name: Permissions
+        run: |
+          set -euo pipefail
+          sudo pmset -a displaysleep 0 sleep 0 || true
+          caffeinate -u -t 2
+          app="$GITHUB_WORKSPACE/apps/desktop-gpui/target/aarch64-apple-darwin/debug/cap-gpui"
+          db="/Library/Application Support/com.apple.TCC/TCC.db"
+          now=$(date +%s)
+          for client in "$app" /bin/bash /usr/sbin/screencapture "$RUNNER_TEMP/mouse" /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener; do
+            for service in kTCCServiceScreenCapture kTCCServiceAccessibility kTCCServicePostEvent; do
+              sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$service','$client',1,2,4,1,'UNUSED',0,$now);"
+            done
+          done
+          sudo killall tccd || true
+          sleep 2
+
+      - name: Probe
+        shell: bash
+        run: |
+          app="$GITHUB_WORKSPACE/apps/desktop-gpui/target/aarch64-apple-darwin/debug/cap-gpui"
+          bash scripts/probe-window-shot/run.sh "$app" "$RUNNER_TEMP/probe" "$RUNNER_TEMP/mouse"
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: window-shot-probe-macos
+          path: |
+            ${{ runner.temp }}/probe/shots
+            ${{ runner.temp }}/probe/png
+            ${{ runner.temp }}/probe/*.log
+            ${{ runner.temp }}/probe/*.txt
+          retention-days: 7
