@@ -85,12 +85,21 @@ screenshot_display = "Bildschirmfoto: Bildschirm"
 screenshot_window = "Bildschirmfoto: Fenster"
 select_mode = "Modus wählen"
 settings = "Einstellungen"
+streaming_mode = "Streaming-Modus"
 take_screenshot = "Bildschirmfoto aufnehmen"
 tooltip_recording = "Cap - Aufnahme beenden"
 upload_logs = "Protokolle hochladen"
 version = "Cap v{version}"
 view_all_recordings = "Alle Aufnahmen anzeigen"
 view_all_screenshots = "Alle Bildschirmfotos anzeigen"
+
+[streaming_mode]
+meeting = "Besprechung"
+note = "Notiz"
+person = "Person"
+recording = "Aufnahme"
+rename_blocked = "Schalten Sie den Streaming-Modus aus, um umzubenennen."
+screenshot = "Bildschirmfoto"
 
 [tray.mode]
 instant = "Instant"
@@ -261,6 +270,11 @@ title = "Datenschutz"
 [settings.general.privacy.telemetry]
 description = "Cap nutzt anonyme Telemetrie, um die Zuverlässigkeit zu verbessern und Fehler zu beheben. Wir erfassen niemals Aufnahmeinhalte, Fenstertitel, Dateipfade oder persönliche Daten."
 label = "Anonyme Telemetrie teilen"
+
+[settings.general.privacy.streaming_mode]
+description = "Blendet Titel, E-Mail-Adressen, Namen und Vorschaubilder in Cap aus, während Sie Ihren Bildschirm teilen. Ihre Dateien und Links bleiben unverändert."
+label = "Streaming-Modus"
+
 [settings.prompt]
 ok = "OK"
 

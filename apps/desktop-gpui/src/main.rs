@@ -119,6 +119,7 @@ mod single_instance;
 mod snapshot;
 mod startup;
 mod store;
+mod streaming_mode;
 mod style_presets;
 mod target_overlay;
 mod target_thumbnails;
@@ -456,6 +457,7 @@ fn main() {
         crate::meetings_ui::documents::bind_keys(cx);
         let general_settings = crate::store::GeneralSettings::load();
         crate::i18n::init(general_settings.ui_language.as_deref());
+        crate::streaming_mode::init(general_settings.streaming_mode);
         crate::theme::init(general_settings.theme, cx);
         platform::follow_system_reduce_motion(cx);
         keylat::install(cx);

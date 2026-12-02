@@ -1424,6 +1424,30 @@ fn when_line(item: &Item, today: NaiveDate) -> String {
     }
 }
 
+fn shown_title(item: &Item) -> String {
+    let kind = match item.kind {
+        ItemKind::Recording => crate::streaming_mode::TitleKind::Recording,
+        ItemKind::Screenshot => crate::streaming_mode::TitleKind::Screenshot,
+        ItemKind::Meeting => crate::streaming_mode::TitleKind::Meeting,
+        ItemKind::Note => crate::streaming_mode::TitleKind::Note,
+    };
+    crate::streaming_mode::title(kind, &item.title).into_owned()
+}
+
+fn shown_excerpt(item: &Item) -> Option<&String> {
+    item.excerpt
+        .as_ref()
+        .filter(|_| !crate::streaming_mode::enabled())
+}
+
+fn first_name(name: &str) -> String {
+    if crate::streaming_mode::enabled() {
+        crate::streaming_mode::contact(name).into_owned()
+    } else {
+        name.split(' ').next().unwrap_or(name).to_string()
+    }
+}
+
 fn meta_line(item: &Item) -> String {
     // A meeting rebuilt from its folder has no details worth listing; say so
     // once instead of a bare "Meeting".
@@ -1439,7 +1463,7 @@ fn meta_line(item: &Item) -> String {
             .people
             .iter()
             .take(2)
-            .map(|p| p.split(' ').next().unwrap_or(p).to_string())
+            .map(|p| first_name(p))
             .collect::<Vec<_>>()
             .join(", ");
         if item.people.len() > 2 {
@@ -1827,6 +1851,7 @@ impl LibraryWindow {
             thumbs::Picture::Loading => None,
             thumbs::Picture::Ready(image) => Some(image),
         };
+        let loaded = image.is_some();
         Some(
             div()
                 .relative()
@@ -1845,7 +1870,12 @@ impl LibraryWindow {
                         .inset_0()
                         .size_full()
                         .object_fit(ObjectFit::Cover)
-                })),
+                }))
+                .children(
+                    loaded
+                        .then(|| crate::streaming_mode::veil(0., style::thumb_well(dark)))
+                        .flatten(),
+                ),
         )
     }
 
@@ -1951,12 +1981,12 @@ impl LibraryWindow {
                         .text_color(p.text)
                         .line_clamp(3)
                         .text_ellipsis()
-                        .child(self.text(item.title.clone())),
+                        .child(self.text(shown_title(item))),
                 )
                 .into_any_element()
         };
         match item.kind {
-            ItemKind::Note => match &item.excerpt {
+            ItemKind::Note => match shown_excerpt(item) {
                 Some(text) => {
                     let line_h = if big { 26. } else { 20. };
                     let lines = (((height - pad * 2.) / line_h).floor() as usize).clamp(1, 8);
@@ -1982,14 +2012,10 @@ impl LibraryWindow {
                 let who = if item.people.is_empty() {
                     item.meeting_app.map(|app| app.name.to_string())
                 } else if item.people.len() == 1 {
-                    Some(item.people[0].clone())
+                    Some(crate::streaming_mode::contact(&item.people[0]).into_owned())
                 } else {
-                    let names: Vec<&str> = item
-                        .people
-                        .iter()
-                        .take(3)
-                        .map(|n| n.split(' ').next().unwrap_or(n))
-                        .collect();
+                    let names: Vec<String> =
+                        item.people.iter().take(3).map(|n| first_name(n)).collect();
                     let extra = item.people.len().saturating_sub(names.len());
                     Some(if extra > 0 {
                         format!("{} +{extra}", names.join(", "))
@@ -2025,7 +2051,7 @@ impl LibraryWindow {
                 let wave_h = if big { 40. } else { 26. };
                 let has_header = header.is_some();
                 let mut surface = surface.children(header);
-                match (&item.excerpt, wave) {
+                match (shown_excerpt(item), wave) {
                     (Some(text), wave) => {
                         let line_h = if big { 24. } else { 19. };
                         let room = height
@@ -2115,9 +2141,9 @@ impl LibraryWindow {
                 .child(img(image).w(px(iw)).h(px(ih)))
                 .into_any_element();
         }
-        let (text, weight) = match (&item.excerpt, item.kind) {
+        let (text, weight) = match (shown_excerpt(item), item.kind) {
             (Some(text), ItemKind::Note) => (text.clone(), FontWeight::NORMAL),
-            _ => (item.title.clone(), FontWeight::SEMIBOLD),
+            _ => (shown_title(item), FontWeight::SEMIBOLD),
         };
         well.px(px(6.))
             .py(px(5.))
@@ -2142,7 +2168,7 @@ impl LibraryWindow {
             .text_size(px(13.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.text)
-            .child(self.text(item.title.clone()));
+            .child(self.text(shown_title(item)));
         let title = if item.pinned {
             div()
                 .flex()
@@ -2168,7 +2194,7 @@ impl LibraryWindow {
             .rounded(px(style::CARD_RADIUS + 4.))
             .cursor_pointer()
             .role(gpui::Role::Button)
-            .aria_label(SharedString::from(item.title.clone()))
+            .aria_label(SharedString::from(shown_title(item)))
             .hover(move |s| s.bg(p.hover))
             .child(self.thumb(item, thumb_h, style::MEDIA_RADIUS))
             .child(title.mt(px(8.)).px(px(4.)))
@@ -2205,7 +2231,7 @@ impl LibraryWindow {
             .rounded(px(10.))
             .cursor_pointer()
             .role(gpui::Role::Button)
-            .aria_label(SharedString::from(item.title.clone()))
+            .aria_label(SharedString::from(shown_title(item)))
             .hover(move |s| s.bg(p.hover))
             .child(leading)
             .child(
@@ -2221,7 +2247,7 @@ impl LibraryWindow {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text)
-                            .child(self.text(item.title.clone())),
+                            .child(self.text(shown_title(item))),
                     )
                     .child(
                         div()
@@ -2322,7 +2348,15 @@ impl LibraryWindow {
                                 .text_size(px(14.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.text)
-                                .child(self.text(next.title.clone())),
+                                .child(
+                                    self.text(
+                                        crate::streaming_mode::title(
+                                            crate::streaming_mode::TitleKind::Meeting,
+                                            &next.title,
+                                        )
+                                        .into_owned(),
+                                    ),
+                                ),
                         )
                         .when(!next.people.is_empty(), |el| {
                             el.child(
@@ -2330,7 +2364,18 @@ impl LibraryWindow {
                                     .truncate()
                                     .text_size(px(12.))
                                     .text_color(p.muted)
-                                    .child(self.text(next.people.join(", "))),
+                                    .child(
+                                        self.text(
+                                            next.people
+                                                .iter()
+                                                .map(|person| {
+                                                    crate::streaming_mode::contact(person)
+                                                        .into_owned()
+                                                })
+                                                .collect::<Vec<_>>()
+                                                .join(", "),
+                                        ),
+                                    ),
                             )
                         }),
                 )
@@ -2469,7 +2514,7 @@ impl LibraryWindow {
                         div()
                             .id(SharedString::from(format!("pin-{i}")))
                             .role(gpui::Role::Button)
-                            .aria_label(SharedString::from(item.title.clone()))
+                            .aria_label(SharedString::from(shown_title(item)))
                             .h(px(32.))
                             .px(px(12.))
                             .flex()
@@ -2487,7 +2532,7 @@ impl LibraryWindow {
                                     .and_then(|app| self.app_icon(app, 16.))
                                     .unwrap_or_else(|| self.kind_mark(item.kind, 13.)),
                             )
-                            .child(self.text(item.title.clone()))
+                            .child(self.text(shown_title(item)))
                             .on_click(cx.listener(move |this, _, _, cx| this.open_item(i, cx)))
                     })),
             );
@@ -2996,7 +3041,7 @@ impl LibraryWindow {
                             .min_w_0()
                             .truncate()
                             .text_color(p.text)
-                            .child(item.title.clone()),
+                            .child(shown_title(item)),
                     )
                     .child(
                         div()

@@ -85,12 +85,21 @@ screenshot_display = "Screenshot Display"
 screenshot_window = "Screenshot Window"
 select_mode = "Select Mode"
 settings = "Settings"
+streaming_mode = "Streaming Mode"
 take_screenshot = "Take a Screenshot"
 tooltip_recording = { text = "Cap - Stop Recording", context = "Windows tray tooltip while a recording runs; clicking the icon stops it." }
 upload_logs = "Upload Logs"
 version = { text = "Cap v{version}", context = "Disabled row showing the app version, for example Cap v0.6.1." }
 view_all_recordings = "View all recordings"
 view_all_screenshots = "View all screenshots"
+
+[streaming_mode]
+meeting = { text = "Meeting", context = "Stands in for a hidden meeting or calendar event title in streaming mode, followed by a short code, for example Meeting 7KQ2." }
+note = { text = "Note", context = "Stands in for a hidden note title in streaming mode, followed by a short code, for example Note 7KQ2." }
+person = { text = "Person", context = "Stands in for a hidden name in streaming mode, followed by a short code, for example Person 7KQ2." }
+recording = { text = "Recording", context = "Stands in for a hidden recording title in streaming mode, followed by a short code, for example Recording 7KQ2." }
+rename_blocked = "Turn off streaming mode to rename."
+screenshot = { text = "Screenshot", context = "Stands in for a hidden screenshot title in streaming mode, followed by a short code, for example Screenshot 7KQ2." }
 
 [tray.mode]
 instant = { text = "Instant", context = "Recording mode name." }
@@ -263,6 +272,11 @@ title = "Privacy"
 [settings.general.privacy.telemetry]
 description = "Cap uses anonymous telemetry to improve reliability and fix bugs. We never collect recording contents, window titles, file paths, or personal information."
 label = "Share anonymous telemetry"
+
+[settings.general.privacy.streaming_mode]
+description = "Hides titles, emails, names and thumbnails in Cap while you share your screen. Your files and links do not change."
+label = "Streaming mode"
+
 [settings.prompt]
 ok = { text = "Ok", context = "The only button of an informational dialog." }
 

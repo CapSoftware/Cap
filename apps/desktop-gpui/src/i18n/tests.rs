@@ -314,6 +314,26 @@ fn english_matches_the_literals_it_replaced() {
             "Play a sound for markers".into(),
         ),
         (
+            tr::settings::general::privacy::streaming_mode::label(),
+            "Streaming mode".into(),
+        ),
+        (
+            tr::settings::general::privacy::streaming_mode::description(),
+            "Hides titles, emails, names and thumbnails in Cap while you share your screen. \
+                             Your files and links do not change."
+                .into(),
+        ),
+        (tr::tray::streaming_mode(), "Streaming Mode".into()),
+        (tr::streaming_mode::meeting(), "Meeting".into()),
+        (tr::streaming_mode::note(), "Note".into()),
+        (tr::streaming_mode::person(), "Person".into()),
+        (tr::streaming_mode::recording(), "Recording".into()),
+        (tr::streaming_mode::screenshot(), "Screenshot".into()),
+        (
+            tr::streaming_mode::rename_blocked(),
+            "Turn off streaming mode to rename.".into(),
+        ),
+        (
             tr::settings::general::recording::keep_drawings::label(),
             "Keep drawings on screen".into(),
         ),

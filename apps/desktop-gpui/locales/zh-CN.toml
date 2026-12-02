@@ -85,12 +85,21 @@ screenshot_display = "截取屏幕"
 screenshot_window = "截取窗口"
 select_mode = "选择模式"
 settings = "设置"
+streaming_mode = "直播模式"
 take_screenshot = "截图"
 tooltip_recording = "Cap - 停止录制"
 upload_logs = "上传日志"
 version = "Cap v{version}"
 view_all_recordings = "查看所有录制"
 view_all_screenshots = "查看所有截图"
+
+[streaming_mode]
+meeting = "会议"
+note = "笔记"
+person = "人员"
+recording = "录制"
+rename_blocked = "关闭直播模式后才能重命名。"
+screenshot = "截图"
 
 [tray.mode]
 instant = "Instant"
@@ -261,6 +270,11 @@ title = "隐私"
 [settings.general.privacy.telemetry]
 description = "Cap 使用匿名遥测数据来提升稳定性并修复问题。我们绝不会收集录制内容、窗口标题、文件路径或任何个人信息。"
 label = "共享匿名遥测数据"
+
+[settings.general.privacy.streaming_mode]
+description = "共享屏幕时，在 Cap 中隐藏标题、邮箱、姓名和缩略图。你的文件和链接不会改变。"
+label = "直播模式"
+
 [settings.prompt]
 ok = "确定"
 

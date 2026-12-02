@@ -58,6 +58,18 @@ pub struct TurnRow {
     pub left_out: bool,
 }
 
+impl TurnRow {
+    /// The label as drawn: a stand-in when it is someone's real name and
+    /// streaming mode is on.
+    pub fn shown_label(&self) -> String {
+        if self.placeholder {
+            self.label.clone()
+        } else {
+            crate::streaming_mode::person(&self.label).into_owned()
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TRow {
     Minute { minute: u64, label: String },
@@ -893,7 +905,7 @@ impl TranscriptView {
             .rev()
             .filter_map(|row| match row {
                 TRow::Turn(turn) if !turn.text.trim().is_empty() => Some((
-                    turn.label.clone(),
+                    turn.shown_label(),
                     match turn.color {
                         None => self.palette.accent,
                         Some(i) => self.palette.speaker(i),
@@ -1658,6 +1670,14 @@ impl TranscriptView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::streaming_mode::enabled() {
+            self.root
+                .update(cx, |root, cx| {
+                    root.show_toast(tr::streaming_mode::rename_blocked(), None, None, cx)
+                })
+                .ok();
+            return;
+        }
         let input = cx.new(|cx| {
             let mut input = TextInputState::single_line(window, cx);
             input.set_text(turn.label.clone(), cx);
@@ -1859,6 +1879,7 @@ impl TranscriptView {
     }
 
     fn finish_rename(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        let name = name.filter(|_| !crate::streaming_mode::enabled());
         let Some(rename) = self.renaming.take() else {
             return;
         };
@@ -1902,7 +1923,7 @@ impl TranscriptView {
             self.root
                 .update(cx, |root, cx| {
                     root.show_toast(
-                        tr::documents::toast::moved_line(&name),
+                        tr::documents::toast::moved_line(&crate::streaming_mode::person(&name)),
                         Some((tr::documents::toast::undo().into(), action)),
                         None,
                         cx,
@@ -1959,7 +1980,7 @@ impl TranscriptView {
                 self.root
                     .update(cx, |root, cx| {
                         root.show_toast(
-                            tr::documents::toast::renamed(&name),
+                            tr::documents::toast::renamed(&crate::streaming_mode::person(&name)),
                             Some((tr::documents::toast::undo().into(), action)),
                             None,
                             cx,
@@ -1969,6 +1990,18 @@ impl TranscriptView {
             }
         }
         self.changed(cx);
+    }
+
+    /// How a label from [`Self::people`] is drawn: hidden while streaming
+    /// unless it is a stand-in such as "Person 2".
+    pub fn shown_name(&self, label: &str) -> String {
+        self.rows
+            .iter()
+            .find_map(|row| match row {
+                TRow::Turn(turn) if turn.label == label => Some(turn.shown_label()),
+                _ => None,
+            })
+            .unwrap_or_else(|| crate::streaming_mode::person(label).into_owned())
     }
 
     /// Everyone heard, by the label the transcript shows and their colour,
@@ -2313,10 +2346,12 @@ impl TranscriptView {
                     .is_none()
                     .then(|| turn.speaker_id.and_then(|id| self.suggestions.get(&id)))
                     .flatten()
-                    .map(|name| tr::documents::transcript::maybe(name));
+                    .map(|name| {
+                        tr::documents::transcript::maybe(&crate::streaming_mode::person(name))
+                    });
                 let label = speaker_badge(
                     SharedString::from(format!("speaker-{index}")),
-                    turn.label.clone(),
+                    turn.shown_label(),
                     hint,
                     color,
                     editing,
@@ -2934,6 +2969,9 @@ impl Element for PageScroll {
 impl Render for TranscriptView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.palette.keyboard = crate::ui::keyboard_nav::active(window, cx);
+        if crate::streaming_mode::enabled() && self.renaming.is_some() {
+            self.finish_rename(None, cx);
+        }
         // The window redraws when it gains or loses focus; lines finished
         // while it was in the background (or the transcript was collapsed)
         // are not read on return. What is there on return is noted right
@@ -3225,7 +3263,8 @@ pub(super) fn not_me_message(
                 })
             })
         });
-        tr::documents::toast::moved_line(&name.unwrap_or_default()).into()
+        let name = name.unwrap_or_default();
+        tr::documents::toast::moved_line(&crate::streaming_mode::person(&name)).into()
     })
 }
 
