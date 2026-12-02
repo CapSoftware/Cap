@@ -897,6 +897,19 @@ impl Render for PreviewView {
 const BAND_BG: u32 = 0x141414ff;
 /// The system accent, as the reference draws it.
 const BLUE: u32 = 0x0a84ffff;
+
+/// `CAP_GPUI_CAPTURE_HISTORY_ACCENT=0179fd` tries another accent from the
+/// parity rig. Debug builds only.
+fn blue() -> u32 {
+    static ACCENT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ACCENT.get_or_init(|| {
+        cfg!(debug_assertions)
+            .then(|| std::env::var("CAP_GPUI_CAPTURE_HISTORY_ACCENT").ok())
+            .flatten()
+            .and_then(|hex| u32::from_str_radix(hex.trim_start_matches('#'), 16).ok())
+            .map_or(BLUE, |rgb| (rgb << 8) | 0xff)
+    })
+}
 const BAND_RADIUS: f32 = 20.;
 /// Over the native material: the popover material alone reads a few levels
 /// lighter than the reference over the same page.
@@ -1722,7 +1735,7 @@ impl HistoryView {
                         })
                         .when(enabled, |row| {
                             row.cursor_pointer()
-                                .hover(|row| row.bg(rgba(BLUE)))
+                                .hover(|row| row.bg(rgba(blue())))
                                 .on_click(cx.listener(move |this, _, _, cx| this.run(action, cx)))
                         })
                         .child(div().w(px(12.)).when(checked, |mark| mark.child("✓")))
@@ -1833,7 +1846,7 @@ impl HistoryView {
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
                     .when(selected, |pill| {
-                        pill.bg(rgba(BLUE)).text_color(rgba(0xffffffff))
+                        pill.bg(rgba(blue())).text_color(rgba(0xffffffff))
                     })
                     .when(!selected, |pill| {
                         pill.bg(rgba(PILL_FILL))
@@ -1894,7 +1907,7 @@ impl HistoryView {
                 .items_center()
                 .gap(px(5.))
                 .rounded_full()
-                .bg(rgba(BLUE))
+                .bg(rgba(blue()))
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgba(0xffffffff))
@@ -1934,7 +1947,7 @@ impl HistoryView {
                     .rounded(px(OUTLINE_RADIUS))
                     .border(px(OUTLINE))
                     .border_color(if selected {
-                        rgba(BLUE)
+                        rgba(blue())
                     } else {
                         rgba(0x00000000)
                     })
