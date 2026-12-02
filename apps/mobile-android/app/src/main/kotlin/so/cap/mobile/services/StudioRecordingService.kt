@@ -236,7 +236,7 @@ class StudioRecordingService : Service() {
                         scope,
                         clock,
                         onPauseToggle = ::togglePause,
-                        onStop = { stop(ScreenRecordingStop.APP) },
+                        onStop = { stop(ScreenRecordingStop.OVERLAY) },
                     )
                     .takeIf { it.show(withCamera = false) }
         }

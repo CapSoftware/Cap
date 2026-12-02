@@ -253,7 +253,7 @@ class ScreenRecordingService : Service() {
                         scope,
                         clock,
                         onPauseToggle = ::togglePause,
-                        onStop = { stop(ScreenRecordingStop.APP) },
+                        onStop = { stop(ScreenRecordingStop.OVERLAY) },
                     )
                     .takeIf { it.show(withCamera = bubble) }
         }
@@ -364,6 +364,11 @@ class ScreenRecordingService : Service() {
                 reason == ScreenRecordingStop.APP || reason == ScreenRecordingStop.NOTIFICATION
             ) {
                 services.recordingCoordinator.screenRecordingTooShort()
+            } else if (reason == ScreenRecordingStop.OVERLAY) {
+                notifications.post(
+                    SAVED_NOTIFICATION_ID,
+                    notifications.recordingFailed(getString(R.string.screen_recording_too_short)),
+                )
             } else if (reason == ScreenRecordingStop.FAILED) {
                 notifications.post(
                     SAVED_NOTIFICATION_ID,

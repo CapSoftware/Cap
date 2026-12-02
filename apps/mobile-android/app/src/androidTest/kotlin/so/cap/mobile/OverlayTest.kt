@@ -1,6 +1,8 @@
 package so.cap.mobile
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -488,6 +490,31 @@ class OverlayTest {
         }
     }
 
+    @Test
+    fun stoppingFromThePillOutsideCapSaysTheRecordingIsSaved() {
+        overlay(allowed = true)
+        startInstant()
+        device.pressHome()
+        await { relay.stored.containsKey("segments/video/segment_002.m4s") }
+
+        tap(STOP)
+        waitFor { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
+
+        await { postedTexts().contains(SAVED) }
+        notificationManager().cancelAll()
+    }
+
+    private fun notificationManager(): NotificationManager =
+        app.getSystemService(NotificationManager::class.java)
+
+    private fun postedTexts(): List<String> =
+        notificationManager().activeNotifications.flatMap {
+            listOfNotNull(
+                it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+                it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            )
+        }
+
     private fun window(title: String): String? =
         shell("dumpsys window windows").split(Regex("\\n  Window #")).singleOrNull {
             it.lineSequence().first().contains(title)
@@ -631,6 +658,7 @@ class OverlayTest {
         const val DRAG_SPEED = 400
         const val BUBBLE_WINDOW = "Cap camera bubble"
         const val CONTROLS_WINDOW = "Cap recording controls"
+        const val SAVED = "Your recording is saved"
         val FRAME = Regex("(?:mFrame| frame)=\\[(-?\\d+),(-?\\d+)\\]\\[(-?\\d+),(-?\\d+)\\]")
         val ENTIRE_SCREEN: Pattern =
             Pattern.compile("(Share )?(Entire|Full) screen", Pattern.CASE_INSENSITIVE)
