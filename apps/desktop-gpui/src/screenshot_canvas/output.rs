@@ -670,9 +670,12 @@ mod tests {
             let read = image::open(&path).unwrap();
             assert_eq!((read.width(), read.height()), (8, 4), "{format:?}");
         }
-        // JPEG has no alpha: the clear pixel lands on white.
-        let jpeg = image::open(dir.path().join("out.jpg")).unwrap().to_rgb8();
-        assert!(jpeg.get_pixel(0, 0).0.iter().all(|c| *c > 230));
+        // JPEG has no alpha: clear pixels land on white.
+        let clear = RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 0]));
+        let clear_path = dir.path().join("clear.jpg");
+        write_image(&clear, SaveFormat::Jpeg, &clear_path).unwrap();
+        let jpeg = image::open(&clear_path).unwrap().to_rgb8();
+        assert!(jpeg.pixels().all(|p| p.0.iter().all(|c| *c > 245)));
         assert!(write_image(&image, SaveFormat::Project, &dir.path().join("x")).is_err());
     }
 
