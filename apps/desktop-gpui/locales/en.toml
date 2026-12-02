@@ -1941,7 +1941,6 @@ circle = "Circle"
 draw = "Draw"
 mask = "Mask"
 rectangle = "Rectangle"
-select = "Select"
 text_label = "Text"
 
 [transcription.download]
@@ -5177,3 +5176,85 @@ remember_description = "Open with last time's area already selected."
 sentence = "Select an area with every capture mode at hand."
 shortcut = "All-In-One"
 title = "All-In-One"
+
+[screenshot_tools.arrow]
+curved = "Curved"
+double = "Double"
+fancy = "Fancy"
+standard = "Standard"
+
+[screenshot_tools.color]
+custom = "Custom…"
+black = "Black"
+blue = "Blue"
+eyedropper = "Pick a color from the screen"
+favorites_full = "You've reached the limit of saved colors. Remove one to add another."
+green = "Green"
+orange = "Orange"
+pink = "Pink"
+purple = "Purple"
+red = "Red"
+remove_hint = "Option-click to remove"
+save_color = "Save color"
+teal = "Teal"
+white = "White"
+yellow = "Yellow"
+
+[screenshot_tools.control]
+arrow_style = "Arrow style"
+color = "Color"
+counter_style = "Counter style"
+lock_canvas = "Lock canvas"
+points = { text = "{size} pt", context = "A text size in the screenshot editor, for example 30 pt. {size} is a whole number." }
+redact_style = "Redaction style"
+size_label = "Size"
+spotlight_shape = "Spotlight shape"
+text_style = "Text style"
+
+[screenshot_tools.counter]
+size_label = "Size:"
+starting_number = "Starting number:"
+
+[screenshot_tools.redact]
+black_out = "Black Out"
+pixelate = "Pixelate"
+secure_blur = "Blur (secure)"
+smooth_blur = "Blur (smooth)"
+
+[screenshot_tools.settings]
+description = "How the screenshot editor's tools draw."
+draw_shadow = "Draw shadow on objects"
+inverse_arrow = "Inverse arrow direction"
+inverse_arrow_description = "Press Option while drawing to invert the behavior."
+show_color_names = "Show color names"
+smooth_drawing = "Smooth drawing"
+title = "Annotate"
+
+[screenshot_tools.spotlight]
+ellipse = "Ellipse"
+rectangle = "Rectangle"
+rounded_rectangle = "Rounded Rectangle"
+
+[screenshot_tools.text_styles]
+boxed = "Box"
+mono = "Mono"
+mono_box = "Mono Box"
+outlined = "Outlined"
+rounded = "Rounded"
+rounded_box = "Rounded Box"
+sample = "Text"
+standard = "Standard"
+
+[screenshot_tools.tool]
+arrow = "Arrow"
+counter = "Counter"
+draw = "Draw"
+ellipse = "Ellipse"
+filled_rectangle = "Filled Rectangle"
+highlighter = "Highlighter"
+line = "Line"
+move_tool = "Move"
+rectangle = "Rectangle"
+redact = "Redact"
+spotlight = "Spotlight"
+text_tool = "Text"

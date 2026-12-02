@@ -122,6 +122,7 @@ mod screenshot_export;
 mod screenshot_output;
 mod screenshot_shortcuts;
 mod screenshot_tool_window;
+mod screenshot_tools;
 mod script_text;
 mod scroll_stitch;
 mod scrolling_capture;

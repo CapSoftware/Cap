@@ -574,6 +574,122 @@ fn sample_horizontal_general(src_row: &[f32], dst_row: &mut [u8], axis: &AxisSam
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Redaction {
+    #[default]
+    Legacy,
+    NoisyPixelate,
+    SecureBlur,
+}
+
+pub fn redact_filter(
+    rgba: &[u8],
+    frame_width: u32,
+    frame_height: u32,
+    region: (u32, u32, u32, u32),
+    redaction: Redaction,
+    level: f64,
+    seed: u64,
+) -> Option<image::RgbaImage> {
+    if redaction == Redaction::Legacy {
+        return mask_filter(rgba, frame_width, frame_height, region, true, level);
+    }
+    if frame_width == 0 || frame_height == 0 {
+        return None;
+    }
+    let stride = frame_width as usize * 4;
+    if rgba.len() < stride * frame_height as usize {
+        return None;
+    }
+    let (x0, y0, width, height) = region;
+    if x0.saturating_add(width) > frame_width || y0.saturating_add(height) > frame_height {
+        return None;
+    }
+    let block = match redaction {
+        Redaction::SecureBlur => ((level / 2.).round() as u32).max(2),
+        _ => (level.round() as u32).max(2),
+    };
+    let pixelated = noisy_pixelate(rgba, stride, region, block, seed);
+    if redaction == Redaction::SecureBlur {
+        let bytes = pixelated.into_raw();
+        return blur_triangle(
+            &bytes,
+            width as usize * 4,
+            0,
+            0,
+            width,
+            height,
+            level.max(8.),
+        );
+    }
+    Some(pixelated)
+}
+
+pub const REDACT_NOISE: i32 = 28;
+
+fn splitmix64(mut value: u64) -> u64 {
+    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^ (value >> 31)
+}
+
+pub fn redact_noise(seed: u64, block_x: u32, block_y: u32, channel: u32) -> i32 {
+    let key = seed
+        ^ (u64::from(block_x) << 40)
+        ^ (u64::from(block_y) << 16)
+        ^ u64::from(channel);
+    let span = (REDACT_NOISE * 2 + 1) as u64;
+    (splitmix64(key) % span) as i32 - REDACT_NOISE
+}
+
+fn noisy_pixelate(
+    rgba: &[u8],
+    stride: usize,
+    (x0, y0, width, height): (u32, u32, u32, u32),
+    block: u32,
+    seed: u64,
+) -> image::RgbaImage {
+    let mut out = image::RgbaImage::new(width, height);
+    let mut by = 0;
+    while by < height {
+        let bh = block.min(height - by);
+        let mut bx = 0;
+        while bx < width {
+            let bw = block.min(width - bx);
+            let mut sum = [0u64; 4];
+            for y in by..by + bh {
+                let row = (y0 + y) as usize * stride;
+                for x in bx..bx + bw {
+                    let at = row + (x0 + x) as usize * 4;
+                    for channel in 0..4 {
+                        sum[channel] += u64::from(rgba[at + channel]);
+                    }
+                }
+            }
+            let count = u64::from(bw * bh).max(1);
+            let mut color = [0u8; 4];
+            for channel in 0..4 {
+                let average = (sum[channel] / count) as i32;
+                color[channel] = if channel == 3 {
+                    average as u8
+                } else {
+                    (average + redact_noise(seed, bx / block, by / block, channel as u32))
+                        .clamp(0, 255) as u8
+                };
+            }
+            for y in by..by + bh {
+                for x in bx..bx + bw {
+                    out.put_pixel(x, y, image::Rgba(color));
+                }
+            }
+            bx += block;
+        }
+        by += block;
+    }
+    out
+}
+
 fn pixelate_region(
     rgba: &[u8],
     stride: usize,
@@ -614,6 +730,92 @@ fn nearest_sample(output: u32, input: u32, output_size: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn gradient(width: u32, height: u32) -> Vec<u8> {
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                rgba.extend_from_slice(&[(x * 7 % 256) as u8, (y * 5 % 256) as u8, 90, 255]);
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn a_noisy_pixelate_fills_each_block_with_one_colour_off_its_average() {
+        let rgba = gradient(40, 30);
+        let out = redact_filter(&rgba, 40, 30, (4, 2, 24, 16), Redaction::NoisyPixelate, 8., 7)
+            .unwrap();
+        assert_eq!((out.width(), out.height()), (24, 16));
+        for (bx, by) in [(0u32, 0u32), (8, 8), (16, 0)] {
+            let first = *out.get_pixel(bx, by);
+            for y in by..by + 8 {
+                for x in bx..bx + 8 {
+                    assert_eq!(*out.get_pixel(x, y), first);
+                }
+            }
+            let mut sum = [0i32; 3];
+            for y in by..by + 8 {
+                for x in bx..bx + 8 {
+                    let at = (((2 + y) * 40 + 4 + x) * 4) as usize;
+                    for channel in 0..3 {
+                        sum[channel] += i32::from(rgba[at + channel]);
+                    }
+                }
+            }
+            for channel in 0..3 {
+                let average = sum[channel] / 64;
+                let delta = i32::from(first[channel]) - average;
+                assert!(delta.abs() <= REDACT_NOISE, "{delta}");
+            }
+            assert_eq!(first[3], 255);
+        }
+    }
+
+    #[test]
+    fn the_noise_is_stable_per_seed_and_differs_between_seeds() {
+        let rgba = gradient(32, 32);
+        let run = |seed| {
+            redact_filter(&rgba, 32, 32, (0, 0, 32, 32), Redaction::NoisyPixelate, 8., seed)
+                .unwrap()
+                .into_raw()
+        };
+        assert_eq!(run(1), run(1));
+        assert_ne!(run(1), run(2));
+        let spread: std::collections::HashSet<i32> =
+            (0..64).map(|x| redact_noise(3, x, 0, 0)).collect();
+        assert!(spread.len() > 16);
+    }
+
+    #[test]
+    fn a_secure_blur_leaves_no_block_edges_and_no_source_pixels() {
+        let rgba = gradient(48, 48);
+        let pixelated =
+            redact_filter(&rgba, 48, 48, (0, 0, 48, 48), Redaction::NoisyPixelate, 16., 5)
+                .unwrap();
+        let secure =
+            redact_filter(&rgba, 48, 48, (0, 0, 48, 48), Redaction::SecureBlur, 16., 5).unwrap();
+        assert_eq!((secure.width(), secure.height()), (48, 48));
+        assert_ne!(secure.as_raw(), pixelated.as_raw());
+        assert_ne!(secure.as_raw().as_slice(), rgba.as_slice());
+    }
+
+    #[test]
+    fn a_region_past_the_frame_is_refused() {
+        let rgba = gradient(16, 16);
+        assert!(
+            redact_filter(&rgba, 16, 16, (10, 0, 10, 4), Redaction::NoisyPixelate, 4., 1).is_none()
+        );
+    }
+
+    #[test]
+    fn the_legacy_redaction_is_the_original_pixelate() {
+        let rgba = gradient(20, 20);
+        let legacy =
+            redact_filter(&rgba, 20, 20, (0, 0, 20, 20), Redaction::Legacy, 5., 9).unwrap();
+        let original = mask_filter(&rgba, 20, 20, (0, 0, 20, 20), true, 5.).unwrap();
+        assert_eq!(legacy.as_raw(), original.as_raw());
+    }
 
     fn reference_pixelate(
         rgba: &[u8],

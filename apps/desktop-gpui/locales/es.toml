@@ -1939,7 +1939,6 @@ circle = "Círculo"
 draw = "Dibujar"
 mask = "Máscara"
 rectangle = "Rectángulo"
-select = "Seleccionar"
 text_label = "Texto"
 
 [transcription.download]
@@ -5175,3 +5174,85 @@ remember_description = "Abrir con el área de la última vez ya seleccionada."
 sentence = "Seleccionar un área con todos los modos de captura a mano."
 shortcut = "All-In-One"
 title = "All-In-One"
+
+[screenshot_tools.arrow]
+curved = "Curva"
+double = "Doble"
+fancy = "Elegante"
+standard = "Estándar"
+
+[screenshot_tools.color]
+custom = "Personalizado…"
+black = "Negro"
+blue = "Azul"
+eyedropper = "Tomar un color de la pantalla"
+favorites_full = "Has alcanzado el límite de colores guardados. Quita uno para añadir otro."
+green = "Verde"
+orange = "Naranja"
+pink = "Rosa"
+purple = "Morado"
+red = "Rojo"
+remove_hint = "Haz clic con Opción para quitarlo"
+save_color = "Guardar color"
+teal = "Turquesa"
+white = "Blanco"
+yellow = "Amarillo"
+
+[screenshot_tools.control]
+arrow_style = "Estilo de flecha"
+color = "Color"
+counter_style = "Estilo del contador"
+lock_canvas = "Bloquear lienzo"
+points = "{size} pt"
+redact_style = "Estilo de ocultación"
+size_label = "Tamaño"
+spotlight_shape = "Forma del foco"
+text_style = "Estilo de texto"
+
+[screenshot_tools.counter]
+size_label = "Tamaño:"
+starting_number = "Número inicial:"
+
+[screenshot_tools.redact]
+black_out = "Tapar en negro"
+pixelate = "Pixelar"
+secure_blur = "Desenfoque (seguro)"
+smooth_blur = "Desenfoque (suave)"
+
+[screenshot_tools.settings]
+description = "Cómo dibujan las herramientas del editor de capturas."
+draw_shadow = "Sombra en los objetos"
+inverse_arrow = "Invertir dirección de la flecha"
+inverse_arrow_description = "Mantén Opción al dibujar para invertir el comportamiento."
+show_color_names = "Mostrar nombres de colores"
+smooth_drawing = "Dibujo suavizado"
+title = "Anotar"
+
+[screenshot_tools.spotlight]
+ellipse = "Elipse"
+rectangle = "Rectángulo"
+rounded_rectangle = "Rectángulo redondeado"
+
+[screenshot_tools.text_styles]
+boxed = "Caja"
+mono = "Mono"
+mono_box = "Caja mono"
+outlined = "Contorno"
+rounded = "Redondeado"
+rounded_box = "Caja redondeada"
+sample = "Texto"
+standard = "Estándar"
+
+[screenshot_tools.tool]
+arrow = "Flecha"
+counter = "Contador"
+draw = "Dibujar"
+ellipse = "Elipse"
+filled_rectangle = "Rectángulo relleno"
+highlighter = "Resaltador"
+line = "Línea"
+move_tool = "Mover"
+rectangle = "Rectángulo"
+redact = "Ocultar"
+spotlight = "Foco"
+text_tool = "Texto"

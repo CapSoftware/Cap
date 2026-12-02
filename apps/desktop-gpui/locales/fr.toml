@@ -1939,7 +1939,6 @@ circle = "Cercle"
 draw = "Dessin"
 mask = "Masque"
 rectangle = "Rectangle"
-select = "Sélection"
 text_label = "Texte"
 
 [transcription.download]
@@ -5175,3 +5174,85 @@ remember_description = "Ouvrir avec la zone de la dernière fois déjà sélecti
 sentence = "Sélectionner une zone avec tous les modes de capture à portée de main."
 shortcut = "All-In-One"
 title = "All-In-One"
+
+[screenshot_tools.arrow]
+curved = "Courbe"
+double = "Double"
+fancy = "Élégante"
+standard = "Standard"
+
+[screenshot_tools.color]
+custom = "Personnalisée…"
+black = "Noir"
+blue = "Bleu"
+eyedropper = "Prélever une couleur à l'écran"
+favorites_full = "Vous avez atteint la limite de couleurs enregistrées. Retirez-en une pour en ajouter une autre."
+green = "Vert"
+orange = "Orange"
+pink = "Rose"
+purple = "Violet"
+red = "Rouge"
+remove_hint = "Option-clic pour retirer"
+save_color = "Enregistrer la couleur"
+teal = "Turquoise"
+white = "Blanc"
+yellow = "Jaune"
+
+[screenshot_tools.control]
+arrow_style = "Style de flèche"
+color = "Couleur"
+counter_style = "Style du compteur"
+lock_canvas = "Verrouiller le canevas"
+points = "{size} pt"
+redact_style = "Style de masquage"
+size_label = "Taille"
+spotlight_shape = "Forme du projecteur"
+text_style = "Style de texte"
+
+[screenshot_tools.counter]
+size_label = "Taille :"
+starting_number = "Numéro de départ :"
+
+[screenshot_tools.redact]
+black_out = "Noircir"
+pixelate = "Pixeliser"
+secure_blur = "Flou (sûr)"
+smooth_blur = "Flou (doux)"
+
+[screenshot_tools.settings]
+description = "Comment dessinent les outils de l'éditeur de captures."
+draw_shadow = "Ombre sous les objets"
+inverse_arrow = "Inverser le sens des flèches"
+inverse_arrow_description = "Maintenez Option en dessinant pour inverser le comportement."
+show_color_names = "Afficher le nom des couleurs"
+smooth_drawing = "Dessin lissé"
+title = "Annoter"
+
+[screenshot_tools.spotlight]
+ellipse = "Ellipse"
+rectangle = "Rectangle"
+rounded_rectangle = "Rectangle arrondi"
+
+[screenshot_tools.text_styles]
+boxed = "Encadré"
+mono = "Mono"
+mono_box = "Encadré mono"
+outlined = "Contour"
+rounded = "Arrondi"
+rounded_box = "Encadré arrondi"
+sample = "Texte"
+standard = "Standard"
+
+[screenshot_tools.tool]
+arrow = "Flèche"
+counter = "Compteur"
+draw = "Dessin"
+ellipse = "Ellipse"
+filled_rectangle = "Rectangle plein"
+highlighter = "Surligneur"
+line = "Ligne"
+move_tool = "Déplacer"
+rectangle = "Rectangle"
+redact = "Masquer"
+spotlight = "Projecteur"
+text_tool = "Texte"

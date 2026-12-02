@@ -1939,7 +1939,6 @@ circle = "सर्कल"
 draw = "ड्रॉ"
 mask = "मास्क"
 rectangle = "रेक्टेंगल"
-select = "चुनें"
 text_label = "टेक्स्ट"
 
 [transcription.download]
@@ -5175,3 +5174,85 @@ remember_description = "पिछली बार का क्षेत्र �
 sentence = "हर कैप्चर मोड के साथ क्षेत्र चुनें।"
 shortcut = "All-In-One"
 title = "All-In-One"
+
+[screenshot_tools.arrow]
+curved = "घुमावदार"
+double = "दोहरा"
+fancy = "सजावटी"
+standard = "मानक"
+
+[screenshot_tools.color]
+custom = "कस्टम…"
+black = "काला"
+blue = "नीला"
+eyedropper = "स्क्रीन से रंग चुनें"
+favorites_full = "सहेजे गए रंगों की सीमा पूरी हो गई है। नया जोड़ने के लिए कोई एक हटाएँ।"
+green = "हरा"
+orange = "नारंगी"
+pink = "गुलाबी"
+purple = "बैंगनी"
+red = "लाल"
+remove_hint = "हटाने के लिए Option-क्लिक करें"
+save_color = "रंग सहेजें"
+teal = "टील"
+white = "सफ़ेद"
+yellow = "पीला"
+
+[screenshot_tools.control]
+arrow_style = "तीर की शैली"
+color = "रंग"
+counter_style = "काउंटर शैली"
+lock_canvas = "कैनवस लॉक करें"
+points = "{size} pt"
+redact_style = "छिपाने की शैली"
+size_label = "आकार"
+spotlight_shape = "स्पॉटलाइट का आकार"
+text_style = "टेक्स्ट शैली"
+
+[screenshot_tools.counter]
+size_label = "आकार:"
+starting_number = "शुरुआती संख्या:"
+
+[screenshot_tools.redact]
+black_out = "काला करें"
+pixelate = "पिक्सलेट"
+secure_blur = "धुंधला (सुरक्षित)"
+smooth_blur = "धुंधला (मुलायम)"
+
+[screenshot_tools.settings]
+description = "स्क्रीनशॉट एडिटर के टूल कैसे बनाते हैं।"
+draw_shadow = "ऑब्जेक्ट पर छाया"
+inverse_arrow = "तीर की दिशा उलटें"
+inverse_arrow_description = "बनाते समय Option दबाकर व्यवहार उलटें।"
+show_color_names = "रंगों के नाम दिखाएँ"
+smooth_drawing = "स्मूद ड्रॉइंग"
+title = "एनोटेट"
+
+[screenshot_tools.spotlight]
+ellipse = "दीर्घवृत्त"
+rectangle = "आयत"
+rounded_rectangle = "गोल कोनों वाला आयत"
+
+[screenshot_tools.text_styles]
+boxed = "बॉक्स"
+mono = "मोनो"
+mono_box = "मोनो बॉक्स"
+outlined = "आउटलाइन"
+rounded = "गोल"
+rounded_box = "गोल बॉक्स"
+sample = "टेक्स्ट"
+standard = "मानक"
+
+[screenshot_tools.tool]
+arrow = "तीर"
+counter = "काउंटर"
+draw = "ड्रॉ"
+ellipse = "दीर्घवृत्त"
+filled_rectangle = "भरा हुआ आयत"
+highlighter = "हाइलाइटर"
+line = "रेखा"
+move_tool = "खिसकाएँ"
+rectangle = "आयत"
+redact = "छिपाएँ"
+spotlight = "स्पॉटलाइट"
+text_tool = "टेक्स्ट"

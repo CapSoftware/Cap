@@ -2772,6 +2772,7 @@ impl SettingsWindow {
             )
             .into_any_element(),
         );
+        sections.push(self.render_annotate_settings(cx));
         sections.extend(crate::pinned_screenshots::settings::section(self, cx));
         sections
     }
@@ -5688,6 +5689,7 @@ fn format_project_name(template: &str) -> String {
 }
 
 mod screenshot_output_page;
+mod annotate_page;
 #[cfg(test)]
 mod server_change_tests;
 

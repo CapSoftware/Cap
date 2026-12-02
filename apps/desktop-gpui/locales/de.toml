@@ -1939,7 +1939,6 @@ circle = "Kreis"
 draw = "Zeichnen"
 mask = "Maske"
 rectangle = "Rechteck"
-select = "Auswählen"
 text_label = "Text"
 
 [transcription.download]
@@ -5175,3 +5174,85 @@ remember_description = "Mit dem zuletzt gewählten Bereich öffnen."
 sentence = "Bereich mit allen Aufnahmemodi zur Hand auswählen."
 shortcut = "All-In-One"
 title = "All-In-One"
+
+[screenshot_tools.arrow]
+curved = "Gebogen"
+double = "Doppelt"
+fancy = "Elegant"
+standard = "Standard"
+
+[screenshot_tools.color]
+custom = "Eigene…"
+black = "Schwarz"
+blue = "Blau"
+eyedropper = "Farbe vom Bildschirm aufnehmen"
+favorites_full = "Du hast die maximale Anzahl gespeicherter Farben erreicht. Entferne eine, um eine neue hinzuzufügen."
+green = "Grün"
+orange = "Orange"
+pink = "Pink"
+purple = "Lila"
+red = "Rot"
+remove_hint = "Zum Entfernen mit Wahltaste klicken"
+save_color = "Farbe speichern"
+teal = "Türkis"
+white = "Weiß"
+yellow = "Gelb"
+
+[screenshot_tools.control]
+arrow_style = "Pfeilstil"
+color = "Farbe"
+counter_style = "Zählerstil"
+lock_canvas = "Leinwand sperren"
+points = "{size} pt"
+redact_style = "Schwärzungsstil"
+size_label = "Größe"
+spotlight_shape = "Spotlight-Form"
+text_style = "Textstil"
+
+[screenshot_tools.counter]
+size_label = "Größe:"
+starting_number = "Startnummer:"
+
+[screenshot_tools.redact]
+black_out = "Schwärzen"
+pixelate = "Verpixeln"
+secure_blur = "Unschärfe (sicher)"
+smooth_blur = "Unschärfe (weich)"
+
+[screenshot_tools.settings]
+description = "Wie die Werkzeuge des Screenshot-Editors zeichnen."
+draw_shadow = "Schatten unter Objekten"
+inverse_arrow = "Pfeilrichtung umkehren"
+inverse_arrow_description = "Halte beim Zeichnen die Wahltaste gedrückt, um das Verhalten umzukehren."
+show_color_names = "Farbnamen anzeigen"
+smooth_drawing = "Glattes Zeichnen"
+title = "Annotieren"
+
+[screenshot_tools.spotlight]
+ellipse = "Ellipse"
+rectangle = "Rechteck"
+rounded_rectangle = "Abgerundetes Rechteck"
+
+[screenshot_tools.text_styles]
+boxed = "Box"
+mono = "Mono"
+mono_box = "Mono-Box"
+outlined = "Umrandet"
+rounded = "Abgerundet"
+rounded_box = "Runde Box"
+sample = "Text"
+standard = "Standard"
+
+[screenshot_tools.tool]
+arrow = "Pfeil"
+counter = "Zähler"
+draw = "Zeichnen"
+ellipse = "Ellipse"
+filled_rectangle = "Gefülltes Rechteck"
+highlighter = "Textmarker"
+line = "Linie"
+move_tool = "Bewegen"
+rectangle = "Rechteck"
+redact = "Schwärzen"
+spotlight = "Spotlight"
+text_tool = "Text"
