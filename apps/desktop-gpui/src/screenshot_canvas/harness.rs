@@ -12,6 +12,13 @@
 //! - `align=<col><row>`: pick an alignment cell (for example `00`)
 //! - `ratio=<index>`: pick a background ratio row
 //! - `save=<png|jpeg|webp|heic>:<dir>`: save without a dialog into `dir`
+//! - `panel`: toggle the background panel
+//! - `cancel`: leave Crop & Resize without cropping
+//! - `copy`, `done`: the bottom bar's Copy, and Done
+//! - `wait=<ms>`: an extra pause before the next step
+//!
+//! With `EVLOG` set, each step appends `<host seconds> <step>` on the mach
+//! host clock, the clock the motion tools' recorder stamps frames with.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -37,6 +44,11 @@ pub enum Step {
     Align(u8, u8),
     Ratio(usize),
     Save(super::output::SaveFormat, PathBuf),
+    Panel,
+    Cancel,
+    Copy,
+    Done,
+    Wait(u64),
 }
 
 pub fn parse(spec: &str) -> Vec<Step> {
@@ -51,6 +63,11 @@ pub fn parse(spec: &str) -> Vec<Step> {
                 "rotate" => Step::Rotate,
                 "flip" => Step::Flip,
                 "commit" => Step::Commit,
+                "panel" => Step::Panel,
+                "cancel" => Step::Cancel,
+                "copy" => Step::Copy,
+                "done" => Step::Done,
+                "wait" => Step::Wait(value.parse().ok()?),
                 "add" if !value.is_empty() => Step::Add(PathBuf::from(value)),
                 "move" => Step::Move(match value {
                     "top" => Side::Top,
@@ -79,6 +96,38 @@ pub fn parse(spec: &str) -> Vec<Step> {
         .collect()
 }
 
+fn mark(step: &Step) {
+    let Ok(path) = std::env::var("EVLOG") else {
+        return;
+    };
+    let Some(seconds) = host_seconds() else {
+        return;
+    };
+    let label = format!("{step:?}").to_ascii_lowercase();
+    let label: String = label.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+    use std::io::Write as _;
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{seconds:.6} {label}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn host_seconds() -> Option<f64> {
+    let mut info = libc::mach_timebase_info { numer: 0, denom: 0 };
+    let ticks = unsafe {
+        libc::mach_timebase_info(&mut info);
+        libc::mach_absolute_time()
+    };
+    (info.denom != 0)
+        .then(|| ticks as f64 * f64::from(info.numer) / f64::from(info.denom) / 1e9)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn host_seconds() -> Option<f64> {
+    None
+}
+
 impl ScreenshotEditorWindow {
     pub(crate) fn start_canvas_harness(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(spec) = std::env::var(ENV) else {
@@ -90,6 +139,10 @@ impl ScreenshotEditorWindow {
         }
         cx.spawn_in(window, async move |this, cx| {
             for step in steps {
+                if let Step::Wait(ms) = step {
+                    cx.background_executor().timer(Duration::from_millis(ms)).await;
+                    continue;
+                }
                 cx.background_executor().timer(STEP_GAP).await;
                 for _ in 0..40 {
                     let busy = this
@@ -101,6 +154,7 @@ impl ScreenshotEditorWindow {
                     cx.background_executor().timer(Duration::from_millis(250)).await;
                 }
                 tracing::info!(?step, "canvas harness step");
+                mark(&step);
                 if this
                     .update_in(cx, |this, window, cx| this.run_harness_step(step, window, cx))
                     .is_err()
@@ -155,6 +209,11 @@ impl ScreenshotEditorWindow {
             }
             Step::Ratio(index) => self.commit_background_ratio(index, window, cx),
             Step::Save(format, dir) => self.harness_save(format, dir, window, cx),
+            Step::Panel => self.toggle_background_panel(window, cx),
+            Step::Cancel => self.cancel_crop_mode(window, cx),
+            Step::Copy => self.copy_output(window, cx),
+            Step::Done => self.save_and_close(window, cx),
+            Step::Wait(_) => {}
         }
         cx.notify();
     }
@@ -214,8 +273,10 @@ mod tests {
 
     #[test]
     fn steps_parse_in_order_and_skip_unknown_ones() {
-        let steps = parse("background,crop,expand,nope,commit,add=/tmp/a.png,move=right,align=02,ratio=3,save=jpeg:/tmp/out");
-        assert_eq!(steps.len(), 9);
+        let steps = parse("background,crop,expand,nope,commit,add=/tmp/a.png,move=right,align=02,ratio=3,save=jpeg:/tmp/out,wait=250,done");
+        assert_eq!(steps.len(), 11);
+        assert_eq!(steps[9], Step::Wait(250));
+        assert_eq!(steps[10], Step::Done);
         assert_eq!(steps[0], Step::Background);
         assert_eq!(steps[4], Step::Add(PathBuf::from("/tmp/a.png")));
         assert_eq!(steps[5], Step::Move(Side::Right));
