@@ -93,9 +93,12 @@ pub(crate) fn grow_for_panel(window: &mut Window, cx: &mut gpui::App) {
     if let Some(native) = crate::platform::native_window(window) {
         let (x, y, width, height) = crate::platform::window_frame(&native);
         let grow = f64::from(PANEL_WINDOW_HEIGHT) - height;
-        cx.defer(move |_| {
+        // `setFrame:` re-enters gpui's window callbacks, so it runs from a
+        // fresh run-loop turn with no app borrow held.
+        cx.spawn(async move |_| {
             crate::platform::set_window_frame(&native, x, y - grow, width, height + grow);
-        });
+        })
+        .detach();
         return;
     }
     let _ = cx;
