@@ -15,6 +15,20 @@ pub const TARGET_CAPTION_WORDS_PER_SEGMENT: usize = 6;
 pub const MAX_CAPTION_WORDS_PER_SEGMENT: usize = 8;
 pub const MIN_FINAL_CAPTION_WORDS: usize = 3;
 
+pub fn caption_segment_effective_end(segment: &CaptionTrackSegment) -> f64 {
+    let Some((last, rest)) = segment.words.split_last() else {
+        return segment.end;
+    };
+    let limit = |word: &CaptionWord| f64::from(word.start) + f64::from(MAX_CAPTION_WORD_DURATION);
+    let last_limit = limit(last);
+    if last_limit >= segment.end {
+        return segment.end;
+    }
+    segment
+        .end
+        .min(rest.iter().map(limit).fold(last_limit, f64::max))
+}
+
 fn caption_char_attaches_to_previous(value: char) -> bool {
     matches!(
         value,
