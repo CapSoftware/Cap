@@ -18,6 +18,9 @@ private constructor(
         if (next == current) this
         else UndoHistory(next, (undoStack + current).takeLast(LIMIT), emptyList())
 
+    fun mapping(transform: (T) -> T): UndoHistory<T> =
+        UndoHistory(transform(current), undoStack.map(transform), redoStack.map(transform))
+
     fun undone(): UndoHistory<T>? {
         val previous = undoStack.lastOrNull() ?: return null
         return UndoHistory(previous, undoStack.dropLast(1), redoStack + current)

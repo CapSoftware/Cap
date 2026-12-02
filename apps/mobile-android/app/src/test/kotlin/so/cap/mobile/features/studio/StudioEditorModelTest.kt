@@ -3,6 +3,7 @@ package so.cap.mobile.features.studio
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -130,6 +131,62 @@ class StudioEditorModelTest {
         assertTrue(stopped.isCompleted)
         assertEquals(StudioEditorModel.ZoomAnalysis.Idle, model.analysis)
         assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun anAnalysisCutShortRunsAgainOnReturnButNotOnceItHasFinished() {
+        val leaving = CoroutineScope(clock.dispatcher)
+        val stopped = CompletableDeferred<Unit>()
+        opened(project(), leaving).suggestZoomsOnOpen {
+            try {
+                awaitCancellation()
+            } finally {
+                stopped.complete(Unit)
+            }
+        }
+        leaving.cancel()
+        assertTrue(stopped.isCompleted)
+        assertTrue(saved.isEmpty())
+
+        val returned = opened(project())
+        returned.suggestZoomsOnOpen { report -> analyse(screen(typing = true), report) }
+        assertEquals(StudioEditorModel.ZoomAnalysis.Finished(1), returned.analysis)
+        assertTrue(returned.project.zoomSegments.single().isOnTheField())
+        returned.choose(StudioEditorModel.Tool.ZOOM)
+        returned.selectZoom(0)
+        returned.deleteZoom()
+        assertEquals(emptyList<ZoomSegment>(), saved.last().zoomSegments)
+        assertTrue(saved.last().zoomsSuggested)
+
+        var analysedAgain = false
+        val reopened = opened(saved.last())
+        reopened.suggestZoomsOnOpen { report ->
+            analysedAgain = true
+            analyse(screen(typing = true), report)
+        }
+        assertFalse(analysedAgain)
+        assertEquals(StudioEditorModel.ZoomAnalysis.Idle, reopened.analysis)
+        assertEquals(emptyList<ZoomSegment>(), reopened.project.zoomSegments)
+    }
+
+    @Test
+    fun undoingSuggestionsStillCountsThemAsOffered() {
+        val model = model()
+        model.suggestZoomsOnOpen { report -> analyse(screen(typing = true), report) }
+        assertEquals(1, model.project.zoomSegments.size)
+        model.undo()
+        assertEquals(emptyList<ZoomSegment>(), model.project.zoomSegments)
+        assertTrue(model.project.zoomsSuggested)
+        assertTrue(saved.last().zoomsSuggested)
+    }
+
+    @Test
+    fun anAnalysisThatFindsNothingAddsNoUndoStep() {
+        val model = model()
+        model.suggestZoomsOnOpen { report -> analyse(screen(typing = false), report) }
+        assertEquals(StudioEditorModel.ZoomAnalysis.Finished(0), model.analysis)
+        assertFalse(model.canUndo)
+        assertTrue(saved.single().zoomsSuggested)
     }
 
     @Test

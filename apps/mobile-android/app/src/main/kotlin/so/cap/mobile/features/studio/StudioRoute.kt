@@ -27,7 +27,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import so.cap.kit.StudioProject
+import so.cap.kit.ZoomSegment
 import so.cap.mobile.R
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.Toast
@@ -137,17 +137,11 @@ private fun StudioSession(
             preview.release()
         }
     }
-    val suggest = {
-        model.suggestZooms { report ->
-            findZooms(projects.screen(initial.id), initial.recording.duration, report)
-        }
+    val find: suspend (report: (Float) -> Unit) -> List<ZoomSegment> = { report ->
+        findZooms(projects.screen(initial.id), initial.recording.duration, report)
     }
-    var suggested by rememberSaveable { mutableStateOf(!suggestZooms) }
-    LaunchedEffect(Unit) {
-        if (suggested) return@LaunchedEffect
-        suggested = true
-        suggest()
-    }
+    val suggest = { model.suggestZooms(find) }
+    LaunchedEffect(Unit) { if (suggestZooms) model.suggestZoomsOnOpen(find) }
     var exportOpen by remember { mutableStateOf(false) }
     var quality by remember { mutableStateOf(ExportQuality.FULL_HD) }
     var motionBlur by remember { mutableStateOf(true) }

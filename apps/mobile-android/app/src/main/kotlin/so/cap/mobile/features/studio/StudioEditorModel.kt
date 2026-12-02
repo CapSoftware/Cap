@@ -171,12 +171,18 @@ class StudioEditorModel(
                     return@launch
                 }
             val selected = selectedZoom?.let { project.zoomSegments.getOrNull(it) }
+            val first = !history.current.zoomsSuggested
+            if (first) history = history.mapping { it.copy(zoomsSuggested = true) }
+            draft = draft?.copy(zoomsSuggested = true)?.suggestingZooms(found)
             val next = history.current.suggestingZooms(found)
-            draft = draft?.suggestingZooms(found)
-            if (next != history.current) commit(next)
+            if (next != history.current) commit(next) else if (first) onChange(history.current)
             selectedZoom = selected?.let { project.zoomSegments.indexOf(it) }?.takeIf { it >= 0 }
             analysis = ZoomAnalysis.Finished(next.zoomSegments.count { it.suggested })
         }
+    }
+
+    fun suggestZoomsOnOpen(find: suspend (report: (Float) -> Unit) -> List<ZoomSegment>) {
+        if (!history.current.zoomsSuggested) suggestZooms(find)
     }
 
     fun stopSuggesting() {
