@@ -70,6 +70,7 @@ pub enum HotkeyAction {
     PinLastScreenshot,
     TogglePinsVisibility,
     CloseAllPins,
+    OpenCaptureHistory,
 }
 
 pub const MEETING_TOGGLE_HOTKEY: &str = "toggleMeetingNotes";
@@ -80,11 +81,12 @@ pub const DESKTOP_ICONS_HOTKEY: &str = "toggleDesktopIcons";
 pub const CAPTURE_TEXT_HOTKEY: &str = "captureText";
 pub const CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY: &str = "captureTextWithLineBreaks";
 pub const CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY: &str = "captureTextWithoutLineBreaks";
+pub const CAPTURE_HISTORY_HOTKEY: &str = "openCaptureHistory";
 
 pub const PREVIOUS_AREA_HOTKEY: &str = "screenshotPreviousArea";
 pub const SELF_TIMER_HOTKEY: &str = "screenshotSelfTimer";
 
-const ACTION_KEYS: [(&str, HotkeyAction); 30] = [
+const ACTION_KEYS: [(&str, HotkeyAction); 31] = [
     ("startRecording", HotkeyAction::StartRecording),
     ("startStudioRecording", HotkeyAction::StartStudioRecording),
     ("startInstantRecording", HotkeyAction::StartInstantRecording),
@@ -148,6 +150,7 @@ const ACTION_KEYS: [(&str, HotkeyAction); 30] = [
         crate::pinned_screenshots::CLOSE_ALL_PINS_HOTKEY,
         HotkeyAction::CloseAllPins,
     ),
+    (CAPTURE_HISTORY_HOTKEY, HotkeyAction::OpenCaptureHistory),
 ];
 
 impl HotkeyAction {
@@ -241,7 +244,8 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
         | HotkeyAction::PinImage
         | HotkeyAction::PinLastScreenshot
         | HotkeyAction::TogglePinsVisibility
-        | HotkeyAction::CloseAllPins => ModePlan::Unrelated,
+        | HotkeyAction::CloseAllPins
+        | HotkeyAction::OpenCaptureHistory => ModePlan::Unrelated,
     }
 }
 
@@ -1312,6 +1316,7 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
         HotkeyAction::PinLastScreenshot => crate::pinned_screenshots::pin_last_screenshot(cx),
         HotkeyAction::TogglePinsVisibility => crate::pinned_screenshots::toggle_visibility(cx),
         HotkeyAction::CloseAllPins => crate::pinned_screenshots::close_all(cx),
+        HotkeyAction::OpenCaptureHistory => crate::capture_history::toggle(cx),
     }
 }
 
@@ -1742,7 +1747,8 @@ mod tests {
                     | HotkeyAction::PinImage
                     | HotkeyAction::PinLastScreenshot
                     | HotkeyAction::TogglePinsVisibility
-                    | HotkeyAction::CloseAllPins => ModePlan::Unrelated,
+                    | HotkeyAction::CloseAllPins
+                    | HotkeyAction::OpenCaptureHistory => ModePlan::Unrelated,
                 };
                 assert_eq!(
                     mode_plan(action, selected),

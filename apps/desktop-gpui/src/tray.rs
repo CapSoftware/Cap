@@ -79,6 +79,7 @@ pub enum TrayItem {
     ImportMedia,
     ViewAllRecordings,
     ViewAllScreenshots,
+    CaptureHistory,
     OpenSettings,
     UploadLogs,
     StreamingMode,
@@ -658,6 +659,10 @@ pub fn build_menu(mode: Mode, previous: &[PreviousItem], version: &str) -> Vec<E
         tr::screenshot_card::restore_last(),
         TrayItem::RestoreLastCapture,
     ));
+    entries.push(Entry::item(
+        tr::capture_history::tray_item(),
+        TrayItem::CaptureHistory,
+    ));
 
     entries.push(Entry::Separator);
     entries.push(Entry::icon_item(
@@ -726,6 +731,7 @@ fn hotkey_action(item: &TrayItem) -> Option<HotkeyAction> {
         TrayItem::PinLastScreenshot => Some(HotkeyAction::PinLastScreenshot),
         TrayItem::TogglePins => Some(HotkeyAction::TogglePinsVisibility),
         TrayItem::CloseAllPins => Some(HotkeyAction::CloseAllPins),
+        TrayItem::CaptureHistory => Some(HotkeyAction::OpenCaptureHistory),
         _ => None,
     }
 }
@@ -924,6 +930,7 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
             cx.activate(true);
         }
         TrayItem::RestoreLastCapture => crate::screenshot_card::restore_last(cx),
+        TrayItem::CaptureHistory => crate::capture_history::open(cx),
         TrayItem::OpenSettings => {
             app_windows::open_settings(Page::General, cx);
             cx.activate(true);
@@ -1257,6 +1264,7 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "recordings" => TrayItem::ViewAllRecordings,
         "screenshots" => TrayItem::ViewAllScreenshots,
         "restore_last_capture" => TrayItem::RestoreLastCapture,
+        "capture_history" => TrayItem::CaptureHistory,
         "settings" => TrayItem::OpenSettings,
         "upload_logs" => TrayItem::UploadLogs,
         "streaming_mode" => TrayItem::StreamingMode,
@@ -2738,6 +2746,7 @@ mod tests {
             "View all recordings",
             "View all screenshots",
             "Restore Last Capture",
+            "Capture History...",
             "-",
             "Import Media...",
             "Settings",

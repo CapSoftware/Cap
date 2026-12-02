@@ -585,6 +585,8 @@ fn english_matches_the_literals_it_replaced() {
                 && !key.starts_with("screenshot_card.")
                 && !key.starts_with("text_capture.")
                 && !key.starts_with("pinned_screenshots.")
+                && !key.starts_with("capture_history.")
+                && !key.starts_with("settings.capture_history.")
         })
         .count()
         // `tray.version`, `excluded_windows.missing_body`, `self_host.confirm_change`,

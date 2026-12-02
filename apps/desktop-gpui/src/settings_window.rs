@@ -203,6 +203,7 @@ pub(crate) enum MenuKind {
     MainWindowStart,
     WindowCapture,
     PostDeletion,
+    CaptureHistoryKeep,
     MaxFps,
     Language,
     /// The excluded-windows card's Add button, whose menu is the live window
@@ -1810,6 +1811,13 @@ impl SettingsWindow {
             }
             MenuKind::WindowCapture => enum_items(self.settings.window_capture_style),
             MenuKind::PostDeletion => enum_items(self.settings.post_deletion_behaviour),
+            MenuKind::CaptureHistoryKeep => {
+                let current = crate::capture_history::keep();
+                crate::capture_history::Keep::ALL
+                    .iter()
+                    .map(|keep| ui::MenuItem::new(keep.label(), *keep == current))
+                    .collect()
+            }
             MenuKind::AddWindow => self
                 .available_windows()
                 .into_iter()
@@ -1861,6 +1869,13 @@ impl SettingsWindow {
                 if let Some(value) = WindowCaptureStyle::ALL.get(index) {
                     self.settings.window_capture_style = *value;
                     self.write_enum("windowCaptureStyle", *value, cx);
+                }
+            }
+            MenuKind::CaptureHistoryKeep => {
+                if let Some(keep) = crate::capture_history::Keep::ALL.get(index)
+                    && !crate::capture_history::set_keep(*keep)
+                {
+                    tracing::error!("saving Keep history failed");
                 }
             }
             MenuKind::PostDeletion => {
@@ -3534,6 +3549,7 @@ impl SettingsWindow {
         sections.extend(self.render_text_recognition(cx));
         sections.extend([
             self.render_storage(cx).into_any_element(),
+            self.render_capture_history(cx).into_any_element(),
             self.render_project_name(window, cx).into_any_element(),
             self.render_excluded_windows(cx).into_any_element(),
             self.render_updates(cx).into_any_element(),
@@ -5241,6 +5257,29 @@ impl SettingsWindow {
             .ok();
         })
         .detach();
+    }
+
+    /// How far back the capture history band looks.
+    fn render_capture_history(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.section(
+            tr::settings::capture_history::title(),
+            Some(tr::settings::capture_history::description()),
+            None,
+            vec![
+                self.rows(vec![self.setting_row(
+                    tr::settings::capture_history::keep_label(),
+                    Some(tr::settings::capture_history::keep_description()),
+                    self.select(
+                        "capture-history-keep",
+                        crate::capture_history::keep().label(),
+                        MenuKind::CaptureHistoryKeep,
+                        cx,
+                    )
+                    .into_any_element(),
+                )])
+                .into_any_element(),
+            ],
+        )
     }
 
     /// `TelemetryCard` -- `enableTelemetry`, and streaming mode.

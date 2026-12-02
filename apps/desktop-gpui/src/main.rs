@@ -20,6 +20,7 @@ mod camera_loading;
 mod camera_picture;
 mod camera_window;
 mod caption_export;
+mod capture_history;
 mod capture_wallpaper;
 mod controls_window;
 mod crash_capture;
@@ -101,6 +102,7 @@ mod picker_benchmark;
 #[cfg(debug_assertions)]
 mod picker_probe;
 #[cfg(debug_assertions)]
+mod capture_overlay;
 mod picker_ui_benchmark;
 mod pinned_screenshots;
 mod platform;
@@ -109,10 +111,9 @@ mod presets;
 mod project_save;
 mod recording;
 mod recordings_overlay;
-mod capture_overlay;
 mod screenshot;
-mod screenshot_card;
 mod screenshot_annotations;
+mod screenshot_card;
 mod screenshot_crop;
 mod screenshot_editor;
 mod screenshot_entry;
@@ -633,6 +634,8 @@ fn main() {
         text_capture::demo::drive_from_env(cx);
         // `CAP_GPUI_AUTO_PIN` / `CAP_GPUI_AUTO_PIN_STEPS`: pinned screenshots.
         pinned_screenshots::drive_from_env(cx);
+        #[cfg(debug_assertions)]
+        capture_history::drive_from_env(cx);
         // `CAP_GPUI_AUTO_CLOSE=settings|main:<secs>`: run the ⌘W body against
         // that window after a delay -- exercises the exact deferred close path
         // without synthetic keypresses (which race whatever the user has
