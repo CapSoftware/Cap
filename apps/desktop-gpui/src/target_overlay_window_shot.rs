@@ -16,9 +16,9 @@ const CORNER_RADIUS: f32 = if cfg!(target_os = "macos") {
 };
 
 // Fitted to the reference's sampled tint over its test page and over white
-// (both within ΔE 0.9); its own tint is not a single-colour blend.
-const TINT: u32 = 0x99D4FF;
-const TINT_ALPHA: f32 = 0.46;
+// (both within ΔE2000 1.4 as measured on screen); its own tint is not a single-colour blend.
+const TINT: u32 = 0x92CCFF;
+const TINT_ALPHA: f32 = 0.45;
 
 /// Not visible, but enough for the overlay to take a click anywhere on its
 /// display rather than let it fall through to the app below.
@@ -31,16 +31,30 @@ impl OverlayWindow {
     ) -> gpui::AnyElement {
         // Only the window under the pointer: a window the main window had
         // selected must not hold the highlight.
-        let bounds = self
+        let hovered = self
             .select
             .read(cx)
             .hovered_window
+            .clone()
+            .filter(|window| window.display_id == self.display_id);
+        let bounds = hovered
             .as_ref()
-            .filter(|window| window.display_id == self.display_id)
             .map(|window| window.bounds.scaled(1. / self.capture_scale));
         self.window_drawn.set(bounds);
         pointer_hits::keep_fresh(cx);
         let display_id = self.display_id.clone();
+        // The tint covers only what can be seen of the window: the parts of
+        // windows in front of it stay clear.
+        let parts: Vec<(AreaRect, bool)> = match (&hovered, bounds) {
+            (Some(window), Some(full)) => {
+                match pointer_hits::visible_parts(&window.id, &self.display_id, cx) {
+                    Some(parts) if parts.len() == 1 && parts[0] == full => vec![(full, true)],
+                    Some(parts) => parts.into_iter().map(|part| (part, false)).collect(),
+                    None => vec![(full, true)],
+                }
+            }
+            _ => Vec::new(),
+        };
 
         div()
             .id("window-shot-variant")
@@ -56,7 +70,11 @@ impl OverlayWindow {
                 }),
             )
             .on_click(cx.listener(|this, _, _, cx| this.capture_hovered_window(cx)))
-            .when_some(bounds, |variant, bounds| variant.child(highlight(bounds)))
+            .children(
+                parts
+                    .into_iter()
+                    .map(|(part, rounded)| highlight(part, rounded)),
+            )
             .into_any_element()
     }
 
@@ -80,15 +98,52 @@ pub(super) fn pointer_led(mode: Option<TargetType>, recording_mode: Mode) -> boo
         && recording_mode == Mode::Screenshot
 }
 
-fn highlight(bounds: AreaRect) -> impl IntoElement {
+fn highlight(bounds: AreaRect, rounded: bool) -> impl IntoElement {
     div()
         .absolute()
         .left(px(bounds.x))
         .top(px(bounds.y))
         .w(px(bounds.width))
         .h(px(bounds.height))
-        .rounded(px(CORNER_RADIUS))
+        .when(rounded, |tint| tint.rounded(px(CORNER_RADIUS)))
         .bg(Theme::with_alpha(rgb(TINT), TINT_ALPHA))
+}
+
+/// `rect` with every rectangle in `covers` cut out, as disjoint rectangles.
+#[cfg(any(target_os = "macos", test))]
+fn subtract(rect: AreaRect, covers: &[AreaRect]) -> Vec<AreaRect> {
+    let mut parts = vec![rect];
+    for cover in covers {
+        let mut next = Vec::with_capacity(parts.len() + 3);
+        for part in parts {
+            let left = part.x.max(cover.x);
+            let top = part.y.max(cover.y);
+            let right = (part.x + part.width).min(cover.x + cover.width);
+            let bottom = (part.y + part.height).min(cover.y + cover.height);
+            if left >= right || top >= bottom {
+                next.push(part);
+                continue;
+            }
+            let part_right = part.x + part.width;
+            let part_bottom = part.y + part.height;
+            let mut keep = |x: f32, y: f32, r: f32, b: f32| {
+                if r > x && b > y {
+                    next.push(AreaRect {
+                        x,
+                        y,
+                        width: r - x,
+                        height: b - y,
+                    });
+                }
+            };
+            keep(part.x, part.y, part_right, top);
+            keep(part.x, bottom, part_right, part_bottom);
+            keep(part.x, top, left, bottom);
+            keep(right, top, part_right, bottom);
+        }
+        parts = next;
+    }
+    parts
 }
 
 #[cfg(target_os = "macos")]
@@ -228,6 +283,33 @@ mod pointer_hits {
             .collect();
         ranked.sort_by_key(|(level, _)| std::cmp::Reverse(*level));
         ranked.into_iter().map(|(_, hit)| hit).collect()
+    }
+
+    /// The visible parts of window `id`, relative to `display`'s top-left:
+    /// its rectangle minus every window in front of it. `None` while the
+    /// snapshot does not have it.
+    pub fn visible_parts(
+        id: &scap_targets::WindowId,
+        display: &DisplayId,
+        cx: &App,
+    ) -> Option<Vec<super::AreaRect>> {
+        let hits = cx.try_global::<Hits>()?;
+        let index = hits
+            .windows
+            .iter()
+            .position(|hit| hit.window.id.to_string() == id.to_string())?;
+        let origin = scap_targets::Display::from_id(display)?
+            .raw_handle()
+            .logical_bounds()?;
+        let (ox, oy) = (origin.position().x(), origin.position().y());
+        let rect = |hit: &Hit| super::AreaRect {
+            x: (hit.x - ox) as f32,
+            y: (hit.y - oy) as f32,
+            width: hit.width as f32,
+            height: hit.height as f32,
+        };
+        let covers: Vec<_> = hits.windows[..index].iter().map(rect).collect();
+        Some(super::subtract(rect(&hits.windows[index]), &covers))
     }
 
     pub fn hit_at(windows: &[Hit], x: f64, y: f64) -> Option<HoveredWindow> {
@@ -381,11 +463,73 @@ mod pointer_hits {
 
     pub fn keep_fresh(_cx: &mut App) {}
 
+    pub fn visible_parts(
+        _id: &scap_targets::WindowId,
+        _display: &DisplayId,
+        _cx: &App,
+    ) -> Option<Vec<super::AreaRect>> {
+        None
+    }
+
     pub fn follow_pointer(
         _select: &Entity<TargetSelect>,
         _display: &DisplayId,
         _position: Point<Pixels>,
         _cx: &mut App,
     ) {
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> AreaRect {
+        AreaRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn area(parts: &[AreaRect]) -> f32 {
+        parts.iter().map(|part| part.width * part.height).sum()
+    }
+
+    #[test]
+    fn an_uncovered_window_is_one_part() {
+        let window = rect(0., 0., 100., 50.);
+        assert_eq!(subtract(window, &[]), vec![window]);
+        assert_eq!(
+            subtract(window, &[rect(200., 200., 10., 10.)]),
+            vec![window]
+        );
+    }
+
+    #[test]
+    fn a_window_in_front_is_cut_out() {
+        let window = rect(0., 0., 100., 100.);
+        let parts = subtract(window, &[rect(50., 50., 100., 100.)]);
+        assert_eq!(area(&parts), 100. * 100. - 50. * 50.);
+        assert!(parts.iter().all(|part| !(part.x >= 50. && part.y >= 50.)));
+
+        let inside = subtract(window, &[rect(25., 25., 50., 50.)]);
+        assert_eq!(inside.len(), 4);
+        assert_eq!(area(&inside), 100. * 100. - 50. * 50.);
+    }
+
+    #[test]
+    fn a_fully_covered_window_has_nothing_left() {
+        let window = rect(10., 10., 20., 20.);
+        assert!(subtract(window, &[rect(0., 0., 100., 100.)]).is_empty());
+    }
+
+    #[test]
+    fn several_windows_in_front_add_up() {
+        let window = rect(0., 0., 100., 100.);
+        let parts = subtract(window, &[rect(0., 0., 50., 100.), rect(50., 0., 50., 50.)]);
+        assert_eq!(area(&parts), 50. * 50.);
+        assert_eq!(parts, vec![rect(50., 50., 50., 50.)]);
     }
 }
