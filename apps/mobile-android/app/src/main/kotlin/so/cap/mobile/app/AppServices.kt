@@ -7,6 +7,7 @@ import androidx.work.WorkManager
 import coil3.ImageLoader
 import coil3.disk.DiskCache
 import java.io.IOException
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,6 +16,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import so.cap.kit.CapApi
@@ -32,7 +34,7 @@ import so.cap.mobile.services.UploadWorker
 class AppVersion(val name: String, val build: Long)
 
 class AppServices(
-    context: Context,
+    private val context: Context,
     val environment: CapEnvironment,
     val imageCache: DiskCache,
     val playback: PlaybackPreferences,
@@ -115,6 +117,7 @@ class AppServices(
         )
 
     suspend fun removeLocalData() {
+        withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenRecordingService.discard(context) }
         cache.removeAll()
         workManager.cancelAllWorkByTag(UploadWorker.TAG)
         withContext(Dispatchers.IO) {
@@ -125,5 +128,9 @@ class AppServices(
             images.memoryCache?.clear()
             imageCache.clear()
         }
+    }
+
+    private companion object {
+        val DISCARD_TIMEOUT = 5.seconds
     }
 }

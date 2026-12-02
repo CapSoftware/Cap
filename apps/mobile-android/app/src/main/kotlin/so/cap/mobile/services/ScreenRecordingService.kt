@@ -27,6 +27,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import so.cap.kit.RecordedSegment
 import so.cap.kit.RecordingJob
@@ -102,6 +103,7 @@ class ScreenRecordingService : Service() {
             ACTION_STOP -> stop(ScreenRecordingStop.APP)
             ACTION_STOP_FROM_NOTIFICATION -> stop(ScreenRecordingStop.NOTIFICATION)
             ACTION_UPLOAD_FAILED -> uploadFailed(intent)
+            ACTION_DISCARD -> discard()
         }
         return START_NOT_STICKY
     }
@@ -224,6 +226,23 @@ class ScreenRecordingService : Service() {
         }
     }
 
+    private fun discard() {
+        val current = recording ?: return stop(ScreenRecordingStop.APP)
+        recording = null
+        current.stops.lift()
+        unregisterReceiver(screenOff)
+        current.audio?.stop()
+        current.capture.stop {
+            current.writer.cancel {
+                main.post {
+                    RecordingUploads.markActive(current.job.id, false)
+                    end()
+                }
+            }
+        }
+        releaseProjection()
+    }
+
     private fun finish(reason: ScreenRecordingStop) {
         val current = recording ?: return
         recording = null
@@ -305,6 +324,7 @@ class ScreenRecordingService : Service() {
         private const val EXTRA_CONSENT = "consent"
         private const val EXTRA_MICROPHONE = "microphone"
         private const val ACTION_UPLOAD_FAILED = "so.cap.mobile.screen-recording.upload-failed"
+        private const val ACTION_DISCARD = "so.cap.mobile.screen-recording.discard"
         private const val EXTRA_JOB = "job"
         private const val EXTRA_MESSAGE = "message"
         private const val NOTIFICATION_ID = 3
@@ -328,6 +348,14 @@ class ScreenRecordingService : Service() {
             context.startService(
                 Intent(context, ScreenRecordingService::class.java).setAction(ACTION_STOP)
             )
+        }
+
+        suspend fun discard(context: Context) {
+            if (state.value == ScreenRecordingState.Idle) return
+            context.startService(
+                Intent(context, ScreenRecordingService::class.java).setAction(ACTION_DISCARD)
+            )
+            state.first { it == ScreenRecordingState.Idle }
         }
 
         fun stopFromNotification(context: Context): PendingIntent =

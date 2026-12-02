@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -135,6 +137,25 @@ class ScreenRecordingTest {
         }
 
         assertNull(stopped)
+    }
+
+    @Test
+    fun signingOutDuringARecordingStopsItAndRemovesItsFiles() {
+        relay.createsRecordings = true
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        runBlocking {
+            ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+        }
+
+        runBlocking { app.services.removeLocalData() }
+
+        assertEquals(ScreenRecordingState.Idle, ScreenRecordingService.current.value)
+        assertFalse(app.packageName in shell("dumpsys media_projection"))
+        assertEquals(
+            emptyList<String>(),
+            app.services.recordingUploads.root.list().orEmpty().toList(),
+        )
     }
 
     private fun shell(command: String): String =
