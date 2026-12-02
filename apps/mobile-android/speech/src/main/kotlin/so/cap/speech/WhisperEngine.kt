@@ -1,11 +1,17 @@
 package so.cap.speech
 
 import java.io.File
+import java.util.concurrent.Executor
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -24,6 +30,7 @@ private constructor(
     override val model: String,
     private val threads: Int,
     private val prompt: String?,
+    private val runner: Executor,
 ) : SpeechEngine {
     private val lock = Mutex()
 
@@ -34,25 +41,33 @@ private constructor(
             val current = handle
             check(current != 0L) { "The engine was released" }
             if (audio.isEmpty()) return@withLock Transcript(id, model, LANGUAGE, emptyList())
-            val count = coroutineScope {
-                val canceller = launch {
-                    try {
+            WhisperNative.arm(current)
+            val result = CompletableDeferred<Int>()
+            runner.execute {
+                result.complete(WhisperNative.transcribe(current, audio, threads, prompt))
+            }
+            try {
+                coroutineScope {
+                    val reporter = launch {
                         while (true) {
                             onProgress(WhisperNative.progress(current))
                             delay(PROGRESS_INTERVAL)
                         }
+                    }
+                    try {
+                        suspendCancellableCoroutine { continuation ->
+                            continuation.invokeOnCancellation { WhisperNative.cancel(current) }
+                            result.invokeOnCompletion { continuation.resume(Unit) }
+                        }
                     } finally {
-                        WhisperNative.cancel(current)
+                        reporter.cancel()
                     }
                 }
-                try {
-                    withContext(Dispatchers.Default) {
-                        WhisperNative.transcribe(current, audio, threads, prompt)
-                    }
-                } finally {
-                    canceller.cancel()
-                }
+            } finally {
+                withContext(NonCancellable) { result.await() }
+                onProgress(WhisperNative.progress(current))
             }
+            val count = result.await()
             when {
                 count == CANCELLED -> throw CancellationException("Transcription was cancelled")
                 count < 0 -> throw SpeechFailedException("Transcription failed")
@@ -99,6 +114,7 @@ private constructor(
             model: String,
             threads: Int = defaultThreads(),
             prompt: String? = FILLER_PROMPT,
+            runner: Executor = Dispatchers.Default.asExecutor(),
         ): WhisperEngine {
             if (!NativeLibrary.load()) {
                 throw SpeechUnavailableException(
@@ -114,7 +130,7 @@ private constructor(
                 throw e
             }
             if (handle == 0L) throw SpeechFailedException("The speech model could not be loaded")
-            return WhisperEngine(handle, model, threads, prompt)
+            return WhisperEngine(handle, model, threads, prompt, runner)
         }
 
         fun defaultThreads(): Int = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)

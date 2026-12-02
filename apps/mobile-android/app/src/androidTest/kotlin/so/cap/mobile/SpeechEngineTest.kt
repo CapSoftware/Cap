@@ -5,6 +5,12 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -63,5 +69,41 @@ class SpeechEngineTest {
             transcript.words.zipWithNext().all { (a, b) -> a.start <= b.start },
         )
         assertTrue(transcript.text, transcript.words.all { it.end >= it.start })
+    }
+
+    @Test
+    fun aCancelThatArrivesBeforeWhisperStartsStopsTheRun() = runBlocking {
+        val models = app.services.speechModels
+        val model = models.store.verified(models.model) ?: models.store.download(models.model)
+        val clip = File(app.cacheDir, "hello.wav")
+        InstrumentationRegistry.getInstrumentation().context.assets.open("speech/hello.wav").use {
+            input ->
+            clip.outputStream().use { input.copyTo(it) }
+        }
+        val audio = AudioDecoder.decode(clip.path)
+        clip.delete()
+        val long = FloatArray(audio.size * 40) { audio[it % audio.size] }
+        val held = LinkedBlockingQueue<Runnable>()
+        val holding = AtomicBoolean(true)
+        val engine =
+            WhisperEngine.load(
+                model,
+                models.model.id.removePrefix("ggml-"),
+                runner = { work -> if (holding.get()) held.put(work) else thread { work.run() } },
+            )
+        try {
+            var progress = -1
+            val run = async(Dispatchers.Default) { engine.transcribe(long) { progress = it } }
+            val native = held.take()
+            holding.set(false)
+            run.cancel()
+            thread { native.run() }
+
+            assertTrue(runCatching { run.await() }.exceptionOrNull() is CancellationException)
+            assertEquals(0, progress)
+            assertTrue(engine.transcribe(audio).words.isNotEmpty())
+        } finally {
+            engine.release()
+        }
     }
 }

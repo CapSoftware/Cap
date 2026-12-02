@@ -7,6 +7,8 @@ internal object WhisperNative {
 
     external fun cancel(handle: Long)
 
+    external fun arm(handle: Long)
+
     external fun progress(handle: Long): Int
 
     external fun transcribe(handle: Long, samples: FloatArray, threads: Int, prompt: String?): Int

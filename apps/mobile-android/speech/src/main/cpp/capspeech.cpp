@@ -91,6 +91,13 @@ JNIEXPORT void JNICALL Java_so_cap_speech_WhisperNative_cancel(JNIEnv *, jobject
     if (engine != nullptr) engine->cancelled.store(true);
 }
 
+JNIEXPORT void JNICALL Java_so_cap_speech_WhisperNative_arm(JNIEnv *, jobject, jlong handle) {
+    Engine *engine = engine_from(handle);
+    if (engine == nullptr) return;
+    engine->cancelled.store(false);
+    engine->progress.store(0);
+}
+
 JNIEXPORT jint JNICALL Java_so_cap_speech_WhisperNative_progress(JNIEnv *, jobject, jlong handle) {
     Engine *engine = engine_from(handle);
     return engine == nullptr ? 0 : engine->progress.load();
@@ -100,8 +107,7 @@ JNIEXPORT jint JNICALL Java_so_cap_speech_WhisperNative_transcribe(
     JNIEnv *env, jobject, jlong handle, jfloatArray samples, jint threads, jstring prompt) {
     Engine *engine = engine_from(handle);
     if (engine == nullptr || samples == nullptr) return kFailed;
-    engine->cancelled.store(false);
-    engine->progress.store(0);
+    if (engine->cancelled.load()) return kCancelled;
     engine->text.clear();
     engine->layout.clear();
     engine->probabilities.clear();
