@@ -224,6 +224,7 @@ pub(crate) enum MenuKind {
     AutomationExportCompression(usize, usize),
     AutomationPreset(usize, usize),
     Meetings(crate::meetings_ui::settings::MeetingsMenu),
+    ScreenshotOutput(screenshot_output_page::OutputMenu),
 }
 
 struct OpenMenu {
@@ -902,6 +903,7 @@ pub struct SettingsWindow {
     /// Everything the pages in `settings_pages.rs` own -- their fetch state,
     /// drafts and text-input entities.
     pub(crate) pages: crate::settings_pages::PagesState,
+    output: screenshot_output_page::OutputPageState,
     /// Drafts for the two text fields. Both are Save/Update-committed in the
     /// shipping page too, so the store only sees them on the button.
     project_name: String,
@@ -1037,6 +1039,7 @@ impl SettingsWindow {
         ];
 
         let pages = crate::settings_pages::PagesState::new(window, cx);
+        let output = screenshot_output_page::OutputPageState::new(window, cx);
         let page_scroll = ScrollHandle::new();
         #[cfg(debug_assertions)]
         if page != Page::Meetings
@@ -1084,6 +1087,7 @@ impl SettingsWindow {
             _field_events: field_events,
             recordings: Recordings::new(recordings_search),
             screenshots: Screenshots::new(screenshots_search),
+            output,
             placeholders: ui::CollapsibleState::new(false),
             placeholders_task: None,
             slider_track: Rc::new(Cell::new(None)),
@@ -1806,6 +1810,7 @@ impl SettingsWindow {
                 .map(|window| ui::MenuItem::new(window_option_label(&window), false))
                 .collect(),
             MenuKind::Meetings(menu) => self.meetings_menu_items(menu),
+            MenuKind::ScreenshotOutput(menu) => self.output_menu_items(menu),
             kind => self.pages_menu_items(kind),
         }
     }
@@ -1871,6 +1876,7 @@ impl SettingsWindow {
                 self.write_excluded(next, cx);
             }
             MenuKind::Meetings(menu) => self.meetings_choose(menu, index, window, cx),
+            MenuKind::ScreenshotOutput(menu) => self.output_choose(menu, index, cx),
             kind => self.pages_choose(kind, index, window, cx),
         }
         cx.notify();
@@ -2091,6 +2097,7 @@ impl Render for SettingsWindow {
             .children(self.render_menu(cx))
             .children(self.render_slider_drag_layer(cx))
             .children(self.render_bitrate_drag_layer(cx))
+            .children(self.render_output_drag_layer(cx))
             .children(crate::keylat::probe())
     }
 }
@@ -2724,7 +2731,8 @@ impl SettingsWindow {
             ]
         };
 
-        vec![
+        let mut sections = self.render_screenshot_output(cx);
+        sections.push(
             self.section(
                 tr::settings::screenshots::title(),
                 Some(tr::settings::screenshots::description()),
@@ -2732,7 +2740,8 @@ impl SettingsWindow {
                 children,
             )
             .into_any_element(),
-        ]
+        );
+        sections
     }
 
     fn render_screenshots_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5617,6 +5626,7 @@ fn format_project_name(template: &str) -> String {
         .replace("{time}", "09:41 AM")
 }
 
+mod screenshot_output_page;
 #[cfg(test)]
 mod server_change_tests;
 
