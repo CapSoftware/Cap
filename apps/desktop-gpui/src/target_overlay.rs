@@ -50,6 +50,9 @@ use crate::{
     ui::Hint,
 };
 
+#[path = "target_overlay_window_shot.rs"]
+mod window_shot_picker;
+
 /// How often the cursor probe runs. The Tauri loop sleeps 50ms between
 /// `Display::get_containing_cursor` / `Window::get_topmost_at_cursor` reads;
 /// this one is a touch lazier because each probe walks the whole window list
@@ -2760,6 +2763,9 @@ impl OverlayWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        if self.recording_mode(cx) == Mode::Screenshot {
+            return self.render_window_shot_variant(cx);
+        }
         let select = self.select.read(cx);
         let focus = select.focus_window && crate::foreign_window::can_arrange();
         let active = select
