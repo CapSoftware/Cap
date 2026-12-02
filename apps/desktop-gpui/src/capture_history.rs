@@ -1903,7 +1903,7 @@ impl Render for HistoryView {
                 self.spring = None;
             }
         }
-        let shown = self.shown_scroll();
+        let offset = self.shown_scroll();
 
         let shown = self.shown();
         self.decode_around(&shown, window, cx);
@@ -1911,7 +1911,7 @@ impl Render for HistoryView {
             .iter()
             .enumerate()
             .filter_map(|(slot, index)| {
-                let x = SIDE_PAD + slot as f32 * CARD_STEP - shown;
+                let x = SIDE_PAD + slot as f32 * CARD_STEP - offset;
                 (x > -CARD_STEP && x < width + CARD_STEP).then(|| {
                     let item = self.items[*index].clone();
                     self.render_card(slot, &item, x, cx)
