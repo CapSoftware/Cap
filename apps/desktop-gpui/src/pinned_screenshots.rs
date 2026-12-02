@@ -102,7 +102,8 @@ mod curves {
     pub const LOCKED_FADE: Curve = Curve::new(188, CSS_EASE);
     pub const LOCKED_RESTORE: Curve = Curve::new(205, CSS_EASE);
     pub const CLOSE_TO_SCALE: f32 = 0.4;
-    pub const CLOSE_SCALE: Curve = Curve::new(155, Easing::CubicBezier(0.82, 0.1, 0.6, 0.2)).delayed(15);
+    pub const CLOSE_SCALE: Curve =
+        Curve::new(155, Easing::CubicBezier(0.82, 0.1, 0.6, 0.2)).delayed(22);
     pub const CLOSE_ALPHA: Curve = Curve::new(170, Easing::CubicBezier(0.91, 0.06, 0.68, 0.2));
 }
 const CORNER_RADIUS: f32 = 15.;
