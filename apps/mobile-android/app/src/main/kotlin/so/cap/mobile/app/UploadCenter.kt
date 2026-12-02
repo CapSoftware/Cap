@@ -172,14 +172,20 @@ class UploadCenter(private val services: AppServices, context: Context) {
     fun enqueue(uri: Uri, source: UploadSource, folderId: String?) {
         val session = session ?: return
         val name =
-            when (source) {
-                UploadSource.Photos ->
-                    if (resolver.getType(uri).orEmpty().startsWith("image/")) {
-                        "Photo"
-                    } else {
-                        "Video from Photos"
+            try {
+                readPicked {
+                    when (source) {
+                        UploadSource.Photos ->
+                            if (resolver.getType(uri).orEmpty().startsWith("image/")) {
+                                "Photo"
+                            } else {
+                                "Video from Photos"
+                            }
+                        UploadSource.Files -> displayName(resolver, uri) ?: "Video"
                     }
-                UploadSource.Files -> displayName(resolver, uri) ?: "Video"
+                }
+            } catch (_: UploadPreparationException) {
+                "Video"
             }
         val job = UploadJob(name)
         queue.launch(job) { run(job, session, uri, folderId) }

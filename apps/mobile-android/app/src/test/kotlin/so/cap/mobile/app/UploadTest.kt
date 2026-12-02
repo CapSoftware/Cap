@@ -5,6 +5,7 @@ import kotlin.time.TestTimeSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import so.cap.kit.PendingUpload
@@ -55,6 +56,18 @@ class UploadTest {
         assertEquals(RestoredUpload.Follow, restoredUpload(sent, hasWork = true))
         assertEquals(RestoredUpload.Fail, restoredUpload(sending, hasWork = false))
         assertEquals(RestoredUpload.Finish, restoredUpload(sent, hasWork = false))
+    }
+
+    @Test
+    fun aPickedFileThatCannotBeReadIsRefusedAsUnreadable() {
+        for (error in listOf(SecurityException("revoked"), IllegalArgumentException("gone"))) {
+            val refused =
+                assertThrows(UploadPreparationException::class.java) {
+                    readPicked<Unit> { throw error }
+                }
+            assertEquals(UploadPreparationException.UNREADABLE, refused.message)
+        }
+        assertEquals("Clip", readPicked { "Clip" })
     }
 
     @Test
