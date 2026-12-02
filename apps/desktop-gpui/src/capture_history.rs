@@ -1154,6 +1154,7 @@ impl Render for HistoryView {
         let viewport = window.viewport_size();
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
         let band_h = (height * 0.5).clamp(300., 480.);
+        let band_top = (height - band_h) / 2.;
         let pills_top = BAND_PAD;
         let cards_top = pills_top + PILL_HEIGHT + PILL_GAP;
         let card_h = (band_h - cards_top - OUTLINE * 2. - RESTORE_GAP - PILL_HEIGHT - BAND_PAD)
@@ -1194,7 +1195,7 @@ impl Render for HistoryView {
             .id("history-band")
             .absolute()
             .left_0()
-            .top(px((height - band_h) / 2.))
+            .top(px(band_top))
             .w(px(width))
             .h(px(band_h))
             .border_t_1()
@@ -1280,9 +1281,19 @@ impl Render for HistoryView {
                 }),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.defer(close))
-            .child(self.backdrop.layer())
-            // Over the backdrop layer, which paints the undimmed desktop a
-            // little past the band for the blur to sample.
+            // Clipped to the band: a capture drawn in this window and dimmed
+            // here blends lighter than the live desktop the system dims, so
+            // outside the band it would show as a seam.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(band_top))
+                    .w(px(width))
+                    .h(px(band_h))
+                    .overflow_hidden()
+                    .child(self.backdrop.layer()),
+            )
             .child(div().absolute().inset_0().bg(rgba(DIM)))
             .child(band)
             .children(self.render_preview(width, height))
