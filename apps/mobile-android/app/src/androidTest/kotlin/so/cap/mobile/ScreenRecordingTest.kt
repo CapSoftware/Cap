@@ -4,8 +4,12 @@ import android.Manifest
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.view.Display
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
@@ -20,8 +24,12 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.util.regex.Pattern
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
@@ -30,6 +38,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -268,6 +277,61 @@ class ScreenRecordingTest {
         assertTrue("POST /api/mobile/recordings" in relay.requests)
     }
 
+    @Test
+    fun aRecordingStillSavesWhenTheDisplayChangesAndMemoryIsCollectedWhileItStops() {
+        assumeTrue(TALL_CUTOUT in shell("cmd overlay list android"))
+        relay.createsRecordings = true
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        runBlocking {
+            ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+        }
+        val displays = app.getSystemService(DisplayManager::class.java)
+        val cutout = CompletableDeferred<Unit>()
+        val listener =
+            object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) = Unit
+
+                override fun onDisplayRemoved(displayId: Int) = Unit
+
+                override fun onDisplayChanged(displayId: Int) {
+                    if (displays.getDisplay(Display.DEFAULT_DISPLAY).cutout != null) {
+                        cutout.complete(Unit)
+                    }
+                }
+            }
+        displays.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+        shell("cmd overlay enable $TALL_CUTOUT")
+        try {
+            assertNotNull(runBlocking { withTimeoutOrNull(WAIT_MILLIS) { cutout.await() } })
+            displays.unregisterDisplayListener(listener)
+
+            shell("cmd overlay disable $TALL_CUTOUT")
+            ScreenRecordingService.stop(app)
+            val idle = runBlocking {
+                ScreenRecordingService.current.first {
+                    it == ScreenRecordingState.Saving || it == ScreenRecordingState.Idle
+                }
+                val collecting =
+                    launch(Dispatchers.Default) {
+                        while (isActive) {
+                            Runtime.getRuntime().gc()
+                            System.runFinalization()
+                        }
+                    }
+                withTimeoutOrNull(WAIT_MILLIS) {
+                        ScreenRecordingService.current.first { it == ScreenRecordingState.Idle }
+                    }
+                    .also { collecting.cancel() }
+            }
+
+            assertNotNull(idle)
+        } finally {
+            displays.unregisterDisplayListener(listener)
+            shell("cmd overlay disable $TALL_CUTOUT")
+        }
+    }
+
     private fun acceptCaptureConsent() {
         val entireScreen = By.text(ENTIRE_SCREEN)
         val singleApp = device.wait(Until.findObject(By.text(SINGLE_APP)), CHOICE_MILLIS)
@@ -283,6 +347,7 @@ class ScreenRecordingTest {
     private companion object {
         const val WAIT_MILLIS = 10_000L
         const val CHOICE_MILLIS = 3_000L
+        const val TALL_CUTOUT = "com.android.internal.display.cutout.emulation.tall"
         const val SAVED = "Your recording is saved"
         const val RECORDING = "Recording your screen"
         const val NOTIFICATION_ROW = "com.android.systemui:id/expandableNotificationRow"
