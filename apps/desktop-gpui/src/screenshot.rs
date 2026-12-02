@@ -44,6 +44,11 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
         return;
     }
     tracing::info!(kind = target.kind_str(), "taking a screenshot");
+    // ⇧ held as it was taken: the output settings leave the background
+    // preset off this one capture.
+    if options.skip_preset {
+        crate::screenshot_output::skip_background_preset_for_next_capture();
+    }
     let (after, armed_for) = crate::screenshot_entry::take_armed();
     #[cfg(not(target_os = "linux"))]
     let _ = armed_for;

@@ -1912,9 +1912,6 @@ impl OverlayWindow {
         }
         tracing::info!(target = ?target.kind_str(), "overlay start pressed");
         if self.recording_mode(cx) == Mode::Screenshot {
-            if window.modifiers().shift {
-                crate::screenshot_output::skip_background_preset_for_next_capture();
-            }
             // Screenshots never reach the recording actors: the target goes
             // straight to the capture path, which closes these overlays
             // itself (`startRecording`'s screenshot branch,
@@ -4114,9 +4111,6 @@ impl OverlayWindow {
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseUpEvent, _window, cx| {
-                            if event.modifiers.shift {
-                                crate::screenshot_output::skip_background_preset_for_next_capture();
-                            }
                             this.pointer_modifiers = event.modifiers;
                             this.area_mouse_up(event.position, snap_off(&event.modifiers), cx);
                         }),
