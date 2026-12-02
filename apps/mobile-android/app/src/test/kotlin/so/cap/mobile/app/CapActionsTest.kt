@@ -1,6 +1,13 @@
 package so.cap.mobile.app
 
+import androidx.compose.runtime.snapshots.Snapshot
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.builtins.serializer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -9,6 +16,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
+import so.cap.kit.CapsPage
 import so.cap.kit.SnapshotCache
 import so.cap.mobile.app.ApiServer.Companion.json
 
@@ -65,6 +73,11 @@ class CapActionsTest {
     private fun saved(isPublic: Boolean) = json(Samples.cap("b", isPublic = isPublic))
 
     private fun LibraryModel.cap(id: String) = caps.first { it.id == id }
+
+    private suspend fun savedPage() =
+        cache.read(CapsPage.serializer(), Samples.richie.userId, root.cacheKey)
+
+    private suspend fun savedIds() = savedPage()?.caps?.map { it.id }
 
     private val LibraryModel.ids
         get() = caps.map { it.id }
@@ -200,17 +213,49 @@ class CapActionsTest {
         val older = checkNotNull(session.setPublic(library.cap("b"), isPublic = false))
         first.arrived.await()
         val newer = checkNotNull(session.setPublic(library.cap("b"), isPublic = true))
-        second.arrived.await()
         library.refresh().join()
-        assertEquals(true, library.bIsPublic)
-        second.release.complete(Unit)
-        newer.join()
         assertEquals(true, library.bIsPublic)
 
         first.release.complete(Unit)
         older.join()
         assertEquals(true, library.bIsPublic)
+        assertNull(session.toast)
+
+        second.arrived.await()
+        second.release.complete(Unit)
+        newer.join()
+        assertEquals(true, library.bIsPublic)
         assertEquals("Anyone with the link can view", session.toast)
+    }
+
+    @Test
+    fun changesOfWhoCanViewReachTheServerInTheOrderTheyWereMade() = runBlocking {
+        val first = HeldReply(saved(isPublic = true))
+        val second = HeldReply(saved(isPublic = false))
+        val answered = CopyOnWriteArrayList<String>()
+        val session = session { request ->
+            if (!isSharing(request)) {
+                null
+            } else {
+                val reply = if (request.body.contains("true")) first.answer() else second.answer()
+                answered += request.body
+                reply
+            }
+        }
+        val library = session.loaded()
+
+        val older = checkNotNull(session.setPublic(library.cap("b"), isPublic = true))
+        first.arrived.await()
+        val newer = checkNotNull(session.setPublic(library.cap("b"), isPublic = false))
+        second.release.complete(Unit)
+        library.refresh().join()
+        first.release.complete(Unit)
+        older.join()
+        newer.join()
+
+        assertEquals(listOf("""{"public":true}""", """{"public":false}"""), answered)
+        assertEquals(false, library.bIsPublic)
+        assertEquals("Only you and your team can view", session.toast)
     }
 
     @Test
@@ -256,10 +301,12 @@ class CapActionsTest {
 
         val older = checkNotNull(session.setPublic(library.cap("b"), isPublic = false))
         first.arrived.await()
-        checkNotNull(session.setPublic(library.cap("b"), isPublic = true)).join()
-        checkNotNull(session.setPublic(library.cap("b"), isPublic = false)).join()
+        val middle = checkNotNull(session.setPublic(library.cap("b"), isPublic = true))
+        val newest = checkNotNull(session.setPublic(library.cap("b"), isPublic = false))
         first.release.complete(Unit)
         older.join()
+        middle.join()
+        newest.join()
 
         assertEquals(false, library.bIsPublic)
         assertEquals("Only you and your team can view", session.toast)
@@ -281,15 +328,17 @@ class CapActionsTest {
 
         val older = checkNotNull(session.setPublic(library.cap("b"), isPublic = false))
         first.arrived.await()
-        checkNotNull(session.setPublic(library.cap("b"), isPublic = true)).join()
-        assertEquals(false, library.bIsPublic)
-        assertEquals(refused, session.toast)
+        val newer = checkNotNull(session.setPublic(library.cap("b"), isPublic = true))
+        assertEquals(true, library.bIsPublic)
 
         first.release.complete(Unit)
         older.join()
+        assertEquals(true, library.bIsPublic)
+        assertNull(session.toast)
+
+        newer.join()
         assertEquals(false, library.bIsPublic)
-        assertEquals("From the server", library.cap("b").title)
-        assertEquals("Only you and your team can view", session.toast)
+        assertEquals(refused, session.toast)
     }
 
     @Test
@@ -408,6 +457,107 @@ class CapActionsTest {
         assertEquals(2, library.total)
         assertEquals("Cap deleted", session.toast)
         assertEquals(1, count(::isDelete))
+    }
+
+    @Test
+    fun aDeletedCapIsGoneFromThePageSavedForTheNextLaunch() = runBlocking {
+        val held = HeldReply(page("a", "b", "c"))
+        val session = session { request ->
+            when {
+                isDelete(request) -> json("""{"success":true}""")
+                isList(request) && count(::isList) > 1 -> held.answer()
+                else -> null
+            }
+        }
+        val library = session.loaded()
+        assertEquals(listOf("a", "b", "c"), savedIds())
+
+        val refresh = library.refresh()
+        held.arrived.await()
+        checkNotNull(session.delete(library.cap("b"))).join()
+        assertEquals(listOf("a", "c"), savedIds())
+
+        held.release.complete(Unit)
+        refresh.join()
+        assertEquals(listOf("a", "c"), library.ids)
+        assertEquals(listOf("a", "c"), savedIds())
+        assertEquals(2, savedPage()?.total)
+    }
+
+    @Test
+    fun aLibraryOpenedWhileTheSavedPagesAreWrittenDoesNotBreakTheDelete() = runBlocking {
+        val held = HeldReply(json("""{"success":true}"""))
+        val session = session { if (isDelete(it)) held.answer() else null }
+        val library = session.loaded()
+        val inFolder = session.library(launch).also { it.loadIfNeeded().join() }
+        val hold = holdTheCache()
+
+        val delete = checkNotNull(session.delete(library.cap("b")))
+        held.arrived.await()
+        val removed = CompletableDeferred<Unit>()
+        val observer = Snapshot.registerGlobalWriteObserver { removed.complete(Unit) }
+        held.release.complete(Unit)
+        removed.await()
+        observer.dispose()
+        session.library(launch.copy(folderId = "folder_other"))
+        hold.release()
+        delete.join()
+
+        assertEquals(listOf("a", "c"), library.ids)
+        assertEquals(listOf("a", "c"), inFolder.ids)
+        assertEquals(listOf("a", "c"), savedIds())
+        assertEquals(
+            listOf("a", "c"),
+            cache.read(CapsPage.serializer(), Samples.richie.userId, launch.cacheKey)?.caps?.map {
+                it.id
+            },
+        )
+        assertEquals("Cap deleted", session.toast)
+    }
+
+    private suspend fun holdTheCache(): HeldCache {
+        cache.write(String.serializer(), "", Samples.richie.userId, "hold")
+        val file = folder.root.walk().single { it.name == "hold.json" }
+        check(file.delete())
+        check(ProcessBuilder("mkfifo", file.path).start().waitFor() == 0)
+        val reading =
+            clock.scope.launch { cache.read(String.serializer(), Samples.richie.userId, "hold") }
+        return HeldCache(file, reading)
+    }
+
+    private class HeldCache(private val file: File, private val reading: Job) {
+        suspend fun release() {
+            file.writeText("\"\"")
+            reading.join()
+        }
+    }
+
+    @Test
+    fun aChangeOfWhoCanViewIsSavedForTheNextLaunch() = runBlocking {
+        val held = HeldReply(page("a", "b", "c"))
+        val session = session { request ->
+            when {
+                isSharing(request) && request.body.contains("false") -> saved(isPublic = false)
+                isSharing(request) -> json("{}", status = 500)
+                isList(request) && count(::isList) > 1 -> held.answer()
+                else -> null
+            }
+        }
+        val library = session.loaded()
+
+        val refresh = library.refresh()
+        held.arrived.await()
+        checkNotNull(session.setPublic(library.cap("b"), isPublic = false)).join()
+        assertEquals(false, savedPage()?.caps?.first { it.id == "b" }?.isPublic)
+
+        held.release.complete(Unit)
+        refresh.join()
+        assertEquals(false, library.bIsPublic)
+        assertEquals(false, savedPage()?.caps?.first { it.id == "b" }?.isPublic)
+
+        checkNotNull(session.setPublic(library.cap("b"), isPublic = true)).join()
+        assertEquals(false, library.bIsPublic)
+        assertEquals(false, savedPage()?.caps?.first { it.id == "b" }?.isPublic)
     }
 
     @Test

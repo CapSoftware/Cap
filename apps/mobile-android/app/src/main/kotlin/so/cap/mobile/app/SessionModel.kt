@@ -16,6 +16,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.builtins.serializer
 import so.cap.kit.Bootstrap
 import so.cap.kit.CapApi
@@ -62,6 +64,7 @@ class SessionModel(
     private val libraries = mutableMapOf<LibraryKey, LibraryModel>()
     private val edits = CapEdits()
     private val deleting = mutableSetOf<String>()
+    private val visibilityWrites = mutableMapOf<String, Mutex>()
 
     val organizationId: String?
         get() = bootstrap?.let { it.activeOrganizationId ?: it.user.activeOrganizationId }
@@ -202,7 +205,9 @@ class SessionModel(
         private set
 
     val canCreateFolder: Boolean
-        get() = libraryScope == LibraryScope.Personal || selectedSpace?.canManage == true
+        get() =
+            !isSwitchingOrganization &&
+                (libraryScope == LibraryScope.Personal || selectedSpace?.canManage == true)
 
     fun beginFolder() {
         if (canCreateFolder) folderDraft = FolderDraft(libraryScope)
@@ -216,7 +221,7 @@ class SessionModel(
         val draft = folderDraft ?: return null
         val organization = organizationId ?: return null
         val name = draft.name.text.trim().toString()
-        if (name.isEmpty() || draft.isSaving) return null
+        if (name.isEmpty() || draft.isSaving || isSwitchingOrganization) return null
         draft.isSaving = true
         draft.error = null
         return scope.launch {
@@ -245,39 +250,48 @@ class SessionModel(
                 it.copy(isPublic = isPublic, linkAccess = linkAccess ?: it.linkAccess)
             }
         }
-        return scope.async {
-            try {
-                val updated = api.updateSharing(id, isPublic, linkAccess)
-                if (!edits.visibilitySaved(cap.id, token, updated.isPublic)) {
-                    return@async SharingResult.Superseded(edits.latestVisibility(cap.id))
-                }
-                libraries.values.forEach { library -> library.update(cap.id) { updated } }
-                val restricted = updated.isPublic && updated.linkRestricted == true
-                if (linkAccess != null) {
-                    if (restricted) {
-                        toasts.show("Only your organization's emails can view", R.drawable.ic_group)
-                    } else if (updated.isPublic) {
+        val writes = visibilityWrites.getOrPut(cap.id) { Mutex() }
+        return scope.async(start = CoroutineStart.UNDISPATCHED) {
+            writes.withLock {
+                try {
+                    val updated = api.updateSharing(id, isPublic, linkAccess)
+                    if (!edits.visibilitySaved(cap.id, token, updated.isPublic)) {
+                        return@withLock SharingResult.Superseded(edits.latestVisibility(cap.id))
+                    }
+                    libraries.values.toList().forEach { library ->
+                        library.update(cap.id) { updated }
+                        library.saveSnapshot()
+                    }
+                    val restricted = updated.isPublic && updated.linkRestricted == true
+                    if (linkAccess != null) {
+                        if (restricted) {
+                            toasts.show("Only your organization's emails can view", R.drawable.ic_group)
+                        } else if (updated.isPublic) {
+                            toasts.show("Anyone with the link can view", R.drawable.ic_public)
+                        }
+                    } else if (restricted) {
+                        toasts.show("Only your organization's emails can view", R.drawable.ic_public)
+                    } else if (isPublic) {
                         toasts.show("Anyone with the link can view", R.drawable.ic_public)
+                    } else {
+                        toasts.show("Only you and your team can view", R.drawable.ic_lock)
                     }
-                } else if (restricted) {
-                    toasts.show("Only your organization's emails can view", R.drawable.ic_public)
-                } else if (isPublic) {
-                    toasts.show("Anyone with the link can view", R.drawable.ic_public)
-                } else {
-                    toasts.show("Only you and your team can view", R.drawable.ic_lock)
-                }
-                SharingResult.Saved(updated)
-            } catch (failure: CapApiException) {
-                val shown =
-                    edits.visibilityFailed(cap.id, token)
-                        ?: return@async SharingResult.Superseded(edits.latestVisibility(cap.id))
-                libraries.values.forEach { library ->
-                    library.update(cap.id) {
-                        it.copy(isPublic = shown, linkAccess = cap.linkAccess)
+                    SharingResult.Saved(updated)
+                } catch (failure: CapApiException) {
+                    val shown =
+                        edits.visibilityFailed(cap.id, token)
+                            ?: return@withLock SharingResult.Superseded(
+                                edits.latestVisibility(cap.id)
+                            )
+                    libraries.values.toList().forEach { library ->
+                        library.update(cap.id) {
+                            it.copy(isPublic = shown, linkAccess = cap.linkAccess)
+                        }
+                        library.saveSnapshot()
                     }
+                    toasts.show(failure.error)
+                    SharingResult.Refused(shown)
                 }
-                toasts.show(failure.error)
-                SharingResult.Refused(shown)
             }
         }
     }
@@ -297,7 +311,10 @@ class SessionModel(
             try {
                 api.deleteCap(id)
                 edits.deleted(cap.id)
-                libraries.values.forEach { it.remove(cap.id) }
+                libraries.values.toList().forEach {
+                    it.remove(cap.id)
+                    it.saveSnapshot()
+                }
                 toasts.show("Cap deleted", R.drawable.ic_delete)
                 true
             } catch (failure: CapApiException) {
