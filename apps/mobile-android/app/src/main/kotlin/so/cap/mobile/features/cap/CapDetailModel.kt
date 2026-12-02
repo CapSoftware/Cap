@@ -112,6 +112,9 @@ class CapDetailModel(
     var mediaKind by mutableStateOf(PlaybackKind.MP4)
         private set
 
+    var playbackAttempt by mutableIntStateOf(0)
+        private set
+
     var playbackFailed by mutableStateOf(false)
         private set
 
@@ -385,6 +388,7 @@ class CapDetailModel(
                 mediaKind = playback.kind
                 mediaUrl = url
                 playbackFailed = false
+                playbackAttempt += 1
             }
         } catch (_: CapApiException) {
             playbackFailed = !detail.cap.isProcessing
@@ -697,6 +701,7 @@ class CapDetailModel(
                 session.toasts.show(failure.error)
                 return@launch
             }
+        if (playbackFailed) mediaUrl = null
         val attached = mediaUrl != null
         apply(fresh, asked)
         attachPlaybackIfNeeded(fresh)
