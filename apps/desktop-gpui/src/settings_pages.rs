@@ -7297,8 +7297,7 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// `<GroupLabel>`. The catalog holds the uppercase form, so scripts
-    /// without case keep their text.
+    /// `<GroupLabel>`.
     fn group_label(&self, text: &'static str) -> impl IntoElement {
         div()
             .text_size(px(12.))
