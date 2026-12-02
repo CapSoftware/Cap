@@ -21,6 +21,7 @@ import so.cap.mobile.R
 class ScreenshotEditorModel(
     initial: ScreenshotProject,
     private val onChange: (ScreenshotProject) -> Unit,
+    private val measureText: (Annotation) -> Pair<Double, Double>,
     private val newId: () -> String = { UUID.randomUUID().toString() },
 ) {
     enum class Tool(
@@ -112,7 +113,7 @@ class ScreenshotEditorModel(
     fun stroke(width: Double) {
         strokeWidth = width
         val annotation = selectedAnnotation ?: return
-        change(project.replacing(annotation.copy(strokeWidth = width)))
+        change(project.replacing(sized(annotation.copy(strokeWidth = width))))
     }
 
     fun press(point: AnnotationPoint, slop: Double) {
@@ -243,7 +244,13 @@ class ScreenshotEditorModel(
     fun type(text: String) {
         val id = editingText ?: return
         val annotation = project.annotations.firstOrNull { it.id == id } ?: return
-        draft = project.replacing(annotation.copy(text = text))
+        draft = project.replacing(sized(annotation.copy(text = text)))
+    }
+
+    private fun sized(annotation: Annotation): Annotation {
+        if (annotation.type != AnnotationType.TEXT) return annotation
+        val (width, height) = measureText(annotation)
+        return annotation.copy(width = width, height = height)
     }
 
     fun finishText() {

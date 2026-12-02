@@ -44,6 +44,7 @@ class ScreenshotEditorTest {
                         ),
                 ),
                 {},
+                { 0.0 to 0.0 },
             )
         model.choose(ScreenshotEditorModel.Tool.CROP)
         val images = ScreenshotImages.of(createBitmap(1000, 1000))

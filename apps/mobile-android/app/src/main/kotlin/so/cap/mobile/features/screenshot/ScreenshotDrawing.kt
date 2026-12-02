@@ -352,4 +352,19 @@ fun DrawScope.drawArrow(start: Offset, end: Offset, stroke: Float, color: Color)
     drawPath(path, color, style = Stroke(stroke / 2, join = StrokeJoin.Round))
 }
 
+fun textSize(text: TextMeasurer, annotation: Annotation): Pair<Double, Double> {
+    val size =
+        text
+            .measure(
+                annotation.text.orEmpty(),
+                TextStyle(
+                    fontSize = (annotation.strokeWidth * TEXT_SCALE).sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                density = Density(1f),
+            )
+            .size
+    return size.width.toDouble() to size.height.toDouble()
+}
+
 private const val TEXT_SCALE = 5.0

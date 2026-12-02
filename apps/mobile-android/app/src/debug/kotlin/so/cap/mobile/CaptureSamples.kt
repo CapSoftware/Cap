@@ -32,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import so.cap.kit.Annotation
@@ -53,6 +54,7 @@ import so.cap.mobile.features.screenshot.ScreenshotEditorModel
 import so.cap.mobile.features.screenshot.ScreenshotEditorScreen
 import so.cap.mobile.features.screenshot.ScreenshotImages
 import so.cap.mobile.features.screenshot.ScreenshotShareContent
+import so.cap.mobile.features.screenshot.textSize
 import so.cap.mobile.features.studio.ExportQuality
 import so.cap.mobile.features.studio.StudioExportContent
 
@@ -227,9 +229,10 @@ fun sampleScreenshotProject(): ScreenshotProject =
 @Composable
 fun ScreenshotEditorSample(tool: ScreenshotEditorModel.Tool) {
     val images = remember { ScreenshotImages.of(sampleScreenshotBitmap()) }
+    val text = rememberTextMeasurer()
     val model =
         remember(tool) {
-            ScreenshotEditorModel(sampleScreenshotProject(), {}).also {
+            ScreenshotEditorModel(sampleScreenshotProject(), {}, { textSize(text, it) }).also {
                 it.choose(tool)
                 if (tool == ScreenshotEditorModel.Tool.SELECT)
                     it.tap(AnnotationPoint(500.0, 840.0), 10.0)

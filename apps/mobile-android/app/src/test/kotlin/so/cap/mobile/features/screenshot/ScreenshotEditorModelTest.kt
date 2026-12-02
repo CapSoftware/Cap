@@ -16,7 +16,11 @@ class ScreenshotEditorModelTest {
     private val saved = mutableListOf<ScreenshotProject>()
     private var ids = 0
     private val model =
-        ScreenshotEditorModel(ScreenshotProject("s", 1000, 2000), { saved += it }) {
+        ScreenshotEditorModel(
+            ScreenshotProject("s", 1000, 2000),
+            { saved += it },
+            { it.text.orEmpty().length * it.strokeWidth * 5 to it.strokeWidth * 10 },
+        ) {
             "a" + ++ids
         }
 
@@ -177,6 +181,28 @@ class ScreenshotEditorModelTest {
         model.finishText()
 
         assertEquals(listOf("New"), model.project.annotations.map { it.text })
+    }
+
+    @Test
+    fun aLabelAnswersTapsAcrossTheWholeOfItsText() {
+        model.choose(ScreenshotEditorModel.Tool.TEXT)
+        model.tap(AnnotationPoint(100.0, 100.0), SLOP)
+        model.type("Hello")
+        model.finishText()
+
+        val label = model.project.annotations.single()
+        assertEquals(ScreenshotRect(100.0, 100.0, 150.0, 60.0), label.bounds)
+        model.tap(AnnotationPoint(240.0, 150.0), SLOP)
+        assertEquals(label.id, model.editingText)
+        model.finishText()
+        model.choose(ScreenshotEditorModel.Tool.SELECT)
+        model.tap(AnnotationPoint(240.0, 150.0), SLOP)
+        assertEquals(label.id, model.selected)
+        model.stroke(12.0)
+        assertEquals(
+            ScreenshotRect(100.0, 100.0, 300.0, 120.0),
+            model.project.annotations.single().bounds,
+        )
     }
 
     @Test
