@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{App, Global, Task};
+use gpui::{App, Global};
 
 use crate::store;
 
@@ -47,9 +47,9 @@ struct DesktopIcons {
     /// Hidden because a screenshot is being chosen or taken.
     for_capture: bool,
     captures_in_flight: u32,
-    /// Releases `for_capture` once the picker is gone and nothing is
-    /// capturing.
-    release: Option<Task<()>>,
+    /// A watcher releases `for_capture` once the picker is gone and nothing
+    /// is capturing.
+    watching: bool,
     /// Told once the icons are gone.
     waiting: Vec<flume::Sender<()>>,
     shown: bool,
@@ -136,28 +136,31 @@ fn release_if_done(cx: &mut App) {
     };
     if state.for_capture && state.captures_in_flight == 0 && !picker_open {
         state.for_capture = false;
-        state.release = None;
         apply(cx);
     }
 }
 
 fn watch_for_release(cx: &mut App) {
-    if state(cx).release.is_some() {
+    if std::mem::replace(&mut state(cx).watching, true) {
         return;
     }
-    let task = cx.spawn(async move |cx| {
+    cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(RELEASE_POLL).await;
             let done = cx.update(|cx| {
                 release_if_done(cx);
-                !state(cx).for_capture
+                let state = state(cx);
+                if !state.for_capture {
+                    state.watching = false;
+                }
+                !state.watching
             });
             if done {
                 break;
             }
         }
-    });
-    state(cx).release = Some(task);
+    })
+    .detach();
 }
 
 fn apply(cx: &mut App) {

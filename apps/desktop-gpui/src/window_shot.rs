@@ -138,6 +138,14 @@ impl Settings {
     pub fn is_bare(&self) -> bool {
         self.background == Background::Transparent && self.padding == 0 && !self.shadow
     }
+
+    /// The capture is already the result: nothing behind it, no padding, and
+    /// any shadow wanted came with it.
+    pub fn leaves_capture_as_is(&self, has_system_shadow: bool) -> bool {
+        self.background == Background::Transparent
+            && self.padding == 0
+            && (!self.shadow || has_system_shadow)
+    }
 }
 
 pub fn clamp_padding(padding: u32) -> u32 {
@@ -455,7 +463,7 @@ pub async fn capture(
     let shot = cap_recording::screenshot::capture_window_screenshot(target, settings.shadow)
         .await
         .context("capturing the window")?;
-    if settings.is_bare() && !shot.has_system_shadow {
+    if settings.leaves_capture_as_is(shot.has_system_shadow) {
         return Ok((shot.image, None));
     }
 
@@ -686,6 +694,32 @@ mod tests {
         assert_eq!(out.get_pixel(3, 3).0, [0, 0, 255, 255]);
         assert_eq!(out.get_pixel(4, 3).0, [200, 0, 0, 255]);
         assert_eq!(out.get_pixel(6, 6).0, [200, 0, 0, 255]);
+    }
+
+    #[test]
+    fn only_a_capture_needing_nothing_skips_placement() {
+        let transparent = Settings {
+            background: Background::Transparent,
+            padding: 0,
+            shadow: true,
+        };
+        assert!(transparent.leaves_capture_as_is(true));
+        assert!(!transparent.leaves_capture_as_is(false));
+        assert!(
+            Settings {
+                shadow: false,
+                ..transparent
+            }
+            .leaves_capture_as_is(false)
+        );
+        assert!(
+            !Settings {
+                padding: 20,
+                ..transparent
+            }
+            .leaves_capture_as_is(true)
+        );
+        assert!(!Settings::default().leaves_capture_as_is(true));
     }
 
     #[test]
