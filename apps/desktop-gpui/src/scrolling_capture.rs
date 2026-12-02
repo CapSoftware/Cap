@@ -65,8 +65,8 @@ const GUIDE_SIZE: (f32, f32) = (600., 450.);
 /// largest texture side is 8192, so a longer capture opens in the system
 /// viewer instead of failing in the editor.
 const EDITOR_MAX_SIDE: u32 = 8192;
+const MIN_SIDE: f64 = 16.;
 
-/// The bundle's image, when it is longer than the editor can render.
 pub(crate) fn too_large_for_editor(bundle: &std::path::Path) -> Option<std::path::PathBuf> {
     let image = bundle.join("original.png");
     let (width, height) = image::image_dimensions(&image).ok()?;
@@ -291,41 +291,54 @@ pub(crate) fn picker_controls(
     display: (f32, f32),
     display_id: DisplayId,
     on_start: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> gpui::AnyElement {
     let (x, y, width, height) = crop;
+    if width < MIN_SIDE as f32 || height < MIN_SIDE as f32 {
+        return div().into_any_element();
+    }
+    let (left, row_width) = start_row(x, width, display.0);
     let top = controls_top(y, height, START_PILL.1, display.1);
+    // The picker draws a new area on any mouse-down that reaches it.
+    let keep_press = |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| cx.stop_propagation();
     div()
         .absolute()
-        .inset_0()
+        .left(px(left))
+        .top(px(top))
+        .w(px(row_width))
+        .h(px(START_PILL.1))
+        .flex()
+        .items_center()
+        .justify_center()
         .child(
-            div()
-                .absolute()
-                .left(px(x + (width - START_PILL.0) / 2.))
-                .top(px(top))
-                .w(px(START_PILL.0))
-                .h(px(START_PILL.1))
-                .flex()
-                .justify_center()
-                .child(
-                    bar_button(
-                        "scrolling-capture-start",
-                        "icons/arrow-down.svg",
-                        tr::scrolling_capture::start_capture(),
-                        true,
-                    )
-                    .on_click(on_start),
-                ),
+            bar_button(
+                "scrolling-capture-start",
+                "icons/arrow-down.svg",
+                tr::scrolling_capture::start_capture(),
+                true,
+            )
+            .on_mouse_down(gpui::MouseButton::Left, keep_press)
+            .on_click(on_start),
         )
         .child(
             help_button()
                 .absolute()
-                .left(px(x + width - HELP_INSET - HELP_SIZE))
-                .top(px(top + (START_PILL.1 - HELP_SIZE) / 2.))
+                .right(px(HELP_INSET))
+                .on_mouse_down(gpui::MouseButton::Left, keep_press)
                 .on_click(move |_, _, cx| {
                     let then = GuideThen::StartPicker(display_id.clone());
                     cx.defer(move |cx| open_guide(then, None, cx));
                 }),
         )
+        .into_any_element()
+}
+
+/// The row Start Capture and help share: as wide as the area, never so
+/// narrow that help covers Start, and kept on the display.
+fn start_row(x: f32, width: f32, display_width: f32) -> (f32, f32) {
+    let least = START_PILL.0 + 2. * (HELP_INSET + HELP_SIZE + 8.);
+    let row = width.max(least).min(display_width - 8.);
+    let left = (x + (width - row) / 2.).clamp(4., (display_width - row - 4.).max(4.));
+    (left, row)
 }
 
 fn controls_top(y: f32, area_height: f32, height: f32, display_height: f32) -> f32 {
@@ -451,7 +464,7 @@ impl Region {
             width: bounds.size().width().round(),
             height: bounds.size().height().round(),
         };
-        (local.width >= 16. && local.height >= 16.).then(|| Self {
+        (local.width >= MIN_SIDE && local.height >= MIN_SIDE).then(|| Self {
             display: display.clone(),
             display_bounds,
             local,
@@ -2762,6 +2775,17 @@ mod tests {
         assert_eq!(too_large_for_editor(&tall), Some(tall.join("original.png")));
         assert_eq!(too_large_for_editor(&dir.join("missing.cap")), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_and_help_share_a_row_that_fits() {
+        let (left, row) = start_row(500., 900., 1440.);
+        assert_eq!((left, row), (500., 900.));
+        let (left, row) = start_row(500., 100., 1440.);
+        assert!(row >= START_PILL.0 + 2. * (HELP_INSET + HELP_SIZE));
+        assert_eq!(left + row / 2., 550.);
+        let (left, row) = start_row(1400., 40., 1440.);
+        assert!(left >= 4. && left + row <= 1436.);
     }
 
     #[test]
