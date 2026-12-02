@@ -20,9 +20,11 @@ mod camera_loading;
 mod camera_picture;
 mod camera_window;
 mod caption_export;
+mod capture_wallpaper;
 mod controls_window;
 mod crash_capture;
 mod deeplink;
+mod desktop_icons;
 mod dev_restore;
 mod devices;
 mod diagnostics;
@@ -111,6 +113,7 @@ mod screenshot_editor;
 mod screenshot_export;
 mod script_text;
 mod session;
+mod settings_capture_output;
 mod settings_pages;
 mod settings_window;
 mod sign_in;
@@ -135,6 +138,7 @@ mod unused_media;
 mod updates;
 mod upload;
 mod window_arrange;
+mod window_shot;
 
 use gpui::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
 
@@ -584,6 +588,7 @@ fn main() {
         }
         // The store's global shortcuts, after the registry they dispatch into.
         hotkeys::init(cx);
+        desktop_icons::init(cx);
         // Remember which grants this process started with: an Input Monitoring
         // grant that lands later only reaches the next launch.
         cx.background_executor()

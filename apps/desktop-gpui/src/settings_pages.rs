@@ -912,6 +912,13 @@ impl SettingsWindow {
 
 const SCREENSHOT_SHORTCUTS: [&str; 3] = ["screenshotArea", "screenshotWindow", "screenshotDisplay"];
 
+/// Listed with the screenshot shortcuts where desktop icons can be hidden.
+const DESKTOP_ICON_SHORTCUTS: &[&str] = if crate::desktop_icons::SUPPORTED {
+    &[crate::hotkeys::DESKTOP_ICONS_HOTKEY]
+} else {
+    &[]
+};
+
 const RECORDING_SHORTCUTS: [&str; 8] = [
     "startRecording",
     "startStudioRecording",
@@ -952,6 +959,7 @@ const SHORTCUT_SAVED_NOTICE: std::time::Duration = std::time::Duration::from_sec
 fn page_shortcuts() -> impl Iterator<Item = &'static str> {
     SCREENSHOT_SHORTCUTS
         .iter()
+        .chain(DESKTOP_ICON_SHORTCUTS.iter())
         .chain(RECORDING_SHORTCUTS.iter())
         .chain(WHILE_RECORDING_SHORTCUTS.iter())
         .chain(MEETING_SHORTCUTS.iter())
@@ -1145,6 +1153,7 @@ fn shortcut_label(action: &str) -> &'static str {
         crate::hotkeys::MEETING_TOGGLE_HOTKEY => tr::meeting::shortcuts::toggle(),
         crate::hotkeys::MEETING_OPEN_HOTKEY => tr::meeting::shortcuts::open(),
         crate::hotkeys::NEW_NOTE_HOTKEY => tr::meeting::shortcuts::new_note(),
+        crate::hotkeys::DESKTOP_ICONS_HOTKEY => tr::capture_output::shortcut::label(),
         _ => tr::settings::shortcuts::label::fallback(),
     }
 }
@@ -1305,6 +1314,10 @@ fn shortcut_effect(
         crate::hotkeys::NEW_NOTE_HOTKEY => ShortcutEffect {
             phrase: tr::meeting::shortcuts::new_note_effect,
             sentence: tr::meeting::shortcuts::new_note_sentence,
+        },
+        crate::hotkeys::DESKTOP_ICONS_HOTKEY => ShortcutEffect {
+            phrase: tr::capture_output::shortcut::effect,
+            sentence: tr::capture_output::shortcut::sentence,
         },
         _ => return None,
     };
@@ -1755,6 +1768,7 @@ impl SettingsWindow {
         };
 
         let mut screenshots = rows_for(&SCREENSHOT_SHORTCUTS, cx);
+        screenshots.extend(rows_for(DESKTOP_ICON_SHORTCUTS, cx));
         screenshots.push(
             self.render_outcome_panel(
                 "outcome-screenshot",

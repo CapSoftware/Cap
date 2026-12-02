@@ -915,6 +915,8 @@ pub struct SettingsWindow {
     /// The Recordings page.
     recordings: Recordings,
     screenshots: Screenshots,
+    /// Settings › Screenshots' window output, wallpaper and desktop icons.
+    pub(crate) capture_output: crate::settings_capture_output::CaptureOutputState,
     /// `Collapsible` under the project-name input, with the content's measured
     /// height so the reveal animates a real layout property.
     placeholders: ui::CollapsibleState,
@@ -1084,6 +1086,7 @@ impl SettingsWindow {
             _field_events: field_events,
             recordings: Recordings::new(recordings_search),
             screenshots: Screenshots::new(screenshots_search),
+            capture_output: crate::settings_capture_output::CaptureOutputState::load(),
             placeholders: ui::CollapsibleState::new(false),
             placeholders_task: None,
             slider_track: Rc::new(Cell::new(None)),
@@ -2091,6 +2094,7 @@ impl Render for SettingsWindow {
             .children(self.render_menu(cx))
             .children(self.render_slider_drag_layer(cx))
             .children(self.render_bitrate_drag_layer(cx))
+            .children(self.render_capture_output_drag_layer(cx))
             .children(crate::keylat::probe())
     }
 }
@@ -2724,7 +2728,8 @@ impl SettingsWindow {
             ]
         };
 
-        vec![
+        let mut sections = self.render_capture_output(cx);
+        sections.push(
             self.section(
                 tr::settings::screenshots::title(),
                 Some(tr::settings::screenshots::description()),
@@ -2732,7 +2737,8 @@ impl SettingsWindow {
                 children,
             )
             .into_any_element(),
-        ]
+        );
+        sections
     }
 
     fn render_screenshots_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {

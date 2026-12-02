@@ -4666,3 +4666,37 @@ editor = "Open in editor"
 heading = "After a screenshot"
 set_up = "Set up"
 shortcuts = "Keyboard shortcuts"
+
+[capture_output]
+background = "Background"
+choose_image = "Choose…"
+color = "Color"
+desktop = "Desktop"
+follow_spaces = "Update wallpaper when switching Spaces"
+hide_now = "Hide desktop icons"
+hide_now_description_mac = "Double-click the desktop to show them again. You can still drop files on it."
+hide_while_capturing = "Hide desktop icons while capturing"
+icons_title = "Desktop icons"
+image = "Image"
+no_image = "No image chosen yet, so the desktop wallpaper is used."
+padding = "Padding"
+reset = "Reset Defaults"
+shadow = "Capture window shadow"
+shadow_description = "Turn the shadow off too for no padding at all."
+transparent = "Transparent"
+wallpaper = "Wallpaper"
+wallpaper_description = "Used behind window screenshots and to hide desktop icons."
+wallpaper_title = "Wallpaper"
+window_description = "Hold Shift while capturing for a transparent background, or Alt to leave out the shadow."
+window_description_mac = "Hold ⇧ Shift while capturing for a transparent background, or ⌥ Option to leave out the shadow."
+window_title = "Window screenshots"
+with_wallpaper = "With wallpaper"
+
+[capture_output.shortcut]
+effect = { text = "hide or show your desktop icons", context = "Completes settings.shortcuts.saved after \"to\"; written the way that message needs it." }
+label = "Toggle desktop icons"
+sentence = "Hide or show your desktop icons."
+
+[tray.desktop_icons]
+hide = "Hide Desktop Icons"
+show = "Show Desktop Icons"
