@@ -181,6 +181,8 @@ export type CapCardReorderActions = {
 	onMoveLater?: () => void;
 };
 
+const MemoizedCapCardContent = memo(CapCardContent);
+
 export const CapCard = memo(function CapCard({
 	cap,
 	analytics,
@@ -974,7 +976,7 @@ export const CapCard = memo(function CapCard({
 						!sharedCapCard ? "cursor-pointer" : "cursor-default",
 					)}
 				>
-					<CapCardContent
+					<MemoizedCapCardContent
 						cap={cap}
 						userId={userId}
 						sharedCapCard={sharedCapCard}

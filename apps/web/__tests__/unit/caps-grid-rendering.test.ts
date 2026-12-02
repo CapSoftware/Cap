@@ -38,7 +38,8 @@ vi.mock("next/link", () => ({
 	default: ({ children, ...props }: PropsWithChildren<{ href: string }>) =>
 		createElement("a", props, children),
 }));
-vi.mock("@cap/ui", () => ({
+vi.mock("@cap/ui", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@cap/ui")>()),
 	Button: ({
 		children,
 		onClick,
@@ -383,6 +384,8 @@ it("keeps title editing and date validation responsive after parent updates", as
 	if (!date) throw new Error("Missing date");
 	await act(async () => date.click());
 	const dateInput = container.querySelector("input");
+	const invalidDate = Promise.withResolvers<void>();
+	mocks.toastError.mockImplementationOnce(invalidDate.resolve);
 	if (!dateInput) throw new Error("Missing date input");
 	await act(async () => {
 		Object.getOwnPropertyDescriptor(
@@ -395,12 +398,11 @@ it("keeps title editing and date validation responsive after parent updates", as
 		dateInput.dispatchEvent(
 			new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
 		);
-		await vi.waitFor(() =>
-			expect(mocks.toastError).toHaveBeenCalledWith(
-				"Invalid date format. Please use YYYY-MM-DD HH:mm:ss",
-			),
-		);
+		await invalidDate.promise;
 	});
+	expect(mocks.toastError).toHaveBeenCalledWith(
+		"Invalid date format. Please use YYYY-MM-DD HH:mm:ss",
+	);
 	expect(mocks.editDate).not.toHaveBeenCalled();
 	expect(container.querySelector("input")).toBeNull();
 });
@@ -413,16 +415,12 @@ it("deletes the clicked card and uses the latest selection for bulk deletion", a
 		await act(async () => onConfirm());
 	}
 	await confirm();
-	await vi.waitFor(() =>
-		expect(mocks.deleteVideo.mock.calls).toEqual([["video-1"]]),
-	);
+	expect(mocks.deleteVideo.mock.calls).toEqual([["video-1"]]);
 	mocks.deleteVideo.mockClear();
 	await click(selectButton("Recording 0"));
 	await click(selectButton("Recording 1"));
 	await confirm();
-	await vi.waitFor(() =>
-		expect(mocks.deleteVideo.mock.calls).toEqual([["video-0"], ["video-1"]]),
-	);
+	expect(mocks.deleteVideo.mock.calls).toEqual([["video-0"], ["video-1"]]);
 });
 
 it("keeps the Effect mutate callback stable and forwards success and error callbacks", async () => {
@@ -465,13 +463,13 @@ it("keeps the Effect mutate callback stable and forwards success and error callb
 		expect(exposed.read?.()).toBe(mutate);
 		await renderProbe();
 		expect(exposed.mutate).toBe(mutate);
-		const onSuccess = vi.fn();
-		await act(async () => mutate(4, { onSuccess }));
-		await vi.waitFor(() => expect(onSuccess).toHaveBeenCalledOnce());
+		const onSuccess = Promise.withResolvers<void>();
+		await act(async () => mutate(4, { onSuccess: () => onSuccess.resolve() }));
+		await onSuccess.promise;
 		expect(mocks.deleteVideo).toHaveBeenCalledWith(4);
-		const onError = vi.fn();
-		await act(async () => mutate(-1, { onError }));
-		await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
+		const onError = Promise.withResolvers<void>();
+		await act(async () => mutate(-1, { onError: () => onError.resolve() }));
+		await onError.promise;
 		expect(mocks.deleteVideo).not.toHaveBeenCalledWith(-1);
 	} finally {
 		await runtime.dispose();
@@ -586,5 +584,4 @@ it.skipIf(!process.env.CAP_GRID_BENCH)(
 			await act(async () => root.render(null));
 		}
 	},
-	300000,
 );

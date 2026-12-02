@@ -1,0 +1,106 @@
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index b597e4d..037c772 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1836,6 +1836,11 @@ pub struct WindowOptions {
+     /// Whether the window should be shown when created
+     pub show: bool,
+ 
++    /// Show the window without activating it or moving keyboard focus to it:
++    /// Windows shows it without taking the foreground, and X11 asks the window
++    /// manager not to focus it when it maps. Off by default.
++    pub show_quietly: bool,
++
+     /// The kind of window to create
+     pub kind: WindowKind,
+ 
+@@ -1936,6 +1941,12 @@ pub struct WindowParams {
+     #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), allow(dead_code))]
+     pub show: bool,
+ 
++    #[cfg_attr(
++        not(any(target_os = "linux", target_os = "freebsd", target_os = "windows")),
++        allow(dead_code)
++    )]
++    pub show_quietly: bool,
++
+     /// An image to set as the window icon (x11 only)
+     #[cfg_attr(feature = "wayland", allow(dead_code))]
+     pub icon: Option<Arc<image::RgbaImage>>,
+@@ -1998,6 +2009,7 @@ impl Default for WindowOptions {
+             }),
+             focus: true,
+             show: true,
++            show_quietly: false,
+             kind: WindowKind::Normal,
+             is_movable: true,
+             app_owns_titlebar_drag: false,
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 0dc181d..91821ee 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1471,6 +1471,7 @@ impl Window {
+             titlebar,
+             focus,
+             show,
++            show_quietly,
+             kind,
+             is_movable,
+             app_owns_titlebar_drag,
+@@ -1507,6 +1508,7 @@ impl Window {
+                 is_minimizable,
+                 focus,
+                 show,
++                show_quietly,
+                 display_id,
+                 window_min_size,
+                 app_id: app_id.clone(),
+diff --git a/crates/gpui_linux/src/linux/x11/window.rs b/crates/gpui_linux/src/linux/x11/window.rs
+index 169a2cd..b8115e3 100644
+--- a/crates/gpui_linux/src/linux/x11/window.rs
++++ b/crates/gpui_linux/src/linux/x11/window.rs
+@@ -59,6 +59,7 @@ x11rb::atom_manager! {
+         WM_CHANGE_STATE,
+         WM_TRANSIENT_FOR,
+         _NET_WM_PID,
++        _NET_WM_USER_TIME,
+         _NET_WM_NAME,
+         _NET_WM_ICON,
+         _NET_WM_STATE,
+@@ -529,6 +530,20 @@ impl X11WindowState {
+                 ),
+             )?;
+ 
++            if params.show_quietly {
++                // EWMH: a user time of 0 asks the window manager not to focus the window when it maps.
++                check_reply(
++                    || "X11 ChangeProperty for _NET_WM_USER_TIME failed.",
++                    xcb.change_property32(
++                        xproto::PropMode::REPLACE,
++                        x_window,
++                        atoms._NET_WM_USER_TIME,
++                        xproto::AtomEnum::CARDINAL,
++                        &[0],
++                    ),
++                )?;
++            }
++
+             let reply = get_reply(|| "X11 GetGeometry failed.", xcb.get_geometry(x_window))?;
+             if reply.x == 0 && reply.y == 0 {
+                 bounds.origin.x.0 += 2;
+diff --git a/crates/gpui_windows/src/window.rs b/crates/gpui_windows/src/window.rs
+index 8fdd318..d6d1578 100644
+--- a/crates/gpui_windows/src/window.rs
++++ b/crates/gpui_windows/src/window.rs
+@@ -591,6 +591,11 @@ impl WindowsWindow {
+             params.window_min_size,
+         )?;
+         if params.show {
++            let mut placement = placement;
++            if params.show_quietly {
++                // Shown without taking the foreground from the app in use.
++                placement.showCmd = SW_SHOWNOACTIVATE.0 as u32;
++            }
+             unsafe { SetWindowPlacement(hwnd, &placement)? };
+         } else {
+             let client = calculate_client_rect(
