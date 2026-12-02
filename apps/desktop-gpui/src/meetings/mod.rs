@@ -15,6 +15,7 @@ mod echo_periods;
 pub mod engine;
 pub mod generate;
 pub mod health;
+mod input_kind;
 mod mic_watch;
 pub(crate) mod persist;
 pub mod speakers;
@@ -577,6 +578,10 @@ struct Recording {
     mic_watch: mic_watch::MicWatch,
     /// Whether the meeting may go back to its own microphone.
     mic_return: mic_watch::OwnReturn,
+    /// What the capture knows of the input the feed is on, and the input it
+    /// was last told about.
+    mic_zeros: std::sync::Arc<capture::MicZeros>,
+    mic_zeros_for: Option<String>,
     restore_mic: Option<(Option<String>, Option<String>)>,
     awaiting_mode: bool,
     voices: LiveVoices,
@@ -1146,6 +1151,14 @@ impl Meetings {
 
     pub fn is_recording(&self) -> bool {
         self.recording.is_some()
+    }
+
+    /// A note records or is starting, so the app's microphone feed is its.
+    pub fn holds_microphone(cx: &App) -> bool {
+        Self::try_global(cx).is_some_and(|meetings| {
+            let meetings = meetings.read(cx);
+            meetings.recording.is_some() || meetings.starting_doc.is_some()
+        })
     }
 
     pub fn active_calls(&self) -> &[cap_meetings::detect::ActiveCall] {
@@ -2134,11 +2147,15 @@ impl Meetings {
     fn point_feed_at(&mut self, name: &str, cx: &mut Context<Self>) {
         let feeds = crate::feeds::Feeds::global(cx);
         let current = feeds.read(cx).microphone.clone();
+        let released = feeds.read(cx).mic_input_released();
         let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
             == crate::session::Phase::Idle;
-        if current.as_deref() != Some(name) && (screen_idle || current.is_none()) {
+        if (released || current.as_deref() != Some(name)) && (screen_idle || current.is_none()) {
             feeds.update(cx, |feeds, cx| {
-                feeds.set_microphone(Some(name.to_string()), cx)
+                feeds.set_microphone(Some(name.to_string()), cx);
+                if released {
+                    feeds.defer_mic_release();
+                }
             });
             let slot = match self.recording.as_mut() {
                 Some(recording) => &mut recording.restore_mic,
@@ -2254,6 +2271,67 @@ impl Meetings {
                 }
                 if let Some(recording) = this.recording.as_mut().filter(|r| r.doc_id == doc_id) {
                     recording.mic_watch.done();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// macOS: when the feed moves to another input, tells the capture whether
+    /// that input's exact zeros mean it is cut off (the built-in microphone
+    /// with the lid closed), so it says so in seconds rather than after two
+    /// minutes.
+    fn watch_mic_kind(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let current = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        let Some(recording) = self.recording.as_mut() else {
+            return;
+        };
+        if recording.mic_zeros_for == current {
+            return;
+        }
+        // Not judged until the new input's kind is known.
+        recording.mic_zeros_for = current.clone();
+        recording.mic_zeros.set(false);
+        let Some(name) = current else {
+            return;
+        };
+        let doc_id = recording.doc_id.clone();
+        // Its own thread, as the watch's: the audio system can be slow to
+        // answer while a device changes.
+        let (kind_tx, kind_rx) = flume::bounded(1);
+        let asked = name.clone();
+        if std::thread::Builder::new()
+            .name("cap-meeting-mic-kind".into())
+            .spawn(move || {
+                let _ = kind_tx.send(input_kind::of(&asked));
+            })
+            .is_err()
+        {
+            recording.mic_zeros_for = None;
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let Ok(kind) = kind_rx.recv_async().await else {
+                return;
+            };
+            this.update(cx, |this, _| {
+                let Some(recording) = this.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
+                    return;
+                };
+                if recording.mic_zeros_for.as_deref() != Some(name.as_str()) {
+                    return;
+                }
+                match kind {
+                    Some(kind) => {
+                        tracing::info!(?kind, "the meeting microphone's kind");
+                        recording.mic_zeros.set(kind.zeros_mean_cut());
+                    }
+                    // Asked again at the next tick.
+                    None => recording.mic_zeros_for = None,
                 }
             })
             .ok();
@@ -2705,6 +2783,7 @@ impl Meetings {
             }
         });
         let mic_issue = mic.as_ref().err().cloned();
+        let mic_zeros = std::sync::Arc::<capture::MicZeros>::default();
         let mut capture = MeetingCapture::start(CaptureConfig {
             audio_dir: audio_dir.clone(),
             file_suffix: suffix.clone(),
@@ -2717,6 +2796,7 @@ impl Meetings {
             missed: engine.missed.clone(),
             engine_busy: engine.busy.clone(),
             events: capture_tx,
+            mic_zeros: mic_zeros.clone(),
         });
         if !capture.has_source(Source::Mic) && !capture.has_source(Source::System) {
             let reason = mic_issue
@@ -2724,17 +2804,15 @@ impl Meetings {
                 .unwrap_or_else(|| "no audio source is available".into());
             drop(capture);
             drop(engine);
-            if let Some((previous, ours)) = restore_mic {
-                self.restore_microphone(previous, ours, cx);
-            }
+            self.give_back_microphone(restore_mic, cx);
             self.fail_start(MeetingError::NoAudioSource(reason), cx);
             return;
         }
 
-        // Windows with no microphone: the note can hold only the computer's
-        // audio, which opens off this thread. The start waits for its first
-        // open (the session stays starting) and is refused, as when nothing
-        // can record, if it does not open.
+        // Windows and Linux with no microphone: the note can hold only the
+        // computer's audio, which opens off this thread. The start waits for
+        // its first open (the session stays starting) and is refused, as when
+        // nothing can record, if it does not open.
         let first_open = if capture.has_source(Source::Mic) {
             None
         } else {
@@ -2769,6 +2847,12 @@ impl Meetings {
                         .get(key)
                         .and_then(|v| v.as_array().cloned())
                         .unwrap_or_default();
+                    if !scratch {
+                        meeting
+                            .extra
+                            .entry(persist::KEPT_FROM_KEY.to_string())
+                            .or_insert(json!(parts.len()));
+                    }
                     for source in [Source::Mic, Source::System] {
                         if capture.has_source(source) {
                             let name = capture::audio_file_name(source, &suffix);
@@ -2872,6 +2956,8 @@ impl Meetings {
                 mic_moved: None,
                 mic_watch: mic_watch::MicWatch::default(),
                 mic_return: mic_watch::OwnReturn::default(),
+                mic_zeros,
+                mic_zeros_for: None,
                 restore_mic,
                 awaiting_mode,
                 voices: live_voices,
@@ -2954,9 +3040,7 @@ impl Meetings {
                         if created {
                             this.discard_created(&waited, &start_title, cx);
                         }
-                        if let Some((previous, ours)) = restore_mic {
-                            this.restore_microphone(previous, ours, cx);
-                        }
+                        this.give_back_microphone(restore_mic, cx);
                         this.refuse_late_start(error, cx);
                     }
                 }
@@ -3054,6 +3138,27 @@ impl Meetings {
         }
     }
 
+    /// The note gives the microphone back: to what the feed was on before,
+    /// and released again if the main window had released it.
+    fn give_back_microphone(
+        &mut self,
+        restore_mic: Option<(Option<String>, Option<String>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((previous, ours)) = restore_mic {
+            self.restore_microphone(previous, ours, cx);
+        }
+        // Another note that started meanwhile keeps it.
+        if self.recording.is_some() || self.starting_doc.is_some() {
+            return;
+        }
+        let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
+            == crate::session::Phase::Idle;
+        crate::feeds::Feeds::global(cx).update(cx, |feeds, cx| {
+            feeds.finish_deferred_mic_release(screen_idle, cx)
+        });
+    }
+
     fn end_capture(&mut self, reason: StopReason, cx: &mut Context<Self>) {
         let Some(mut recording) = self.recording.take() else {
             self.starting_doc = None;
@@ -3072,9 +3177,7 @@ impl Meetings {
             })
             .detach();
         }
-        if let Some((previous, ours)) = recording.restore_mic.take() {
-            self.restore_microphone(previous, ours, cx);
-        }
+        self.give_back_microphone(recording.restore_mic.take(), cx);
         let _ = recording.engine.send(EngineCommand::EchoStretches(
             recording.echo.stretches().to_vec(),
         ));
@@ -3252,6 +3355,7 @@ impl Meetings {
     /// a look at the disk now and then, and the one health line.
     fn health_tick(&mut self, cx: &mut Context<Self>) {
         self.watch_mic(cx);
+        self.watch_mic_kind(cx);
         self.watch_output(cx);
         // Debug builds: CAP_GPUI_MEETING_FAKE_CALL=1 acts as if a meeting app
         // held the microphone.
@@ -3601,7 +3705,7 @@ impl Meetings {
         if finishing.repair && !heard_nothing && !finishing.generate_notes {
             self.notes_after_repair(&doc_id, cx);
         }
-        self.drop_scratch_when_done(&doc_id);
+        self.drop_scratch_when_done(&doc_id, cx);
         // A meeting sleep stopped keeps its indicator for the Resume that
         // wake offers.
         if self
@@ -3736,17 +3840,21 @@ impl Meetings {
         }
     }
 
-    /// A meeting that doesn't keep its audio loses its scratch copy once
-    /// nothing needs it: recorded, drained, repaired, and its notes written
-    /// (or no longer coming).
-    fn drop_scratch_when_done(&mut self, doc_id: &str) {
+    /// A meeting's audio follows Keep audio as it is once nothing needs it:
+    /// recorded, drained, repaired, and its notes written (or no longer
+    /// coming).
+    fn drop_scratch_when_done(&mut self, doc_id: &str, cx: &mut Context<Self>) {
         let busy = self.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
             || self.finishing.iter().any(|f| f.doc_id == doc_id)
             || self.auto_notes.contains_key(doc_id)
             || self.notes.get(doc_id).is_some_and(|s| s.running);
-        if busy {
-            return;
+        if !busy {
+            self.settle_audio(doc_id, cx);
         }
+    }
+
+    fn settle_audio(&mut self, doc_id: &str, cx: &mut Context<Self>) {
+        let keep = self.settings.recording.keep_audio;
         let Some(library) = self.library().cloned() else {
             return;
         };
@@ -3754,14 +3862,17 @@ impl Meetings {
         let Ok(mut meta) = library.load(doc_id) else {
             return;
         };
-        if !persist::flag(&meta, persist::SCRATCH_KEY) || persist::flag(&meta, persist::REPAIR_KEY) {
+        if persist::flag(&meta, persist::REPAIR_KEY)
+            || !persist::settle_audio_in(&library, &persist::scratch_root(), &mut meta, keep)
+        {
             return;
         }
-        persist::drop_scratch_in(&persist::scratch_root(), &mut meta);
-        tracing::info!(doc_id, "the meeting's scratch audio was deleted");
+        tracing::info!(doc_id, keep, "the meeting's audio follows Keep audio");
         if let Err(error) = library.save(&meta) {
-            tracing::warn!(%error, "could not record that the scratch audio is gone");
+            tracing::warn!(%error, "could not record where the meeting's audio went");
         }
+        // An open note shows its audio as it is now.
+        cx.emit(MeetingEvent::LibraryChanged);
     }
 
     /// One repair at a time, and none while a meeting records.
@@ -4815,6 +4926,7 @@ impl Meetings {
         let library = self.library().cloned();
         let min_chars = self.settings.session_config().min_transcript_chars;
         let mut unwritten = Vec::new();
+        let mut drained = Vec::new();
         for finishing in self.finishing.drain(..) {
             let wait = deadline.saturating_duration_since(Instant::now());
             let finished = finishing.engine.join_timeout(wait);
@@ -4831,6 +4943,9 @@ impl Meetings {
                     tracing::warn!(doc_id = finishing.doc_id, finished, "quitting before a meeting's transcript was finished");
                 }
                 persist::set_flag(&mut meta, persist::REPAIR_KEY, open);
+                if !open {
+                    drained.push(finishing.doc_id.clone());
+                }
                 let Some(meeting) = meta.meeting.as_mut() else {
                     continue;
                 };
@@ -4847,6 +4962,13 @@ impl Meetings {
             }
         }
         unwritten.extend(self.auto_notes.keys().cloned());
+        // Next launch sweeps away scratch audio, so Keep audio as it is now
+        // decides here. One still to repair decides after its repair.
+        drained.extend(self.auto_notes.keys().cloned());
+        drained.extend(self.notes.iter().filter(|(_, s)| s.running).map(|(id, _)| id.clone()));
+        for doc_id in drained {
+            self.settle_audio(&doc_id, cx);
+        }
         self.remember_unwritten(unwritten);
     }
 
@@ -4947,6 +5069,7 @@ impl Meetings {
             return;
         }
         let opened = self.opened_here.clone();
+        let keep = self.settings.recording.keep_audio;
         self.recovery = Some(cx.spawn(async move |this, cx| {
             let recovered = cx
                 .background_executor()
@@ -4954,24 +5077,20 @@ impl Meetings {
                     Library::open(dir)
                         .map(|library| {
                             let recovered = persist::recover_unfinished(&library, &opened);
-                            let pending = persist::pending_repairs(&library);
-                            // Scratch copies only a pending repair still needs.
-                            let removed = persist::drop_stale_scratch_in(&persist::scratch_root(), |id| {
-                                pending.iter().any(|p| persist::scratch_dir_in(std::path::Path::new(""), p).as_os_str() == id)
-                            });
-                            if !removed.is_empty() {
-                                tracing::info!(count = removed.len(), "deleted scratch audio nothing needs any more");
-                            }
-                            (recovered, pending)
+                            let (settled, pending) =
+                                persist::settle_and_sweep_at_launch(&library, &persist::scratch_root(), keep, &opened);
+                            (recovered, pending, !settled.is_empty())
                         })
                         .unwrap_or_default()
                 })
                 .await;
-            let (recovered, pending) = recovered;
+            let (recovered, pending, settled) = recovered;
             this.update(cx, |this, cx| {
                 this.recovery = None;
                 if !recovered.is_empty() {
                     tracing::info!(count = recovered.len(), "recovered unfinished meetings");
+                }
+                if !recovered.is_empty() || settled {
                     cx.emit(MeetingEvent::LibraryChanged);
                 }
                 for doc_id in pending {
@@ -5550,7 +5669,7 @@ impl Meetings {
             self.forget_unwritten(doc_id);
         }
         self.notes_finished(doc_id, &outcome, cx);
-        self.drop_scratch_when_done(doc_id);
+        self.drop_scratch_when_done(doc_id, cx);
         if let Some(renames) = self.late_summary_renames.remove(doc_id) {
             self.follow_late_renames(doc_id, renames, cx);
         }

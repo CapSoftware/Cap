@@ -89,6 +89,9 @@ class LibraryModel(
     private var page = 1
     private var lastRefresh: TimeMark? = null
     private var poll: Job? = null
+    private var paused = false
+    private var snapshot: Pair<CapsPage, Int>? = null
+    private var refreshOwed = false
     private var added = emptyList<Pair<Int, Folder>>()
 
     internal val isPolling: Boolean
@@ -97,41 +100,51 @@ class LibraryModel(
     val isEmpty: Boolean
         get() = caps.isEmpty() && folders.isEmpty()
 
-    fun loadIfNeeded(): Job = scope.launch {
-        if (status == Status.Idle && caps.isEmpty()) {
-            val cached = cache.read(CapsPage.serializer(), userId, key.cacheKey)
-            if (cached != null && caps.isEmpty()) {
-                apply(cached, edits.stamp)
-                status = Status.Loaded
+    fun loadIfNeeded(): Job {
+        paused = false
+        return scope.launch {
+            if (status == Status.Idle && caps.isEmpty()) {
+                val cached = cache.read(CapsPage.serializer(), userId, key.cacheKey)
+                if (cached != null && caps.isEmpty()) {
+                    snapshot = cached to edits.stamp
+                    apply(cached, edits.stamp)
+                    status = Status.Loaded
+                }
             }
+            val refreshedRecently = lastRefresh?.let { it.elapsedNow() < REFRESH_AFTER } ?: false
+            if (!refreshedRecently) load() else schedulePolling()
         }
-        val refreshedRecently = lastRefresh?.let { it.elapsedNow() < REFRESH_AFTER } ?: false
-        if (!refreshedRecently) load() else schedulePolling()
     }
 
     fun pausePolling() {
+        paused = true
         poll?.cancel()
     }
 
     fun refresh(): Job = scope.launch { load() }
 
-    private suspend fun load() {
+    private suspend fun load(): Boolean {
         generation += 1
         val current = generation
         val asked = edits.stamp
         if (isEmpty) status = Status.Loading
         try {
             val first = api.listCaps(key.folderId, key.scope.spaceId, page = 1, limit = PAGE_SIZE)
-            if (current != generation) return
+            if (current != generation) return true
+            refreshOwed = false
             apply(first, asked)
             status = Status.Loaded
             lastRefresh = timeSource.markNow()
             loadMoreError = null
-            cache.write(CapsPage.serializer(), first, userId, key.cacheKey)
+            snapshot = first to asked
+            saveSnapshot()
             schedulePolling()
+            if (caps.isEmpty()) loadMore()?.join()
+            return true
         } catch (failure: CapApiException) {
-            if (current != generation) return
+            if (current != generation) return true
             if (isEmpty) status = Status.Failed(failure.error) else toasts.show(failure.error)
+            return false
         }
     }
 
@@ -153,14 +166,17 @@ class LibraryModel(
         val asked = edits.stamp
         return scope.launch {
             try {
-                val next =
-                    api.listCaps(key.folderId, key.scope.spaceId, page + 1, limit = PAGE_SIZE)
-                if (current != generation) return@launch
-                val known = caps.mapTo(mutableSetOf()) { it.id }
-                caps = caps + edits.shown(next.caps.filter { it.id !in known }, asked)
-                page = next.page
-                hasMore = next.hasMore && next.caps.isNotEmpty()
-                total = next.total
+                do {
+                    val next =
+                        api.listCaps(key.folderId, key.scope.spaceId, page + 1, limit = PAGE_SIZE)
+                    if (current != generation) return@launch
+                    val known = caps.mapTo(mutableSetOf()) { it.id }
+                    val added = edits.shown(next.caps.filter { it.id !in known }, asked)
+                    caps = caps + added
+                    hasMore = next.hasMore && next.page > page
+                    page = next.page
+                    total = next.total
+                } while (added.isEmpty() && hasMore)
                 schedulePolling()
             } catch (failure: CapApiException) {
                 if (current == generation) loadMoreError = failure.error
@@ -180,6 +196,17 @@ class LibraryModel(
         page = first.page
         hasMore = first.hasMore
         total = first.total - (first.caps.size - caps.size)
+    }
+
+    internal suspend fun saveSnapshot() {
+        val (first, asked) = snapshot ?: return
+        val shown = edits.shown(first.caps, asked)
+        cache.write(
+            CapsPage.serializer(),
+            first.copy(caps = shown, total = first.total - (first.caps.size - shown.size)),
+            userId,
+            key.cacheKey,
+        )
     }
 
     internal fun insert(folder: Folder) {
@@ -203,7 +230,7 @@ class LibraryModel(
 
     private fun schedulePolling() {
         poll?.cancel()
-        if (processingIds().isEmpty()) return
+        if (paused || processingIds().isEmpty()) return
         poll =
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 pollWithBackoff(POLL_FIRST, POLL_LONGEST, ::pollOnce)
@@ -212,7 +239,7 @@ class LibraryModel(
 
     internal suspend fun pollOnce(): Boolean {
         val ids = processingIds()
-        if (ids.isEmpty()) return true
+        if (ids.isEmpty()) return !refreshOwed || load()
         val statuses =
             try {
                 api.capStatuses(ids).associateBy { it.id }
@@ -227,8 +254,8 @@ class LibraryModel(
             }
             cap.copy(upload = status.upload)
         }
-        if (finished) load()
-        return finished
+        if (finished) refreshOwed = true
+        return refreshOwed && load()
     }
 
     fun cancel() {

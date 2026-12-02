@@ -1,5 +1,8 @@
 package so.cap.kit
 
+import java.security.SecureRandom
+import java.util.Base64
+
 @JvmInline
 value class CapId private constructor(val rawValue: String) {
     override fun toString(): String = rawValue
@@ -137,6 +140,16 @@ object AuthCallback {
         }
         return ApiKeySession(apiKey = apiKey, userId = userId)
     }
+
+    fun state(url: String): String? =
+        UrlParts.parse(url)?.queryItems?.singleOrNull { it.first == "state" }?.second
+
+    fun newState(): String {
+        val bytes = ByteArray(STATE_BYTES).also(SecureRandom()::nextBytes)
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
+
+    private const val STATE_BYTES = 24
 }
 
 object ApiKeyValidator {

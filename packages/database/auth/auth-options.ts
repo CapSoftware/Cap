@@ -50,9 +50,12 @@ const OTP_CODE_MAX_AGE_SECONDS = 10 * 60;
 // the trusted-proxy warning is gated at module scope to log once per process.
 let trustedProxyWarned = false;
 
-export async function decodeSessionToken(
+async function verifySessionToken<
+	T extends { authSessionVersion: number; email: string },
+>(
 	params: JWTDecodeParams,
-): Promise<JWT | null> {
+	loadUser: (userId: User.UserId) => Promise<T | undefined>,
+): Promise<{ token: JWT; user: T | null } | null> {
 	const token = await decode(params);
 	if (!token) return null;
 	// A blocked email loses its existing sessions, not just new sign-ins.
@@ -60,16 +63,9 @@ export async function decodeSessionToken(
 		return null;
 
 	const userId = typeof token.id === "string" ? token.id : null;
-	if (!userId) return token;
+	if (!userId) return { token, user: null };
 
-	const [user] = await db()
-		.select({
-			authSessionVersion: users.authSessionVersion,
-			email: users.email,
-		})
-		.from(users)
-		.where(eq(users.id, User.UserId.make(userId)))
-		.limit(1);
+	const user = await loadUser(User.UserId.make(userId));
 
 	if (!user || isBlockedAccountEmail(user.email)) return null;
 
@@ -78,7 +74,50 @@ export async function decodeSessionToken(
 
 	if (sessionVersion !== user.authSessionVersion) return null;
 
-	return token;
+	return { token, user };
+}
+
+export async function decodeSessionToken(
+	params: JWTDecodeParams,
+): Promise<JWT | null> {
+	const verified = await verifySessionToken(params, async (userId) => {
+		const [user] = await db()
+			.select({
+				authSessionVersion: users.authSessionVersion,
+				email: users.email,
+			})
+			.from(users)
+			.where(eq(users.id, userId))
+			.limit(1);
+		return user;
+	});
+	return verified?.token ?? null;
+}
+
+// The session check already reads the user's row, so read the whole row there
+// and return it with the session instead of reading users a second time. The
+// row is held by this call only.
+export async function getServerSessionWithUser() {
+	const verified: { user: typeof users.$inferSelect | null } = { user: null };
+	const options = authOptions();
+	options.jwt = {
+		...options.jwt,
+		decode: async (params) => {
+			verified.user = null;
+			const result = await verifySessionToken(params, async (userId) => {
+				const [user] = await db()
+					.select()
+					.from(users)
+					.where(eq(users.id, userId))
+					.limit(1);
+				return user;
+			});
+			verified.user = result?.user ?? null;
+			return result?.token ?? null;
+		},
+	};
+	const session = await _getServerSession(options);
+	return { session, user: session ? verified.user : null };
 }
 
 // Credits a new account to the partner link it came from. Runs inside the
