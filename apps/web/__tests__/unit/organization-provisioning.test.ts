@@ -1,205 +1,196 @@
-import {
-	organizationInvites,
-	organizationMembers,
-	organizations,
-	users,
-} from "@cap/database/schema";
 import { Organisation, User } from "@cap/web-domain";
-import type { SQL } from "drizzle-orm";
-import {
-	type AnyMySqlColumn,
-	MySqlDialect,
-	type MySqlTable,
-} from "drizzle-orm/mysql-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { provisionOrganizationInvitee } from "@/lib/organization-provisioning";
-
-type Row = Record<string, unknown>;
 
 const mocks = vi.hoisted(() => ({
-	rows: new Map<MySqlTable, Row[]>(),
+	selects: [] as unknown[][],
+	inserts: [] as unknown[],
+	updates: [] as unknown[],
 	sequence: 0,
 }));
 
 vi.mock("server-only", () => ({}));
-vi.mock("@cap/env", () => ({
-	buildEnv: { NEXT_PUBLIC_IS_CAP: "true" },
+vi.mock("@cap/database/loops/queue", () => ({
+	enqueueLoopsSync: vi.fn(async () => undefined),
 }));
-vi.mock("@cap/database/loops/queue", () => ({ enqueueLoopsSync: vi.fn() }));
 vi.mock("@cap/database/helpers", () => ({
 	nanoIdLength: 15,
-	nanoId: () => `provisioned-${++mocks.sequence}`,
+	nanoId: () => `idaaaaaaaaaaaa${++mocks.sequence}`,
 }));
-
-function matchesRow(condition: SQL, row: Row) {
-	const query = new MySqlDialect().sqlToQuery(condition);
-	const columns = [...query.sql.matchAll(/`[^`]+`\.`([^`]+)` = \?/g)];
-	if (columns.length !== query.params.length) {
-		throw new Error(`Unsupported predicate: ${query.sql}`);
-	}
-	return columns.every(
-		(column, index) => row[column[1] ?? ""] === query.params[index],
-	);
-}
-
-function rowsFor(table: MySqlTable) {
-	const rows = mocks.rows.get(table);
-	if (!rows) throw new Error("Unexpected table");
-	return rows;
-}
-
-const database = {
-	select: (columns?: Record<string, AnyMySqlColumn>) => ({
-		from: (table: MySqlTable) => ({
-			where: (condition: SQL) => {
-				const rows = rowsFor(table)
-					.filter((row) => matchesRow(condition, row))
-					.map((row) =>
-						columns
-							? Object.fromEntries(
-									Object.entries(columns).map(([key, column]) => [
-										key,
-										row[column.name],
-									]),
-								)
-							: { ...row },
-					);
-				return Object.assign(Promise.resolve(rows), {
-					limit: async (count: number) => rows.slice(0, count),
-				});
+vi.mock("@cap/database", () => {
+	const nextRows = async () => mocks.selects.shift() ?? [];
+	const tx = {
+		select: () => ({
+			from: () => ({
+				where: () => ({ limit: nextRows }),
+				innerJoin: () => ({
+					where: () => ({ limit: nextRows }),
+				}),
+			}),
+		}),
+		insert: () => ({
+			values: async (value: unknown) => {
+				mocks.inserts.push(value);
 			},
 		}),
-	}),
-	insert: (table: MySqlTable) => ({
-		values: async (row: Row) => {
-			rowsFor(table).push({ hasProSeat: false, ...row });
-		},
-	}),
-	update: (table: MySqlTable) => ({
-		set: (patch: Row) => ({
-			where: async (condition: SQL) => {
-				for (const row of rowsFor(table)) {
-					if (matchesRow(condition, row)) Object.assign(row, patch);
-				}
-			},
+		update: () => ({
+			set: (value: unknown) => ({
+				where: async () => {
+					mocks.updates.push(value);
+				},
+			}),
 		}),
-	}),
-};
+	};
+	return {
+		db: () => ({
+			transaction: async (callback: (value: typeof tx) => Promise<unknown>) =>
+				callback(tx),
+		}),
+	};
+});
 
-vi.mock("@cap/database", () => ({
-	db: () => ({
-		transaction: async <T>(run: (tx: typeof database) => Promise<T>) =>
-			run(database),
-	}),
-}));
+import {
+	InviteeRequiresAcceptanceError,
+	provisionOrganizationInvitee,
+} from "@/lib/organization-provisioning";
 
-const organizationId = Organisation.OrganisationId.make("org");
-const ownerId = User.UserId.make("owner");
+const organizationId = Organisation.OrganisationId.make("orgaaaaaaaaaaaa");
+const invitedByUserId = User.UserId.make("adminaaaaaaaaaa");
 
-function provision() {
-	return provisionOrganizationInvitee({
-		organizationId,
-		email: "invitee@example.com",
-		invitedByUserId: ownerId,
-		role: "member",
-	});
+function queueNewAddress(inviterEmail?: string, sameDomain = true) {
+	mocks.selects = [
+		...(inviterEmail ? [[{ email: inviterEmail }]] : []),
+		...(inviterEmail && !sameDomain ? [[]] : []),
+		[],
+		[],
+		[],
+		[{ ownerId: invitedByUserId }],
+		[
+			{
+				id: invitedByUserId,
+				inviteQuota: 1,
+				stripeSubscriptionId: null,
+				stripeSubscriptionStatus: null,
+			},
+		],
+	];
 }
 
-describe("invitee provisioning Pro seats", () => {
+describe("provisionOrganizationInvitee", () => {
 	beforeEach(() => {
+		mocks.selects = [];
+		mocks.inserts = [];
+		mocks.updates = [];
 		mocks.sequence = 0;
-		mocks.rows = new Map<MySqlTable, Row[]>([
-			[
-				users,
-				[
-					{
-						id: ownerId,
-						inviteQuota: 1,
-						stripeSubscriptionId: "sub_owner",
-						stripeSubscriptionStatus: "active",
-					},
-				],
-			],
-			[organizations, [{ id: organizationId, ownerId }]],
-			[
-				organizationMembers,
-				[
-					{
-						id: "owner-membership",
-						organizationId,
-						userId: ownerId,
-						hasProSeat: false,
-					},
-				],
-			],
-			[organizationInvites, []],
+	});
+
+	it("adds a new address on the inviter's company domain with the organization as its default", async () => {
+		queueNewAddress("admin@acme.dev");
+
+		const result = await provisionOrganizationInvitee({
+			organizationId,
+			email: "Teammate@acme.dev",
+			invitedByUserId,
+			role: "member",
+		});
+
+		expect(result).toMatchObject({ userCreated: true, memberCreated: true });
+		expect(mocks.inserts).toEqual([
+			expect.objectContaining({
+				email: "teammate@acme.dev",
+				activeOrganizationId: organizationId,
+				defaultOrgId: organizationId,
+			}),
+			expect.objectContaining({
+				organizationId,
+				invitedEmail: "teammate@acme.dev",
+				invitedByUserId,
+			}),
+			expect.objectContaining({ organizationId, role: "member" }),
 		]);
 	});
 
-	it.each([false, true])(
-		"reserves the owner's seat when its membership flag is %s",
-		async (hasProSeat) => {
-			Object.assign(rowsFor(organizationMembers)[0] ?? {}, { hasProSeat });
+	it.each([
+		["admin@acme.dev", "someone@elsewhere.dev"],
+		["admin@gmail.com", "someone@gmail.com"],
+	])("writes nothing when %s adds %s", async (inviterEmail, inviteeEmail) => {
+		queueNewAddress(inviterEmail, false);
 
-			const result = await provision();
+		await expect(
+			provisionOrganizationInvitee({
+				organizationId,
+				email: inviteeEmail,
+				invitedByUserId,
+				role: "member",
+			}),
+		).rejects.toBeInstanceOf(InviteeRequiresAcceptanceError);
+		expect(mocks.inserts).toEqual([]);
+		expect(mocks.updates).toEqual([]);
+	});
 
-			expect(result).toMatchObject({ memberCreated: true, hasProSeat: false });
-			expect(
-				rowsFor(organizationMembers).find((row) => row.id === result.memberId)
-					?.hasProSeat,
-			).toBe(false);
-			expect(
-				rowsFor(users).find((row) => row.id === result.userId)
-					?.thirdPartyStripeSubscriptionId,
-			).toBeUndefined();
-		},
-	);
+	it("writes nothing for an existing account outside the inviter's domain", async () => {
+		mocks.selects = [
+			[{ email: "admin@acme.dev" }],
+			[],
+			[{ id: "existingaaaaaaa", email: "someone@elsewhere.dev" }],
+		];
 
-	it("assigns only the remaining purchased seat across successive invitees", async () => {
-		Object.assign(rowsFor(users)[0] ?? {}, { inviteQuota: 2 });
+		await expect(
+			provisionOrganizationInvitee({
+				organizationId,
+				email: "someone@elsewhere.dev",
+				invitedByUserId,
+				role: "member",
+			}),
+		).rejects.toBeInstanceOf(InviteeRequiresAcceptanceError);
+		expect(mocks.inserts).toEqual([]);
+		expect(mocks.updates).toEqual([]);
+	});
 
-		const first = await provision();
-		const second = await provisionOrganizationInvitee({
+	it("leaves an address outside the inviter's domain alone when it is already a member", async () => {
+		mocks.selects = [
+			[{ email: "admin@acme.dev" }],
+			[{ id: "memberaaaaaaaaa" }],
+			[
+				{
+					id: "existingaaaaaaa",
+					email: "someone@elsewhere.dev",
+					name: "Someone",
+					activeOrganizationId: organizationId,
+					defaultOrgId: organizationId,
+				},
+			],
+			[{ id: "memberaaaaaaaaa", hasProSeat: false }],
+		];
+
+		const result = await provisionOrganizationInvitee({
 			organizationId,
-			email: "second@example.com",
-			invitedByUserId: ownerId,
-			role: "admin",
+			email: "someone@elsewhere.dev",
+			invitedByUserId,
+			role: "member",
 		});
 
-		expect(first.hasProSeat).toBe(true);
-		expect(
-			rowsFor(users).find((row) => row.id === first.userId)
-				?.thirdPartyStripeSubscriptionId,
-		).toBe("sub_owner");
-		expect(second).toMatchObject({ memberCreated: true, hasProSeat: false });
-		expect(
-			rowsFor(organizationMembers).filter((row) => row.hasProSeat),
-		).toHaveLength(1);
-	});
-
-	it("keeps an existing invitee's assigned seat without duplicating membership", async () => {
-		Object.assign(rowsFor(users)[0] ?? {}, { inviteQuota: 2 });
-		const first = await provision();
-
-		expect(await provision()).toMatchObject({
-			userId: first.userId,
-			memberId: first.memberId,
+		expect(result).toMatchObject({
+			userId: "existingaaaaaaa",
+			userCreated: false,
 			memberCreated: false,
-			hasProSeat: true,
 		});
-		expect(rowsFor(organizationMembers)).toHaveLength(2);
-		expect(rowsFor(organizationInvites)).toHaveLength(1);
+		expect(mocks.inserts).toEqual([]);
 	});
 
-	it("does not grant Pro from an inactive subscription", async () => {
-		Object.assign(rowsFor(users)[0] ?? {}, {
-			inviteQuota: 10,
-			stripeSubscriptionStatus: "canceled",
+	it("still adds any address for operator-approved imports", async () => {
+		queueNewAddress();
+
+		const result = await provisionOrganizationInvitee({
+			organizationId,
+			email: "someone@elsewhere.dev",
+			invitedByUserId,
+			role: "member",
+			operatorApproved: true,
 		});
 
-		expect(await provision()).toMatchObject({
-			memberCreated: true,
-			hasProSeat: false,
-		});
+		expect(result).toMatchObject({ userCreated: true, memberCreated: true });
+		expect(mocks.inserts).toContainEqual(
+			expect.objectContaining({ organizationId, role: "member" }),
+		);
 	});
 });
