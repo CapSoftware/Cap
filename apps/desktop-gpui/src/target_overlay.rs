@@ -3986,8 +3986,12 @@ impl OverlayWindow {
             .w(px(crop.width))
             .h(px(crop.height))
             .when(!scrolling, |this| {
-                this.border_2()
-                    .border_color(gpui::hsla(0., 0., 1., if interactive { 0.95 } else { 0.7 }))
+                this.border_2().border_color(gpui::hsla(
+                    0.,
+                    0.,
+                    1.,
+                    if interactive { 0.95 } else { 0.7 },
+                ))
             })
             .when(hover == Some(AreaZone::Inside) || moving, |this| {
                 this.bg(gpui::hsla(0., 0., 1., 0.06))
@@ -4012,7 +4016,10 @@ impl OverlayWindow {
                 )
             });
 
-        if !scrolling && hover == Some(AreaZone::Inside) && crop.width >= 220. && crop.height >= 120.
+        if !scrolling
+            && hover == Some(AreaZone::Inside)
+            && crop.width >= 220.
+            && crop.height >= 120.
         {
             region = region.child(
                 div()
