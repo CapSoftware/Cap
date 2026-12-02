@@ -579,7 +579,7 @@ pub fn escape(cx: &mut App) -> bool {
 
 /// Measured on the reference: the HUD and dim go in one frame, and the window
 /// highlight lands about 216 ms later.
-pub const WINDOW_PICKER_DELAY: Duration = Duration::from_millis(160);
+pub const WINDOW_PICKER_DELAY: Duration = Duration::from_millis(195);
 
 pub fn open_window_picker(cx: &mut App) {
     end(cx);
