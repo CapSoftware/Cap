@@ -128,6 +128,35 @@ data class StudioProject(
         )
     }
 
+    fun cutting(ranges: List<EditRange>): StudioProject {
+        if (ranges.isEmpty()) return this
+        val sorted = ranges.sortedBy { it.start }
+        val before = timeline
+        val after = EditTimeline(recording.duration, clips.flatMap { subtract(it, sorted) })
+        if (after.clips.isEmpty()) return this
+        return copy(
+            clips = after.clips,
+            zoomSegments =
+                zoomSegments.mapNotNull { zoom ->
+                    val start = before.remap(zoom.start, after)
+                    val end = before.remap(zoom.end, after)
+                    if (end - start < Studio.MIN_ZOOM) null else zoom.copy(start = start, end = end)
+                },
+        )
+    }
+
+    private fun subtract(clip: EditRange, ranges: List<EditRange>): List<EditRange> {
+        val pieces = mutableListOf<EditRange>()
+        var cursor = clip.start
+        for (range in ranges) {
+            if (range.end <= cursor || range.start >= clip.end) continue
+            if (range.start > cursor) pieces += EditRange(cursor, range.start)
+            cursor = maxOf(cursor, range.end)
+        }
+        if (cursor < clip.end) pieces += EditRange(cursor, clip.end)
+        return pieces
+    }
+
     fun addingZoom(at: Double): StudioProject? {
         val length = timeline.outputDuration
         val start = at.coerceIn(0.0, maxOf(0.0, length - Studio.MIN_ZOOM))

@@ -90,6 +90,9 @@ class EditTimeline private constructor(val sourceDuration: Double, val clips: Li
         return total
     }
 
+    fun remap(output: Double, to: EditTimeline): Double =
+        to.outputTime(sourceTime(output)).coerceIn(0.0, to.outputDuration)
+
     fun clipIndex(containingSource: Double): Int? =
         clips
             .indexOfFirst { containingSource >= it.start && containingSource <= it.end }
