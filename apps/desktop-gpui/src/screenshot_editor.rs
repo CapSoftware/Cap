@@ -1132,6 +1132,14 @@ impl ScreenshotEditorWindow {
         {
             self.export_image(ExportDestination::Harness(PathBuf::from(dest)), window, cx);
         }
+        // `CAP_GPUI_AUTO_SCREENSHOT_SAVE=1` / `CAP_GPUI_AUTO_SCREENSHOT_COPY=1`:
+        // the header's Save or Copy, through the output settings, for the
+        // harness that cannot click.
+        if std::env::var("CAP_GPUI_AUTO_SCREENSHOT_SAVE").is_ok_and(|value| value == "1") {
+            self.export_image(ExportDestination::File, window, cx);
+        } else if std::env::var("CAP_GPUI_AUTO_SCREENSHOT_COPY").is_ok_and(|value| value == "1") {
+            self.export_image(ExportDestination::Clipboard, window, cx);
+        }
         // `CAP_GPUI_AUTO_SCREENSHOT_CROP=1`: open the crop dialog once the
         // image size is known -- the same reason as `CAP_GPUI_AUTO_CROP` on
         // the video editor: unprivileged synthetic clicks are dropped, and the
