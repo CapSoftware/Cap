@@ -19,7 +19,23 @@ suspend fun findZooms(
     screen: File,
     duration: Double,
     report: (Float) -> Unit,
-): List<ZoomSegment> =
+): List<ZoomSegment> = findZooms(duration, report) { emit -> sampleLuma(screen, emit) }
+
+suspend fun findZooms(
+    duration: Double,
+    report: (Float) -> Unit,
+    frames: suspend (emit: (LumaFrame) -> Unit) -> Unit,
+): List<ZoomSegment> {
+    val detector = ZoomDetector()
+    frames { frame ->
+        detector.add(frame)
+        report((frame.time / duration).toFloat().coerceIn(0f, 1f))
+    }
+    report(1f)
+    return detector.suggestions(duration)
+}
+
+private suspend fun sampleLuma(screen: File, emit: (LumaFrame) -> Unit) =
     withContext(Dispatchers.Default) {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
@@ -41,7 +57,6 @@ suspend fun findZooms(
             decoder = codec
             codec.configure(format, null, null, 0)
             codec.start()
-            val detector = ZoomDetector()
             val info = MediaCodec.BufferInfo()
             var sent = false
             var finished = false
@@ -75,15 +90,12 @@ suspend fun findZooms(
                     val image =
                         codec.getOutputImage(output)
                             ?: throw IOException("Unreadable frame at $time")
-                    image.use { detector.add(luma(it, time)) }
+                    image.use { emit(luma(it, time)) }
                     next = time + SAMPLE_INTERVAL
-                    report((time / duration).toFloat().coerceIn(0f, 1f))
                 }
                 codec.releaseOutputBuffer(output, false)
                 finished = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
             }
-            report(1f)
-            detector.suggestions(duration)
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: IllegalStateException) {
