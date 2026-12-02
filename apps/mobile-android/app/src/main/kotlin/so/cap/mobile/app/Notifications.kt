@@ -17,6 +17,8 @@ import so.cap.mobile.MainActivity
 import so.cap.mobile.R
 import so.cap.mobile.services.ScreenRecordingService
 
+fun preparingTag(capId: String) = "preparing-$capId"
+
 class Notifications(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
 

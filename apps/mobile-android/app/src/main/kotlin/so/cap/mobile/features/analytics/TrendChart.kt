@@ -5,6 +5,8 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -244,12 +246,16 @@ private fun TrendChart(
                 val positions = xs(CHART_LEFT.toPx(), size.width - CHART_RIGHT.toPx())
                 val down = awaitFirstDown()
                 select(nearestIndex(positions, down.position.x))
-                while (true) {
-                    val change =
-                        awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                    if (!change.pressed) break
-                    select(nearestIndex(positions, change.position.x))
-                    change.consume()
+                val drag =
+                    awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
+                        select(nearestIndex(positions, change.position.x))
+                        change.consume()
+                    }
+                if (drag != null) {
+                    horizontalDrag(drag.id) { change ->
+                        select(nearestIndex(positions, change.position.x))
+                        change.consume()
+                    }
                 }
                 select(null)
             }

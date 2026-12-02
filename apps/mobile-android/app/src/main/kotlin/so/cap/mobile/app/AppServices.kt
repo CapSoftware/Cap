@@ -116,6 +116,9 @@ class AppServices(
             imageCache,
         )
 
+    suspend fun discardUnfinishedRecordings() =
+        withContext(Dispatchers.IO) { recordingUploads.discardUnfinished() }
+
     suspend fun removeLocalData() {
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenRecordingService.discard(context) }
         cache.removeAll()

@@ -4,6 +4,8 @@ import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -119,9 +121,28 @@ class UploadTargetRefreshTest {
             }
                 .exceptionOrNull()
 
-            assertEquals(UploadError.Rejected(403), (error as UploadException).error)
+            assertEquals(UploadError.TargetUnavailable, (error as UploadException).error)
             assertEquals(
                 listOf("POST /api/mobile/uploads/cap_1/target", "PUT /stale"),
+                server.calls,
+            )
+        }
+    }
+
+    @Test
+    fun aRefusedTargetThatCannotBeRenewedLeavesTheUploadToTryAgain() = runTest {
+        server(targetStatus = 404).use { server ->
+            val error = runCatching {
+                server.upload(issuedAt = now.minus(Duration.ofMinutes(5)))
+            }
+                .exceptionOrNull()
+
+            val reason = (error as UploadException).error
+            assertEquals(UploadError.TargetUnavailable, reason)
+            assertTrue(reason.isRetryable)
+            assertFalse(UploadError.Rejected(403).isRetryable)
+            assertEquals(
+                listOf("PUT /stale", "POST /api/mobile/uploads/cap_1/target"),
                 server.calls,
             )
         }

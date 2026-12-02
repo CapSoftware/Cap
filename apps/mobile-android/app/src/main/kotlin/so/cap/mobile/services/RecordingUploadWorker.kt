@@ -8,6 +8,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import so.cap.kit.RecordingUploads
@@ -21,10 +22,10 @@ class RecordingUploadWorker(context: Context, parameters: WorkerParameters) :
     CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val uploads = (applicationContext as CapApplication).services.recordingUploads
-        setForeground(getForegroundInfo())
-        uploads.resumeAll()
-        uploads.awaitNoUnfinishedJobs()
-        return Result.success()
+        return upload(promote = { setForeground(getForegroundInfo()) }) {
+            uploads.resumeAll()
+            uploads.awaitNoUnfinishedJobs()
+        }
     }
 
     override suspend fun getForegroundInfo(): ForegroundInfo =
@@ -46,12 +47,24 @@ class RecordingUploadWorker(context: Context, parameters: WorkerParameters) :
         private const val WORK_NAME = "recording-uploads"
         private const val NOTIFICATION_ID = 2
 
+        internal suspend fun upload(
+            promote: suspend () -> Unit,
+            transfer: suspend () -> Unit,
+        ): Result {
+            try {
+                promote()
+            } catch (_: IllegalStateException) {}
+            transfer()
+            return Result.success()
+        }
+
         fun enqueue(context: Context) {
             val request =
                 OneTimeWorkRequestBuilder<RecordingUploadWorker>()
                     .setConstraints(
                         Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
                     )
+                    .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                     .build()
             WorkManager.getInstance(context)
                 .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request)
