@@ -12,4 +12,6 @@ pub mod segmented_audio;
 pub mod segmented_stream;
 pub(crate) mod write_behind;
 
+#[cfg(windows)]
+pub use write_behind::StorageCall;
 pub use write_behind::StorageStalled;
