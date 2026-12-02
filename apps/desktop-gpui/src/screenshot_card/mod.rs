@@ -1893,6 +1893,19 @@ impl Stack {
             gpui::TouchPhase::Moved if card.swiping => {
                 card.swipe_dx += dx;
                 card.swipe_dy += dy;
+                // A swipe down hides the stack as soon as it reads as one,
+                // without waiting for the fingers to lift.
+                if matches!(
+                    layout::swipe(card.swipe_dx, card.swipe_dy, side),
+                    Some(layout::Swipe::Hide)
+                ) {
+                    tracing::info!(dy = card.swipe_dy, "screenshot card swipe hides the stack");
+                    card.swiping = false;
+                    card.swipe_dx = 0.;
+                    card.swipe_dy = 0.;
+                    self.set_folded(true, cx);
+                    return;
+                }
                 cx.notify();
             }
             gpui::TouchPhase::Moved => {}
