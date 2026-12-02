@@ -145,6 +145,11 @@ const NEW_TEXT_CONFIDENCE: f32 = 0.9;
 const NEW_TEXT_MIN_CHARS: usize = 4;
 /// Share of a known string a run from its middle must cover to match.
 const KNOWN_MOST: f32 = 0.6;
+/// A phone read for at most this long, seconds, over characters the same
+/// line shows as a valid IPv4 address for at least [`ADDRESS_MIN`], is a
+/// misread of the address (a line read mid-scroll or as it leaves).
+const MISREAD_MAX: f64 = 0.25;
+const ADDRESS_MIN: f64 = 1.0;
 /// Frame pixels from the left or right edge within which a line is cut by it.
 const EDGE: f32 = 3.0;
 /// Characters of a known string that a line cut by the frame's edge must show
@@ -1096,17 +1101,119 @@ impl Scan {
         }
     }
 
+    /// The phone findings on `identity`'s reads, as (reading, start, end),
+    /// that the line's other reads contradict: a brief read (a line read
+    /// mid-scroll or as it leaves) that is not a phone by its own shape, over
+    /// characters the line shows for much longer as a valid IPv4 address.
+    fn phones_read_over_addresses(
+        &self,
+        identity: &Identity,
+        frame: f64,
+    ) -> HashSet<(u32, usize, usize)> {
+        let mut shown = HashMap::<u32, f64>::new();
+        for run in &identity.runs {
+            *shown.entry(run.reading).or_default() += run.t1 - run.t0 + frame;
+        }
+        let readings = shown.keys().copied().collect::<Vec<_>>();
+        let span_of = |reading: u32, f: &Finding| {
+            let spans = &self.readings[reading as usize].spans;
+            let end = f.end.min(spans.len());
+            (end > f.start).then(|| (spans[f.start].0, spans[end - 1].1))
+        };
+        let text_of = |reading: u32, f: &Finding| {
+            self.readings[reading as usize]
+                .text
+                .chars()
+                .skip(f.start)
+                .take(f.end.saturating_sub(f.start))
+                .collect::<String>()
+        };
+        let mut addresses = Vec::new();
+        for &reading in &readings {
+            for f in self.findings_of(identity, reading) {
+                if f.category == RedactCategory::Ip
+                    && crate::classify::valid_ipv4(&text_of(reading, f))
+                    && let Some(span) = span_of(reading, f)
+                {
+                    addresses.push((reading, span));
+                }
+            }
+        }
+        let mut dropped = HashSet::new();
+        if addresses.is_empty() {
+            return dropped;
+        }
+        // A line its own reads show as a phone by its shape keeps every phone
+        // read: a weaker read of it is the same number read worse.
+        let strong = readings.iter().any(|&reading| {
+            self.readings[reading as usize].own.iter().any(|f| {
+                f.category == RedactCategory::Phone
+                    && crate::classify::strong_phone(&text_of(reading, f))
+            })
+        });
+        if strong {
+            return dropped;
+        }
+        let mut weak = Vec::new();
+        for &reading in &readings {
+            for f in self.findings_of(identity, reading) {
+                if f.category == RedactCategory::Phone
+                    && !crate::classify::strong_phone(&text_of(reading, f))
+                    && crate::classify::looks_like_dotted_address(&text_of(reading, f))
+                    && let Some(span) = span_of(reading, f)
+                {
+                    weak.push((reading, *f, span));
+                }
+            }
+        }
+        let over = |(a, b): (f32, f32), (c, d): (f32, f32)| {
+            b.min(d) - a.max(c) >= (b - a).max(f32::EPSILON) * 0.6
+        };
+        for &(reading, f, span) in &weak {
+            let phone_time = weak
+                .iter()
+                .filter(|&&(_, _, other)| over(span, other))
+                .map(|&(r, _, _)| r)
+                .collect::<HashSet<_>>()
+                .iter()
+                .map(|r| shown[r])
+                .sum::<f64>();
+            let address_time = addresses
+                .iter()
+                .filter(|&&(r, other)| r != reading && over(span, other))
+                .map(|&(r, _)| r)
+                .collect::<HashSet<_>>()
+                .iter()
+                .map(|r| shown[r])
+                .sum::<f64>();
+            if phone_time <= MISREAD_MAX && address_time >= ADDRESS_MIN {
+                dropped.insert((reading, f.start, f.end));
+            }
+        }
+        dropped
+    }
+
     /// Where `category` is hidden on `run`: the sensitive spans of its
     /// reading padded by about a character, or the whole line when this
     /// reading of a sensitive line shows no span of its own (typing,
     /// scrolled half into view, behind another window).
-    fn mask_rect(&self, identity: &Identity, run: &Run, category: RedactCategory) -> Option<Rect> {
+    fn mask_rect(
+        &self,
+        identity: &Identity,
+        run: &Run,
+        category: RedactCategory,
+        dropped: &HashSet<(u32, usize, usize)>,
+    ) -> Option<Rect> {
         let r = run.rect;
         let reading = &self.readings[run.reading as usize];
         let len = reading.spans.len();
         let own = self
             .findings_of(identity, run.reading)
             .filter(|f| f.category == category)
+            .filter(|f| {
+                f.category != RedactCategory::Phone
+                    || !dropped.contains(&(run.reading, f.start, f.end))
+            })
             .filter_map(|f| {
                 let end = f.end.min(len);
                 (end > f.start).then_some((f.start, end))
@@ -1169,13 +1276,22 @@ impl Scan {
                 }
                 owned.resize(regions.len(), false);
             }
+            let dropped = self.phones_read_over_addresses(identity, frame);
             let mut categories = identity
                 .runs
                 .iter()
                 .map(|run| run.reading)
                 .collect::<HashSet<_>>()
                 .into_iter()
-                .flat_map(|reading| self.findings_of(identity, reading).map(|f| f.category))
+                .flat_map(|reading| {
+                    self.findings_of(identity, reading)
+                        .filter(|f| {
+                            f.category != RedactCategory::Phone
+                                || !dropped.contains(&(reading, f.start, f.end))
+                        })
+                        .map(|f| f.category)
+                        .collect::<Vec<_>>()
+                })
                 .collect::<Vec<_>>();
             if categories.is_empty() {
                 continue;
@@ -1213,7 +1329,7 @@ impl Scan {
                 };
                 let mut last_end: Option<f64> = None;
                 for run in &identity.runs {
-                    let Some(rect) = self.mask_rect(identity, run, category) else {
+                    let Some(rect) = self.mask_rect(identity, run, category, &dropped) else {
                         flush(&mut keys);
                         last_end = None;
                         continue;

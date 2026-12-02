@@ -616,6 +616,29 @@ fn frame_cut(line: &LineContext<'_>) -> Option<Finding> {
     })
 }
 
+/// Whether `text` holds a valid IPv4 address (every group 0 to 255).
+pub fn valid_ipv4(text: &str) -> bool {
+    IPV4.is_match(text)
+}
+
+/// Whether `piece` is a phone number by its own shape alone: a North
+/// American number, or '+' and an international one. A trunk number, or one
+/// found only through its context or runner-up characters, is not.
+pub fn strong_phone(piece: &str) -> bool {
+    let piece = piece.trim();
+    NANP.is_match(piece) || (piece.starts_with('+') && INTERNATIONAL.is_match(piece))
+}
+
+/// Whether `text` is shaped like an IPv4 address, as a misread of one is:
+/// four groups of one to three digits joined by dots.
+pub fn looks_like_dotted_address(text: &str) -> bool {
+    let groups = text.trim().split('.').collect::<Vec<_>>();
+    groups.len() == 4
+        && groups
+            .iter()
+            .all(|g| (1..=3).contains(&g.len()) && g.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// Whether a card `finding` on `line` may be spread to other readings as a
 /// known value: when the line's own read (`own`) finds a card there, or the
 /// line runs out of the frame with the visible part of one. A card made only
