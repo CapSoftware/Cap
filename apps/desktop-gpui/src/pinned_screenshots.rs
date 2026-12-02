@@ -87,7 +87,6 @@ const LOCKED_HOVER_OPACITY: f32 = 0.2;
 const LOCK_POLL: Duration = Duration::from_millis(33);
 const NUDGE: f32 = 1.;
 const NUDGE_FAST: f32 = 10.;
-const BADGE_LINGER: Duration = Duration::from_millis(900);
 const TOOLTIP_DELAY: Duration = Duration::from_millis(2100);
 
 /// Transitions, fitted to the reference at 60 fps.
@@ -1081,8 +1080,6 @@ pub struct PinView {
     generation: Rc<Cell<u64>>,
     applied: Rc<Cell<u64>>,
     corner_drag: Option<CornerDrag>,
-    badge_until: Option<std::time::Instant>,
-    badge_task: Option<Task<()>>,
     focus: FocusHandle,
     theme: crate::theme::Theme,
     /// Locked and under the pointer: faded, with clicks going through.
@@ -1138,8 +1135,6 @@ impl PinView {
             generation: Rc::new(Cell::new(0)),
             applied: Rc::new(Cell::new(0)),
             corner_drag: None,
-            badge_until: None,
-            badge_task: None,
             focus: cx.focus_handle(),
             theme: crate::theme::Theme::for_window(window, cx, false),
             locked_hover: false,
@@ -1219,30 +1214,9 @@ impl PinView {
         cx.notify();
     }
 
-    fn show_badge(&mut self, cx: &mut Context<Self>) {
-        self.badge_until = Some(std::time::Instant::now() + BADGE_LINGER);
-        self.badge_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(BADGE_LINGER).await;
-            this.update(cx, |this, cx| {
-                this.badge_until = None;
-                cx.notify();
-            })
-            .ok();
-        }));
-        cx.notify();
-    }
-
-    fn badge_visible(&self) -> bool {
-        self.corner_drag.is_some()
-            || self
-                .badge_until
-                .is_some_and(|until| until > std::time::Instant::now())
-    }
-
     fn zoom_to(&mut self, zoom: f32, window: &mut Window, cx: &mut Context<Self>) {
         let zoom = clamp_zoom(zoom, self.base);
         if (zoom - self.zoom).abs() < f32::EPSILON {
-            self.show_badge(cx);
             return;
         }
         self.sync_frame(window);
@@ -1251,7 +1225,6 @@ impl PinView {
         let origin = centred_origin(self.origin(), start, next);
         self.zoom = zoom;
         self.set_frame(origin, window, cx);
-        self.show_badge(cx);
     }
 
     fn on_scroll(&mut self, event: &gpui::ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1604,7 +1577,7 @@ impl PinView {
 
     fn end_corner_drag(&mut self, cx: &mut Context<Self>) {
         if self.corner_drag.take().is_some() {
-            self.show_badge(cx);
+            cx.notify();
         }
     }
 
@@ -1650,10 +1623,9 @@ impl PinView {
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(gpui::hsla(0., 0., 0.94, 0.9))
+            .bg(gpui::rgb(0xDCDFE1))
             .shadow(control_shadow())
             .cursor_pointer()
-            .hover(|this| this.bg(gpui::hsla(0., 0., 1., 0.98)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -1667,7 +1639,7 @@ impl PinView {
                 svg()
                     .path(icon)
                     .size(px(12.))
-                    .text_color(gpui::hsla(0., 0., 0.12, 1.)),
+                    .text_color(gpui::rgb(0x151616)),
             )
             .into_any_element()
     }
@@ -1806,7 +1778,7 @@ impl Render for PinView {
         let badge = if show_controls {
             Some((zoom_percent(self.zoom), chrome))
         } else {
-            self.badge_visible().then(|| (zoom_percent(self.zoom), 1.))
+            self.corner_drag.is_some().then(|| (zoom_percent(self.zoom), 1.))
         };
         let dragging_corner = self.corner_drag.is_some();
         let opacity = self.opacity.min(dim);
@@ -1819,7 +1791,7 @@ impl Render for PinView {
             height * scale,
         );
         let theme = self.theme;
-        let ink = gpui::hsla(0., 0., 0.12, 1.);
+        let ink = gpui::rgb(0x151616);
 
         let image = div()
             .absolute()
@@ -1986,7 +1958,7 @@ impl Render for PinView {
                                         .w(px(HANDLE_SIZE.0))
                                         .h(px(HANDLE_SIZE.1))
                                         .rounded(px(4.))
-                                        .bg(gpui::hsla(0., 0., 0.94, 0.9))
+                                        .bg(gpui::rgb(0xD9D9E1))
                                         .shadow(control_shadow())
                                         .cursor(CursorStyle::OpenHand)
                                         .tooltip(move |_, cx| {
@@ -2007,19 +1979,19 @@ impl Render for PinView {
                                             svg()
                                                 .path("icons/grip-vertical.svg")
                                                 .size(px(9.))
-                                                .text_color(ink.opacity(0.6)),
+                                                .text_color(gpui::rgb(0x414143)),
                                         )
                                         .child(
                                             svg()
                                                 .path("icons/file-text.svg")
                                                 .size(px(10.))
-                                                .text_color(ink),
+                                                .text_color(gpui::rgb(0x414143)),
                                         )
                                         .child(
                                             svg()
                                                 .path("icons/grip-vertical.svg")
                                                 .size(px(9.))
-                                                .text_color(ink.opacity(0.6)),
+                                                .text_color(gpui::rgb(0x414143)),
                                         ),
                                 ),
                         )
@@ -2044,10 +2016,10 @@ impl Render for PinView {
                                 .items_center()
                                 .justify_center()
                                 .rounded_full()
-                                .bg(gpui::hsla(0., 0., 0.94, 0.85))
+                                .bg(gpui::hsla(0., 0., 1., 0.13))
                                 .text_size(px(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ink)
+                                .text_color(gpui::white())
                                 .child(tr::pinned_screenshots::zoom_badge(percent)),
                         ),
                 )
