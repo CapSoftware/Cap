@@ -849,6 +849,7 @@ fn legacy_migration_caption_at_a_reordered_cut() {
         &mut config,
         vec![CaptionSegment {
             id: "at-cut".into(),
+            recording_clip: None,
             start: 4.0,
             end: 5.0,
             text: "hello".into(),
