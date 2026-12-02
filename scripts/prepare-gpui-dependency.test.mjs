@@ -154,6 +154,14 @@ test("dependency verification handles overlapping patches without changing the c
 	patch("zed-closed-window-events.patch");
 	writeFileSync(path.join(upstream, "glass.rs"), "glass panes\n");
 	patch("zed-glass.patch");
+	writeFileSync(path.join(upstream, "perf.rs"), "faster frames\n");
+	patch("zed-perf.patch");
+	writeFileSync(path.join(upstream, "recovery.rs"), "one instance\n");
+	patch("zed-device-lost.patch");
+	writeFileSync(path.join(upstream, "quiet.rs"), "shown without focus\n");
+	patch("zed-quiet-show.patch");
+	writeFileSync(path.join(upstream, "warp.rs"), "staged atlas writes\n");
+	patch("zed-warp-atlas.patch");
 	const script = path.join(cap, "scripts/prepare-gpui-dependency.sh");
 	writeFileSync(
 		script,
