@@ -34,6 +34,7 @@ class RecordingCoordinatorTest {
     private val uploadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val deleted = CompletableDeferred<String>()
     private val copied = CompletableDeferred<String>()
+    private var onCopy: (String) -> Unit = {}
     private val screenStopped = CompletableDeferred<Pair<String, String>>()
     private var server: ApiServer? = null
 
@@ -87,7 +88,10 @@ class RecordingCoordinatorTest {
                 recordings,
                 api,
                 clock.scope,
-                clipboard = { copied.complete(it) },
+                clipboard = {
+                    onCopy(it)
+                    copied.complete(it)
+                },
                 startUploads = {},
                 stopScreenRecording = { jobId, message ->
                     screenStopped.complete(jobId to message)
@@ -260,6 +264,18 @@ class RecordingCoordinatorTest {
         coordinator.screenRecordingStopped(job.id)
 
         assertEquals(RecentStatus.Ready, coordinator.recent.single().status)
+    }
+
+    @Test
+    fun aLinkIsMarkedAsCopiedBeforeItReachesTheClipboard() {
+        val coordinator = coordinator()
+        val marked = CompletableDeferred<Boolean>()
+        onCopy = { marked.complete(coordinator.recent.single().linkCopied) }
+        val job = job()
+        coordinator.recordings.begin(job)
+        coordinator.screenRecordingStopped(job.id)
+
+        assertTrue(runBlocking { marked.await() })
     }
 
     @Test
