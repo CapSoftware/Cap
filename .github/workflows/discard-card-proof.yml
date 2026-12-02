@@ -7,8 +7,6 @@ name: Discard card proof (temporary)
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-    paths:
-      - ".github/workflows/discard-card-proof.yml"
 
 permissions:
   contents: read

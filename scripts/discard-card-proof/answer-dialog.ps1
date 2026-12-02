@@ -34,20 +34,36 @@ if ($null -eq $dialog) {
 	Write-Output "no dialog"
 	exit 1
 }
-$buttons = $dialog.FindAll($scope::Descendants, $buttonType)
-$names = @($buttons | ForEach-Object { $_.Current.Name })
-Write-Output ("dialog '" + $dialog.Current.Name + "' buttons: " + ($names -join ", "))
+$all = [System.Windows.Automation.Condition]::TrueCondition
+$target = $null
+$waited = 0
+while ($null -eq $target -and $waited -lt 40) {
+	foreach ($element in $dialog.FindAll($scope::Descendants, $all)) {
+		if ($wanted -contains $element.Current.Name) { $target = $element; break }
+	}
+	if ($null -eq $target) { Start-Sleep -Milliseconds 250; $waited++ }
+}
+foreach ($element in $dialog.FindAll($scope::Descendants, $all)) {
+	Write-Output ("  " + $element.Current.ControlType.ProgrammaticName + " '" + $element.Current.Name + "' class " + $element.Current.ClassName)
+}
+Write-Output ("dialog '" + $dialog.Current.Name + "' class " + $dialog.Current.ClassName)
 Start-Sleep -Seconds 6
 if ($null -eq (Get-Process cap-gpui -ErrorAction SilentlyContinue)) {
 	Write-Output "the app exited while the dialog was open"
 	exit 1
 }
-foreach ($button in $buttons) {
-	if ($wanted -contains $button.Current.Name) {
-		$button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-		Write-Output ("pressed " + $button.Current.Name)
+if ($null -ne $target) {
+	$pattern = $null
+	if ($target.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+		$pattern.Invoke()
+		Write-Output ("pressed " + $target.Current.Name + " (UI Automation invoke)")
 		exit 0
 	}
 }
-Write-Output "no matching button"
-exit 1
+$shell = New-Object -ComObject WScript.Shell
+$dialogProcess = $dialog.Current.ProcessId
+if (-not $shell.AppActivate($dialogProcess)) { Write-Output "could not activate the dialog" }
+Start-Sleep -Milliseconds 500
+if ($Answer -eq "yes") { $shell.SendKeys("{ENTER}") } else { $shell.SendKeys("{ESC}") }
+Write-Output ("answered " + $Answer + " with the keyboard")
+exit 0
