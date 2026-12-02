@@ -8,7 +8,9 @@ import androidx.compose.runtime.setValue
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import java.util.UUID
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import so.cap.kit.SpeechAnalysis
 import so.cap.mobile.R
@@ -19,8 +21,23 @@ import so.cap.mobile.services.TranscriptionWorker
 class StudioSpeech(
     private val projectId: String,
     private val projects: StudioProjects,
-    private val workManager: WorkManager,
+    private val work: Flow<List<WorkInfo>>,
+    private val start: () -> Unit,
+    private val stop: () -> Unit,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    constructor(
+        projectId: String,
+        projects: StudioProjects,
+        workManager: WorkManager,
+    ) : this(
+        projectId,
+        projects,
+        workManager.getWorkInfosForUniqueWorkFlow(TranscriptionWorker.name(projectId)),
+        { TranscriptionWorker.start(workManager, projectId) },
+        { workManager.cancelUniqueWork(TranscriptionWorker.name(projectId)) },
+    )
+
     sealed interface State {
         data object Idle : State
 
@@ -41,10 +58,9 @@ class StudioSpeech(
         get() = state == State.Listening || state is State.Transcribing
 
     suspend fun follow() {
-        analysis = withContext(Dispatchers.IO) { projects.speech(projectId) }
+        analysis = withContext(io) { projects.speech(projectId) }
         var loaded: UUID? = null
-        workManager.getWorkInfosForUniqueWorkFlow(TranscriptionWorker.name(projectId)).collect {
-            infos ->
+        work.collect { infos ->
             val info = infos.firstOrNull { !it.state.isFinished } ?: infos.lastOrNull()
             state =
                 when (info?.state) {
@@ -72,7 +88,7 @@ class StudioSpeech(
                     WorkInfo.State.SUCCEEDED -> {
                         if (loaded != info.id) {
                             loaded = info.id
-                            analysis = withContext(Dispatchers.IO) { projects.speech(projectId) }
+                            analysis = withContext(io) { projects.speech(projectId) }
                         }
                         State.Idle
                     }
@@ -84,11 +100,11 @@ class StudioSpeech(
     fun analyse() {
         if (working) return
         state = State.Listening
-        TranscriptionWorker.start(workManager, projectId)
+        start()
     }
 
     fun cancel() {
-        workManager.cancelUniqueWork(TranscriptionWorker.name(projectId))
+        stop()
     }
 
     private fun message(info: WorkInfo): Int =

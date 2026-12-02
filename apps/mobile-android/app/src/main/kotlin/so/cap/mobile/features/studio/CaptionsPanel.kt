@@ -301,12 +301,7 @@ fun CutReview(
     onApply: (List<Cut>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val chosen =
-        remember(cuts) {
-            mutableStateListOf(*cuts.map { it.remove && !it.uncertain }.toTypedArray())
-        }
-    val removed =
-        CutList.removedSeconds(cuts.mapIndexed { index, cut -> cut.copy(remove = chosen[index]) })
+    val selection = remember(cuts) { CutSelection(cuts) }
     Column(
         modifier.padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -332,7 +327,7 @@ fun CutReview(
             return@Column
         }
         Text(
-            stringResource(R.string.cuts_summary, seconds(removed)),
+            stringResource(R.string.cuts_summary, seconds(selection.removedSeconds)),
             color = Muted,
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -345,12 +340,10 @@ fun CutReview(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (kind in CutKind.entries) {
-                val indices = cuts.indices.filter { cuts[it].kind == kind && !cuts[it].uncertain }
-                if (indices.isEmpty()) continue
-                val all = indices.all { chosen[it] }
+                if (!selection.offers(kind)) continue
                 FilterChip(
-                    selected = all,
-                    onClick = { indices.forEach { chosen[it] = !all } },
+                    selected = selection.allChosen(kind),
+                    onClick = { selection.toggle(kind) },
                     label = {
                         Text(
                             stringResource(
@@ -401,8 +394,8 @@ fun CutReview(
                     )
                     if (!cut.uncertain)
                         Checkbox(
-                            checked = chosen[index],
-                            onCheckedChange = { chosen[index] = it },
+                            checked = selection.isChosen(index),
+                            onCheckedChange = { selection.choose(index, it) },
                             colors =
                                 CheckboxDefaults.colors(
                                     checkedColor = Color.White,
@@ -414,8 +407,8 @@ fun CutReview(
             }
         }
         Button(
-            onClick = { onApply(cuts.filterIndexed { index, _ -> chosen[index] }) },
-            enabled = chosen.any { it },
+            onClick = { onApply(selection.applied) },
+            enabled = selection.applied.isNotEmpty(),
             modifier = Modifier.fillMaxWidth().testTag("cuts-apply"),
             colors =
                 ButtonDefaults.buttonColors(
@@ -433,4 +426,32 @@ private fun seconds(value: Double): String = String.format(Locale.getDefault(), 
 private fun clock(value: Double): String {
     val total = value.toInt()
     return String.format(Locale.getDefault(), "%d:%02d", total / 60, total % 60)
+}
+
+class CutSelection(private val cuts: List<Cut>) {
+    private val chosen = mutableStateListOf(*cuts.map { it.remove && !it.uncertain }.toTypedArray())
+
+    val applied: List<Cut>
+        get() = cuts.filterIndexed { index, cut -> chosen[index] && !cut.uncertain }
+
+    val removedSeconds: Double
+        get() = CutList.removedSeconds(applied.map { it.copy(remove = true) })
+
+    fun isChosen(index: Int): Boolean = chosen[index]
+
+    fun choose(index: Int, value: Boolean) {
+        if (!cuts[index].uncertain) chosen[index] = value
+    }
+
+    fun offers(kind: CutKind): Boolean = choosable(kind).isNotEmpty()
+
+    fun allChosen(kind: CutKind): Boolean = choosable(kind).all { chosen[it] }
+
+    fun toggle(kind: CutKind) {
+        val all = allChosen(kind)
+        choosable(kind).forEach { chosen[it] = !all }
+    }
+
+    private fun choosable(kind: CutKind): List<Int> =
+        cuts.indices.filter { cuts[it].kind == kind && !cuts[it].uncertain }
 }
