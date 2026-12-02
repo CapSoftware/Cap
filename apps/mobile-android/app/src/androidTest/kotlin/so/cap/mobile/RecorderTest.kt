@@ -2,6 +2,7 @@ package so.cap.mobile
 
 import android.Manifest
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -15,11 +16,14 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.core.view.WindowCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -111,6 +115,36 @@ class RecorderTest {
 
         compose.onNode(hasText("Studio Mode is coming soon")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Studio Mode")).assertDoesNotExist()
+    }
+
+    @Test
+    fun theRecorderShowsLightStatusBarIconsAndRestoresThemOnClose() {
+        compose.waitForIdle()
+        assertFalse(lightStatusBarIcons())
+
+        compose.onNode(hasContentDescription("Close")).performClick()
+        compose.waitForIdle()
+        assertEquals(!darkTheme(), lightStatusBarIcons())
+    }
+
+    private fun lightStatusBarIcons(): Boolean {
+        var light = false
+        scenario.onActivity {
+            light =
+                WindowCompat.getInsetsController(it.window, it.window.decorView)
+                    .isAppearanceLightStatusBars
+        }
+        return light
+    }
+
+    private fun darkTheme(): Boolean {
+        var dark = false
+        scenario.onActivity {
+            dark =
+                it.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+                    Configuration.UI_MODE_NIGHT_YES
+        }
+        return dark
     }
 
     @Test
