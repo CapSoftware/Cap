@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
@@ -19,6 +20,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -84,6 +86,18 @@ class RecorderTest {
         compose.onNode(hasContentDescription("Switch to back camera")).assertDoesNotExist()
         compose.onNode(hasText("Camera")).performClick()
         compose.onNode(hasContentDescription("Switch to back camera")).assertIsDisplayed()
+    }
+
+    @Test
+    fun theScreenInstructionsEndAboveTheModePicker() {
+        compose.onNode(hasText("Screen")).performClick()
+
+        val lastStep =
+            compose
+                .onNode(hasText("Stop from the notification. Your link is ready straight away."))
+                .getBoundsInRoot()
+        val picker = compose.onNode(hasText("Camera")).getBoundsInRoot()
+        assertTrue("$lastStep overlaps $picker", lastStep.bottom <= picker.top)
     }
 
     @Test
