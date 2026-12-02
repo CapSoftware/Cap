@@ -253,6 +253,33 @@ class CapManagementTest {
     }
 
     @Test
+    fun aDetailReadThatStartedBeforeARenameKeepsTheNewTitle() = runBlocking {
+        val walkthrough = Samples.cap("cap_a", title = "Walkthrough")
+        val held = HeldReply(json(detail(walkthrough)))
+        val reads = AtomicInteger()
+        val model =
+            loaded(walkthrough) {
+                when {
+                    it.path.endsWith("/title") -> json(Samples.cap("cap_a", title = "Roadmap"))
+                    it.method == "GET" &&
+                        it.path == "/api/mobile/caps/cap_a" &&
+                        reads.getAndIncrement() == 1 -> held.answer()
+                    else -> libraryRoutes(it, walkthrough)
+                }
+            }
+        val library = libraryOf()
+
+        val refresh = model.refresh()
+        held.arrived.await()
+        checkNotNull(model.management.rename("Roadmap")).join()
+        held.release.complete(Unit)
+        refresh.join()
+
+        assertEquals("Roadmap", model.cap.title)
+        assertEquals("Roadmap", library.caps.single().title)
+    }
+
+    @Test
     fun aSharingReplyThatLandsAfterARenameKeepsTheNewTitle() = runBlocking {
         val held = HeldReply(json(Samples.cap("cap_a", title = "Walkthrough", isPublic = false)))
         val walkthrough = Samples.cap("cap_a", title = "Walkthrough")

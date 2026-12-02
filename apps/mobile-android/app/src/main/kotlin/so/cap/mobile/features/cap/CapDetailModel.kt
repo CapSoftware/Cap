@@ -190,6 +190,7 @@ class CapDetailModel(
     internal fun capUpdated(change: (CapSummary) -> CapSummary) {
         if (!scope.isActive) return
         val current = detail ?: return
+        edits.recordCapEdit()
         content = Content.Loaded(current.copy(cap = change(current.cap)))
     }
 
@@ -311,8 +312,9 @@ class CapDetailModel(
             (fresh.comments + createdSince + pending).filter {
                 it.id !in deleted && it.parentCommentId !in deleted
             }
-        content = Content.Loaded(fresh.copy(comments = comments))
-        if (fresh.cap.isOwned(session.credentials.userId))
+        val cap = if (edits.capEditedAt > asked) detail?.cap ?: fresh.cap else fresh.cap
+        content = Content.Loaded(fresh.copy(cap = cap, comments = comments))
+        if (cap === fresh.cap && fresh.cap.isOwned(session.credentials.userId))
             session.capChanged(fresh.cap.id) { fresh.cap }
     }
 
