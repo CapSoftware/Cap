@@ -989,6 +989,13 @@ fn new_screenshot_shortcuts() -> impl Iterator<Item = &'static str> {
         .map(|action| action.store_key())
 }
 
+/// A screenshot slot whose feature is not in this build: listed so the page
+/// keeps its shape, but it takes no shortcut until the feature lands.
+fn shot_not_in_build(action: &str, cx: &gpui::App) -> bool {
+    crate::screenshot_entry::ShotAction::from_store_key(action)
+        .is_some_and(|shot| !crate::screenshot_entry::available(shot, cx))
+}
+
 /// The store keys of one Settings card, for this platform.
 fn shot_card_keys(card: &[crate::screenshot_entry::ShotAction]) -> Vec<&'static str> {
     card.iter()
@@ -1639,6 +1646,9 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if shot_not_in_build(action, cx) {
+            return;
+        }
         self.pages.shortcut_saved = None;
         self.pages.shortcut_saved_reset = None;
         if !crate::hotkeys::pause(cx) {
@@ -2513,7 +2523,13 @@ impl SettingsWindow {
 
         let group: SharedString = format!("shortcut-row-{action}").into();
 
+        let not_in_build = shot_not_in_build(action, cx);
         let field = self.render_shortcut_field(action, binding.as_ref(), listening, cx);
+        let field = if not_in_build {
+            div().opacity(0.45).child(field).into_any_element()
+        } else {
+            field
+        };
         let replace = listening
             .filter(|listening| listening.conflict.is_some())
             .map(|_| {
@@ -2537,7 +2553,7 @@ impl SettingsWindow {
             .rounded(px(6.))
             .cursor_pointer()
             .invisible()
-            .when(binding.is_some() && listening.is_none(), |this| {
+            .when(binding.is_some() && listening.is_none() && !not_in_build, |this| {
                 this.group_hover(group.clone(), |style| style.visible())
             })
             .hover(|style| style.bg(theme.settings_hover()))

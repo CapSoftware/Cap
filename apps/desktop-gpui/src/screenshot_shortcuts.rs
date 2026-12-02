@@ -29,7 +29,6 @@ fn shift_cmd(digit: &str) -> Hotkey {
     combo(digit, true, false, false, true)
 }
 
-/// The slots "Use System Default Shortcuts..." fills without asking.
 pub fn system_defaults() -> [(ShotAction, Hotkey); 2] {
     [
         (ShotAction::Area, shift_cmd("Digit4")),
@@ -37,7 +36,6 @@ pub fn system_defaults() -> [(ShotAction, Hotkey); 2] {
     ]
 }
 
-/// The one it asks about first.
 pub fn all_in_one_default() -> (ShotAction, Hotkey) {
     (ShotAction::AllInOne, shift_cmd("Digit5"))
 }
@@ -69,8 +67,6 @@ fn save(bindings: &Map<String, Value>, cx: &mut App) {
     cx.refresh_windows();
 }
 
-// -- What macOS still owns ---------------------------------------------------
-
 /// The macOS screenshot shortcuts, by their `com.apple.symbolichotkeys` id,
 /// with the keys they use out of the box.
 const MACOS_SCREENSHOT_IDS: [(&str, &str, bool); 5] = [
@@ -81,7 +77,6 @@ const MACOS_SCREENSHOT_IDS: [(&str, &str, bool); 5] = [
     ("184", "Digit5", false),
 ];
 
-/// macOS virtual key codes for the keys a screenshot shortcut can sit on.
 fn code_for_mac_keycode(keycode: u64) -> Option<&'static str> {
     const KEYS: [(u64, &str); 36] = [
         (0, "KeyA"),
@@ -175,7 +170,6 @@ pub fn macos_owned() -> Vec<Hotkey> {
         .unwrap_or_default()
 }
 
-/// Whether macOS still answers `hotkey` itself, so Cap never sees it.
 pub fn owned_by_macos(hotkey: &Hotkey) -> bool {
     MACOS_OWNED
         .lock()
@@ -239,7 +233,6 @@ pub fn refresh_macos_owned(cx: &mut App) -> Task<()> {
     })
 }
 
-/// Whether any of Cap's shortcuts sits on keys macOS still answers.
 pub fn any_binding_owned_by_macos(bindings: &Map<String, Value>) -> bool {
     let owned = macos_owned();
     bindings
@@ -247,8 +240,6 @@ pub fn any_binding_owned_by_macos(bindings: &Map<String, Value>) -> bool {
         .filter_map(store::hotkey_from_value)
         .any(|hotkey| owned.contains(&hotkey))
 }
-
-// -- Combos macOS keeps --------------------------------------------------------
 
 /// System combos a global shortcut would take from every app, or never get:
 /// app switching, Spotlight, input sources, Force Quit, lock, log out, quit,
@@ -278,8 +269,6 @@ fn reserved_combos() -> [Hotkey; 14] {
         combo("ArrowRight", false, true, false, false),
     ]
 }
-
-// -- The flow ------------------------------------------------------------------
 
 /// System Settings › Keyboard. macOS has no public link to the Screenshots
 /// list inside Keyboard Shortcuts, so the steps start one level up.
@@ -378,8 +367,11 @@ pub fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
     save(&bindings, cx);
     tracing::info!("screenshot shortcuts set to the system defaults");
 
+    // ⇧⌘5 is only offered once macOS has let go of it too; otherwise Cap
+    // would hold a binding the screenshot toolbar still answers.
     let (all_in_one, all_in_one_keys) = all_in_one_default();
     let offer = screenshot_entry::available(all_in_one, cx)
+        && !owned_by_macos(&all_in_one_keys)
         && bindings
             .get(all_in_one.store_key())
             .and_then(store::hotkey_from_value)

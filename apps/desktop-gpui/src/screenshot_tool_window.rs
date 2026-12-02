@@ -76,7 +76,6 @@ pub struct ScreenshotToolWindow {
     /// Whether a passing Done takes ⇧⌘3 and ⇧⌘4. The settings notice opens
     /// the steps only to turn the macOS keys off, so it leaves bindings be.
     assigns: bool,
-    /// Resolved when the window goes away, however it goes.
     closed: Option<flume::Sender<()>>,
 }
 
@@ -221,7 +220,6 @@ impl ScreenshotToolWindow {
         .detach();
     }
 
-    /// No, thanks / I'll do it later: nothing changes.
     fn secondary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         tracing::info!(page = ?self.page, "screenshot tool setup left for later");
         self.close(window, cx);

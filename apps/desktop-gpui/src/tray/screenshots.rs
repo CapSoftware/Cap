@@ -10,7 +10,6 @@ use crate::screenshot_entry::{self, MENU_CAPTURE, MENU_TOOLS, ShotAction};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShotMenu {
-    /// The rows listed, in menu order.
     pub visible: Vec<ShotAction>,
     /// The rows that do something in this build; the rest show greyed.
     pub available: Vec<ShotAction>,
@@ -48,7 +47,6 @@ fn icon(action: ShotAction) -> Option<&'static str> {
     }
 }
 
-/// The SF Symbol each row carries on macOS.
 #[cfg(target_os = "macos")]
 pub fn symbol(action: ShotAction, desktop_icons_hidden: bool) -> &'static str {
     match action {

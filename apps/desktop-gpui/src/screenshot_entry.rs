@@ -37,7 +37,6 @@ pub enum ShotAction {
     RestoreLastCapture,
 }
 
-/// Every slot.
 pub const ALL: [ShotAction; 17] = [
     ShotAction::AllInOne,
     ShotAction::Area,
@@ -58,7 +57,6 @@ pub const ALL: [ShotAction; 17] = [
     ShotAction::RestoreLastCapture,
 ];
 
-/// A Settings › Shortcuts group: its title and its cards of slots.
 pub struct SettingsGroup {
     pub title: fn() -> &'static str,
     pub cards: &'static [&'static [ShotAction]],
@@ -112,8 +110,6 @@ pub const SETTINGS_AFTER_RECORDING: [SettingsGroup; 4] = [
     },
 ];
 
-/// The menu's capture rows, in order. Previous Area only shows once there is
-/// a previous area.
 pub const MENU_CAPTURE: [ShotAction; 8] = [
     ShotAction::AllInOne,
     ShotAction::Area,
@@ -125,7 +121,6 @@ pub const MENU_CAPTURE: [ShotAction; 8] = [
     ShotAction::Text,
 ];
 
-/// The menu's tool rows, each group after a separator.
 pub const MENU_TOOLS: [&[ShotAction]; 3] = [
     &[ShotAction::ToggleDesktopIcons],
     &[ShotAction::OpenFile, ShotAction::PinImage],
@@ -198,7 +193,6 @@ impl ShotAction {
         }
     }
 
-    /// The menu row's title.
     pub fn menu_title(self, desktop_icons_hidden: bool) -> &'static str {
         match self {
             Self::AllInOne => tr::shot_entry::menu::all_in_one(),
@@ -224,7 +218,6 @@ impl ShotAction {
         }
     }
 
-    /// The Settings › Shortcuts row label.
     pub fn settings_label(self) -> &'static str {
         match self {
             Self::Area => tr::settings::shortcuts::label::screenshot_area(),
@@ -311,7 +304,6 @@ impl ShotAction {
         })
     }
 
-    /// Whether Cap runs this action itself, without a feature's hook.
     fn built_in(self) -> bool {
         matches!(
             self,
@@ -335,7 +327,6 @@ impl ShotAction {
     }
 }
 
-/// What a feature hands over for its action.
 #[derive(Clone, Copy)]
 pub struct Hook {
     pub run: fn(&mut App),
@@ -390,7 +381,6 @@ fn pin_capture(cx: &App) -> Option<fn(PathBuf, &mut App)> {
     cx.try_global::<Hooks>()?.pin_capture
 }
 
-/// Whether pressing the slot does something in this build.
 pub fn available(action: ShotAction, cx: &App) -> bool {
     if !action.supported() {
         return false;
@@ -404,7 +394,6 @@ pub fn available(action: ShotAction, cx: &App) -> bool {
     }
 }
 
-/// Whether the menu lists the slot now.
 pub fn visible(action: ShotAction, cx: &App) -> bool {
     match action {
         ShotAction::PreviousArea => hook(action, cx).is_some_and(|hook| (hook.visible)(cx)),
@@ -416,10 +405,9 @@ pub fn active(action: ShotAction, cx: &App) -> bool {
     hook(action, cx).is_some_and(|hook| (hook.active)(cx))
 }
 
-/// Run a slot from the menu or its shortcut.
 pub fn run(action: ShotAction, cx: &mut App) {
     tracing::info!(?action, "screenshot entry");
-    PENDING.lock().map(|mut slot| slot.clear()).ok();
+    set_armed(None);
     if let Some(hook) = hook(action, cx) {
         (hook.run)(cx);
         return;
@@ -446,71 +434,41 @@ pub fn run(action: ShotAction, cx: &mut App) {
                 return;
             }
             app_windows::arm_screenshot_picker(TargetType::Area, cx);
-            if let (Some(after), Ok(mut slot)) = (action.after_capture(), PENDING.lock()) {
-                slot.arm(after);
-            }
+            set_armed(action.after_capture());
         }
         _ => tracing::warn!(?action, "screenshot action not in this build"),
     }
 }
 
-/// The one capture a "Capture Area & …" shortcut armed. It is armed while
-/// the picker is up, latched when the capture starts, and taken when the
-/// capture finishes, so cancelling the picker leaves the next capture alone.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Pending {
-    armed: Option<AfterCapture>,
-    latched: Option<AfterCapture>,
-}
+/// The choice a "Capture Area & ..." shortcut armed for the picker it
+/// opened. The capture that starts takes it and carries it to its own
+/// finish, so a second capture can never take or clear another's choice;
+/// closing the picker without a capture drops it.
+static ARMED: Mutex<Option<AfterCapture>> = Mutex::new(None);
 
-impl Pending {
-    fn arm(&mut self, after: AfterCapture) {
-        self.armed = Some(after);
-        self.latched = None;
-    }
-
-    fn capture_started(&mut self) {
-        self.latched = self.armed.take();
-    }
-
-    fn picker_closed(&mut self) {
-        self.armed = None;
-    }
-
-    fn take(&mut self) -> Option<AfterCapture> {
-        self.latched.take()
-    }
-
-    fn clear(&mut self) {
-        *self = Self::default();
+fn set_armed(after: Option<AfterCapture>) {
+    if let Ok(mut slot) = ARMED.lock() {
+        *slot = after;
     }
 }
 
-static PENDING: Mutex<Pending> = Mutex::new(Pending {
-    armed: None,
-    latched: None,
-});
+pub fn take_armed() -> Option<AfterCapture> {
+    ARMED.lock().ok().and_then(|mut slot| slot.take())
+}
 
-/// `take_screenshot` calls this as a capture begins.
-pub fn capture_started() {
-    if let Ok(mut slot) = PENDING.lock() {
-        slot.capture_started();
+/// A capture that could not start (a refused permission, with the picker
+/// still up) gives its choice back for the retry.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn rearm(after: Option<AfterCapture>) {
+    if after.is_some() {
+        set_armed(after);
     }
 }
 
-/// The picker closed. A capture already started keeps its choice.
 pub fn picker_closed() {
-    if let Ok(mut slot) = PENDING.lock() {
-        slot.picker_closed();
-    }
+    set_armed(None);
 }
 
-/// `screenshot_finished` takes the finished capture's choice, if any.
-pub fn take_after_capture() -> Option<AfterCapture> {
-    PENDING.lock().ok().and_then(|mut slot| slot.take())
-}
-
-/// What a choice does beyond the after-capture behaviour it maps to.
 pub fn after_capture_extras(after: AfterCapture, png: &Path, cx: &mut App) {
     if after == AfterCapture::Pin
         && let Some(pin) = pin_capture(cx)
@@ -651,34 +609,27 @@ mod tests {
         );
     }
 
+    /// One test owns the shared slot, so these steps cannot interleave with
+    /// another test's.
     #[test]
-    fn a_cancelled_picker_leaves_the_next_capture_alone() {
-        let mut pending = Pending::default();
-        pending.arm(AfterCapture::Copy);
-        pending.picker_closed();
-        pending.capture_started();
-        assert_eq!(pending.take(), None);
-    }
+    fn an_armed_choice_goes_to_one_capture_only() {
+        set_armed(Some(AfterCapture::Copy));
+        picker_closed();
+        assert_eq!(take_armed(), None, "a cancelled picker leaves nothing");
 
-    #[test]
-    fn a_started_capture_keeps_its_choice_when_the_picker_closes() {
-        let mut pending = Pending::default();
-        pending.arm(AfterCapture::Save);
-        pending.capture_started();
-        pending.picker_closed();
-        assert_eq!(pending.take(), Some(AfterCapture::Save));
-        assert_eq!(pending.take(), None);
-    }
+        set_armed(Some(AfterCapture::Save));
+        let first = take_armed();
+        assert_eq!(first, Some(AfterCapture::Save));
+        assert_eq!(take_armed(), None, "a second capture gets no choice");
+        picker_closed();
+        assert_eq!(first, Some(AfterCapture::Save), "the first keeps its own");
 
-    #[test]
-    fn a_capture_without_a_choice_takes_nothing() {
-        let mut pending = Pending::default();
-        pending.capture_started();
-        assert_eq!(pending.take(), None);
-        pending.arm(AfterCapture::Annotate);
-        pending.clear();
-        pending.capture_started();
-        assert_eq!(pending.take(), None);
+        set_armed(Some(AfterCapture::Annotate));
+        let refused = take_armed();
+        rearm(refused);
+        assert_eq!(take_armed(), Some(AfterCapture::Annotate), "a retry gets it back");
+        rearm(None);
+        assert_eq!(take_armed(), None);
     }
 
     #[test]
