@@ -71,6 +71,7 @@ class StudioTest {
 
     @Before
     fun openStudioMode() {
+        recordWithoutTheOverlay(app)
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
         automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
@@ -332,9 +333,9 @@ class StudioTest {
             StudioRecordingService.current.first { it is StudioRecordingState.Recording }
         }
         val recording = checkNotNull(app.services.studioProjects.directory("").listFiles()).single()
-        compose.waitUntil(WAIT_MILLIS) {
-            File(recording, "screen-segments").list().orEmpty().count { it.endsWith(".m4s") } >= 3
-        }
+        fun segments(track: String) =
+            File(recording, "$track-segments").list().orEmpty().count { it.endsWith(".m4s") }
+        compose.waitUntil(WAIT_MILLIS) { segments("screen") >= 3 && segments("camera") >= 1 }
         compose.onNode(hasContentDescription("Stop recording")).performClick()
         compose.waitUntil(SAVE_MILLIS) {
             compose.onAllNodes(hasTestTag("studio-export")).fetchSemanticsNodes().isNotEmpty()

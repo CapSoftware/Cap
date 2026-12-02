@@ -10,9 +10,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.hardware.camera2.CameraAccessException
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraManager
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -35,6 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import so.cap.kit.RecordingClock
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
@@ -54,7 +52,12 @@ import so.cap.mobile.app.StudioProjects
 sealed interface StudioRecordingState {
     data object Idle : StudioRecordingState
 
-    data class Recording(val startedAt: Long) : StudioRecordingState
+    data class Recording(val startedAt: Long, val pausedAt: Long? = null) : StudioRecordingState {
+        val paused: Boolean
+            get() = pausedAt != null
+
+        fun elapsed(nowMillis: Long): Long = (pausedAt ?: nowMillis) - startedAt
+    }
 
     data object Saving : StudioRecordingState
 
@@ -91,6 +94,8 @@ class StudioRecordingService : Service() {
     private var startedAt = 0L
     private var projection: MediaProjection? = null
     private var recording: Recording? = null
+    private var clock = RecordingClock(0)
+    private var overlay: RecordingOverlay? = null
 
     private val projectionStopped =
         object : MediaProjection.Callback() {
@@ -116,6 +121,7 @@ class StudioRecordingService : Service() {
     }
 
     override fun onDestroy() {
+        dismissOverlay()
         scope.cancel()
         super.onDestroy()
     }
@@ -132,6 +138,7 @@ class StudioRecordingService : Service() {
         val withCamera =
             intent.getBooleanExtra(EXTRA_CAMERA, false) && granted(Manifest.permission.CAMERA)
         startedAt = System.currentTimeMillis()
+        clock = RecordingClock(startedAt)
         var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (microphone) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -200,7 +207,7 @@ class StudioRecordingService : Service() {
             if (microphone) MicrophoneCapture(writer::appendAudio)
             else ScreenCapture.appAudio(started, writer::appendAudio)
         val camera = if (withCamera) startCamera(projects.cameraSegments(id)) else null
-        val stops = ScreenRecordingStops(scope, ScreenRecordingStops.FREE_LIMIT, ::finish)
+        val stops = ScreenRecordingStops(scope, ScreenRecordingStops.FREE_LIMIT, onStop = ::finish)
         recording =
             Recording(
                 id,
@@ -227,6 +234,18 @@ class StudioRecordingService : Service() {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         state.value = StudioRecordingState.Recording(startedAt)
+        if (intent.getBooleanExtra(EXTRA_OVERLAY, false)) {
+            overlay =
+                RecordingOverlay(
+                        this,
+                        services.capture,
+                        scope,
+                        clock,
+                        onPauseToggle = ::togglePause,
+                        onStop = { stop(ScreenRecordingStop.OVERLAY) },
+                    )
+                    .takeIf { it.show(withCamera = false) }
+        }
         scope.launch {
             val unlimited =
                 screenRecordingIsUnlimited(services.api) {
@@ -260,22 +279,44 @@ class StudioRecordingService : Service() {
             }
         val capture = CameraCapture(this, renderer) {}
         capture.open(
-            if (hasFrontCamera()) CameraCapture.Facing.FRONT else CameraCapture.Facing.BACK
+            if (hasFrontCamera(this)) CameraCapture.Facing.FRONT else CameraCapture.Facing.BACK
         )
         renderer.startEncoding(writer.inputSurface, CAMERA_WIDTH, CAMERA_HEIGHT) {}
         return CameraTrack(renderer, capture, writer)
     }
 
-    private fun hasFrontCamera(): Boolean {
-        val manager = getSystemService(CameraManager::class.java)
-        return try {
-            manager.cameraIdList.any {
-                manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) ==
-                    CameraCharacteristics.LENS_FACING_FRONT
-            }
-        } catch (_: CameraAccessException) {
-            false
+    private fun togglePause() {
+        val current = recording ?: return
+        val now = System.currentTimeMillis()
+        val nowUs = CaptureClock.nowUs()
+        if (clock.isPaused) {
+            clock.resume(now)
+            current.writer.resume(nowUs)
+            current.camera?.writer?.resume(nowUs)
+            current.stops.resume()
+        } else {
+            clock.pause(now)
+            current.writer.pause(nowUs)
+            current.camera?.writer?.pause(nowUs)
+            current.stops.pause()
         }
+        state.value = StudioRecordingState.Recording(clock.startedAt, clock.pausedAt)
+        services.notifications.post(
+            NOTIFICATION_ID,
+            services.notifications.recording(
+                clock.startedAt,
+                current.camera != null,
+                stopping = false,
+                studio = true,
+                paused = clock.isPaused,
+            ),
+        )
+        overlay?.update()
+    }
+
+    private fun dismissOverlay() {
+        overlay?.dismiss()
+        overlay = null
     }
 
     private fun stop(reason: ScreenRecordingStop) {
@@ -290,6 +331,7 @@ class StudioRecordingService : Service() {
     private fun discard() {
         val current = recording ?: return stop(ScreenRecordingStop.APP)
         recording = null
+        dismissOverlay()
         current.stops.lift()
         unregisterReceiver(screenOff)
         current.audio?.stop()
@@ -312,12 +354,13 @@ class StudioRecordingService : Service() {
     private fun finish(reason: ScreenRecordingStop) {
         val current = recording ?: return
         recording = null
+        dismissOverlay()
         state.value = StudioRecordingState.Saving
         unregisterReceiver(screenOff)
         services.notifications.post(
             NOTIFICATION_ID,
             services.notifications.recording(
-                startedAt,
+                clock.startedAt,
                 current.camera != null,
                 stopping = true,
                 studio = true,
@@ -464,6 +507,7 @@ class StudioRecordingService : Service() {
         private const val EXTRA_CONSENT = "consent"
         private const val EXTRA_MICROPHONE = "microphone"
         private const val EXTRA_CAMERA = "camera"
+        private const val EXTRA_OVERLAY = "overlay"
         private const val NOTIFICATION_ID = 5
         private const val SAVED_NOTIFICATION_ID = 6
         private const val FPS = 30
@@ -475,13 +519,20 @@ class StudioRecordingService : Service() {
         private val state = MutableStateFlow<StudioRecordingState>(StudioRecordingState.Idle)
         val current: StateFlow<StudioRecordingState> = state.asStateFlow()
 
-        fun start(context: Context, consent: Intent, camera: Boolean, microphone: Boolean) {
+        fun start(
+            context: Context,
+            consent: Intent,
+            camera: Boolean,
+            microphone: Boolean,
+            overlay: Boolean,
+        ) {
             context.startForegroundService(
                 Intent(context, StudioRecordingService::class.java)
                     .setAction(ACTION_START)
                     .putExtra(EXTRA_CONSENT, consent)
                     .putExtra(EXTRA_CAMERA, camera)
                     .putExtra(EXTRA_MICROPHONE, microphone)
+                    .putExtra(EXTRA_OVERLAY, overlay)
             )
         }
 
