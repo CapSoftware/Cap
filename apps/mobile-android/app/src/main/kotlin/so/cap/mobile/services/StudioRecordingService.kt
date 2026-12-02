@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
@@ -38,7 +39,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.InsetSpan
-import so.cap.kit.ScreenInsets
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
@@ -83,7 +83,7 @@ class StudioRecordingService : Service() {
         val camera: CameraTrack?,
         val stops: ScreenRecordingStops,
         val statusBar: AppStatusBar,
-        val insets: MutableList<Pair<Long, ScreenInsets>>,
+        var insets: List<MeasuredInsets>,
     )
 
     private val services
@@ -116,16 +116,28 @@ class StudioRecordingService : Service() {
             override fun onDisplayRemoved(displayId: Int) = Unit
 
             override fun onDisplayChanged(displayId: Int) {
-                val current = recording ?: return
-                if (displayId != Display.DEFAULT_DISPLAY) return
-                val insets =
-                    ScreenInsetsProbe.measure(this@StudioRecordingService, current.statusBar)
-                        ?: return
-                if (current.insets.lastOrNull()?.second != insets) {
-                    current.insets += CaptureClock.nowUs() to insets
-                }
+                if (displayId == Display.DEFAULT_DISPLAY) remeasure()
             }
         }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        remeasure()
+    }
+
+    private fun remeasure() {
+        val current = recording ?: return
+        val next = measureInsets(current.statusBar) ?: return
+        current.insets = ScreenInsetsProbe.recording(current.insets, next)
+    }
+
+    private fun measureInsets(statusBar: AppStatusBar): MeasuredInsets? {
+        val display =
+            getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+                ?: return null
+        val insets = ScreenInsetsProbe.measure(this, statusBar) ?: return null
+        return MeasuredInsets(CaptureClock.nowUs(), ScreenInsetsProbe.displayState(display), insets)
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -248,12 +260,7 @@ class StudioRecordingService : Service() {
                 camera,
                 stops,
                 statusBar,
-                listOfNotNull(
-                        ScreenInsetsProbe.measure(this, statusBar)?.let {
-                            CaptureClock.nowUs() to it
-                        }
-                    )
-                    .toMutableList(),
+                listOfNotNull(measureInsets(statusBar)),
             )
         getSystemService(DisplayManager::class.java).registerDisplayListener(rotations, main)
         ContextCompat.registerReceiver(
@@ -465,11 +472,11 @@ class StudioRecordingService : Service() {
                             0.0
                         },
                     insets =
-                        current.insets.mapIndexed { index, (timeUs, insets) ->
+                        current.insets.mapIndexed { index, measured ->
                             val start =
                                 if (index == 0 || screenOrigin == null) 0.0
-                                else maxOf(0.0, (timeUs - screenOrigin) / MICROS)
-                            InsetSpan(start, insets)
+                                else maxOf(0.0, (measured.timeUs - screenOrigin) / MICROS)
+                            InsetSpan(start, measured.insets)
                         },
                 ),
         )

@@ -17,6 +17,10 @@ import so.cap.kit.StudioRect
 
 data class AppStatusBar(val height: Int, val turned: Boolean)
 
+data class DisplayState(val rotation: Int, val width: Int, val height: Int)
+
+data class MeasuredInsets(val timeUs: Long, val display: DisplayState, val insets: ScreenInsets)
+
 object ScreenInsetsProbe {
     fun measure(context: Context, appStatusBar: AppStatusBar): ScreenInsets? {
         val display =
@@ -50,6 +54,18 @@ object ScreenInsetsProbe {
             },
         )
     }
+
+    fun recording(measured: List<MeasuredInsets>, next: MeasuredInsets): List<MeasuredInsets> {
+        val last = measured.lastOrNull() ?: return listOf(next)
+        return when {
+            last.insets == next.insets -> measured
+            last.display == next.display -> measured.dropLast(1) + last.copy(insets = next.insets)
+            else -> measured + next
+        }
+    }
+
+    fun displayState(display: Display): DisplayState =
+        DisplayState(display.rotation, display.mode.physicalWidth, display.mode.physicalHeight)
 
     fun isTurned(rotation: Int): Boolean =
         rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
