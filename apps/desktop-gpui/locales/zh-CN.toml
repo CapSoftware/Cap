@@ -4766,7 +4766,7 @@ ok = "好"
 [shot_entry.steps]
 four = "4.  关闭所有快捷键。"
 one_after = "。"
-one_before = "1.  打开"
+one_before = "1. 打开 "
 one_link = "系统设置"
 three = "3.  在左侧列表中选择“截屏”。"
 two = "2.  打开“键盘”面板，点击“键盘快捷键…”按钮。"
