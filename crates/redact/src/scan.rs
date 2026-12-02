@@ -888,8 +888,11 @@ impl Scan {
     }
 
     /// Whether `new`, a confident read, shows other text on a line that was
-    /// sensitive only as an address: it has no "@" and is not a piece of the
-    /// address (typed, deleted, scrolled in or half behind a window). Lines
+    /// sensitive only as an address: it has no "@", is not a piece of the
+    /// address (typed, deleted, scrolled in or half behind a window) and is
+    /// not the line as read with the address cut short inside it (deleted
+    /// from its end behind a label, four characters of it left, the caret
+    /// at its end possibly read as one more character). Lines
     /// sensitive in any other category keep their identity, since names,
     /// numbers and places are often read differently while they move.
     fn is_other_text(&self, identity: usize, new: u32) -> bool {
@@ -923,6 +926,17 @@ impl Scan {
                 }
                 let address = plain(&text[finding.start..end].iter().collect::<String>());
                 if address.contains(&new_plain) || new_plain.contains(&address) {
+                    return false;
+                }
+                let before = plain(&text[..finding.start].iter().collect::<String>());
+                let line = format!("{before}{address}");
+                let cut_short = |piece: &str| {
+                    piece.chars().count() >= before.chars().count() + NEW_TEXT_MIN_CHARS
+                        && line.starts_with(piece)
+                };
+                let mut caret = new_plain.chars();
+                caret.next_back();
+                if cut_short(&new_plain) || cut_short(caret.as_str()) {
                     return false;
                 }
                 addresses += 1;
