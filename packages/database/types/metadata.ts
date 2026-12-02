@@ -6,6 +6,12 @@
  * Video metadata structure
  */
 export interface VideoMetadata {
+	freePlanMeasure?: {
+		key: string;
+		seconds: number | null;
+		at: string;
+	};
+	freePlanUploadOpenUntil?: string;
 	loomImportRun?: {
 		runId: string;
 		dispatch: "pending" | "accepted" | "rejected" | "uncertain";
@@ -96,6 +102,7 @@ export interface VideoMetadata {
 	 * Title of the captured monitor or window
 	 */
 	sourceName?: string;
+	desktopClient?: { version: string; gpui: boolean };
 	/**
 	 * AI generated title for the video
 	 */

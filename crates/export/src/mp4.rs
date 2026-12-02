@@ -220,6 +220,7 @@ impl Mp4ExportSettings {
         options: turbo::TurboOptions,
         on_progress: impl FnMut(u32) -> bool + Send + 'static,
     ) -> Result<PathBuf, String> {
+        let _export_activity = cap_rendering::ExportActivity::begin();
         let mut base = base.0;
         let on_progress = Arc::new(Mutex::new(on_progress));
         let user_cancellation = base
@@ -274,6 +275,7 @@ impl Mp4ExportSettings {
         base: ExporterBase,
         on_progress: impl FnMut(u32) -> bool + Send + 'static,
     ) -> Result<PathBuf, String> {
+        let _export_activity = cap_rendering::ExportActivity::begin();
         use cap_utils::operation_diagnostics::{Field, observe};
         observe(
             "export_mp4",
@@ -538,10 +540,13 @@ impl Mp4ExportSettings {
             let encoder_is_hw = false;
 
             let mut detached_audio = None;
+            // Faststart: shared links play this file straight from the CDN,
+            // and a moov box at the end costs every viewer a seek to the end
+            // of the file before the first frame.
             let mut encoder = MP4File::init(
                 "output",
                 encoder_output_path.clone(),
-                self.optimize_filesize,
+                true,
                 |o| {
                     #[cfg(target_os = "macos")]
                     if want_hw_input {
@@ -805,6 +810,7 @@ impl Mp4ExportSettings {
                 .iter()
                 .map(|s| RenderSegment {
                     cursor: s.cursor.clone(),
+                    hover_changes: s.hover_changes.clone(),
                     keyboard: s.keyboard.clone(),
                     decoders: s.decoders.clone(),
                     render_display: true,
