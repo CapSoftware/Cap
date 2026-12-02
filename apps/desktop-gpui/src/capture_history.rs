@@ -565,6 +565,20 @@ pub fn close(cx: &mut App) {
         .detach();
         return;
     }
+    #[cfg(not(target_os = "macos"))]
+    if !crate::meetings_ui::documents::style::reduce_motion() {
+        handle.update(cx, |view, _, cx| view.hide_inside(cx)).ok();
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(HIDE.duration_ms as u64))
+                .await;
+            handle
+                .update(cx, |_, window, _| window.remove_window())
+                .ok();
+        })
+        .detach();
+        return;
+    }
     handle
         .update(cx, |_, window, _| window.remove_window())
         .ok();
@@ -978,6 +992,9 @@ pub struct HistoryView {
     overscroll: f32,
     /// The give left over when the fingers lifted, easing back to rest.
     spring: Option<(f32, std::time::Instant)>,
+    /// Show or hide drawn inside a fixed window, where the window itself
+    /// cannot move (Windows, Linux). macOS moves the window instead.
+    motion: Option<(bool, std::time::Instant)>,
     /// Set once the band's native material is behind it, which replaces the
     /// plain fill.
     material: bool,
@@ -1013,6 +1030,9 @@ impl HistoryView {
             row: 0.,
             overscroll: 0.,
             spring: None,
+            motion: (!cfg!(target_os = "macos")
+                && !crate::meetings_ui::documents::style::reduce_motion())
+            .then(|| (true, std::time::Instant::now())),
             material: false,
             thumbs: HashMap::new(),
             decoding: HashSet::new(),
@@ -1219,6 +1239,9 @@ impl HistoryView {
     }
 
     fn press_key(&mut self, key: &str, command: bool, shift: bool, cx: &mut Context<Self>) -> bool {
+        if self.hiding() {
+            return true;
+        }
         if key == "escape" {
             if self.popup.is_some() {
                 self.popup = None;
@@ -1387,6 +1410,33 @@ impl HistoryView {
             self.overscroll = 0.;
         }
         cx.notify();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn hide_inside(&mut self, cx: &mut Context<Self>) {
+        self.popup = None;
+        self.motion = Some((false, std::time::Instant::now()));
+        cx.notify();
+    }
+
+    fn hiding(&self) -> bool {
+        matches!(self.motion, Some((false, _)))
+    }
+
+    /// The band's offset above its rest place and its opacity for this frame
+    /// of an in-window show or hide, and whether another frame is needed.
+    fn content_pose(&mut self) -> (f32, f32, bool) {
+        let Some((showing, started)) = self.motion else {
+            return (0., 1., false);
+        };
+        let motion = if showing { SHOW } else { HIDE };
+        let elapsed = started.elapsed().as_secs_f64() * 1000.;
+        if showing && elapsed >= motion.duration_ms {
+            self.motion = None;
+            return (0., 1., false);
+        }
+        let (up, alpha) = band_pose(motion, showing, elapsed);
+        (up as f32, alpha as f32, elapsed < motion.duration_ms)
     }
 
     /// The give still showing while the row springs back to rest.
@@ -1904,6 +1954,10 @@ impl Render for HistoryView {
             }
         }
         let offset = self.shown_scroll();
+        let (lift, opacity, moving) = self.content_pose();
+        if moving {
+            window.request_animation_frame();
+        }
 
         let shown = self.shown();
         self.decode_around(&shown, window, cx);
@@ -1928,6 +1982,8 @@ impl Render for HistoryView {
             .font_family(crate::theme::UI_FONT)
             .locale_font()
             .relative()
+            .top(px(-lift))
+            .opacity(opacity)
             .size_full()
             .overflow_hidden()
             .rounded(px(BAND_RADIUS))
