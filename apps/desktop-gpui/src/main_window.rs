@@ -2159,23 +2159,58 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if recover {
+            self.run_incomplete_recording_action(true, window, cx);
+            return;
+        }
         if self.recovery_pending || self.session.read(cx).phase != Phase::Idle {
             return;
         }
         let Some(recording) = self.incomplete_recording.clone() else {
             return;
         };
-        if !recover
-            && !crate::platform::confirm_dialog(
+        // The alert spins a modal loop that re-enters gpui, so it must not run
+        // inside this click's update: the first task to update the app while
+        // it is open aborts the app with "RefCell already borrowed".
+        cx.spawn_in(window, async move |this, cx| {
+            if !crate::platform::confirm_dialog(
                 "Cap",
                 tr::main::delete_recording_confirm(),
                 tr::common::yes(),
                 tr::common::no(),
                 false,
-            )
-        {
+            ) {
+                return;
+            }
+            this.update_in(cx, |this, window, cx| {
+                if confirmed_discard_still_applies(
+                    this.incomplete_recording
+                        .as_ref()
+                        .map(|shown| shown.project_path.as_path()),
+                    &recording.project_path,
+                    this.recovery_pending,
+                    this.session.read(cx).phase,
+                ) {
+                    this.run_incomplete_recording_action(false, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn run_incomplete_recording_action(
+        &mut self,
+        recover: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.recovery_pending || self.session.read(cx).phase != Phase::Idle {
             return;
         }
+        let Some(recording) = self.incomplete_recording.clone() else {
+            return;
+        };
 
         self.recovery_pending = true;
         self.recovery_error = None;
@@ -8646,6 +8681,78 @@ mod device_format_tests {
             .unwrap_err();
         assert!(error.contains("Could not save"));
         assert!(request.is_none());
+    }
+}
+
+fn confirmed_discard_still_applies(
+    shown: Option<&std::path::Path>,
+    confirmed: &std::path::Path,
+    action_pending: bool,
+    phase: Phase,
+) -> bool {
+    phase == Phase::Idle && !action_pending && shown == Some(confirmed)
+}
+
+#[cfg(test)]
+mod confirmed_discard_tests {
+    use super::{Phase, confirmed_discard_still_applies};
+    use std::path::Path;
+
+    #[test]
+    fn discards_the_recording_the_card_still_shows() {
+        let asked = Path::new("/recordings/a.cap");
+        assert!(confirmed_discard_still_applies(
+            Some(asked),
+            asked,
+            false,
+            Phase::Idle
+        ));
+    }
+
+    #[test]
+    fn keeps_everything_when_a_recording_started_while_the_question_was_open() {
+        let asked = Path::new("/recordings/a.cap");
+        for phase in [
+            Phase::Starting,
+            Phase::Recording { paused: false },
+            Phase::Recording { paused: true },
+            Phase::Stopping,
+        ] {
+            assert!(!confirmed_discard_still_applies(
+                Some(asked),
+                asked,
+                false,
+                phase
+            ));
+        }
+    }
+
+    #[test]
+    fn keeps_a_recording_the_card_changed_to_while_the_question_was_open() {
+        let asked = Path::new("/recordings/a.cap");
+        assert!(!confirmed_discard_still_applies(
+            Some(Path::new("/recordings/b.cap")),
+            asked,
+            false,
+            Phase::Idle
+        ));
+        assert!(!confirmed_discard_still_applies(
+            None,
+            asked,
+            false,
+            Phase::Idle
+        ));
+    }
+
+    #[test]
+    fn waits_out_an_action_already_running_on_the_card() {
+        let asked = Path::new("/recordings/a.cap");
+        assert!(!confirmed_discard_still_applies(
+            Some(asked),
+            asked,
+            true,
+            Phase::Idle
+        ));
     }
 }
 
