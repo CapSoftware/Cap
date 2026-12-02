@@ -97,9 +97,17 @@ impl OutputPageState {
                 cx.notify();
             }
         })];
+        // `CAP_GPUI_AUTO_NAME_SHEET=1`: open the file name sheet with the
+        // window, for the screenshot harness that cannot click Customize.
+        #[cfg(debug_assertions)]
+        let sheet = std::env::var("CAP_GPUI_AUTO_NAME_SHEET")
+            .is_ok_and(|value| value == "1")
+            .then(|| NameSheet::from_settings(&settings));
+        #[cfg(not(debug_assertions))]
+        let sheet = None;
         Self {
             settings,
-            sheet: None,
+            sheet,
             field_focus: cx.focus_handle(),
             start_input,
             quality_track: Default::default(),
