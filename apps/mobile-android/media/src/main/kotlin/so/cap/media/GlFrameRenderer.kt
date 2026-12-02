@@ -72,8 +72,8 @@ class GlFrameRenderer {
     private val handler = Handler(thread.looper)
     private val matrix = FloatArray(16)
     private val hold = Runnable {
-        val now = CaptureClock.nowNs()
-        if (pacer.idle(now)) encode(now) else scheduleHold()
+        val time = pacer.held(CaptureClock.nowNs())
+        if (time != null) encode(time) else scheduleHold()
     }
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -111,10 +111,16 @@ class GlFrameRenderer {
     internal fun attachCamera(source: FrameSource, ready: (Surface) -> Unit) =
         attach(source, null, ready)
 
-    fun attachScreen(width: Int, height: Int, fps: Int, ready: (Surface) -> Unit) =
+    fun attachScreen(
+        width: Int,
+        height: Int,
+        fps: Int,
+        repeatsStillFrames: Boolean,
+        ready: (Surface) -> Unit,
+    ) =
         attach(
             FrameSource(width, height, 0, front = false, realtimeTimestamps = false),
-            FramePacer(fps),
+            FramePacer(fps, repeatsStillFrames),
             ready,
         )
 

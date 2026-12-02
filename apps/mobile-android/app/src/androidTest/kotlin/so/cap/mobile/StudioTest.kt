@@ -286,6 +286,27 @@ class StudioTest {
     }
 
     @Test
+    fun aStudioRecordingKeepsASteadyFrameCadenceWhileTheScreenIsStill() {
+        val project = record()
+        val extractor = MediaExtractor()
+        extractor.setDataSource(app.services.studioProjects.screen(project.id).path)
+        extractor.selectTrack(
+            (0 until extractor.trackCount).first {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("video")
+            }
+        )
+        val times = mutableListOf<Long>()
+        do times += extractor.sampleTime while (extractor.advance())
+        extractor.release()
+
+        val widest = times.zipWithNext { earlier, later -> later - earlier }.max()
+        assertTrue(
+            "The widest gap between screen frames was $widest µs",
+            widest <= MAX_FRAME_GAP_US,
+        )
+    }
+
+    @Test
     fun motionBlurSoftensAZoomTransitionAndLeavesHeldFramesSharp() {
         val recorded = record()
         scenario.close()
@@ -421,6 +442,7 @@ class StudioTest {
         const val METADATA_HEIGHT = MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
         const val AUDIO_SLACK = 0.15
         const val ZOOM_START = 0.5
+        const val MAX_FRAME_GAP_US = 100_000L
         val SINGLE_APP: Pattern =
             Pattern.compile("A single app|Share one app", Pattern.CASE_INSENSITIVE)
         val ENTIRE_SCREEN: Pattern =

@@ -48,8 +48,9 @@ class ScreenSize(val width: Int, val height: Int) {
     }
 }
 
-internal class FramePacer(fps: Int?) {
+internal class FramePacer(fps: Int?, repeatsStillFrames: Boolean = false) {
     private val intervalNs = fps?.let { 1_000_000_000L / it }
+    private val lateNs = intervalNs?.takeIf { repeatsStillFrames }?.let { it / 2 }
     private var nextNs = 0L
     private var lastNs: Long? = null
 
@@ -66,8 +67,19 @@ internal class FramePacer(fps: Int?) {
 
     fun idle(nowNs: Long): Boolean = lastNs.let { it == null || nowNs - it >= IDLE_NS }
 
-    fun holdDelayMillis(nowNs: Long): Long =
-        lastNs?.let { max(0, (it + IDLE_NS - nowNs + 999_999) / 1_000_000) } ?: IDLE_MILLIS
+    fun held(nowNs: Long): Long? {
+        val late = lateNs ?: return nowNs.takeIf(::idle)
+        val slot = nextNs
+        if (nowNs < slot + late) return null
+        admit(slot)
+        return slot
+    }
+
+    fun holdDelayMillis(nowNs: Long): Long {
+        val late = lateNs
+        if (late != null) return max(0, (nextNs + late - nowNs + 999_999) / 1_000_000)
+        return lastNs?.let { max(0, (it + IDLE_NS - nowNs + 999_999) / 1_000_000) } ?: IDLE_MILLIS
+    }
 
     companion object {
         const val IDLE_MILLIS = 500L
@@ -82,6 +94,7 @@ class ScreenCapture(
     densityDpi: Int,
     fps: Int,
     encoder: Surface,
+    repeatsStillFrames: Boolean = false,
     onFailure: () -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -91,7 +104,7 @@ class ScreenCapture(
 
     init {
         renderer.startEncoding(encoder, size.width, size.height, onFailure)
-        renderer.attachScreen(size.width, size.height, fps) { surface ->
+        renderer.attachScreen(size.width, size.height, fps, repeatsStillFrames) { surface ->
             main.post {
                 if (stopped) return@post
                 display =

@@ -24,7 +24,7 @@ class FramePacerTest {
                 delay(pacer.holdDelayMillis(now()))
                 val time = now()
                 if (time >= untilNs) return
-                if (pacer.idle(time)) encode(time)
+                pacer.held(time)?.let(::encode)
             }
         }
 
@@ -82,6 +82,32 @@ class FramePacerTest {
         assertEquals(5, segments.size)
         assertEquals(List(3) { 180_000L }, segments.subList(1, 4))
         assertTrue(segments.first() in 180_000L..225_000L)
+    }
+
+    @Test
+    fun aRepeatingPacerFillsAStillScreenAtThirtyFramesASecond() = runTest {
+        val screen = Screen(FramePacer(30, repeatsStillFrames = true))
+        screen.frame(0)
+        screen.hold({ nowNs() }, 1_000 * MS)
+        assertEquals(List(30) { it * 33_333_333L }, screen.encoded)
+    }
+
+    @Test
+    fun aRepeatingPacerNeverDoublesAFrameAndFillsTheScreenOnceItStops() = runTest {
+        val screen = Screen(FramePacer(30, repeatsStillFrames = true))
+        val source = launch {
+            while (testScheduler.currentTime < 1_000) {
+                screen.frame(nowNs())
+                delay(16)
+            }
+        }
+        screen.hold({ nowNs() }, 2_000 * MS)
+        source.join()
+        val gaps = screen.encoded.zipWithNext { a, b -> b - a }
+        assertTrue(gaps.all { it in 25 * MS..48 * MS })
+        val still = screen.encoded.filter { it > 1_000 * MS }
+        assertEquals(29, still.size)
+        assertTrue(still.zipWithNext { a, b -> b - a }.all { it == 33_333_333L })
     }
 
     @Test
