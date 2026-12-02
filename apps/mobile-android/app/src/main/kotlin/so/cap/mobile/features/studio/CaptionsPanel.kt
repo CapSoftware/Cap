@@ -44,6 +44,7 @@ import java.util.Locale
 import so.cap.kit.CaptionStyle
 import so.cap.kit.Cut
 import so.cap.kit.CutKind
+import so.cap.kit.CutList
 import so.cap.kit.ModelFailure
 import so.cap.kit.Transcript
 import so.cap.mobile.R
@@ -296,7 +297,8 @@ fun CutReview(
         remember(cuts) {
             mutableStateListOf(*cuts.map { it.remove && !it.uncertain }.toTypedArray())
         }
-    val removed = cuts.indices.filter { chosen[it] }.sumOf { cuts[it].end - cuts[it].start }
+    val removed =
+        CutList.removedSeconds(cuts.mapIndexed { index, cut -> cut.copy(remove = chosen[index]) })
     Column(
         modifier.padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),

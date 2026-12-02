@@ -76,16 +76,16 @@ class CutListTest {
     fun aFillerWithNoDurationIsWidenedToTheGapBetweenItsNeighbours() {
         val words =
             listOf(
-                SpokenWord("so", 33.0, 33.4, 0.9),
+                SpokenWord("so", 33.0, 33.6, 0.9),
                 SpokenWord("um", 34.0, 34.0, 0.5),
-                SpokenWord("anyway", 34.8, 35.2, 0.9),
+                SpokenWord("anyway", 34.4, 34.8, 0.9),
             )
 
         val cut =
             CutList.build(EditTimeline(60.0), emptyList(), words, removeFillers = false).single()
 
-        assertEquals(33.4, cut.start, 1e-9)
-        assertEquals(34.8, cut.end, 1e-9)
+        assertEquals(33.6, cut.start, 1e-9)
+        assertEquals(34.4, cut.end, 1e-9)
         assertFalse(cut.uncertain)
         assertFalse(cut.remove)
     }
@@ -106,6 +106,51 @@ class CutListTest {
         assertFalse(cut.remove)
         assertEquals(46.0, cut.start, 1e-9)
         assertEquals(46.0, cut.end, 1e-9)
+    }
+
+    @Test
+    fun aFillerWithNoDurationNextToAnUntimedWordIsOnlyMarkedAsUncertain() {
+        val words =
+            listOf(
+                SpokenWord("So", 33.0, 33.0, 0.9),
+                SpokenWord("um", 34.0, 34.0, 0.5),
+                SpokenWord("anyway", 34.8, 35.2, 0.9),
+            )
+
+        val cut =
+            CutList.build(EditTimeline(60.0), emptyList(), words, removeFillers = false).single()
+
+        assertTrue(cut.uncertain)
+        assertEquals(34.0, cut.start, 1e-9)
+        assertEquals(34.0, cut.end, 1e-9)
+    }
+
+    @Test
+    fun aFillerWithNoDurationBeforeALongPauseIsOnlyMarkedAsUncertain() {
+        val words =
+            listOf(
+                SpokenWord("so", 33.0, 33.4, 0.9),
+                SpokenWord("um", 34.0, 34.0, 0.5),
+                SpokenWord("anyway", 40.0, 40.3, 0.9),
+            )
+
+        val cut =
+            CutList.build(EditTimeline(60.0), emptyList(), words, removeFillers = false).single()
+
+        assertTrue(cut.uncertain)
+        assertEquals(0.0, cut.end - cut.start, 1e-9)
+    }
+
+    @Test
+    fun overlappingCutsAreCountedOnceInTheRemovedTime() {
+        val cuts =
+            listOf(
+                Cut(1.0, 3.0, CutKind.SILENCE, "", remove = true),
+                Cut(2.0, 4.0, CutKind.FILLER, "um", remove = true),
+                Cut(5.0, 6.0, CutKind.SILENCE, "", remove = false),
+            )
+
+        assertEquals(3.0, CutList.removedSeconds(cuts), 1e-9)
     }
 
     @Test
