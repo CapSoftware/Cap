@@ -1307,7 +1307,9 @@ pub fn countdown_dim() -> Hsla {
 
 pub const CAPSULE_SIZE: (f32, f32) = (112., 64.);
 const CAPSULE_GAP: f32 = 24.;
-const CAPSULE_STROKE: f32 = 3.;
+const CAPSULE_STROKE: f32 = 2.;
+/// From the capsule's edge to the middle of the ring.
+const RING_INSET: f32 = 5.;
 
 /// Where the self-timer's capsule goes: centred above the selection with a
 /// 24 pt gap, else just below it, else inside its top.
@@ -1443,15 +1445,17 @@ pub fn countdown_view(
                 .h(px(CAPSULE_SIZE.1))
                 .rounded_full()
                 .bg(gpui::black())
+                .border_1()
+                .border_color(gpui::hsla(0., 0., 0.2, 1.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(10.))
+                .gap(px(12.))
                 .child(
                     gpui::svg()
                         .path("icons/timer.svg")
-                        .size(px(24.))
-                        .text_color(gpui::hsla(0., 0., 0.6, 1.)),
+                        .size(px(28.))
+                        .text_color(gpui::hsla(0., 0., 0.62, 1.)),
                 )
                 .child(
                     div()
@@ -1465,7 +1469,7 @@ pub fn countdown_view(
             canvas(
                 |_, _, _| {},
                 move |_, _, window, _| {
-                    let inset = CAPSULE_STROKE / 2. + 1.;
+                    let inset = RING_INSET;
                     let points = capsule_outline(
                         (left + inset, top + inset),
                         (CAPSULE_SIZE.0 - inset * 2., CAPSULE_SIZE.1 - inset * 2.),
@@ -1480,7 +1484,7 @@ pub fn countdown_view(
                         builder.line_to(gpui::point(px(*px_x), px(*px_y)));
                     }
                     if let Ok(path) = builder.build() {
-                        window.paint_path(path, gpui::rgb(0x447CF7));
+                        window.paint_path(path, gpui::rgb(0x0B7DF7));
                     }
                 },
             )
