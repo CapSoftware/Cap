@@ -43,24 +43,39 @@ class ZoomDetector {
     }
 
     private var previous: LumaFrame? = null
+    private var pending: LumaFrame? = null
+    private var settled: LumaFrame? = null
     private var keyboardTop: Int? = null
     private var inBand = false
     private var opening = false
     private val changes = mutableListOf<Change>()
 
     fun add(frame: LumaFrame) {
-        val before = previous
+        val earlier = settled
+        val before = pending
+        val after = previous
+        settled = before
+        pending = after
         previous = frame
-        if (before == null) return
-        if (before.width != frame.width || before.height != frame.height) {
+        if (after != null && (after.width != frame.width || after.height != frame.height)) {
+            if (before != null) compare(earlier, before, after, null)?.let { changes += it }
             keyboardTop = null
-            changes += Break(before.time, frame.time)
+            changes += Break(after.time, frame.time)
+            settled = null
+            pending = null
             return
         }
-        compare(before, frame)?.let { changes += it }
+        if (before != null && after != null) {
+            compare(earlier, before, after, frame)?.let { changes += it }
+        }
     }
 
     fun suggestions(duration: Double): List<ZoomSegment> {
+        val before = pending
+        val after = previous
+        val all =
+            changes +
+                listOfNotNull(after?.let { before?.let { compare(settled, it, after, null) } })
         val found = mutableListOf<ZoomSegment>()
         var floor = 0.0
         var cluster: Cluster? = null
@@ -70,23 +85,23 @@ class ZoomDetector {
             val active = closing.last.to - closing.first.from
             val rate = (closing.count - 1) / (closing.last.to - closing.first.to)
             if (active < MIN_ACTIVITY || closing.count < 2 || rate < MIN_RATE) return
+            val region = closing.region
+            val fit = 1 / (region.extent + MARGIN)
+            if (region.extent < MIN_EXTENT || fit < MIN_AMOUNT) return
             val start = maxOf(floor, found.lastOrNull()?.end ?: 0.0, closing.first.from - LEAD)
             val end = minOf(limit, duration, closing.last.to + HOLD)
             if (end - start < MIN_LENGTH) return
-            val region = closing.region
             found +=
                 ZoomSegment(
                     start = start,
                     end = end,
-                    amount =
-                        ((1 / (region.extent + MARGIN)).coerceIn(MIN_AMOUNT, MAX_AMOUNT) * 10)
-                            .roundToInt() / 10.0,
+                    amount = (fit.coerceAtMost(MAX_AMOUNT) * 10).roundToInt() / 10.0,
                     x = (region.left + region.right) / 2,
                     y = (region.top + region.bottom) / 2,
                     suggested = true,
                 )
         }
-        for (change in changes) {
+        for (change in all) {
             when (change) {
                 is Break -> {
                     close(change.from)
@@ -115,7 +130,12 @@ class ZoomDetector {
         return found
     }
 
-    private fun compare(before: LumaFrame, after: LumaFrame): Change? {
+    private fun compare(
+        earlier: LumaFrame?,
+        before: LumaFrame,
+        after: LumaFrame,
+        later: LumaFrame?,
+    ): Change? {
         val width = after.width
         val height = after.height
         val changed = BooleanArray(width * height)
@@ -150,7 +170,15 @@ class ZoomDetector {
             keyboardTop = null
             return Break(before.time, after.time)
         }
-        val region = largestRegion(changed, width, height, limit) ?: return null
+        fun same(frame: LumaFrame?, index: Int) =
+            frame != null &&
+                abs((after.luma[index].toInt() and 0xFF) - (frame.luma[index].toInt() and 0xFF)) <=
+                    PIXEL_THRESHOLD
+        val kept =
+            BooleanArray(changed.size) { index ->
+                changed[index] && (later == null || same(later, index)) && !same(earlier, index)
+            }
+        val region = largestRegion(kept, width, height, limit) ?: return null
         return Activity(before.time, after.time, region)
     }
 
@@ -300,6 +328,7 @@ class ZoomDetector {
         const val TRANSITION_SHARE = 0.4
         const val MERGE_GAP = 1.5
         const val MAX_EXTENT = 0.85
+        const val MIN_EXTENT = 0.08
         const val MIN_ACTIVITY = 0.5
         const val MIN_RATE = 1.5
         const val LEAD = 0.4

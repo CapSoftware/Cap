@@ -144,6 +144,54 @@ class ZoomDetectorTest {
     }
 
     @Test
+    fun keyPressesAreIgnoredWhenTheKeyboardWasAlreadyOpen() {
+        val screen = Screen()
+        screen.fill(0, KEYBOARD_TOP, screen.width, screen.height - KEYBOARD_TOP, 70)
+        for (row in 0 until 4) for (column in 0 until 9) {
+            screen.fill(KEY_LEFT + column * 9, KEY_TOP + row * 20, 7, 16, 110)
+        }
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 1.0)
+        val typed = detector.type(screen, 1.0, 8, 12, 63, keyboard = true)
+        detector.hold(screen, typed, 6.0)
+
+        val suggestions = detector.suggestions(6.0)
+
+        assertEquals(1, suggestions.size)
+        suggestions.single().focusesOn(10, 60, 70, 14, screen)
+    }
+
+    @Test
+    fun aBlinkingCursorSuggestsNoZoom() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        var time = 0.0
+        repeat(30) { step ->
+            screen.fill(40, 62, 2, 10, if (step / 2 % 2 == 0) 30 else 250)
+            detector.add(screen.frame(time))
+            time += STEP
+        }
+
+        assertEquals(emptyList<ZoomSegment>(), detector.suggestions(time))
+    }
+
+    @Test
+    fun activityAcrossTheWholeWidthSuggestsNoZoom() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 1.0)
+        var time = 1.0
+        repeat(10) { step ->
+            screen.fill(9, 90 + step * 8, 72, 6, 40)
+            detector.add(screen.frame(time))
+            time += STEP
+        }
+        detector.hold(screen, time, 6.0)
+
+        assertEquals(emptyList<ZoomSegment>(), detector.suggestions(6.0))
+    }
+
+    @Test
     fun aStaticScreenSuggestsNothing() {
         val screen = Screen()
         val detector = ZoomDetector()
