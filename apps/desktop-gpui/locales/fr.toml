@@ -4843,12 +4843,6 @@ white = "Blanc"
 previous_area = "Capturer la zone précédente"
 self_timer = "Retardateur"
 
-[capture_overlay.shortcut]
-previous_area_phrase = "capturer à nouveau la dernière zone"
-previous_area_sentence = "Capture à nouveau la dernière zone, sans sélecteur."
-self_timer_phrase = "sélectionner une zone et la capturer après le retardateur"
-self_timer_sentence = "Sélectionnez une zone, elle est capturée à la fin du retardateur."
-
 [capture_overlay.crosshair]
 disabled = "Désactivé"
 always = "Toujours"
@@ -4883,14 +4877,11 @@ close_tooltip = "Fermer"
 copy = "Copier"
 copy_tooltip = "Copier dans le presse-papiers"
 pin_tooltip = "Épingler à l’écran"
-restore_last = "Restaurer la dernière capture"
 save = "Enregistrer"
 save_tooltip = "Enregistrer"
 show_tooltip = "Afficher les captures"
 upload_tooltip = "Envoyer et copier le lien"
 uploading = "Envoi en cours"
-restore_last_effect = "rouvrir la dernière carte de capture fermée"
-restore_last_sentence = "Rouvrir la dernière carte de capture fermée."
 nothing_to_restore = "Rien à restaurer"
 nothing_to_restore_body = "Cap n’a trouvé aucune capture récemment fermée à restaurer."
 
@@ -4970,17 +4961,7 @@ window_description_mac = "Maintenez ⇧ Maj pendant la capture pour un arrière-
 window_title = "Captures de fenêtres"
 with_wallpaper = "Avec fond d'écran"
 
-[capture_output.shortcut]
-effect = "masquer ou afficher les icônes du bureau"
-label = "Afficher ou masquer les icônes du bureau"
-sentence = "Masquer ou afficher les icônes du bureau."
-
-[tray.desktop_icons]
-hide = "Masquer les icônes du bureau"
-show = "Afficher les icônes du bureau"
-
 [text_capture]
-capture_text = "Capturer le texte (OCR)"
 overlay_pill = "OCR"
 
 [text_capture.link]
@@ -5000,9 +4981,6 @@ language = "Langue"
 title = "Reconnaissance de texte"
 
 [text_capture.shortcuts]
-capture_text = "Capturer le texte"
-capture_text_effect = "copier le texte d'une zone"
-capture_text_sentence = "Copier le texte d'une zone."
 with_line_breaks = "Capturer le texte avec les retours à la ligne"
 with_line_breaks_effect = "copier le texte d'une zone en gardant ses retours à la ligne"
 with_line_breaks_sentence = "Copier le texte d'une zone en gardant ses retours à la ligne."
@@ -5046,9 +5024,6 @@ title = "Captures épinglées"
 close_all = "Fermer toutes les épingles"
 close_all_effect = "fermer toutes les captures épinglées"
 close_all_sentence = "Fermer toutes les captures épinglées."
-pin_image = "Épingler une image"
-pin_image_effect = "choisir une image et l'épingler à l'écran"
-pin_image_sentence = "Choisir une image et l'épingler à l'écran."
 pin_last = "Épingler la dernière capture"
 pin_last_effect = "épingler votre dernière capture à l'écran"
 pin_last_sentence = "Épingler votre dernière capture à l'écran."
@@ -5059,7 +5034,6 @@ toggle_sentence = "Afficher ou masquer vos captures épinglées."
 [pinned_screenshots.tray]
 close_all = "Fermer toutes les épingles"
 hide_pins = "Masquer les épingles"
-pin_image = "Épingler à l'écran..."
 pin_last = "Épingler la dernière capture"
 show_pins = "Afficher les épingles"
 unlock_pins = "Déverrouiller les épingles"
@@ -5118,9 +5092,6 @@ cancel = "Annuler"
 done = "Terminé"
 auto_scroll = "Défilement auto"
 auto_scroll_stop = "Arrêter le défilement"
-shortcut_label = "Capture défilante"
-shortcut_effect = "sélectionner une zone, la faire défiler et l'enregistrer en une seule longue image"
-shortcut_sentence = "Sélectionner une zone, la faire défiler et l'enregistrer en une seule longue image."
 start_capture = "Démarrer la capture"
 guide_select_title = "Comment sélectionner une zone ?"
 guide_select_body = "Sélectionnez uniquement le contenu défilant. Les parties fixes et la barre de défilement ne doivent pas figurer dans la sélection."
@@ -5135,9 +5106,6 @@ guide_trouble_fast = "Lorsque vous faites défiler trop vite."
 next = "Suivant"
 start_capturing = "Commencer la capture"
 grab_failed = "Cap ne peut pas capturer cette zone pour l'instant. Cliquez sur Terminé pour garder ce qui a été capturé."
-
-[all_in_one]
-tray = "All-In-One"
 
 [all_in_one.mode]
 area = "Zone"
@@ -5167,11 +5135,8 @@ title = "Format"
 
 [all_in_one.settings]
 description = "Un raccourci ouvre une sélection de zone avec tous les modes de capture à côté."
-effect = "sélectionner une zone avec tous les modes de capture à portée de main"
 remember = "Mémoriser la dernière sélection"
 remember_description = "Ouvrir avec la zone de la dernière fois déjà sélectionnée."
-sentence = "Sélectionner une zone avec tous les modes de capture à portée de main."
-shortcut = "All-In-One"
 title = "All-In-One"
 
 [screenshot_tools.arrow]

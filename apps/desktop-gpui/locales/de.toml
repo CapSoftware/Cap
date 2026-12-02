@@ -4843,12 +4843,6 @@ white = "Weiß"
 previous_area = "Vorherigen Bereich aufnehmen"
 self_timer = "Selbstauslöser"
 
-[capture_overlay.shortcut]
-previous_area_phrase = "den letzten Bereich erneut aufzunehmen"
-previous_area_sentence = "Nimmt den letzten Bereich erneut auf, ohne Auswahl."
-self_timer_phrase = "einen Bereich zu wählen und nach dem Selbstauslöser aufzunehmen"
-self_timer_sentence = "Wählen Sie einen Bereich, er wird nach Ablauf des Selbstauslösers aufgenommen."
-
 [capture_overlay.crosshair]
 disabled = "Deaktiviert"
 always = "Immer"
@@ -4883,14 +4877,11 @@ close_tooltip = "Schließen"
 copy = "Kopieren"
 copy_tooltip = "In die Zwischenablage kopieren"
 pin_tooltip = "An den Bildschirm heften"
-restore_last = "Letzte Aufnahme wiederherstellen"
 save = "Sichern"
 save_tooltip = "Sichern"
 show_tooltip = "Screenshots einblenden"
 upload_tooltip = "Hochladen und Link kopieren"
 uploading = "Wird hochgeladen"
-restore_last_effect = "die zuletzt geschlossene Screenshot-Karte zurückzuholen"
-restore_last_sentence = "Die zuletzt geschlossene Screenshot-Karte zurückholen."
 nothing_to_restore = "Nichts wiederherzustellen"
 nothing_to_restore_body = "Cap hat keine kürzlich geschlossene Aufnahme zum Wiederherstellen gefunden."
 
@@ -4970,17 +4961,7 @@ window_description_mac = "Halten Sie beim Aufnehmen ⇧ Umschalt gedrückt für 
 window_title = "Fenster-Screenshots"
 with_wallpaper = "Mit Hintergrundbild"
 
-[capture_output.shortcut]
-effect = "Ihre Schreibtischsymbole aus- oder einzublenden"
-label = "Schreibtischsymbole ein- oder ausblenden"
-sentence = "Schreibtischsymbole aus- oder einblenden."
-
-[tray.desktop_icons]
-hide = "Schreibtischsymbole ausblenden"
-show = "Schreibtischsymbole einblenden"
-
 [text_capture]
-capture_text = "Text erfassen (OCR)"
 overlay_pill = "OCR"
 
 [text_capture.link]
@@ -5000,9 +4981,6 @@ language = "Sprache"
 title = "Texterkennung"
 
 [text_capture.shortcuts]
-capture_text = "Text erfassen"
-capture_text_effect = "den Text in einem Bereich zu kopieren"
-capture_text_sentence = "Den Text in einem Bereich kopieren."
 with_line_breaks = "Text mit Zeilenumbrüchen erfassen"
 with_line_breaks_effect = "den Text in einem Bereich mit seinen Zeilenumbrüchen zu kopieren"
 with_line_breaks_sentence = "Den Text in einem Bereich mit seinen Zeilenumbrüchen kopieren."
@@ -5046,9 +5024,6 @@ title = "Angeheftete Screenshots"
 close_all = "Alle Angehefteten schließen"
 close_all_effect = "alle angehefteten Screenshots schließen"
 close_all_sentence = "Alle angehefteten Screenshots schließen."
-pin_image = "Bild anheften"
-pin_image_effect = "ein Bild auswählen und auf dem Bildschirm anheften"
-pin_image_sentence = "Ein Bild auswählen und auf dem Bildschirm anheften."
 pin_last = "Letzten Screenshot anheften"
 pin_last_effect = "Ihren letzten Screenshot auf dem Bildschirm anheften"
 pin_last_sentence = "Ihren letzten Screenshot auf dem Bildschirm anheften."
@@ -5059,7 +5034,6 @@ toggle_sentence = "Ihre angehefteten Screenshots ein- oder ausblenden."
 [pinned_screenshots.tray]
 close_all = "Alle Angehefteten schließen"
 hide_pins = "Angeheftete ausblenden"
-pin_image = "Auf dem Bildschirm anheften..."
 pin_last = "Letzten Screenshot anheften"
 show_pins = "Angeheftete einblenden"
 unlock_pins = "Angeheftete entsperren"
@@ -5118,9 +5092,6 @@ cancel = "Abbrechen"
 done = "Fertig"
 auto_scroll = "Auto-Scroll"
 auto_scroll_stop = "Auto-Scroll stoppen"
-shortcut_label = "Scrollende Aufnahme"
-shortcut_effect = "einen Bereich auszuwählen, durchzuscrollen und als ein langes Bild zu sichern"
-shortcut_sentence = "Einen Bereich auswählen, durchscrollen und als ein langes Bild sichern."
 start_capture = "Aufnahme starten"
 guide_select_title = "Wie wähle ich einen Bereich aus?"
 guide_select_body = "Wähle nur scrollbaren Inhalt aus. Feststehende Teile oder eine Scrollleiste sollten nicht in deiner Auswahl sein."
@@ -5135,9 +5106,6 @@ guide_trouble_fast = "Wenn du zu schnell scrollst."
 next = "Weiter"
 start_capturing = "Aufnahme starten"
 grab_failed = "Cap kann diesen Bereich gerade nicht aufnehmen. Klicke auf Fertig, um das Bisherige zu sichern."
-
-[all_in_one]
-tray = "All-In-One"
 
 [all_in_one.mode]
 area = "Bereich"
@@ -5167,11 +5135,8 @@ title = "Seitenverhältnis"
 
 [all_in_one.settings]
 description = "Ein Tastenkürzel öffnet eine Bereichsauswahl mit allen Aufnahmemodi daneben."
-effect = "einen Bereich mit allen Aufnahmemodi zur Hand auszuwählen"
 remember = "Letzte Auswahl merken"
 remember_description = "Mit dem zuletzt gewählten Bereich öffnen."
-sentence = "Bereich mit allen Aufnahmemodi zur Hand auswählen."
-shortcut = "All-In-One"
 title = "All-In-One"
 
 [screenshot_tools.arrow]

@@ -320,6 +320,7 @@ fn vision_reads_rendered_text_from_an_image_file() {
         mask_type: None,
         mask_level: None,
         points: None,
+        style: None,
     };
     let config = ProjectConfiguration {
         annotations: vec![

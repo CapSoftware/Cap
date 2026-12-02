@@ -2625,13 +2625,12 @@ mod tests {
             "Select Mode"
         };
         assert_eq!(
-            &titles[..7],
+            &titles[..6],
             &[
                 "Open Main Window",
                 "-",
                 mode_label,
                 "-",
-                "All-In-One",
                 "Screenshot Display",
                 "Screenshot Window",
             ]

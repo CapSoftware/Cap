@@ -4845,12 +4845,6 @@ white = "White"
 previous_area = "Capture Previous Area"
 self_timer = "Self-Timer"
 
-[capture_overlay.shortcut]
-previous_area_phrase = "capture the last area again"
-previous_area_sentence = "Captures the last area again, with no picker."
-self_timer_phrase = "select an area and capture it after the self-timer"
-self_timer_sentence = "Select an area, and it is captured when the self-timer ends."
-
 [capture_overlay.crosshair]
 disabled = "Disabled"
 always = "Always"
@@ -4885,14 +4879,11 @@ close_tooltip = "Close"
 copy = "Copy"
 copy_tooltip = "Copy to clipboard"
 pin_tooltip = "Pin to screen"
-restore_last = "Restore Last Capture"
 save = "Save"
 save_tooltip = "Save"
 show_tooltip = "Show screenshots"
 upload_tooltip = "Upload and copy link"
 uploading = "Uploading"
-restore_last_effect = { text = "bring back the last closed screenshot card", context = "Completes settings.shortcuts.saved: Press the keys in any app to ..." }
-restore_last_sentence = "Bring back the last closed screenshot card."
 nothing_to_restore = "Nothing to restore"
 nothing_to_restore_body = "Cap couldn't find a recently closed capture to restore."
 
@@ -4972,17 +4963,7 @@ window_description_mac = "Hold ⇧ Shift while capturing for a transparent backg
 window_title = "Window screenshots"
 with_wallpaper = "With wallpaper"
 
-[capture_output.shortcut]
-effect = { text = "hide or show your desktop icons", context = "Completes settings.shortcuts.saved after \"to\"; written the way that message needs it." }
-label = "Toggle desktop icons"
-sentence = "Hide or show your desktop icons."
-
-[tray.desktop_icons]
-hide = "Hide Desktop Icons"
-show = "Show Desktop Icons"
-
 [text_capture]
-capture_text = "Capture Text (OCR)"
 overlay_pill = "OCR"
 
 [text_capture.link]
@@ -5002,9 +4983,6 @@ language = "Language"
 title = "Text recognition"
 
 [text_capture.shortcuts]
-capture_text = "Capture text"
-capture_text_effect = "copy the text in an area"
-capture_text_sentence = "Copy the text in an area."
 with_line_breaks = "Capture text with line breaks"
 with_line_breaks_effect = "copy the text in an area, keeping its line breaks"
 with_line_breaks_sentence = "Copy the text in an area, keeping its line breaks."
@@ -5048,9 +5026,6 @@ title = "Pinned screenshots"
 close_all = "Close all pins"
 close_all_effect = "close every pinned screenshot"
 close_all_sentence = "Close every pinned screenshot."
-pin_image = "Pin an image"
-pin_image_effect = "choose an image and pin it to the screen"
-pin_image_sentence = "Choose an image and pin it to the screen."
 pin_last = "Pin last screenshot"
 pin_last_effect = "pin your last screenshot to the screen"
 pin_last_sentence = "Pin your last screenshot to the screen."
@@ -5061,7 +5036,6 @@ toggle_sentence = "Show or hide your pinned screenshots."
 [pinned_screenshots.tray]
 close_all = "Close All Pins"
 hide_pins = "Hide Pins"
-pin_image = "Pin to the Screen..."
 pin_last = "Pin Last Screenshot"
 show_pins = "Show Pins"
 unlock_pins = "Unlock Pins"
@@ -5120,9 +5094,6 @@ cancel = "Cancel"
 done = "Done"
 auto_scroll = "Auto-Scroll"
 auto_scroll_stop = "Stop Auto-Scroll"
-shortcut_label = "Scrolling capture"
-shortcut_effect = "select an area, scroll through it and save it as one long image"
-shortcut_sentence = "Select an area, scroll through it and save it as one long image."
 start_capture = "Start Capture"
 guide_select_title = "How to select an area?"
 guide_select_body = "Only scrollable content should be selected. Any non-moving parts or scroll bar should not be present in your selection."
@@ -5137,9 +5108,6 @@ guide_trouble_fast = "When you are scrolling too fast."
 next = "Next"
 start_capturing = "Start capturing"
 grab_failed = "Cap can't capture this area right now. Click Done to keep what was captured."
-
-[all_in_one]
-tray = "All-In-One"
 
 [all_in_one.mode]
 area = "Area"
@@ -5169,11 +5137,8 @@ title = "Aspect ratio"
 
 [all_in_one.settings]
 description = "One shortcut opens an area selection with every capture mode next to it."
-effect = "select an area with every capture mode at hand"
 remember = "Remember last selection"
 remember_description = "Open with last time's area already selected."
-sentence = "Select an area with every capture mode at hand."
-shortcut = "All-In-One"
 title = "All-In-One"
 
 [screenshot_tools.arrow]

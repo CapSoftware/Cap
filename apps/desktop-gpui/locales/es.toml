@@ -4843,12 +4843,6 @@ white = "Blanco"
 previous_area = "Capturar área anterior"
 self_timer = "Temporizador"
 
-[capture_overlay.shortcut]
-previous_area_phrase = "capturar de nuevo la última área"
-previous_area_sentence = "Captura de nuevo la última área, sin selector."
-self_timer_phrase = "seleccionar un área y capturarla al terminar el temporizador"
-self_timer_sentence = "Selecciona un área y se captura cuando termina el temporizador."
-
 [capture_overlay.crosshair]
 disabled = "Desactivada"
 always = "Siempre"
@@ -4883,14 +4877,11 @@ close_tooltip = "Cerrar"
 copy = "Copiar"
 copy_tooltip = "Copiar al portapapeles"
 pin_tooltip = "Fijar en la pantalla"
-restore_last = "Restaurar última captura"
 save = "Guardar"
 save_tooltip = "Guardar"
 show_tooltip = "Mostrar capturas"
 upload_tooltip = "Subir y copiar enlace"
 uploading = "Subiendo"
-restore_last_effect = "recuperar la última tarjeta de captura cerrada"
-restore_last_sentence = "Recupera la última tarjeta de captura cerrada."
 nothing_to_restore = "Nada que restaurar"
 nothing_to_restore_body = "Cap no encontró ninguna captura cerrada recientemente para restaurar."
 
@@ -4970,17 +4961,7 @@ window_description_mac = "Mantén ⇧ Mayúsculas al capturar para un fondo tran
 window_title = "Capturas de ventanas"
 with_wallpaper = "Con fondo de pantalla"
 
-[capture_output.shortcut]
-effect = "ocultar o mostrar los iconos del escritorio"
-label = "Mostrar u ocultar los iconos del escritorio"
-sentence = "Ocultar o mostrar los iconos del escritorio."
-
-[tray.desktop_icons]
-hide = "Ocultar iconos del escritorio"
-show = "Mostrar iconos del escritorio"
-
 [text_capture]
-capture_text = "Capturar texto (OCR)"
 overlay_pill = "OCR"
 
 [text_capture.link]
@@ -5000,9 +4981,6 @@ language = "Idioma"
 title = "Reconocimiento de texto"
 
 [text_capture.shortcuts]
-capture_text = "Capturar texto"
-capture_text_effect = "copiar el texto de un área"
-capture_text_sentence = "Copiar el texto de un área."
 with_line_breaks = "Capturar texto con saltos de línea"
 with_line_breaks_effect = "copiar el texto de un área con sus saltos de línea"
 with_line_breaks_sentence = "Copiar el texto de un área con sus saltos de línea."
@@ -5046,9 +5024,6 @@ title = "Capturas fijadas"
 close_all = "Cerrar todas las fijadas"
 close_all_effect = "cerrar todas las capturas fijadas"
 close_all_sentence = "Cerrar todas las capturas fijadas."
-pin_image = "Fijar una imagen"
-pin_image_effect = "elegir una imagen y fijarla en la pantalla"
-pin_image_sentence = "Elegir una imagen y fijarla en la pantalla."
 pin_last = "Fijar la última captura"
 pin_last_effect = "fijar tu última captura en la pantalla"
 pin_last_sentence = "Fijar tu última captura en la pantalla."
@@ -5059,7 +5034,6 @@ toggle_sentence = "Mostrar u ocultar tus capturas fijadas."
 [pinned_screenshots.tray]
 close_all = "Cerrar todas las fijadas"
 hide_pins = "Ocultar fijadas"
-pin_image = "Fijar en la pantalla..."
 pin_last = "Fijar la última captura"
 show_pins = "Mostrar fijadas"
 unlock_pins = "Desbloquear fijadas"
@@ -5118,9 +5092,6 @@ cancel = "Cancelar"
 done = "Listo"
 auto_scroll = "Desplazamiento automático"
 auto_scroll_stop = "Detener desplazamiento"
-shortcut_label = "Captura con desplazamiento"
-shortcut_effect = "seleccionar un área, desplazarte por ella y guardarla como una imagen larga"
-shortcut_sentence = "Seleccionar un área, desplazarte por ella y guardarla como una imagen larga."
 start_capture = "Iniciar captura"
 guide_select_title = "¿Cómo seleccionar un área?"
 guide_select_body = "Selecciona solo contenido que se desplace. Las partes fijas o la barra de desplazamiento no deben quedar dentro de la selección."
@@ -5135,9 +5106,6 @@ guide_trouble_fast = "Cuando te desplazas demasiado rápido."
 next = "Siguiente"
 start_capturing = "Empezar a capturar"
 grab_failed = "Cap no puede capturar esta área ahora. Haz clic en Listo para guardar lo capturado."
-
-[all_in_one]
-tray = "All-In-One"
 
 [all_in_one.mode]
 area = "Área"
@@ -5167,11 +5135,8 @@ title = "Relación de aspecto"
 
 [all_in_one.settings]
 description = "Un atajo abre una selección de área con todos los modos de captura al lado."
-effect = "seleccionar un área con todos los modos de captura a mano"
 remember = "Recordar la última selección"
 remember_description = "Abrir con el área de la última vez ya seleccionada."
-sentence = "Seleccionar un área con todos los modos de captura a mano."
-shortcut = "All-In-One"
 title = "All-In-One"
 
 [screenshot_tools.arrow]

@@ -4843,12 +4843,6 @@ white = "सफ़ेद"
 previous_area = "पिछला क्षेत्र कैप्चर करें"
 self_timer = "सेल्फ़-टाइमर"
 
-[capture_overlay.shortcut]
-previous_area_phrase = "पिछला क्षेत्र फिर से कैप्चर करने"
-previous_area_sentence = "पिछला क्षेत्र बिना पिकर के फिर से कैप्चर करता है।"
-self_timer_phrase = "क्षेत्र चुनकर सेल्फ़-टाइमर के बाद कैप्चर करने"
-self_timer_sentence = "क्षेत्र चुनें, सेल्फ़-टाइमर खत्म होने पर वह कैप्चर होगा।"
-
 [capture_overlay.crosshair]
 disabled = "बंद"
 always = "हमेशा"
@@ -4883,14 +4877,11 @@ close_tooltip = "बंद करें"
 copy = "कॉपी करें"
 copy_tooltip = "क्लिपबोर्ड पर कॉपी करें"
 pin_tooltip = "स्क्रीन पर पिन करें"
-restore_last = "पिछला कैप्चर वापस लाएँ"
 save = "सेव करें"
 save_tooltip = "सेव करें"
 show_tooltip = "स्क्रीनशॉट दिखाएँ"
 upload_tooltip = "अपलोड करें और लिंक कॉपी करें"
 uploading = "अपलोड हो रहा है"
-restore_last_effect = "पिछला बंद स्क्रीनशॉट कार्ड वापस लाएँ"
-restore_last_sentence = "पिछला बंद स्क्रीनशॉट कार्ड वापस लाएँ।"
 nothing_to_restore = "वापस लाने के लिए कुछ नहीं"
 nothing_to_restore_body = "Cap को वापस लाने के लिए हाल ही में बंद किया गया कोई कैप्चर नहीं मिला।"
 
@@ -4970,17 +4961,7 @@ window_description_mac = "पारदर्शी बैकग्राउं�
 window_title = "विंडो स्क्रीनशॉट"
 with_wallpaper = "वॉलपेपर के साथ"
 
-[capture_output.shortcut]
-effect = "अपने डेस्कटॉप आइकन छिपाएँ या दिखाएँ"
-label = "डेस्कटॉप आइकन दिखाएँ या छिपाएँ"
-sentence = "अपने डेस्कटॉप आइकन छिपाएँ या दिखाएँ।"
-
-[tray.desktop_icons]
-hide = "डेस्कटॉप आइकन छिपाएँ"
-show = "डेस्कटॉप आइकन दिखाएँ"
-
 [text_capture]
-capture_text = "टेक्स्ट कैप्चर करें (OCR)"
 overlay_pill = "OCR"
 
 [text_capture.link]
@@ -5000,9 +4981,6 @@ language = "भाषा"
 title = "टेक्स्ट पहचान"
 
 [text_capture.shortcuts]
-capture_text = "टेक्स्ट कैप्चर करें"
-capture_text_effect = "किसी क्षेत्र का टेक्स्ट कॉपी करें"
-capture_text_sentence = "किसी क्षेत्र का टेक्स्ट कॉपी करें।"
 with_line_breaks = "लाइन ब्रेक के साथ टेक्स्ट कैप्चर करें"
 with_line_breaks_effect = "किसी क्षेत्र का टेक्स्ट उसके लाइन ब्रेक के साथ कॉपी करें"
 with_line_breaks_sentence = "किसी क्षेत्र का टेक्स्ट उसके लाइन ब्रेक के साथ कॉपी करें।"
@@ -5046,9 +5024,6 @@ title = "पिन किए गए स्क्रीनशॉट"
 close_all = "सभी पिन बंद करें"
 close_all_effect = "सभी पिन किए गए स्क्रीनशॉट बंद करें"
 close_all_sentence = "सभी पिन किए गए स्क्रीनशॉट बंद करें।"
-pin_image = "इमेज पिन करें"
-pin_image_effect = "एक इमेज चुनकर उसे स्क्रीन पर पिन करें"
-pin_image_sentence = "एक इमेज चुनकर उसे स्क्रीन पर पिन करें।"
 pin_last = "आख़िरी स्क्रीनशॉट पिन करें"
 pin_last_effect = "अपना आख़िरी स्क्रीनशॉट स्क्रीन पर पिन करें"
 pin_last_sentence = "अपना आख़िरी स्क्रीनशॉट स्क्रीन पर पिन करें।"
@@ -5059,7 +5034,6 @@ toggle_sentence = "अपने पिन किए गए स्क्रीन
 [pinned_screenshots.tray]
 close_all = "सभी पिन बंद करें"
 hide_pins = "पिन छिपाएँ"
-pin_image = "स्क्रीन पर पिन करें..."
 pin_last = "आख़िरी स्क्रीनशॉट पिन करें"
 show_pins = "पिन दिखाएँ"
 unlock_pins = "पिन अनलॉक करें"
@@ -5118,9 +5092,6 @@ cancel = "रद्द करें"
 done = "हो गया"
 auto_scroll = "ऑटो-स्क्रॉल"
 auto_scroll_stop = "ऑटो-स्क्रॉल रोकें"
-shortcut_label = "स्क्रॉलिंग कैप्चर"
-shortcut_effect = "एक हिस्सा चुनें, उसमें स्क्रॉल करें और उसे एक लंबी इमेज के रूप में सेव करें"
-shortcut_sentence = "एक हिस्सा चुनें, उसमें स्क्रॉल करें और उसे एक लंबी इमेज के रूप में सेव करें।"
 start_capture = "कैप्चर शुरू करें"
 guide_select_title = "हिस्सा कैसे चुनें?"
 guide_select_body = "सिर्फ़ स्क्रॉल होने वाली सामग्री चुनें। स्थिर हिस्से या स्क्रॉल बार आपके चुनाव में नहीं होने चाहिए।"
@@ -5135,9 +5106,6 @@ guide_trouble_fast = "जब आप बहुत तेज़ स्क्रॉ
 next = "आगे"
 start_capturing = "कैप्चर शुरू करें"
 grab_failed = "Cap अभी इस हिस्से को कैप्चर नहीं कर पा रहा है। अब तक का कैप्चर रखने के लिए \"हो गया\" पर क्लिक करें।"
-
-[all_in_one]
-tray = "All-In-One"
 
 [all_in_one.mode]
 area = "क्षेत्र"
@@ -5167,11 +5135,8 @@ title = "आस्पेक्ट रेशियो"
 
 [all_in_one.settings]
 description = "एक शॉर्टकट से क्षेत्र चुनने का विकल्प खुलता है, साथ में हर कैप्चर मोड।"
-effect = "हर कैप्चर मोड के साथ क्षेत्र चुनें"
 remember = "पिछला चयन याद रखें"
 remember_description = "पिछली बार का क्षेत्र पहले से चुना हुआ खोलें।"
-sentence = "हर कैप्चर मोड के साथ क्षेत्र चुनें।"
-shortcut = "All-In-One"
 title = "All-In-One"
 
 [screenshot_tools.arrow]

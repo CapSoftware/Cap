@@ -9345,7 +9345,7 @@ mod tests {
         }
         assert_eq!(
             checked.len(),
-            30 + usize::from(crate::live_draw::SUPPORTED),
+            29 + usize::from(crate::live_draw::SUPPORTED),
             "every effect message is reachable"
         );
         assert!(shortcut_effect("nope", &settings, Mode::Studio).is_none());
