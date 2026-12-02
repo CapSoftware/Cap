@@ -574,6 +574,22 @@ export async function relativizeDirIcon(appDir) {
 	await symlink(name, icon);
 }
 
+// `--appimage-extract` leaves directories at 0700, and appimagetool refuses to
+// pack an AppDir that other users cannot read. This matches `chmod -R a+rX`:
+// symlinks are skipped, never followed, and setuid/setgid bits are kept as is.
+export async function makeAppDirReadable(filename) {
+	const entry = await lstat(filename);
+	if (entry.isSymbolicLink()) return;
+	const mode = entry.mode & 0o7777;
+	const traversable = entry.isDirectory() || (mode & 0o111) !== 0;
+	const readable = mode | 0o444 | (traversable ? 0o111 : 0);
+	if (readable !== mode) await chmod(filename, readable);
+	if (!entry.isDirectory()) return;
+	for (const name of await readdir(filename)) {
+		await makeAppDirReadable(path.join(filename, name));
+	}
+}
+
 const updaterSecrets = [
 	"TAURI_SIGNING_PRIVATE_KEY",
 	"TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
@@ -666,6 +682,7 @@ export async function finalizeLinuxAppImage(
 		}
 		await relativizeDirIcon(appDir);
 		await preserveAppImageWorkingDirectory(appDir, { direct: !webview });
+		await makeAppDirReadable(appDir);
 		const output = path.join(work, path.basename(image));
 		await run(
 			outputPlugin,
