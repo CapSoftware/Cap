@@ -25,6 +25,10 @@ const MIN_LINE_SHARE: f32 = 0.9;
 /// Fewest lines with detail (not one flat colour) a match must rest on.
 /// Blank lines match each other at any shift, so they prove nothing.
 const MIN_DETAILED_LINES: usize = 4;
+/// Lines stay open to later frames for this long after they are stitched:
+/// browsers show blank, unpainted tiles for content that just scrolled in
+/// and paint it a few frames later.
+const PROVISIONAL_FRAMES: u32 = 30;
 const FLAT_SPAN: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -405,6 +409,8 @@ struct Canvas {
     line_bytes: usize,
     below: Vec<u8>,
     above: Vec<u8>,
+    below_stamps: Vec<u32>,
+    above_stamps: Vec<u32>,
     anchor: i64,
 }
 
@@ -414,6 +420,8 @@ impl Canvas {
             line_bytes: line_pixels * 3,
             below: Vec::new(),
             above: Vec::new(),
+            below_stamps: Vec::new(),
+            above_stamps: Vec::new(),
             anchor,
         }
     }
@@ -430,12 +438,39 @@ impl Canvas {
         (self.below.len() + self.above.len()) / self.line_bytes
     }
 
-    fn push_below(&mut self, line: &[u8]) {
+    fn push_below(&mut self, line: &[u8], stamp: u32) {
         push_rgb(&mut self.below, line);
+        self.below_stamps.push(stamp);
     }
 
-    fn push_above(&mut self, line: &[u8]) {
+    fn push_above(&mut self, line: &[u8], stamp: u32) {
         push_rgb(&mut self.above, line);
+        self.above_stamps.push(stamp);
+    }
+
+    /// Rewrites the line at content position `at` if it was stitched at or
+    /// after frame `since`.
+    fn refresh(&mut self, at: i64, line: &[u8], since: u32) {
+        let (pixels, stamps, index) = if at >= self.anchor {
+            (
+                &mut self.below,
+                &self.below_stamps,
+                (at - self.anchor) as usize,
+            )
+        } else {
+            (
+                &mut self.above,
+                &self.above_stamps,
+                (self.anchor - 1 - at) as usize,
+            )
+        };
+        if stamps.get(index).is_none_or(|stamp| *stamp < since) {
+            return;
+        }
+        let out = &mut pixels[index * self.line_bytes..(index + 1) * self.line_bytes];
+        for (to, from) in out.chunks_exact_mut(3).zip(line.chunks_exact(4)) {
+            to.copy_from_slice(&from[..3]);
+        }
     }
 
     fn line(&self, index: usize) -> &[u8] {
@@ -473,6 +508,7 @@ pub struct Stitcher {
     deepest: Option<Placed>,
     last_shift: i32,
     full: bool,
+    frames: u32,
 }
 
 impl Stitcher {
@@ -490,6 +526,7 @@ impl Stitcher {
             deepest: None,
             last_shift: 0,
             full: false,
+            frames: 0,
         }
     }
 
@@ -524,6 +561,7 @@ impl Stitcher {
         };
         let signature = Signature::of(&frame);
         let frame = std::sync::Arc::new(frame);
+        self.frames = self.frames.saturating_add(1);
 
         let Some((prev, prev_signature)) = &self.prev else {
             self.prev = Some((frame, signature));
@@ -536,6 +574,7 @@ impl Stitcher {
         let lines = frame.height as usize;
         let (top, bottom) = fixed_bands(prev_signature, &signature);
         if top == lines || lines.saturating_sub(top + bottom) < MIN_MOVING_LINES {
+            self.refresh_still(&frame);
             self.prev = Some((frame, signature));
             return Step::Still;
         }
@@ -555,6 +594,7 @@ impl Stitcher {
             return Step::Lost;
         };
         if shift == 0 {
+            self.refresh_still(&frame);
             self.prev = Some((frame, signature));
             return Step::Still;
         }
@@ -562,7 +602,7 @@ impl Stitcher {
         if self.canvas.is_none() {
             let mut canvas = Canvas::new(prev.width as usize, header as i64);
             for i in header..lines - footer {
-                canvas.push_below(prev.line(i));
+                canvas.push_below(prev.line(i), self.frames);
             }
             self.canvas = Some(canvas);
             self.topmost = Some(Placed {
@@ -579,6 +619,7 @@ impl Stitcher {
         self.last_shift = shift;
         self.position += shift as i64;
 
+        self.refresh(&frame, header, lines - footer);
         let added = self.extend(&frame, header, lines - footer);
         self.prev = Some((frame, signature));
         if self.full {
@@ -591,6 +632,7 @@ impl Stitcher {
     /// only looked fixed) give their lines to the canvas, from the frames
     /// that supply the header and footer, so nothing they showed is lost.
     fn release_bands(&mut self, start: usize, end: usize) {
+        let stamp = self.frames;
         let (Some(canvas), Some(top), Some(deep)) =
             (self.canvas.as_mut(), &self.topmost, &self.deepest)
         else {
@@ -598,11 +640,33 @@ impl Stitcher {
         };
         let header = (canvas.top() - top.position).clamp(0, top.frame.height as i64) as usize;
         for i in (start.min(header)..header).rev() {
-            canvas.push_above(top.frame.line(i));
+            canvas.push_above(top.frame.line(i), stamp);
         }
         let footer = (canvas.bottom() - deep.position).clamp(0, deep.frame.height as i64) as usize;
         for i in footer..end.max(footer).min(deep.frame.height as usize) {
-            canvas.push_below(deep.frame.line(i));
+            canvas.push_below(deep.frame.line(i), stamp);
+        }
+    }
+
+    fn refresh(&mut self, frame: &Frame, start: usize, end: usize) {
+        let since = self.frames.saturating_sub(PROVISIONAL_FRAMES);
+        let position = self.position;
+        let Some(canvas) = self.canvas.as_mut() else {
+            return;
+        };
+        let (top, bottom) = (canvas.top(), canvas.bottom());
+        for i in start..end {
+            let at = position + i as i64;
+            if at >= top && at < bottom {
+                canvas.refresh(at, frame.line(i), since);
+            }
+        }
+    }
+
+    fn refresh_still(&mut self, frame: &Frame) {
+        if let Some((header, footer)) = self.bands {
+            let end = (frame.height as usize).saturating_sub(footer);
+            self.refresh(frame, header.min(end), end);
         }
     }
 
@@ -615,6 +679,7 @@ impl Stitcher {
         }
         let line_bytes = canvas.line_bytes;
         let reserve = frame.height as usize;
+        let stamp = self.frames;
         let mut added = 0;
 
         let first = self.position + start as i64;
@@ -626,7 +691,7 @@ impl Stitcher {
                     self.full = true;
                     break;
                 }
-                canvas.push_below(frame.line(i));
+                canvas.push_below(frame.line(i), stamp);
                 added += 1;
             }
             self.deepest = Some(Placed {
@@ -641,7 +706,7 @@ impl Stitcher {
                     self.full = true;
                     break;
                 }
-                canvas.push_above(frame.line(i));
+                canvas.push_above(frame.line(i), stamp);
                 added += 1;
             }
             self.topmost = Some(Placed {
@@ -1297,6 +1362,37 @@ mod tests {
             &sideways.finish().unwrap(),
             &transpose_rgb(&viewport.expected(0, *positions.iter().max().unwrap())),
         );
+    }
+
+    /// Browsers show content that just scrolled in as blank tiles and paint
+    /// it a frame or two later; the painted version must win.
+    #[test]
+    fn content_painted_after_it_scrolls_in_replaces_the_blank_tiles() {
+        let page = Page::new(140, 6000, 50);
+        let viewport = Viewport {
+            page: &page,
+            height: 500,
+            header: band(140, 30, [235, 235, 235], 51),
+            footer: band(140, 24, [30, 30, 40], 52),
+        };
+        let moving_end = 500 - 24;
+        let mut stitcher = Stitcher::new(Axis::Vertical, LIMIT);
+        stitcher.push(viewport.frame(0));
+        let mut at = 0;
+        for step in [90usize, 130, 60, 200, 150, 90, 170] {
+            at += step;
+            let mut unpainted = viewport.frame(at);
+            for y in moving_end - step..moving_end {
+                let line = &mut unpainted.rgba[y * 140 * 4..(y + 1) * 140 * 4];
+                line.fill(255);
+            }
+            assert!(matches!(
+                stitcher.push(unpainted),
+                Step::Moved { shift, .. } if shift == step as i32
+            ));
+            assert_eq!(stitcher.push(viewport.frame(at)), Step::Still);
+        }
+        assert_same(&stitcher.finish().unwrap(), &viewport.expected(0, at));
     }
 
     /// Identical rows told apart only by a narrow number strip, like the
