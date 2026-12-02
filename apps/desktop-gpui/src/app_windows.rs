@@ -2198,9 +2198,13 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     if defer_window_until_capture_safe(cx) {
         return;
     }
+    let screenshot = request.recording_mode == Mode::Screenshot;
     if !open_overlays_core(request, cx) {
         reject_unavailable_window(cx);
         return;
+    }
+    if screenshot {
+        crate::desktop_icons::picker_opened(cx);
     }
 
     // `pickerActive && !hasHidden && !recording` -> `getCurrentWindow().hide()`
