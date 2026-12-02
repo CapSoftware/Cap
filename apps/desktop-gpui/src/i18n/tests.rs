@@ -533,6 +533,8 @@ fn english_matches_the_literals_it_replaced() {
                 && !key.starts_with("cap_ai.")
                 && !key.starts_with("local_page.")
                 && !key.starts_with("library.")
+                && !key.starts_with("capture_history.")
+                && !key.starts_with("settings.capture_history.")
         })
         .count()
         // `tray.version`, `excluded_windows.missing_body`, `self_host.confirm_change`,

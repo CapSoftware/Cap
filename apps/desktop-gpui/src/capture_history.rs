@@ -1499,4 +1499,55 @@ mod tests {
         assert_eq!(item(Kind::Studio, "studio", 1.).drag_file(), None);
         assert_eq!(item(Kind::Instant, "missing", 1.).drag_file(), None);
     }
+
+    #[test]
+    fn english_strings_read_as_written() {
+        let pairs: &[(&str, &str)] = &[
+            (tr::capture_history::all(), "All"),
+            (tr::capture_history::clear(), "Clear"),
+            (
+                tr::capture_history::clear_confirm(),
+                "Hide everything from history? Your library keeps it.",
+            ),
+            (tr::capture_history::clear_history(), "Clear History..."),
+            (tr::capture_history::empty(), "Nothing here yet"),
+            (
+                tr::capture_history::empty_hint(),
+                "Screenshots and recordings you take show up here.",
+            ),
+            (tr::capture_history::off(), "Capture history is off"),
+            (
+                tr::capture_history::off_hint(),
+                "Turn it on in Settings, under Capture history.",
+            ),
+            (tr::capture_history::recordings(), "Recordings"),
+            (tr::capture_history::restore(), "Restore"),
+            (tr::capture_history::screenshots(), "Screenshots"),
+            (tr::capture_history::shortcut_label(), "Open capture history"),
+            (
+                tr::capture_history::shortcut_effect(),
+                "open your recent screenshots and recordings",
+            ),
+            (
+                tr::capture_history::shortcut_sentence(),
+                "Open your recent screenshots and recordings.",
+            ),
+            (tr::capture_history::tray_item(), "Capture History..."),
+            (tr::settings::capture_history::title(), "Capture history"),
+            (
+                tr::settings::capture_history::description(),
+                "Recent screenshots and recordings you can bring back from the menu bar.",
+            ),
+            (tr::settings::capture_history::keep_label(), "Keep history"),
+            (
+                tr::settings::capture_history::keep_description(),
+                "How far back history looks. Your library is never deleted.",
+            ),
+        ];
+        for (translated, literal) in pairs {
+            assert_eq!(translated, literal);
+        }
+        let labels: Vec<_> = Keep::ALL.iter().map(|keep| keep.label()).collect();
+        assert_eq!(labels, ["Never", "1 day", "3 days", "1 week", "1 month"]);
+    }
 }
