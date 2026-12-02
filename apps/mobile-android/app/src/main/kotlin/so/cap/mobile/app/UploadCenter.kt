@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.CapId
@@ -77,6 +78,7 @@ class UploadJob(val fileName: String) {
 
 class UploadQueue(private val scope: CoroutineScope) {
     private val tasks = mutableMapOf<UploadJob, Job>()
+    private val watches = mutableMapOf<String, Pair<Job, () -> Unit>>()
     private var userId: String? = null
 
     val jobs = mutableStateListOf<UploadJob>()
@@ -107,12 +109,66 @@ class UploadQueue(private val scope: CoroutineScope) {
         task.start()
     }
 
+    fun watch(capId: String, onEnd: () -> Unit, work: suspend () -> Unit): Job {
+        watches.remove(capId)?.first?.cancel()
+        lateinit var task: Job
+        task =
+            scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    work()
+                } finally {
+                    if (watches[capId]?.first === task) watches.remove(capId)
+                }
+            }
+        watches[capId] = task to onEnd
+        task.start()
+        return task
+    }
+
     private fun clear() {
         tasks.values.toList().forEach { it.cancel() }
         tasks.clear()
         jobs.clear()
+        val ended = watches.values.toList()
+        watches.clear()
+        for ((task, onEnd) in ended) {
+            task.cancel()
+            onEnd()
+        }
     }
 }
+
+suspend fun watchLoomImport(
+    api: CapApi,
+    capId: String,
+    progress: (Double) -> Unit,
+    imported: () -> Unit,
+    failed: () -> Unit,
+) {
+    var wait = 5.seconds
+    repeat(LOOM_IMPORT_CHECKS) {
+        delay(wait)
+        wait = minOf(wait + 3.seconds, 20.seconds)
+        val status =
+            try {
+                api.capStatuses(listOf(capId)).firstOrNull { it.id == capId }
+            } catch (_: CapApiException) {
+                null
+            } ?: return@repeat
+        val upload = status.upload
+        if (upload == null || upload.phase == ServerPhase.COMPLETE) {
+            imported()
+            return
+        }
+        if (upload.phase == ServerPhase.ERROR) {
+            failed()
+            return
+        }
+        progress(upload.fractionCompleted)
+    }
+}
+
+private const val LOOM_IMPORT_CHECKS = 120
 
 enum class RestoredUpload {
     Follow,
@@ -266,28 +322,14 @@ class UploadCenter(private val services: AppServices, context: Context) {
 
     private fun trackImport(capId: String) {
         notifications.importing(capId, fraction = null)
-        scope.launch {
-            var wait = 5.seconds
-            repeat(IMPORT_CHECKS) {
-                delay(wait)
-                wait = minOf(wait + 3.seconds, 20.seconds)
-                val status =
-                    try {
-                        services.api.capStatuses(listOf(capId)).firstOrNull { it.id == capId }
-                    } catch (_: CapApiException) {
-                        null
-                    } ?: return@repeat
-                val upload = status.upload
-                if (upload == null || upload.phase == ServerPhase.COMPLETE) {
-                    notifications.imported(capId)
-                    return@launch
-                }
-                if (upload.phase == ServerPhase.ERROR) {
-                    notifications.importFailed(capId)
-                    return@launch
-                }
-                notifications.importing(capId, upload.fractionCompleted)
-            }
+        queue.watch(capId, onEnd = { notifications.cancel(capId) }) {
+            watchLoomImport(
+                services.api,
+                capId,
+                progress = { notifications.importing(capId, it) },
+                imported = { notifications.imported(capId) },
+                failed = { notifications.importFailed(capId) },
+            )
         }
     }
 
@@ -364,6 +406,5 @@ class UploadCenter(private val services: AppServices, context: Context) {
         const val FAILED = "The upload failed. Try again."
         const val INTERRUPTED = "The upload stopped before it could start. Try again."
         const val NOT_SAVED = "Cap couldn't save the upload on this device. Try again."
-        const val IMPORT_CHECKS = 120
     }
 }
