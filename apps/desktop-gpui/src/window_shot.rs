@@ -9,6 +9,7 @@ use crate::store;
 pub const BACKGROUND_KEY: &str = "windowScreenshotBackground";
 pub const PADDING_KEY: &str = "windowScreenshotPadding";
 pub const SHADOW_KEY: &str = "windowScreenshotShadow";
+pub const LEGACY_SEEDED_KEY: &str = "windowScreenshotDefaultsSeeded";
 
 pub const PADDING_MAX: u32 = 30;
 pub const PADDING_STEP: u32 = 5;
@@ -91,6 +92,13 @@ impl Settings {
         ]
     }
 
+    /// What window screenshots were before these settings: the bare window.
+    pub const LEGACY: Self = Self {
+        background: Background::Transparent,
+        padding: 0,
+        shadow: false,
+    };
+
     pub fn with_modifiers(self, modifiers: HeldKeys) -> Self {
         Self {
             background: if modifiers.shift {
@@ -117,6 +125,32 @@ impl Settings {
 pub fn padding_px(percent: u32, frame: (u32, u32)) -> u32 {
     let shorter = frame.0.min(frame.1) as f32;
     (shorter * percent as f32 / 100.).round() as u32
+}
+
+/// People who already use Cap keep the bare window they know until they
+/// change it in Settings; new installs get the new defaults. Runs once.
+pub fn seed_existing_users() {
+    store::update_store_section(store::GENERAL_SETTINGS, seed_section);
+}
+
+/// True when `section` changed. Any value already stored wins.
+fn seed_section(section: &mut Map<String, Value>) -> bool {
+    if section.get(LEGACY_SEEDED_KEY).and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+    let flag = |key: &str| section.get(key).and_then(Value::as_bool) == Some(true);
+    if flag("hasCompletedStartup") || flag("hasCompletedOnboarding") {
+        let legacy = Settings::LEGACY;
+        for (key, value) in [
+            (BACKGROUND_KEY, Value::from(legacy.background.as_json())),
+            (PADDING_KEY, Value::from(legacy.padding)),
+            (SHADOW_KEY, Value::from(legacy.shadow)),
+        ] {
+            section.entry(key).or_insert(value);
+        }
+    }
+    section.insert(LEGACY_SEEDED_KEY.into(), Value::Bool(true));
+    true
 }
 
 pub fn clamp_padding(padding: u32) -> u32 {
@@ -584,6 +618,77 @@ pub fn write_sidecar(bundle: &Path, window: RgbaImage, meta: &SidecarMeta) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn existing_users_keep_the_bare_window() {
+        let mut existing = section(json!({ "hasCompletedStartup": true, "theme": "dark" }));
+        assert!(seed_section(&mut existing));
+        let settings = Settings::from_section(&existing);
+        assert_eq!(settings, Settings::LEGACY);
+        assert!(settings.is_bare());
+        assert_eq!(existing["theme"], "dark");
+        assert_eq!(existing[LEGACY_SEEDED_KEY], true);
+
+        let mut onboarded = section(json!({ "hasCompletedOnboarding": true }));
+        assert!(seed_section(&mut onboarded));
+        assert_eq!(Settings::from_section(&onboarded), Settings::LEGACY);
+    }
+
+    #[test]
+    fn new_installs_get_the_new_defaults() {
+        let mut fresh = Map::new();
+        assert!(seed_section(&mut fresh));
+        assert_eq!(Settings::from_section(&fresh), Settings::default());
+        assert_eq!(fresh.len(), 1);
+
+        // Finishing startup afterwards changes nothing: the seed already ran.
+        fresh.insert("hasCompletedStartup".into(), Value::Bool(true));
+        assert!(!seed_section(&mut fresh));
+        assert_eq!(Settings::from_section(&fresh), Settings::default());
+    }
+
+    #[test]
+    fn the_seed_runs_once_and_never_overrides_a_choice() {
+        let mut existing = section(json!({ "hasCompletedStartup": true }));
+        assert!(seed_section(&mut existing));
+        existing.insert(BACKGROUND_KEY.into(), Value::from("wallpaper"));
+        assert!(!seed_section(&mut existing));
+        assert_eq!(
+            Settings::from_section(&existing).background,
+            Background::Wallpaper
+        );
+
+        let mut chosen = section(json!({
+            "hasCompletedStartup": true,
+            SHADOW_KEY: true,
+        }));
+        assert!(seed_section(&mut chosen));
+        let settings = Settings::from_section(&chosen);
+        assert!(settings.shadow);
+        assert_eq!(settings.background, Background::Transparent);
+        assert_eq!(settings.padding, 0);
+    }
+
+    #[test]
+    fn seeding_writes_the_store_once() {
+        let path =
+            std::env::temp_dir().join(format!("cap-gpui-window-shot-seed-{}", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"{ "general_settings": { "hasCompletedStartup": true } }"#,
+        )
+        .unwrap();
+        store::set_test_tauri_store_path(Some(path.clone()));
+
+        seed_existing_users();
+        assert_eq!(Settings::load(), Settings::LEGACY);
+        store::set_store_setting(store::GENERAL_SETTINGS, PADDING_KEY, Value::from(20));
+        seed_existing_users();
+        assert_eq!(Settings::load().padding, 20);
+
+        store::set_test_tauri_store_path(None);
+        let _ = std::fs::remove_file(&path);
+    }
 
     fn section(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap()

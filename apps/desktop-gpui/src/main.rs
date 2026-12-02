@@ -588,6 +588,7 @@ fn main() {
         }
         // The store's global shortcuts, after the registry they dispatch into.
         hotkeys::init(cx);
+        window_shot::seed_existing_users();
         desktop_icons::init(cx);
         // Remember which grants this process started with: an Input Monitoring
         // grant that lands later only reaches the next launch.
