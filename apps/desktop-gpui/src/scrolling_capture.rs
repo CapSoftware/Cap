@@ -40,8 +40,6 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(100);
 const UI_TICK: Duration = Duration::from_millis(50);
 const SLOW_DOWN_HOLD: Duration = Duration::from_millis(900);
-/// The pause the screenshot path gives the compositor to drop the picker's
-/// windows before the first grab.
 const FIRST_GRAB_DELAY: Duration = Duration::from_millis(200);
 
 const PILL_HEIGHT: f32 = 30.;
@@ -161,8 +159,6 @@ const HELP_SIZE: f32 = 18.;
 const CONTROLS_GAP: f32 = 20.;
 const HELP_INSET: f32 = 16.;
 
-/// A resize handle of the scrolling picker, drawn inside the picker's own
-/// grab zone of `grab` points on each side of the edge or corner.
 pub(crate) fn handle_knob(
     corner: bool,
     horizontal: bool,
@@ -230,11 +226,10 @@ pub(crate) fn handle_knob(
     }
 }
 
-/// Start Capture and help under the drawn area, in the picker's own
-/// coordinates.
 pub(crate) fn picker_controls(
     crop: (f32, f32, f32, f32),
     display: (f32, f32),
+    display_id: DisplayId,
     on_start: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let (x, y, width, height) = crop;
@@ -266,12 +261,13 @@ pub(crate) fn picker_controls(
                 .absolute()
                 .left(px(x + width - HELP_INSET - HELP_SIZE))
                 .top(px(top + (START_PILL.1 - HELP_SIZE) / 2.))
-                .on_click(|_, _, cx| cx.defer(|cx| open_guide(GuideThen::StartPicker, None, cx))),
+                .on_click(move |_, _, cx| {
+                    let then = GuideThen::StartPicker(display_id.clone());
+                    cx.defer(move |cx| open_guide(then, None, cx));
+                }),
         )
 }
 
-/// The top of a row of `height` placed under the area, above it when the
-/// display has no room below, or inside its bottom edge.
 fn controls_top(y: f32, area_height: f32, height: f32, display_height: f32) -> f32 {
     let below = y + area_height + CONTROLS_GAP;
     let above = y - CONTROLS_GAP - height;
@@ -1551,7 +1547,6 @@ fn pill(text: &'static str, light: bool) -> gpui::Div {
         .child(text)
 }
 
-/// The dot-in-a-circle mark Auto-Scroll and the scroll indicator share.
 fn scroll_mark(size: f32) -> gpui::Div {
     div()
         .size(px(size))
@@ -1867,11 +1862,11 @@ impl Render for Bar {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum GuideThen {
     ChooseArea,
     StartCapture,
-    StartPicker,
+    StartPicker(DisplayId),
 }
 
 const GUIDE_PAGES: usize = 4;
@@ -1934,7 +1929,18 @@ fn open_guide(then: GuideThen, display: Option<Rect>, cx: &mut App) {
             window_background: gpui::WindowBackgroundAppearance::Opaque,
             ..Default::default()
         },
-        move |_, cx| cx.new(|_| Guide { page: 0, then }),
+        {
+            let then = then.clone();
+            move |window, cx| {
+                // The window's own close button skips `close_guide`, which
+                // would leave the guide marked open and block the next start.
+                window.on_window_should_close(cx, |_, cx| {
+                    cx.defer(close_guide);
+                    true
+                });
+                cx.new(|_| Guide { page: 0, then })
+            }
+        },
     );
     let handle = match handle {
         Ok(handle) => handle,
@@ -1978,8 +1984,8 @@ fn finish_guide(then: GuideThen, cx: &mut App) {
     match then {
         GuideThen::ChooseArea => choose_area(cx),
         GuideThen::StartCapture => with_session(cx, |session, cx| session.start_capture(cx)),
-        GuideThen::StartPicker => {
-            app_windows::start_from_overlay(None, cx);
+        GuideThen::StartPicker(display) => {
+            app_windows::start_from_overlay(Some(display), cx);
         }
     }
 }
@@ -1990,14 +1996,12 @@ impl Guide {
             self.page += 1;
             cx.notify();
         } else {
-            let then = self.then;
+            let then = self.then.clone();
             cx.defer(move |cx| finish_guide(then, cx));
         }
     }
 }
 
-/// One illustration card of the guide: a window on a desktop, what the
-/// selection or scroll does to it, and whether that works.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sketch {
     InsideContent,

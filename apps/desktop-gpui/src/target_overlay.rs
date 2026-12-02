@@ -3952,6 +3952,7 @@ impl OverlayWindow {
                 root = root.child(crate::scrolling_capture::picker_controls(
                     (shown.x, shown.y, shown.width, shown.height),
                     self.display_size,
+                    self.display_id.clone(),
                     cx.listener(|this, _, window, cx| this.start_recording(window, cx)),
                 ));
             }
