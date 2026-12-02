@@ -244,6 +244,22 @@ class ZoomDetectorTest {
     }
 
     @Test
+    fun statusBarIconsChangingSuggestNoZoom() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 1.0)
+        var time = 1.0
+        repeat(8) { index ->
+            screen.fill(4 + index * 6, 2, 4, 6, 200)
+            detector.add(screen.frame(time))
+            time += STEP
+        }
+        detector.hold(screen, time, 6.0)
+
+        assertEquals(emptyList<ZoomSegment>(), detector.suggestions(6.0))
+    }
+
+    @Test
     fun changesHoppingAroundTheScreenSuggestNoZoom() {
         val screen = Screen()
         val detector = ZoomDetector()

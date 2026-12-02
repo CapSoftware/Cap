@@ -358,16 +358,15 @@ class ZoomDetector {
                     }
                 }
             }
-            if (weight >= MIN_PIXELS) {
-                found +=
-                    weight to
-                        Region(
-                            left * cell / width.toDouble(),
-                            top * cell / height.toDouble(),
-                            min(width, (right + 1) * cell) / width.toDouble(),
-                            min(limit, (bottom + 1) * cell) / height.toDouble(),
-                        )
-            }
+            val region =
+                Region(
+                    left * cell / width.toDouble(),
+                    top * cell / height.toDouble(),
+                    min(width, (right + 1) * cell) / width.toDouble(),
+                    min(limit, (bottom + 1) * cell) / height.toDouble(),
+                )
+            val inSystemBar = region.bottom <= SYSTEM_BAR || region.top >= 1 - SYSTEM_BAR
+            if (weight >= MIN_PIXELS && !inSystemBar) found += weight to region
         }
         return found.sortedByDescending { it.first }.map { it.second }
     }
@@ -388,6 +387,7 @@ class ZoomDetector {
         const val MERGE_GAP = 1.5
         const val NEAR = 0.05
         const val MAX_PLACES = 4
+        const val SYSTEM_BAR = 0.05
         const val MAX_EXTENT = 0.85
         const val MIN_EXTENT = 0.08
         const val MIN_ACTIVITY = 0.5
