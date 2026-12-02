@@ -362,6 +362,9 @@ pub fn compose(
     settings: Settings,
     wallpaper: Option<&RgbImage>,
 ) -> RgbaImage {
+    if settings.is_bare() {
+        return window.clone();
+    }
     let scale = if scale.is_finite() && scale > 0. {
         scale
     } else {
