@@ -494,6 +494,22 @@ class CapDetailModelTest {
     }
 
     @Test
+    fun aCapOverItsShareLimitSaysSoInsteadOfLoadingItsTranscript() = runBlocking {
+        val over = """{"overShareLimit":true}"""
+        val someoneElses =
+            model(handler = serving(Samples.cap("cap_a", owned = false), viewer = over))
+        someoneElses.load().join()
+        someoneElses.loadTranscript().join()
+        assertEquals(Transcript.Unavailable(R.string.cap_over_share_limit), someoneElses.transcript)
+        server?.close()
+
+        val yours = model(handler = serving(viewer = over))
+        yours.load().join()
+        yours.loadTranscript().join()
+        assertEquals(Transcript.Unavailable(R.string.cap_over_share_limit_owner), yours.transcript)
+    }
+
+    @Test
     fun refreshingRetriesATranscriptThatFailedToLoad() = runBlocking {
         val attempts = AtomicInteger()
         val model =
@@ -606,6 +622,19 @@ class CapDetailModelTest {
         refused = false
         model.refresh().join()
 
+        assertEquals("${checkNotNull(server).environment.baseUrl}/media/demo.mp4", model.mediaUrl)
+        assertFalse(model.playbackFailed)
+    }
+
+    @Test
+    fun aRefreshAfterThePlayerFailsAttachesTheVideoAgain() = runBlocking {
+        val model = model(handler = serving())
+        model.load().join()
+        model.reportPlaybackFailure()
+
+        model.refresh().join()
+
+        assertEquals(2, requests("GET", "/api/mobile/caps/cap_a/playback"))
         assertEquals("${checkNotNull(server).environment.baseUrl}/media/demo.mp4", model.mediaUrl)
         assertFalse(model.playbackFailed)
     }
