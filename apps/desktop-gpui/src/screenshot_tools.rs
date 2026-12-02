@@ -1272,11 +1272,6 @@ pub fn arrow_polygon(
     ]
 }
 
-/// The tapered arrow -- [`arrow_polygon`] with the standard style's taper.
-pub fn fancy_arrow_polygon(start: (f64, f64), end: (f64, f64), stroke: f64) -> Vec<(f64, f64)> {
-    arrow_polygon(start, end, stroke, true)
-}
-
 /// An open chevron at `end`, pointing along `angle`: the curved styles'
 /// head.
 pub fn chevron(end: (f64, f64), angle: f64, stroke: f64) -> Vec<Cmd> {

@@ -214,14 +214,14 @@ fn inverting_an_arrow_swaps_its_ends_and_keeps_the_bow_on_its_side() {
 
 #[test]
 fn a_fancy_arrow_tapers_from_tail_to_head() {
-    let polygon = fancy_arrow_polygon((0., 0.), (200., 0.), 6.);
+    let polygon = arrow_polygon((0., 0.), (200., 0.), 6., true);
     assert_eq!(polygon.len(), 7);
     assert_eq!(polygon[3], (200., 0.));
     let tail = polygon[0].1 - polygon[6].1;
     let neck = polygon[1].1 - polygon[5].1;
     let head = polygon[2].1 - polygon[4].1;
     assert!(tail < neck && neck < head, "{tail} {neck} {head}");
-    assert!(fancy_arrow_polygon((5., 5.), (5., 5.), 4.).is_empty());
+    assert!(arrow_polygon((5., 5.), (5., 5.), 4., true).is_empty());
 }
 
 #[test]

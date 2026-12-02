@@ -659,9 +659,11 @@ impl ScreenshotEditorWindow {
                             .w(px(TOOL_PITCH - 1.))
                             .h(px(TOOL_HEIGHT))
                             .rounded(px(TOOL_HEIGHT / 2.))
-                            .cursor_pointer()
+                            // Measured: no hover wash and the plain arrow
+                            // cursor; a grey pill while pressed, and the
+                            // tool changes on release.
                             .when(active, |this| this.bg(theme.blue_9))
-                            .when(!active, |this| this.hover(|style| style.bg(theme.gray_4)))
+                            .when(!active, |this| this.active(|style| style.bg(theme.gray_5)))
                             .child(svg().path(tool.icon()).size(px(icon_px(tool))).text_color(if active {
                                 gpui::white()
                             } else {
@@ -808,9 +810,7 @@ impl ScreenshotEditorWindow {
                 .min_w(px(CONTROL_SIZE.0))
                 .px(px(7.))
                 .rounded(px(CONTROL_SIZE.1 / 2.))
-                .cursor_pointer()
                 .bg(if open { theme.gray_5 } else { theme.gray_3 })
-                .hover(|style| style.bg(theme.gray_4))
                 .child(content)
                 .child(
                     svg()
@@ -823,10 +823,14 @@ impl ScreenshotEditorWindow {
                     this.tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
                         .tooltip(move |_window, cx| ui::Tooltip::new(&theme, tooltip).view(cx))
                 })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.toggle_tool_popover(popover, window, cx);
-                })),
+                // Measured: a menu opens on the press, not the release.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_tool_popover(popover, window, cx);
+                    }),
+                ),
         )
     }
 
@@ -1031,7 +1035,6 @@ impl ScreenshotEditorWindow {
                             .justify_center()
                             .size(px(28.))
                             .rounded_full()
-                            .cursor_pointer()
                             .bg(if locked { theme.blue_9 } else { theme.gray_3 })
                             .hover(|style| style.opacity(0.9))
                             .child(
@@ -1235,7 +1238,6 @@ impl ScreenshotEditorWindow {
             .w_full()
             .h(px(height))
             .rounded(px(5.))
-            .cursor_pointer()
             .text_color(theme.gray_12)
             .hover(|style| style.bg(theme.blue_9).text_color(gpui::white()))
             .text_size(px(13.))
@@ -1300,7 +1302,6 @@ impl ScreenshotEditorWindow {
                     .items_center()
                     .gap(px(10.))
                     .when(names || self.annotation_state.custom_open, |this| this.px(px(8.)))
-                    .cursor_pointer()
                     .text_size(px(13.))
                     .text_color(theme.gray_12)
                     .child(swatch(hex, selected))
@@ -1331,7 +1332,6 @@ impl ScreenshotEditorWindow {
                     .items_center()
                     .gap(px(10.))
                     .when(names || custom_open, |this| this.px(px(8.)))
-                    .cursor_pointer()
                     .text_size(px(13.))
                     .text_color(theme.gray_12)
                     .child(
@@ -1366,7 +1366,6 @@ impl ScreenshotEditorWindow {
                 .justify_center()
                 .size(px(26.))
                 .rounded(px(6.))
-                .cursor_pointer()
                 .bg(theme.gray_3)
                 .hover(|style| style.bg(theme.gray_4))
                 .child(svg().path(icon).size(px(14.)).text_color(theme.gray_12))
@@ -1427,7 +1426,6 @@ impl ScreenshotEditorWindow {
                 row = row.child(
                     div()
                         .id(SharedString::from(format!("screenshot-tool-favorite-{color}")))
-                        .cursor_pointer()
                         .child(swatch(&color, selected))
                         .tooltip(move |_window, cx| {
                             ui::Tooltip::new(&theme, tr::screenshot_tools::color::remove_hint())
@@ -1831,7 +1829,6 @@ impl ScreenshotEditorWindow {
                 .justify_center()
                 .w(px(16.))
                 .h(px(11.))
-                .cursor_pointer()
                 .hover(|style| style.bg(theme.gray_4))
                 .child(svg().path(icon).size(px(10.)).text_color(theme.gray_12))
                 .on_click(cx.listener(move |this, _, window, cx| {
