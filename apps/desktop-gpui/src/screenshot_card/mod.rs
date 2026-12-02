@@ -423,7 +423,7 @@ pub fn hide_for(capture: Capture, cx: &mut App) -> bool {
     let visible = model.read(cx).window.is_some();
     let (handle, preview) = model.update(cx, |stack, cx| {
         stack.set_hidden(capture, true, cx);
-        stack.release_keys();
+        stack.release_keys(cx);
         stack.shape = None;
         (stack.window.take(), stack.preview.take())
     });
@@ -567,13 +567,10 @@ fn sync_window(model: &Entity<Stack>, cx: &mut App) {
     };
     match (wanted, window) {
         (None, Some(handle)) => {
-            model.update(cx, |stack, _| {
+            model.update(cx, |stack, cx| {
                 stack.window = None;
                 stack.shape = None;
-                stack.release_keys();
-                if stack.cards.is_empty() {
-                    stack.keys.shut_down();
-                }
+                stack.release_keys(cx);
             });
             close_window(handle, cx);
         }
@@ -590,10 +587,10 @@ fn sync_window(model: &Entity<Stack>, cx: &mut App) {
                 model.update(cx, |stack, _| stack.shape = Some(shape));
                 resize_window(handle, shape, cx);
             } else {
-                model.update(cx, |stack, _| {
+                model.update(cx, |stack, cx| {
                     stack.window = None;
                     stack.shape = None;
-                    stack.release_keys();
+                    stack.release_keys(cx);
                 });
                 close_window(handle, cx);
                 let model = model.clone();
@@ -796,8 +793,8 @@ impl Stack {
         cx.notify();
     }
 
-    fn release_keys(&mut self) {
-        self.keys.release();
+    fn release_keys(&mut self, cx: &mut App) {
+        self.keys.release(cx);
         self.hovered = None;
     }
 
@@ -963,10 +960,10 @@ impl Stack {
     pub fn set_hovered(&mut self, id: u64, hovered: bool, cx: &mut Context<Self>) {
         if hovered {
             self.hovered = Some(id);
-            self.keys.hold();
+            self.keys.hold(cx);
         } else if self.hovered == Some(id) {
             self.hovered = None;
-            self.keys.release();
+            self.keys.release(cx);
             self.schedule_auto_close(id, cx);
         }
     }
@@ -983,7 +980,7 @@ impl Stack {
         }
         forget_thumbnails(&card);
         if self.hovered == Some(id) {
-            self.release_keys();
+            self.release_keys(cx);
         }
         if self.visible_cards().next().is_none() {
             self.folded = false;
@@ -994,7 +991,7 @@ impl Stack {
     pub fn set_folded(&mut self, folded: bool, cx: &mut Context<Self>) {
         if self.folded != folded {
             self.folded = folded;
-            self.release_keys();
+            self.release_keys(cx);
             cx.notify();
         }
     }

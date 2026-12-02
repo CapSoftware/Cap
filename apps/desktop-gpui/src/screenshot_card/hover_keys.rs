@@ -5,12 +5,9 @@
 //! The app the person is typing in gets them back the moment it does.
 //!
 //! Presses arrive through the one global shortcut handler in
-//! `crate::hotkeys`, which hands any id it does not own to [`pressed`].
+//! `crate::hotkeys`, which hands them to `screenshot_card::hotkey_event`.
 
-use global_hotkey::{
-    GlobalHotKeyManager,
-    hotkey::{Code, HotKey, Modifiers},
-};
+use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -82,10 +79,10 @@ impl Key {
     }
 }
 
-/// Registered while the pointer is over a card.
+/// Registered while the pointer is over a card, through the app's one
+/// global shortcut manager (`crate::hotkeys::hold`).
 #[derive(Default)]
 pub struct HoverKeys {
-    manager: Option<GlobalHotKeyManager>,
     held: Vec<HotKey>,
 }
 
@@ -94,49 +91,26 @@ impl HoverKeys {
         !self.held.is_empty()
     }
 
-    pub fn hold(&mut self) {
+    pub fn hold(&mut self, cx: &mut gpui::App) {
         if self.is_held() {
             return;
         }
-        if self.manager.is_none() {
-            match GlobalHotKeyManager::new() {
-                Ok(manager) => self.manager = Some(manager),
-                Err(error) => {
-                    tracing::warn!("screenshot card keys unavailable: {error}");
-                    return;
-                }
-            }
-        }
-        let Some(manager) = &self.manager else {
-            return;
-        };
-        for key in Key::ALL {
-            let hotkey = key.hotkey();
-            // Another app or one of Cap's own shortcuts may own the combo;
-            // that key then stays with its owner.
-            match manager.register(hotkey) {
-                Ok(()) => self.held.push(hotkey),
-                Err(error) => tracing::debug!(?key, "screenshot card key not held: {error}"),
-            }
+        let keys: Vec<HotKey> = Key::ALL.iter().map(|key| key.hotkey()).collect();
+        self.held = crate::hotkeys::hold(&keys, cx);
+        if self.held.len() < keys.len() {
+            tracing::debug!(
+                held = self.held.len(),
+                "some screenshot card keys belong to other shortcuts"
+            );
         }
     }
 
-    pub fn release(&mut self) {
-        let Some(manager) = &self.manager else {
-            self.held.clear();
+    pub fn release(&mut self, cx: &mut gpui::App) {
+        if self.held.is_empty() {
             return;
-        };
-        for hotkey in self.held.drain(..) {
-            if let Err(error) = manager.unregister(hotkey) {
-                tracing::debug!("releasing a screenshot card key: {error}");
-            }
         }
-    }
-
-    /// Drops the manager too, which on X11 stops its polling thread.
-    pub fn shut_down(&mut self) {
-        self.release();
-        self.manager = None;
+        crate::hotkeys::release(&self.held, cx);
+        self.held.clear();
     }
 
     pub fn owns(&self, id: u32) -> bool {
@@ -168,10 +142,9 @@ mod tests {
     }
 
     #[test]
-    fn released_keys_are_no_longer_owned() {
-        let mut keys = HoverKeys::default();
+    fn nothing_is_owned_before_a_hover() {
+        let keys = HoverKeys::default();
         assert!(!keys.owns(Key::Copy.hotkey().id()));
-        keys.release();
         assert!(!keys.is_held());
     }
 }

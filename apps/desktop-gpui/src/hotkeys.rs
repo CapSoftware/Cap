@@ -197,6 +197,11 @@ struct Hotkeys {
     /// The [`HotkeyAction::recording_scoped`] bindings the live recording
     /// has registered.
     recording_scopes: RecordingScopes,
+    /// Combos another feature holds for a moment, such as the screenshot
+    /// card's keys while the pointer is over it (see [`hold`]). They share
+    /// this manager: a second one cannot register on macOS while this one is
+    /// alive.
+    held: Vec<HotKey>,
     #[cfg(target_os = "linux")]
     capture_stop: Option<HotKey>,
 }
@@ -218,7 +223,7 @@ impl Hotkeys {
         if self.capture_stop.is_some() {
             return false;
         }
-        self.bindings.is_empty()
+        self.bindings.is_empty() && self.held.is_empty()
     }
 
     fn release_idle_manager(&mut self) {
@@ -239,6 +244,7 @@ pub fn init(cx: &mut App) {
         unavailable: Vec::new(),
         paused: false,
         recording_scopes: RecordingScopes::default(),
+        held: Vec::new(),
         #[cfg(target_os = "linux")]
         capture_stop: None,
     });
@@ -298,6 +304,65 @@ pub fn set_recording_scopes(scopes: RecordingScopes, cx: &mut App) {
     unregister_scoped(cx);
     register_scoped_from_store(cx);
     crate::tray::refresh_menu(cx);
+}
+
+/// Registers `keys` for as long as another feature needs them, through the
+/// one manager the store's shortcuts use. A combo one of those shortcuts
+/// already owns, or one the OS refuses, is left out. Returns the combos now
+/// held; nothing while the Shortcuts page is recording a combo.
+pub fn hold(keys: &[HotKey], cx: &mut App) -> Vec<HotKey> {
+    if !cx.has_global::<Hotkeys>() || cx.global::<Hotkeys>().paused {
+        return Vec::new();
+    }
+    let hotkeys = cx.global_mut::<Hotkeys>();
+    let mut held = Vec::new();
+    for key in keys {
+        let taken = hotkeys
+            .bindings
+            .iter()
+            .any(|(existing, _)| existing.id() == key.id())
+            || hotkeys.held.iter().any(|existing| existing.id() == key.id());
+        if taken {
+            continue;
+        }
+        match hotkeys
+            .manager()
+            .and_then(|manager| manager.register(*key).map_err(|error| error.to_string()))
+        {
+            Ok(()) => {
+                hotkeys.held.push(*key);
+                held.push(*key);
+            }
+            Err(error) => tracing::debug!(id = key.id(), "held hotkey not registered: {error}"),
+        }
+    }
+    hotkeys.release_idle_manager();
+    held
+}
+
+/// Lets go of combos [`hold`] registered.
+pub fn release(keys: &[HotKey], cx: &mut App) {
+    if !cx.has_global::<Hotkeys>() {
+        return;
+    }
+    let hotkeys = cx.global_mut::<Hotkeys>();
+    let mine: Vec<HotKey> = keys
+        .iter()
+        .filter(|key| hotkeys.held.iter().any(|held| held.id() == key.id()))
+        .copied()
+        .collect();
+    if mine.is_empty() {
+        return;
+    }
+    if let Some(manager) = &hotkeys.manager
+        && let Err(error) = manager.unregister_all(&mine)
+    {
+        tracing::warn!("releasing held hotkeys failed: {error}");
+    }
+    hotkeys
+        .held
+        .retain(|held| !mine.iter().any(|key| key.id() == held.id()));
+    hotkeys.release_idle_manager();
 }
 
 /// Re-read the store and swap every OS registration -- the settings page's
@@ -1367,6 +1432,7 @@ mod tests {
             unavailable: Vec::new(),
             paused: false,
             recording_scopes: super::RecordingScopes::default(),
+            held: Vec::new(),
             #[cfg(target_os = "linux")]
             capture_stop: None,
         };
