@@ -39,6 +39,9 @@ class CapManagement(
     var savingPassword by mutableStateOf(false)
         private set
 
+    var passwordSaved by mutableStateOf(false)
+        private set
+
     fun setPublic(isPublic: Boolean): Job? = updateSharing(isPublic, linkAccess = null)
 
     fun setLinkAccess(linkAccess: LinkAccess): Job? =
@@ -106,6 +109,7 @@ class CapManagement(
                 } else {
                     session.toasts.show("Password set", R.drawable.ic_lock)
                 }
+                passwordSaved = true
                 true
             } catch (failure: CapApiException) {
                 session.toasts.show(failure.error)
@@ -114,6 +118,10 @@ class CapManagement(
                 savingPassword = false
             }
         }
+    }
+
+    fun forgetPasswordSaved() {
+        passwordSaved = false
     }
 
     fun report(reason: ContentReportReason): Job = scope.launch {

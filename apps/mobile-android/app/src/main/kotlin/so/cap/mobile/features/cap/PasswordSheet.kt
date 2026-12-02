@@ -17,7 +17,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.focus.focusRequester
@@ -25,7 +24,6 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -37,14 +35,13 @@ import so.cap.mobile.features.home.rememberSheetFocus
 internal fun PasswordSheet(
     isProtected: Boolean,
     isSaving: Boolean,
-    onSave: suspend (String?) -> Boolean,
+    onSave: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val password = rememberTextFieldState()
     val tooLong = password.text.trim().length > CapManagement.MAX_PASSWORD
-    val scope = rememberCoroutineScope()
     val save: (String?) -> Unit = { value ->
-        if (!isSaving) scope.launch { if (onSave(value?.trim()?.ifEmpty { null })) onDismiss() }
+        if (!isSaving) onSave(value?.trim()?.ifEmpty { null })
     }
     val sheetState =
         rememberBottomSheetState(

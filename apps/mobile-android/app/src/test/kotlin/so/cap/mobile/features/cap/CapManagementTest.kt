@@ -448,6 +448,7 @@ class CapManagementTest {
         )
         assertTrue(model.cap.isProtected)
         assertEquals("Password set", toast)
+        assertTrue(model.management.passwordSaved)
     }
 
     @Test
@@ -510,6 +511,7 @@ class CapManagementTest {
         assertFalse(saved)
         assertFalse(model.cap.isProtected)
         assertEquals(CapApiError.BadRequest.description, toast)
+        assertFalse(model.management.passwordSaved)
     }
 
     @Test
