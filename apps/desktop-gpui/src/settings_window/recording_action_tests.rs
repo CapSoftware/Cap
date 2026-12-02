@@ -44,6 +44,7 @@ pub(crate) fn settings_fixture(
         _field_events: std::array::from_fn(|_| gpui::Subscription::new(|| {})),
         recordings: Recordings::new(input.clone()),
         screenshots: Screenshots::new(input),
+        capture_output: Default::default(),
         placeholders: ui::CollapsibleState::new(false),
         placeholders_task: None,
         slider_track: Rc::new(Cell::new(None)),

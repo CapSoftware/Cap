@@ -28,6 +28,19 @@ pub struct CaptureOutputState {
     padding_draft: Option<u32>,
 }
 
+impl Default for CaptureOutputState {
+    /// Every setting at its default, without reading the store.
+    fn default() -> Self {
+        Self {
+            window: window_shot::Settings::default(),
+            wallpaper: capture_wallpaper::Settings::default(),
+            hide_while_capturing: false,
+            padding_track: Default::default(),
+            padding_draft: None,
+        }
+    }
+}
+
 impl CaptureOutputState {
     pub fn load() -> Self {
         Self {
