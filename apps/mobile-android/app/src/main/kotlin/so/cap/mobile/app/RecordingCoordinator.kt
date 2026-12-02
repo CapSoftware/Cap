@@ -110,8 +110,8 @@ class RecordingCoordinator(
 
     fun copyLink(item: RecentRecording) {
         val shareUrl = item.shareUrl ?: return
-        clipboard(shareUrl)
         recent = recent.map { it.copy(linkCopied = it.jobId == item.jobId) }
+        clipboard(shareUrl)
     }
 
     fun dismiss(item: RecentRecording) {
