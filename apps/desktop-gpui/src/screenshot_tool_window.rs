@@ -282,7 +282,7 @@ impl ScreenshotToolWindow {
             .hover(move |style| style.bg(hover))
             .cursor_pointer()
             .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(text)
             .when(primary && self.checking, |el| el.opacity(0.6))
             .child(label)
@@ -356,9 +356,10 @@ impl ScreenshotToolWindow {
                     .mt(px(17.))
                     .w(px(300.))
                     .text_center()
-                    .text_size(px(13.))
+                    .text_size(px(14.))
                     .line_height(px(20.))
-                    .text_color(Hsla::from(theme.gray_10))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(Hsla::from(theme.gray_11))
                     .child(tr::shot_entry::defaults::intro_message()),
             )
     }
