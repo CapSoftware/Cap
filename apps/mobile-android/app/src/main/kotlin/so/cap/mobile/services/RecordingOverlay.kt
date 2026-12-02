@@ -60,6 +60,7 @@ class RecordingOverlay(
     private val clock: RecordingClock,
     private val onPauseToggle: () -> Unit,
     private val onStop: () -> Unit,
+    private val onCameraGone: () -> Unit = {},
 ) {
     private val context: Context =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -94,7 +95,12 @@ class RecordingOverlay(
         }
 
     private val revoked = AppOpsManager.OnOpChangedListener { _, _ ->
-        main.post { if (shown && !Settings.canDrawOverlays(context)) dismiss() }
+        main.post {
+            if (shown && !Settings.canDrawOverlays(context)) {
+                dismiss()
+                onCameraGone()
+            }
+        }
     }
 
     fun show(withCamera: Boolean): Boolean {
@@ -116,7 +122,8 @@ class RecordingOverlay(
             controls.place(placed, area)
             if (!add(controls.root, controls.params)) {
                 camera?.release()
-                return@launch dismiss()
+                dismiss()
+                return@launch onCameraGone()
             }
             this@RecordingOverlay.controls = controls
             bubble =
@@ -125,6 +132,7 @@ class RecordingOverlay(
                         camera?.release()
                         null
                     }
+            if (bubble == null) onCameraGone()
             expand()
         }
         return true
@@ -334,6 +342,7 @@ class RecordingOverlay(
             bubble = null
             controls?.expanded(expanded)
             relayout()
+            onCameraGone()
         }
 
         private fun listenForGestures() {

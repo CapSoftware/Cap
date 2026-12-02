@@ -534,6 +534,27 @@ class OverlayTest {
     }
 
     @Test
+    fun whenTheBubbleGoesTheNotificationStopsSayingTheCameraIsRecorded() {
+        overlay(allowed = true)
+        startInstant()
+        device.pressHome()
+        assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+        assertTrue(postedTexts().contains(WITH_CAMERA))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            assertTrue(foregroundTypes(), "camera" in foregroundTypes())
+        }
+
+        overlay(allowed = false)
+
+        assertTrue(device.wait(Until.gone(By.desc(BUBBLE)), WAIT_MILLIS))
+        await { postedTexts().let { WITHOUT_CAMERA in it && WITH_CAMERA !in it } }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            assertFalse(foregroundTypes(), "camera" in foregroundTypes())
+        }
+        assertTrue(ScreenRecordingService.current.value is ScreenRecordingState.Recording)
+    }
+
+    @Test
     fun aBubbleAtTheTopStaysBelowATallCutout() {
         val cutouts = shell("cmd overlay list android")
         assumeTrue(TALL_CUTOUT in cutouts)
@@ -632,6 +653,16 @@ class OverlayTest {
                 it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
             )
         }
+
+    private fun foregroundTypes(): String =
+        FOREGROUND_TYPES.find(
+                shell(
+                    "dumpsys activity services ${app.packageName}/.services.ScreenRecordingService"
+                )
+            )
+            ?.groupValues
+            ?.get(1)
+            .orEmpty()
 
     private fun window(title: String): String? =
         shell("dumpsys window windows").split(Regex("\\n  Window #")).singleOrNull {
@@ -779,7 +810,10 @@ class OverlayTest {
         const val NAVIGATION_BAR_WINDOW = "NavigationBar"
         const val TALL_CUTOUT = "com.android.internal.display.cutout.emulation.tall"
         const val SAVED = "Your recording is saved"
+        const val WITH_CAMERA = "Recording screen and camera"
+        const val WITHOUT_CAMERA = "Recording your screen"
         val DISPLAY = Regex("cur=(\\d+)x(\\d+)")
+        val FOREGROUND_TYPES = Regex("types=(\\S+)")
         val FRAME = Regex("(?:mFrame| frame)=\\[(-?\\d+),(-?\\d+)\\]\\[(-?\\d+),(-?\\d+)\\]")
         val ENTIRE_SCREEN: Pattern =
             Pattern.compile("(Share )?(Entire|Full) screen", Pattern.CASE_INSENSITIVE)

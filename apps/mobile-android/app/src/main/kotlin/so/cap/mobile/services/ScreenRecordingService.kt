@@ -88,6 +88,7 @@ class ScreenRecordingService : Service() {
     private var uploadFailure: String? = null
     private var clock = RecordingClock(0)
     private var bubble = false
+    private var types = 0
     private var overlay: RecordingOverlay? = null
 
     private val projectionStopped =
@@ -136,7 +137,7 @@ class ScreenRecordingService : Service() {
         uploadFailure = null
         startedAt = System.currentTimeMillis()
         clock = RecordingClock(startedAt)
-        var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (microphone) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             if (bubble) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
@@ -254,6 +255,7 @@ class ScreenRecordingService : Service() {
                         clock,
                         onPauseToggle = ::togglePause,
                         onStop = { stop(ScreenRecordingStop.OVERLAY) },
+                        onCameraGone = ::cameraGone,
                     )
                     .takeIf { it.show(withCamera = bubble) }
         }
@@ -289,6 +291,24 @@ class ScreenRecordingService : Service() {
             ),
         )
         overlay?.update()
+    }
+
+    private fun cameraGone() {
+        if (!bubble || recording == null) return
+        bubble = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            types = types and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA.inv()
+        }
+        startForeground(
+            NOTIFICATION_ID,
+            notifications.recording(
+                clock.startedAt,
+                withCamera = false,
+                stopping = false,
+                paused = clock.isPaused,
+            ),
+            types,
+        )
     }
 
     private fun dismissOverlay() {
