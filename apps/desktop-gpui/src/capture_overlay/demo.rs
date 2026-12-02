@@ -205,6 +205,7 @@ async fn window(cx: &mut AsyncApp) {
 }
 
 async fn walkthrough(cx: &mut AsyncApp) {
+    cx.update(crate::app_windows::hide_main_window);
     step("crosshair, magnifier and the size pill");
     cx.update(|_| {
         super::set_crosshair(super::CrosshairMode::Always);
