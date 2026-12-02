@@ -136,15 +136,15 @@ impl OverlayWindow {
             HudMode::Area => {
                 let Some(target) = area else { return };
                 self.hud_remember();
-                cx.defer(move |cx| crate::screenshot::take_screenshot(target, cx));
+                cx.defer(move |cx: &mut App| crate::screenshot::take_screenshot(target, cx));
             }
             HudMode::Fullscreen => {
                 let target = ScreenCaptureTarget::Display {
                     id: self.display_id.clone(),
                 };
-                cx.defer(move |cx| crate::screenshot::take_screenshot(target, cx));
+                cx.defer(move |cx: &mut App| crate::screenshot::take_screenshot(target, cx));
             }
-            HudMode::Window => cx.defer(|cx| {
+            HudMode::Window => cx.defer(|cx: &mut App| {
                 all_in_one::end(cx);
                 app_windows::arm_screenshot_picker(TargetType::Window, cx);
             }),
@@ -158,7 +158,7 @@ impl OverlayWindow {
                 let target = area.unwrap_or_else(|| ScreenCaptureTarget::Display {
                     id: self.display_id.clone(),
                 });
-                cx.defer(move |cx| {
+                cx.defer(move |cx: &mut App| {
                     all_in_one::end(cx);
                     hook(target, cx);
                 });
@@ -170,7 +170,7 @@ impl OverlayWindow {
                 // The recording picker keeps this overlay and its selection;
                 // the camera follows the area once it is a recording one.
                 self.area_camera_pending = true;
-                cx.defer(|cx| {
+                cx.defer(|cx: &mut App| {
                     all_in_one::end(cx);
                     let mode = Mode::from_store().for_recording();
                     app_windows::arm_picker(TargetType::Area, mode, cx);
@@ -185,7 +185,7 @@ impl OverlayWindow {
             return;
         };
         self.hud_remember();
-        cx.defer(move |cx| all_in_one::copy_to_clipboard(target, cx));
+        cx.defer(move |cx: &mut App| all_in_one::copy_to_clipboard(target, cx));
     }
 
     fn hud_start_edit(&mut self, field: SizeField, cx: &mut Context<Self>) {

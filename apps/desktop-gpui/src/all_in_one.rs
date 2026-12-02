@@ -460,6 +460,7 @@ impl Global for Hooks {}
 
 /// Scrolling capture, the self-timer and text capture register their entry
 /// point here. Until one does, its button shows as not available yet.
+#[allow(dead_code)]
 pub fn register_hook(mode: HudMode, hook: CaptureHook, cx: &mut App) {
     let hooks = cx.default_global::<Hooks>();
     match mode {
