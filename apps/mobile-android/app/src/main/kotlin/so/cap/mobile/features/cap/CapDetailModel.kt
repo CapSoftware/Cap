@@ -374,6 +374,14 @@ class CapDetailModel(
     suspend fun loadTranscriptIfNeeded() {
         val detail = detail
         if (transcript != Transcript.Idle || detail == null) return
+        if (detail.viewer.overShareLimit) {
+            transcript =
+                Transcript.Unavailable(
+                    if (isOwner) R.string.cap_over_share_limit_owner
+                    else R.string.cap_over_share_limit
+                )
+            return
+        }
         when (detail.transcriptionStatus) {
             TranscriptionStatus.PROCESSING ->
                 transcript = Transcript.Unavailable(R.string.transcript_processing)
