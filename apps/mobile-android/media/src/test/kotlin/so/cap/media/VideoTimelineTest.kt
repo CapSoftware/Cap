@@ -68,12 +68,52 @@ class VideoTimelineTest {
     fun aPauseIsCutOutOfTheTimeline() {
         timeline.ticks(1_000_000)
         timeline.ticks(1_033_333)
+        timeline.pause(1_066_666)
         timeline.resume(9_000_000)
         assertEquals(7_933_334L, timeline.pausedUs)
         assertEquals(6_000L, timeline.ticks(9_000_000))
         assertEquals(9_000L, timeline.ticks(9_033_333))
         assertEquals(133_332L, timeline.endUs)
         assertEquals(266_666L, timeline.finish(9_200_000))
+    }
+
+    @Test
+    fun aPauseOnAStillScreenCutsOnlyThePausedTime() {
+        timeline.ticks(1_000_000)
+        timeline.pause(2_000_000)
+        timeline.resume(9_000_000)
+        assertEquals(7_000_000L, timeline.pausedUs)
+        assertEquals(90_000L, timeline.ticks(9_000_000))
+    }
+
+    @Test
+    fun aFrameStampedAfterThePauseDoesNotShortenTheCut() {
+        timeline.ticks(1_000_000)
+        timeline.ticks(2_020_000)
+        timeline.pause(2_000_000)
+        timeline.resume(5_000_000)
+        assertEquals(3_000_000L, timeline.pausedUs)
+    }
+
+    @Test
+    fun aStillScreenAndABusyCameraCutTheSameTwoPauses() {
+        val screen = VideoTimeline(30)
+        val camera = VideoTimeline(30)
+        screen.ticks(1_000_000)
+        (1_000_000L..2_500_000L step 33_333).forEach { camera.ticks(it) }
+        listOf(screen, camera).forEach {
+            it.pause(2_500_000)
+            it.resume(4_000_000)
+        }
+        screen.ticks(4_100_000)
+        (4_000_000L..6_000_000L step 33_333).forEach { camera.ticks(it) }
+        listOf(screen, camera).forEach {
+            it.pause(6_000_000)
+            it.resume(9_000_000)
+        }
+        assertEquals(4_500_000L, screen.pausedUs)
+        assertEquals(screen.pausedUs, camera.pausedUs)
+        assertEquals(camera.ticks(9_500_000), screen.ticks(9_500_000))
     }
 
     @Test

@@ -287,15 +287,16 @@ class StudioRecordingService : Service() {
     private fun togglePause() {
         val current = recording ?: return
         val now = System.currentTimeMillis()
+        val nowUs = CaptureClock.nowUs()
         if (clock.isPaused) {
             clock.resume(now)
-            current.writer.resume()
-            current.camera?.writer?.resume()
+            current.writer.resume(nowUs)
+            current.camera?.writer?.resume(nowUs)
             current.stops.resume()
         } else {
             clock.pause(now)
-            current.writer.pause()
-            current.camera?.writer?.pause()
+            current.writer.pause(nowUs)
+            current.camera?.writer?.pause(nowUs)
             current.stops.pause()
         }
         state.value = StudioRecordingState.Recording(clock.startedAt, clock.pausedAt)

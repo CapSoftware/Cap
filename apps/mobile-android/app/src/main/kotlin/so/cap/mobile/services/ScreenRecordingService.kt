@@ -271,13 +271,14 @@ class ScreenRecordingService : Service() {
     private fun togglePause() {
         val current = recording ?: return
         val now = System.currentTimeMillis()
+        val nowUs = CaptureClock.nowUs()
         if (clock.isPaused) {
             clock.resume(now)
-            current.writer.resume()
+            current.writer.resume(nowUs)
             current.stops.resume()
         } else {
             clock.pause(now)
-            current.writer.pause()
+            current.writer.pause(nowUs)
             current.stops.pause()
         }
         state.value = ScreenRecordingState.Recording(clock.startedAt, clock.isPaused)

@@ -12,6 +12,8 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.display.DisplayManager
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Handler
@@ -33,6 +35,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.io.File
 import java.util.regex.Pattern
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
@@ -265,6 +268,48 @@ class OverlayTest {
             recorded * 1000 < total - paused + SLACK_MILLIS,
         )
         assertNotNull(project.recording.camera)
+    }
+
+    @Test
+    fun theStudioScreenAndCameraTracksCutTheSamePauses() {
+        overlay(allowed = true)
+        startStudio()
+        device.pressHome()
+
+        repeat(3) { pause ->
+            val segments = screenSegmentCount()
+            await { screenSegmentCount() > segments }
+            tap(PAUSE)
+            waitFor {
+                StudioRecordingService.current.first {
+                    it is StudioRecordingState.Recording && it.paused
+                }
+            }
+            if (pause < 2) {
+                tap(RESUME)
+                waitFor {
+                    StudioRecordingService.current.first {
+                        it is StudioRecordingState.Recording && !it.paused
+                    }
+                }
+            }
+        }
+        tap(STOP)
+        val saved = waitFor {
+            StudioRecordingService.current.first { it is StudioRecordingState.Saved }
+                as StudioRecordingState.Saved
+        }
+
+        val projects = app.services.studioProjects
+        val recording = checkNotNull(projects.load(saved.projectId)).recording
+        val offset = recording.cameraOffset
+        val screen = recording.duration
+        val camera = trackDuration(projects.camera(saved.projectId))
+        val drift = screen - offset - camera
+        val measured = "screen $screen s, camera $camera s, offset $offset s, drift $drift s"
+        File(app.getExternalFilesDir(null), "studio-pauses-${Build.VERSION.SDK_INT}.txt")
+            .writeText(measured)
+        assertTrue(measured, abs(drift) < PAUSE_DRIFT_SECONDS)
     }
 
     @Test
@@ -775,6 +820,20 @@ class OverlayTest {
         target.click()
     }
 
+    private fun screenSegmentCount(): Int =
+        studioSegments().listFiles { file -> file.name.endsWith(".m4s") }?.size ?: 0
+
+    private fun trackDuration(file: File): Double {
+        val extractor = MediaExtractor()
+        extractor.setDataSource(file.path)
+        val format =
+            (0 until extractor.trackCount)
+                .map { extractor.getTrackFormat(it) }
+                .first { it.getString(MediaFormat.KEY_MIME)!!.startsWith("video") }
+        extractor.release()
+        return format.getLong(MediaFormat.KEY_DURATION) / 1_000_000.0
+    }
+
     private fun studioSegments(): File {
         val root = app.services.studioProjects.directory("x").parentFile!!
         return File(root.listFiles()!!.single { it.isDirectory }, "screen-segments")
@@ -848,6 +907,7 @@ class OverlayTest {
         const val CHOICE_MILLIS = 3_000L
         const val AUTO_HIDE_MILLIS = 3_000L
         const val SLACK_MILLIS = 1_500L
+        const val PAUSE_DRIFT_SECONDS = 0.05
         const val RING_INSET = 1.5f
         const val DRAG_SPEED = 400
         const val BUBBLE_WINDOW = "Cap camera bubble"

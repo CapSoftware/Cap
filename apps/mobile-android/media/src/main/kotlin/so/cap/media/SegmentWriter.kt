@@ -115,19 +115,21 @@ class SegmentWriter(
             }
     }
 
-    fun pause() {
+    fun pause(timeUs: Long) {
         handler.post {
-            if (finishing) return@post
+            if (finishing || paused) return@post
             paused = true
             resuming = false
+            videoTimeline.pause(timeUs)
         }
     }
 
-    fun resume() {
+    fun resume(timeUs: Long) {
         handler.post {
             if (finishing || !paused) return@post
             paused = false
             resuming = true
+            videoTimeline.resume(timeUs)
             videoEncoder.requestSyncFrame()
         }
     }
@@ -135,7 +137,7 @@ class SegmentWriter(
     fun appendAudio(pcm: ByteArray, timeUs: Long) {
         handler.post {
             if (finishing || failed || audioBroken || audioEncoder == null) return@post
-            if (paused || resuming) return@post
+            if (paused) return@post
             val offset = videoTimeline.offsetUs
             if (offset == null) {
                 earlyAudio.addLast(pcm to timeUs)
@@ -156,7 +158,7 @@ class SegmentWriter(
                 completion(Result.failure(SegmentWriterException(reason)))
                 return@post
             }
-            this.stopUs = stopUs.takeUnless { paused || resuming }
+            this.stopUs = stopUs.takeUnless { paused }
             this.completion = completion
             try {
                 videoEncoder.finish()
@@ -195,7 +197,6 @@ class SegmentWriter(
         if (resuming) {
             if (!sync) return
             resuming = false
-            videoTimeline.resume(timeUs)
         }
         val time = videoTimeline.ticks(timeUs)
         writer.append(data, time, sync)
@@ -353,9 +354,18 @@ internal class VideoTimeline(fps: Int) {
     var pausedUs = 0L
         private set
 
-    fun resume(timeUs: Long) {
+    private var pausedAtUs: Long? = null
+
+    fun pause(timeUs: Long) {
         val offset = offsetUs ?: return
-        pausedUs = maxOf(pausedUs, timeUs - offset - endUs)
+        pausedAtUs = timeUs
+        endUs = maxOf(timeUs - offset - pausedUs, micros90k(lastTicks + 1))
+    }
+
+    fun resume(timeUs: Long) {
+        val pausedAt = pausedAtUs ?: return
+        pausedAtUs = null
+        pausedUs += timeUs - pausedAt
     }
 
     fun ticks(timeUs: Long): Long {
@@ -380,5 +390,7 @@ internal class VideoTimeline(fps: Int) {
         private const val MAX_HOLD_US = 5_000_000L
 
         fun ticks90k(timeUs: Long): Long = Math.floorDiv(timeUs * 9 + 50, 100L)
+
+        private fun micros90k(ticks: Long): Long = Math.floorDiv(ticks * 100, 9L)
     }
 }
