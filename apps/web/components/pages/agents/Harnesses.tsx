@@ -24,7 +24,7 @@ import { WithCode } from "./tokens";
 type Os = keyof typeof INSTALLERS;
 
 const OS_LABELS: Record<Os, string> = {
-	unix: "macOS and Linux",
+	unix: "macOS, Linux",
 	windows: "Windows",
 };
 
@@ -51,10 +51,6 @@ export const Harnesses = () => {
 	const [key, setKey] = useState<HarnessKey>("claude");
 	const active = harnesses.find((item) => item.key === key) ?? harnesses[0];
 	if (!active) return null;
-
-	const terminal = active.command
-		? [INSTALLERS[os], active.command]
-		: [INSTALLERS[os]];
 
 	return (
 		<Section anchor={ANCHORS.harnesses} tone={TONES.agents} className="!pt-0">
@@ -86,11 +82,9 @@ export const Harnesses = () => {
 				>
 					<div className="flex min-w-0 flex-col gap-4">
 						<Snippet
-							lines={terminal}
-							label={`${active.label} install commands`}
-							title={
-								<span className="max-sm:hidden">Run in your terminal</span>
-							}
+							lines={[INSTALLERS[os]]}
+							label="CLI installer"
+							title="Install the CLI"
 							actions={
 								<div className="flex shrink-0 gap-0.5 rounded-full bg-[rgba(17,17,17,0.04)] p-0.5">
 									{(Object.keys(OS_LABELS) as Os[]).map((item) => (
@@ -109,17 +103,30 @@ export const Harnesses = () => {
 							onCopy={() =>
 								trackEvent("agents_snippet_copied", {
 									source_page: "agents_harnesses",
-									snippet: "install",
-									harness: active.key,
+									snippet: "installer",
 									os,
 								})
 							}
 						/>
+						{active.command ? (
+							<Snippet
+								lines={[active.command]}
+								label={`${active.label} install command`}
+								title={`Then, in a new terminal, connect ${active.label}`}
+								onCopy={() =>
+									trackEvent("agents_snippet_copied", {
+										source_page: "agents_harnesses",
+										snippet: "install",
+										harness: active.key,
+									})
+								}
+							/>
+						) : null}
 						{active.config ? (
 							<Snippet
 								lines={active.config.lines}
 								label={`${active.label} MCP config`}
-								title={`Add to ${active.config.file}`}
+								title={`Then add this to ${active.config.file}`}
 								prompt={false}
 								onCopy={() =>
 									trackEvent("agents_snippet_copied", {
