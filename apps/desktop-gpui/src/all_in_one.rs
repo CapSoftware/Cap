@@ -304,7 +304,8 @@ pub fn hud_position(selection: Option<AreaRect>, hud: (f32, f32), work: AreaRect
 
 /// The measured reference: hints after about 1.5 s, shown in one frame.
 pub const HINT_DELAY: Duration = Duration::from_millis(1490);
-pub const MENU_FADE: Duration = Duration::from_millis(200);
+/// The fitted fade's time base: it reads as gone at about 200 ms.
+pub const MENU_FADE: Duration = Duration::from_millis(614);
 const MENU_FADE_CURVE: (f32, f32, f32, f32) = (0.07, 1.42, 0.41, 0.78);
 
 pub fn cubic_bezier((x1, y1, x2, y2): (f32, f32, f32, f32), t: f32) -> f32 {
@@ -814,12 +815,13 @@ mod tests {
     }
 
     #[test]
-    fn the_ratio_menu_fades_out_over_200_ms() {
+    fn the_ratio_menu_is_nearly_gone_by_200_ms() {
         assert_eq!(menu_fade_opacity(Duration::ZERO), 1.);
         assert_eq!(menu_fade_opacity(MENU_FADE), 0.);
-        assert!(menu_fade_opacity(Duration::from_millis(400)) == 0.);
-        let mid = menu_fade_opacity(Duration::from_millis(100));
-        assert!(mid > 0. && mid < 1.);
+        assert_eq!(menu_fade_opacity(Duration::from_millis(700)), 0.);
+        assert!(menu_fade_opacity(Duration::from_millis(178)) < 0.07);
+        let early = menu_fade_opacity(Duration::from_millis(20));
+        assert!(early > 0.5 && early < 1.);
     }
 
     #[test]
