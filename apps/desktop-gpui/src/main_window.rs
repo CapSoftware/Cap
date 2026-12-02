@@ -50,6 +50,9 @@ const DEVICE_ROW_HEIGHT: f32 = 42.;
 /// The chevron on the Display, Window and Camera tiles. Three tiles share a
 /// row, so it is narrower than a two-column tile's.
 const TILE_CHEVRON_WIDTH: f32 = 20.;
+const HEADER_BUTTON_SIZE: f32 = 20.;
+const HEADER_ICON_SIZE: f32 = 16.;
+const HEADER_BUTTON_GAP: f32 = 4.;
 const TILE_LABEL_INSET: f32 = 2.;
 
 fn remembered_camera(id: &recording::DeviceOrModelID, cameras: &[CameraOption]) -> CameraOption {
@@ -657,7 +660,7 @@ impl TargetType {
             Self::Window => "icons/window.svg",
             Self::Area => "icons/area.svg",
             Self::CameraOnly => "icons/camera.svg",
-            Self::AudioOnly => "icons/microphone.svg",
+            Self::AudioOnly => "icons/tile-audio.svg",
         }
     }
 }
@@ -913,7 +916,7 @@ impl DeviceMenu {
     fn icon(self) -> &'static str {
         match self {
             Self::Camera => "icons/camera.svg",
-            Self::Microphone => "icons/microphone.svg",
+            Self::Microphone => "icons/tile-audio.svg",
         }
     }
 
@@ -4400,57 +4403,24 @@ impl MainWindow {
     /// right-hand cluster. 20px hit targets (`size-5`) 4px apart (`gap-1`),
     /// 8px from the window edges (`mx-2`).
     fn render_header_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let keyboard_nav = self.keyboard_nav;
-
-        // `IconButton::header`: a 20px hit box with no fill, `text-gray-11`
-        // going to `text-gray-12` on hover.
-        let icon_button = |id: &'static str, path: &'static str, size: f32| {
-            let label = match id {
-                "help" => tr::main::header::help(),
-                "settings" => tr::main::header::settings(),
-                _ => unreachable!(),
-            };
-            div()
-                .id(id)
-                .group(id)
-                .when(cfg!(target_os = "windows"), |this| this.occlude())
-                .tab_index(0)
-                .when(keyboard_nav, ui::keyboard_nav::ring)
-                .role(gpui::Role::Button)
-                .aria_label(label)
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(20.))
-                .flex_shrink_0()
-                .rounded_full()
-                .text_color(theme.gray_11)
-                .hover(|style| style.text_color(theme.gray_12))
-                .tooltip(move |_, cx| ui::Tooltip::new(&theme, label).view(cx))
-                .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
-                .child(
-                    svg()
-                        .path(path)
-                        .size(px(size))
-                        .text_color(theme.gray_11)
-                        .group_hover(id, |style| style.text_color(theme.gray_12)),
-                )
-        };
-
+        let library_open = matches!(self.panel, Some(Panel::Library(_)));
         let actions = div()
             .flex()
             .flex_1()
             .items_center()
-            .gap(px(4.))
+            .gap(px(HEADER_BUTTON_GAP))
             .mx(px(8.))
             .min_w_0()
             .child(
-                icon_button("help", "icons/circle-help.svg", 16.).on_click(cx.listener(
-                    |_, _, _window, cx| {
-                        cx.defer(app_windows::open_onboarding);
-                    },
-                )),
+                self.header_button(
+                    "help",
+                    "icons/circle-help.svg",
+                    tr::main::header::help(),
+                    false,
+                )
+                .on_click(cx.listener(|_, _, _window, cx| {
+                    cx.defer(app_windows::open_onboarding);
+                })),
             )
             .when(
                 self.session.read(cx).editor_recording_target().is_none(),
@@ -4471,35 +4441,62 @@ impl MainWindow {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(px(HEADER_BUTTON_GAP))
                     .flex_shrink_0()
-                    .child(self.render_header_link(
-                        "teleprompter",
-                        "icons/scan-text.svg",
-                        tr::main::header::teleprompter(),
-                        false,
-                        cx.listener(|_, _, _, cx| cx.defer(app_windows::open_teleprompter)),
-                    ))
-                    .child(self.render_library_button(cx))
-                    .child(self.render_header_link(
-                        "editor",
-                        "icons/clapperboard.svg",
-                        tr::main::header::editor(),
-                        false,
-                        cx.listener(|_, _, _, cx| {
+                    .child(
+                        self.header_button(
+                            "teleprompter",
+                            "icons/scan-text.svg",
+                            tr::main::header::teleprompter(),
+                            false,
+                        )
+                        .on_click(
+                            cx.listener(|_, _, _, cx| cx.defer(app_windows::open_teleprompter)),
+                        ),
+                    )
+                    .child(
+                        self.header_button(
+                            "library",
+                            "icons/header-library.svg",
+                            tr::main::header::library(),
+                            library_open,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if crate::library_window::enabled() {
+                                cx.defer(crate::library_window::open);
+                                return;
+                            }
+                            let kind = this.library_kind;
+                            this.open_panel(Panel::Library(kind), window, cx);
+                        })),
+                    )
+                    .child(
+                        self.header_button(
+                            "editor",
+                            "icons/header-editor.svg",
+                            tr::main::header::editor(),
+                            false,
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| {
                             cx.defer(crate::audio_project::open_blank_in_editor)
-                        }),
-                    ))
-                    .child(icon_button("settings", "icons/settings.svg", 16.).on_click(
-                        cx.listener(|_, _, _window, cx| {
+                        })),
+                    )
+                    .child(
+                        self.header_button(
+                            "settings",
+                            "icons/settings.svg",
+                            tr::main::header::settings(),
+                            false,
+                        )
+                        .on_click(cx.listener(|_, _, _window, cx| {
                             cx.defer(|cx: &mut gpui::App| {
                                 app_windows::open_settings(
                                     crate::settings_window::Page::General,
                                     cx,
                                 )
                             });
-                        }),
-                    )),
+                        })),
+                    ),
             );
 
         #[cfg(target_os = "windows")]
@@ -4508,14 +4505,15 @@ impl MainWindow {
         actions
     }
 
-    fn render_header_link(
+    /// Every header action is the same icon button, named by its tooltip.
+    /// `active` keeps the hover fill on while the thing it opens is open.
+    fn header_button(
         &self,
         id: &'static str,
         icon: &'static str,
         label: &'static str,
-        labelled: bool,
-        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-    ) -> impl IntoElement {
+        active: bool,
+    ) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
         div()
             .id(id)
@@ -4526,88 +4524,22 @@ impl MainWindow {
             .role(gpui::Role::Button)
             .aria_label(label)
             .flex()
-            .flex_row()
             .items_center()
             .justify_center()
-            .h(px(20.))
+            .size(px(HEADER_BUTTON_SIZE))
             .flex_shrink_0()
-            .text_color(theme.gray_11)
-            .map(|this| {
-                if labelled {
-                    this.gap(px(5.))
-                        .px(px(6.))
-                        .rounded(px(6.))
-                        .text_size(px(11.))
-                        .line_height(px(14.))
-                        .hover(move |style| {
-                            style.bg(theme.body_hover_fill(3)).text_color(theme.gray_12)
-                        })
-                } else {
-                    this.w(px(20.))
-                        .rounded_full()
-                        .hover(move |style| style.text_color(theme.gray_12))
-                        .tooltip(move |_, cx| ui::Tooltip::new(&theme, label).view(cx))
-                        .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
-                }
-            })
+            .rounded_full()
+            .when(active, |this| this.bg(theme.body_hover_fill(3)))
+            .hover(move |style| style.bg(theme.body_hover_fill(3)))
+            .tooltip(move |_, cx| ui::Tooltip::new(&theme, label).view(cx))
+            .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
             .child(
                 svg()
                     .path(icon)
-                    .size(px(if labelled { 13. } else { 16. }))
-                    .text_color(theme.gray_11)
+                    .size(px(HEADER_ICON_SIZE))
+                    .text_color(if active { theme.gray_12 } else { theme.gray_11 })
                     .group_hover(id, |style| style.text_color(theme.gray_12)),
             )
-            .when(labelled, |this| this.child(label))
-            .on_click(on_click)
-    }
-
-    /// Recordings, screenshots and notes behind one labelled button, so the
-    /// header reads as words rather than a row of glyphs.
-    fn render_library_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let label = tr::main::header::library();
-        let open = matches!(self.panel, Some(Panel::Library(_)));
-        div()
-            .id("library")
-            .group("library")
-            .when(cfg!(target_os = "windows"), |this| this.occlude())
-            .tab_index(0)
-            .when(self.keyboard_nav, ui::keyboard_nav::ring)
-            .role(gpui::Role::Button)
-            .aria_label(label)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(5.))
-            .h(px(20.))
-            .px(px(6.))
-            .flex_shrink_0()
-            .rounded(px(6.))
-            .text_size(px(11.))
-            .line_height(px(14.))
-            .text_color(if open { theme.gray_12 } else { theme.gray_11 })
-            .when(open, |this| this.bg(theme.body_hover_fill(3)))
-            .hover(move |style| style.bg(theme.body_hover_fill(3)).text_color(theme.gray_12))
-            .child(
-                svg()
-                    .path(if open {
-                        "icons/folder-open.svg"
-                    } else {
-                        "icons/folder.svg"
-                    })
-                    .size(px(13.))
-                    .text_color(theme.gray_11)
-                    .group_hover("library", |style| style.text_color(theme.gray_12)),
-            )
-            .child(label)
-            .on_click(cx.listener(|this, _, window, cx| {
-                if crate::library_window::enabled() {
-                    cx.defer(crate::library_window::open);
-                    return;
-                }
-                let kind = this.library_kind;
-                this.open_panel(Panel::Library(kind), window, cx);
-            }))
     }
 
     /// The library's three shelves, drawn in the mode pill's grammar: a glass
@@ -7991,7 +7923,7 @@ impl MainWindow {
                     .relative()
                     .child(
                         svg()
-                            .path("icons/chevron-down.svg")
+                            .path("icons/tile-chevron.svg")
                             .size(px(14.))
                             .text_color(if selected {
                                 theme.blue_10
@@ -8060,7 +7992,7 @@ impl MainWindow {
             .rounded(px(10.))
             .map(|this| glass_button(this, theme, false))
             .child(
-                self.tile_body("notes-tile", "icons/notebook.svg", label, false, false)
+                self.tile_body("notes-tile", "icons/tile-notes.svg", label, false, false)
                     .aria_label(label)
                     .on_click(cx.listener(|_, _, _, cx| Self::open_notes(cx))),
             )
@@ -8266,7 +8198,7 @@ impl MainWindow {
                 div().flex().flex_col().child(
                     self.render_device_row(
                         "microphone-row",
-                        "icons/microphone.svg",
+                        "icons/tile-audio.svg",
                         self.microphone
                             .as_ref()
                             .map(|mic| mic.name.clone())
