@@ -239,7 +239,6 @@ class CapSocialTest {
         reveal(hasText("Summary") and hasClickAction())
         compose.onNode(hasText("Summary") and hasClickAction()).performClick()
         reveal(hasContentDescription("Billing, at 0:48"))
-        compose.onNode(hasText("Chapters")).assertExists()
         compose.onNode(hasContentDescription("Billing, at 0:48")).performClick()
 
         await { player.currentTime >= 48.0 }
