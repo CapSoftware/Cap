@@ -26,9 +26,14 @@ import so.cap.mobile.designsystem.InkButton
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun OverlaySheet(studio: Boolean, onAllow: () -> Unit, onNotNow: () -> Unit) {
+fun OverlaySheet(
+    studio: Boolean,
+    onAllow: () -> Unit,
+    onNotNow: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     ModalBottomSheet(
-        onDismissRequest = onNotNow,
+        onDismissRequest = onDismiss,
         sheetState =
             rememberBottomSheetState(
                 SheetValue.Hidden,

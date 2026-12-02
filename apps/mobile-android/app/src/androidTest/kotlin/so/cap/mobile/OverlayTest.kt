@@ -555,6 +555,29 @@ class OverlayTest {
     }
 
     @Test
+    fun backingOutOfTheSheetStartsNothingAndAsksAgainNextTime() {
+        overlay(allowed = false)
+        openRecorderScreen()
+        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        compose.onNode(hasText(SHEET_TITLE)).assertExists()
+
+        device.pressBack()
+
+        compose.onNode(hasText(SHEET_TITLE)).assertDoesNotExist()
+        assertFalse(
+            device.wait(
+                Until.hasObject(By.text(START).pkg(Pattern.compile("^(?!${app.packageName}$).*"))),
+                ABSENT_MILLIS,
+            )
+        )
+        assertEquals(ScreenRecordingState.Idle, ScreenRecordingService.current.value)
+        assertFalse(waitFor { app.services.capture.overlayDeclined.first() })
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        compose.onNode(hasText(SHEET_TITLE)).assertExists()
+    }
+
+    @Test
     fun aBubbleAtTheTopStaysBelowATallCutout() {
         val cutouts = shell("cmd overlay list android")
         assumeTrue(TALL_CUTOUT in cutouts)

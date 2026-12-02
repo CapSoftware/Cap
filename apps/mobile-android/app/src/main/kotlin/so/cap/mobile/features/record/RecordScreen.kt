@@ -251,6 +251,11 @@ fun RecordScreen(
                 capture.setOverlayDeclined(true)
                 overlayFlow?.notNow()?.let(::proceed)
             },
+            onDismiss = {
+                overlaySheet = false
+                overlayFlow = null
+                overlayFor = null
+            },
         )
     }
     LaunchedEffect(model) {
