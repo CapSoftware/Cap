@@ -99,6 +99,13 @@ class ScreenRecordingTest {
         }
         device.pressHome()
         device.openNotification()
+        val row =
+            device.wait(
+                Until.findObject(By.res(NOTIFICATION_ROW).hasDescendant(By.text(RECORDING))),
+                WAIT_MILLIS,
+            )
+        assertNotNull(row)
+        if (!row.hasObject(By.text(STOP))) row.findObject(By.res(EXPAND_BUTTON))?.click()
         val stop = device.wait(Until.findObject(By.text(STOP)), WAIT_MILLIS)
         assertNotNull(stop)
         stop.click()
@@ -278,6 +285,8 @@ class ScreenRecordingTest {
         const val CHOICE_MILLIS = 3_000L
         const val SAVED = "Your recording is saved"
         const val RECORDING = "Recording your screen"
+        const val NOTIFICATION_ROW = "com.android.systemui:id/expandableNotificationRow"
+        const val EXPAND_BUTTON = "android:id/expand_button"
         const val NOT_FOUND = "This couldn't be found. It may have been deleted or moved."
         val STOP: Pattern = Pattern.compile("Stop", Pattern.CASE_INSENSITIVE)
         val SINGLE_APP: Pattern =
