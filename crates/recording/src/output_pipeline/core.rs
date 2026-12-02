@@ -9863,6 +9863,7 @@ mod tests {
             assert_eq!(timestamps.len(), 3, "{timestamps:?}");
             let final_frame = *timestamps.last().unwrap();
             assert!(final_frame > capture_duration.saturating_sub(Duration::from_millis(100)));
+            assert!(final_frame < capture_duration.saturating_add(Duration::from_millis(250)));
         }
 
         #[tokio::test]
