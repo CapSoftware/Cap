@@ -324,7 +324,6 @@ class StudioRecordingService : Service() {
         recording = null
         current.stops.lift()
         unregisterReceiver(screenOff)
-        getSystemService(DisplayManager::class.java).unregisterDisplayListener(rotations)
         current.audio?.stop()
         current.camera?.let { camera ->
             camera.capture.close()
@@ -347,7 +346,6 @@ class StudioRecordingService : Service() {
         recording = null
         state.value = StudioRecordingState.Saving
         unregisterReceiver(screenOff)
-        getSystemService(DisplayManager::class.java).unregisterDisplayListener(rotations)
         services.notifications.post(
             NOTIFICATION_ID,
             services.notifications.recording(
@@ -491,6 +489,7 @@ class StudioRecordingService : Service() {
     }
 
     private fun end() {
+        getSystemService(DisplayManager::class.java).unregisterDisplayListener(rotations)
         releaseProjection()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
