@@ -2,6 +2,7 @@ package so.cap.mobile.features.settings
 
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -160,6 +161,75 @@ class OrganizationSettingsModelTest {
         saving.join()
 
         assertEquals(listOf("DELETE", "PATCH"), answered)
+        assertEquals("Renamed", model.settings?.name)
+        assertEquals("Renamed", model.name.text.toString())
+    }
+
+    @Test
+    fun aSaveQueuedBehindAnIconChangeReachesItsOrganizationBeforeASwitch() = runBlocking {
+        stored = stored + ("org_acme" to organization("org_acme", "Acme Studio"))
+        val icon = HeldReply(json(organization("org_cap", "Cap", icon = null)))
+        val session = session { request ->
+            when {
+                request.method == "DELETE" -> icon.answer()
+                request.method == "PATCH" && request.path == "/api/mobile/organization/settings" ->
+                    json(organization("org_cap", "Renamed", icon = null))
+                else -> null
+            }
+        }
+        val model = session.organizationModel()
+        val acme = checkNotNull(session.bootstrap).organizations.first { it.id == "org_acme" }
+
+        val removing =
+            checkNotNull(model.changeIcon({ session.api.removeOrganizationIcon() }, "Removed"))
+        icon.arrived.await()
+        model.name.setTextAndPlaceCursorAtEnd("Renamed")
+        val saving = checkNotNull(model.save("Saved"))
+        val switch = checkNotNull(session.switchOrganization(acme))
+        session.api.plan()
+        icon.release.complete(Unit)
+        removing.join()
+        saving.join()
+        switch.join()
+
+        assertEquals(
+            listOf(
+                "DELETE /api/mobile/organization/settings/icon",
+                "PATCH /api/mobile/organization/settings",
+                "PATCH /api/mobile/user/active-organization",
+            ),
+            checkNotNull(server)
+                .requests
+                .filter { it.method != "GET" && it.path != "/api/desktop/plan" }
+                .map { "${it.method} ${it.path}" },
+        )
+        assertEquals("org_acme", session.organizationId)
+    }
+
+    @Test
+    fun aRefreshAskedForBeforeASaveDoesNotBringTheOldNameBack() = runBlocking {
+        val read = HeldReply(json(organization("org_cap", "Cap")))
+        val holding = AtomicBoolean(false)
+        val session = session { request ->
+            when {
+                request.method == "GET" &&
+                    request.path == "/api/mobile/organization/settings" &&
+                    holding.get() -> read.answer()
+                request.method == "PATCH" && request.path == "/api/mobile/organization/settings" ->
+                    json(organization("org_cap", "Renamed"))
+                else -> null
+            }
+        }
+        val model = session.organizationModel()
+        holding.set(true)
+
+        val refresh = clock.scope.launch { model.load() }
+        read.arrived.await()
+        model.name.setTextAndPlaceCursorAtEnd("Renamed")
+        checkNotNull(model.save("Saved")).join()
+        read.release.complete(Unit)
+        refresh.join()
+
         assertEquals("Renamed", model.settings?.name)
         assertEquals("Renamed", model.name.text.toString())
     }
