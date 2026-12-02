@@ -80,6 +80,9 @@
     <string name="export_uploading">Uploading your Studio video</string>
     <string name="export_saved">Saved to Movies/Cap</string>
     <string name="export_save_failed">Cap couldn\'t save the video to your phone.</string>
-    <string name="export_saved_some">Saved %1$d of %2$d videos to Movies/Cap. Tap Save to try the rest.</string>
+    <plurals name="export_saved_some">
+        <item quantity="one">Saved %1$d of %2$d video to Movies/Cap. Tap Save to try again.</item>
+        <item quantity="other">Saved %1$d of %2$d videos to Movies/Cap. Tap Save to try the rest.</item>
+    </plurals>
     <string name="studio_panel_resume">Continue your last recording</string>
 </resources>

@@ -145,7 +145,12 @@ private fun StudioSession(
                     )
                 else ->
                     toasts.show(
-                        resources.getString(R.string.export_saved_some, saved.count, saved.total),
+                        resources.getQuantityString(
+                            R.plurals.export_saved_some,
+                            saved.total,
+                            saved.count,
+                            saved.total,
+                        ),
                         R.drawable.ic_warning,
                         Toast.Style.Error,
                     )
