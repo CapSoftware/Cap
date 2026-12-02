@@ -5592,6 +5592,11 @@ impl MainWindow {
         if let Some(Panel::Library(kind)) = self.panel {
             self.refresh_library(kind, window, cx);
         }
+        // Screenshot mode's recent grid is a library view too: a screenshot
+        // taken or deleted while it shows lands here.
+        if self.tile_morph.to == 1. {
+            self.refresh_recent_shots(window, cx);
+        }
         cx.notify();
     }
 
