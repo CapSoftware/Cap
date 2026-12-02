@@ -313,20 +313,11 @@ class CapDetailModel(
                 it.id !in deleted && it.parentCommentId !in deleted
             }
         val local = detail?.cap
-        val cap =
-            if (local != null && edits.capEditedAt > asked) {
-                fresh.cap.copy(
-                    title = local.title,
-                    isPublic = local.isPublic,
-                    isProtected = local.isProtected,
-                    linkAccess = local.linkAccess,
-                    linkRestricted = local.linkRestricted,
-                )
-            } else {
-                fresh.cap
-            }
+        val stale = local != null && edits.capEditedAt > asked
+        val cap = if (stale) fresh.cap.keepingEdits(local) else fresh.cap
         content = Content.Loaded(fresh.copy(cap = cap, comments = comments))
-        if (cap.isOwned(session.credentials.userId)) session.capChanged(cap.id) { cap }
+        if (cap.isOwned(session.credentials.userId))
+            session.capChanged(cap.id) { if (stale) fresh.cap.keepingEdits(it) else fresh.cap }
     }
 
     private fun startPollingIfNeeded(detail: CapDetail) {
@@ -711,3 +702,12 @@ internal fun String.clippedToComment(): String {
     if (length <= MAX_COMMENT) return this
     return take(if (this[MAX_COMMENT - 1].isHighSurrogate()) MAX_COMMENT - 1 else MAX_COMMENT)
 }
+
+private fun CapSummary.keepingEdits(edited: CapSummary): CapSummary =
+    copy(
+        title = edited.title,
+        isPublic = edited.isPublic,
+        isProtected = edited.isProtected,
+        linkAccess = edited.linkAccess,
+        linkRestricted = edited.linkRestricted,
+    )
