@@ -1247,6 +1247,9 @@ pub struct MainWindow {
     mode_info_opened_at: std::time::Instant,
     pub(crate) mode_info_preview: Option<Mode>,
     pub(crate) mode_info_focus: [gpui::FocusHandle; 3],
+    /// The window root. Keys only reach the root's handlers (Escape, the
+    /// tile numbers) while focus is somewhere inside it.
+    focus: gpui::FocusHandle,
     pub(crate) mode_info_focused: Option<Mode>,
     /// Live filter text for the device and target panels -- a mirror of
     /// `search_input`'s value, kept as a plain `String` because every list in
@@ -1580,6 +1583,8 @@ impl MainWindow {
 
         let keyboard_nav = ui::keyboard_nav::install(window, cx, Self::keyboard_nav_blocked);
         let meeting_row = crate::meetings_ui::main_row::MeetingRow::new(cx);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
 
         Self {
             theme,
@@ -1648,6 +1653,7 @@ impl MainWindow {
             keyboard_nav: false,
             _keyboard_nav: keyboard_nav,
             meeting_row,
+            focus,
         }
     }
 
@@ -3538,6 +3544,13 @@ impl Render for MainWindow {
             ui::keyboard_nav::leave(window, cx);
         }
         self.keyboard_nav = ui::keyboard_nav::active(window, cx);
+        // Nothing focused, or the search field still focused after its
+        // picker closed, would leave the root's key handlers deaf.
+        if window.focused(cx).is_none()
+            || (self.panel.is_none() && self.search_input.read(cx).is_focused(window))
+        {
+            window.focus(&self.focus, cx);
+        }
         let mode_info_focused = [Mode::Instant, Mode::Studio, Mode::Screenshot]
             .into_iter()
             .zip(&self.mode_info_focus)
@@ -3575,6 +3588,7 @@ impl Render for MainWindow {
         });
 
         div()
+            .track_focus(&self.focus)
             .size_full()
             .relative()
             .flex()
