@@ -162,6 +162,7 @@ mod tests {
             mask_type: None,
             mask_level: None,
             points: None,
+            style: None,
         }
     }
 

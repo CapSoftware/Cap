@@ -154,7 +154,14 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
         None => {
             app_windows::prepare_for_screenshot_capture(cx);
             tracing::error!("scrolling capture needs an area on an available display");
-            app_windows::screenshot_finished(None, None, false, cx);
+            app_windows::screenshot_finished(
+                None,
+                None,
+                false,
+                None,
+                crate::capture_overlay::CaptureOptions::default(),
+                cx,
+            );
         }
     }
 }
@@ -1572,7 +1579,14 @@ fn done(cx: &mut App) {
             Some(image) => crate::screenshot::save_captured(image, target, cx),
             None => {
                 tracing::error!("scrolling capture produced no image");
-                app_windows::screenshot_finished(None, None, false, cx);
+                app_windows::screenshot_finished(
+                    None,
+                    None,
+                    false,
+                    None,
+                    crate::capture_overlay::CaptureOptions::default(),
+                    cx,
+                );
             }
         });
     })
