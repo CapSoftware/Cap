@@ -279,6 +279,7 @@ class ScreenRecordingTest {
 
     @Test
     fun aRecordingStillSavesWhenTheDisplayChangesAndMemoryIsCollectedWhileItStops() {
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
         assumeTrue(TALL_CUTOUT in shell("cmd overlay list android"))
         relay.createsRecordings = true
         compose.onNode(hasContentDescription("Start recording")).performClick()
