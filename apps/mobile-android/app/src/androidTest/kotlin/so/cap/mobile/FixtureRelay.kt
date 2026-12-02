@@ -3,6 +3,7 @@ package so.cap.mobile
 import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -36,7 +37,18 @@ class FixtureRelay(private val fixture: String) : Closeable {
         }
     }
 
-    private class Reply(val status: Int, val type: String, val body: ByteArray)
+    private class Reply(
+        val status: Int,
+        val type: String,
+        val length: Long,
+        val write: (OutputStream) -> Unit,
+    ) {
+        constructor(
+            status: Int,
+            type: String,
+            body: ByteArray,
+        ) : this(status, type, body.size.toLong(), { it.write(body) })
+    }
 
     private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     private val client = OkHttpClient()
@@ -113,12 +125,13 @@ class FixtureRelay(private val fixture: String) : Closeable {
         requests += "$method $target"
         if (body.isNotEmpty()) bodies["$method $target"] = String(body)
         val reply = reply(method, target, headers, body)
+        val length = if (reply.length >= 0) "Content-Length: ${reply.length}\r\n" else ""
         val head =
             "HTTP/1.1 ${reply.status} \r\nContent-Type: ${reply.type}\r\n" +
-                "Content-Length: ${reply.body.size}\r\nConnection: close\r\n\r\n"
+                "${length}Connection: close\r\n\r\n"
         val output = connection.getOutputStream()
         output.write(head.toByteArray(Charsets.ISO_8859_1))
-        output.write(reply.body)
+        reply.write(output)
         output.flush()
     }
 
@@ -156,11 +169,15 @@ class FixtureRelay(private val fixture: String) : Closeable {
         for (name in listOf("authorization", "content-type", "user-agent", "x-cap-video-access")) {
             headers[name]?.let { forwarded.header(name, it) }
         }
-        return client.newCall(forwarded.build()).execute().use { response ->
-            val type = response.header("Content-Type") ?: "application/octet-stream"
-            val bytes = response.body.bytes()
-            if (!type.startsWith("application/json")) return Reply(response.code, type, bytes)
-            val text = String(bytes).replace(fixture, origin)
+        val response = client.newCall(forwarded.build()).execute()
+        val type = response.header("Content-Type") ?: "application/octet-stream"
+        if (!type.startsWith("application/json")) {
+            return Reply(response.code, type, response.body.contentLength()) { output ->
+                response.use { it.body.byteStream().copyTo(output) }
+            }
+        }
+        return response.use {
+            val text = response.body.string().replace(fixture, origin)
             val isRootList =
                 method == "GET" &&
                     target.substringBefore('?') == "/api/mobile/caps" &&
