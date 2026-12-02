@@ -697,3 +697,16 @@ fn origin_turns_author_when_user_types_into_generated_line() {
         cap_notes::Origin::Generated
     );
 }
+
+#[test]
+fn find_matches_greek_sigma_in_each_case() {
+    let editor = editor("ΟΣ ος οσ");
+    for query in ["ΟΣ", "ος", "οσ"] {
+        let ranges: Vec<_> = editor
+            .find(query, false)
+            .into_iter()
+            .map(|m| m.range)
+            .collect();
+        assert_eq!(ranges, [0..4, 5..9, 10..14]);
+    }
+}
