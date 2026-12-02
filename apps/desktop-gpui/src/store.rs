@@ -274,6 +274,9 @@ fn bundled_resource_dirs_for(
             && let Some(prefix) = parent.parent()
         {
             directories.push(prefix.join("lib").join("cap"));
+            // The Linux packages (deb, rpm, AppImage) install bundled
+            // resources under the product name, `/usr/lib/Cap/assets`.
+            directories.push(prefix.join("lib").join("Cap"));
         }
         directories.push(parent.join("resources"));
         directories.push(parent.to_path_buf());
@@ -3892,9 +3895,26 @@ mod tests {
             super::bundled_resource_dirs_for(Some(executable), None),
             vec![
                 std::path::PathBuf::from("/usr/lib/cap"),
+                std::path::PathBuf::from("/usr/lib/Cap"),
                 std::path::PathBuf::from("/usr/bin/resources"),
                 std::path::PathBuf::from("/usr/bin"),
             ]
+        );
+    }
+
+    #[test]
+    fn bundled_resources_resolve_in_the_linux_package_layout() {
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("usr/bin/Cap");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::write(&executable, b"").unwrap();
+        std::fs::create_dir_all(root.path().join("usr/lib/Cap/assets/backgrounds/macOS")).unwrap();
+
+        assert!(
+            super::bundled_resource_dirs_for(Some(&executable), None)
+                .iter()
+                .any(|directory| directory.join("assets/backgrounds").is_dir()),
+            "no resource directory holds the packaged backgrounds"
         );
     }
 
