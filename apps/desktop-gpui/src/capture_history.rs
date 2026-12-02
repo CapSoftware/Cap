@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use gpui::{
@@ -267,26 +267,80 @@ pub fn step(selected: usize, len: usize, delta: isize) -> usize {
     selected.saturating_add_signed(delta).min(len - 1)
 }
 
-/// The first card shown after moving to `selected`: unchanged while the
-/// selection is in view, otherwise just far enough to bring it in.
-pub fn first_shown(first: usize, selected: usize, fits: usize) -> usize {
-    let fits = fits.max(1);
-    if selected < first {
-        selected
-    } else if selected >= first + fits {
-        selected + 1 - fits
+/// The row's scroll offset after moving to `selected`: unchanged while the
+/// card is fully in view, otherwise just far enough to bring it in. `row` is
+/// the width the cards scroll within.
+pub fn scroll_to_show(scroll: f32, selected: usize, row: f32) -> f32 {
+    let left = selected as f32 * CARD_STEP;
+    let right = left + CARD_W;
+    if left < scroll {
+        left
+    } else if right > scroll + row {
+        right - row
     } else {
-        first
+        scroll
     }
 }
 
-/// Whole cards to scroll for this much wheel travel, keeping the remainder so
-/// a slow trackpad gesture still adds up.
-pub fn wheel_cards(carry: &mut f32, travel: f32) -> isize {
-    *carry += travel;
-    let steps = (*carry / SCROLL_PER_CARD).trunc();
-    *carry -= steps * SCROLL_PER_CARD;
-    steps as isize
+/// The furthest the row scrolls: the last card's right edge at the row's end.
+pub fn max_scroll(count: usize, row: f32) -> f32 {
+    if count == 0 {
+        return 0.;
+    }
+    ((count - 1) as f32 * CARD_STEP + CARD_W - row).max(0.)
+}
+
+/// Offset above the rest position and opacity of the band, `elapsed_ms` into
+/// a show or hide. Both follow one progress curve, fitted to the reference.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Motion {
+    pub duration_ms: f64,
+    pub distance: f64,
+    pub curve: (f64, f64, f64, f64),
+}
+
+pub const SHOW: Motion = Motion {
+    duration_ms: 228.,
+    distance: 195.,
+    curve: (0.55, 1.095, 0.793, 0.95),
+};
+
+pub const HIDE: Motion = Motion {
+    duration_ms: 175.,
+    distance: 233.,
+    curve: (0.584, 0.806, 1.0, 0.754),
+};
+
+pub fn cubic_bezier((x1, y1, x2, y2): (f64, f64, f64, f64), u: f64) -> f64 {
+    let u = u.clamp(0., 1.);
+    let sample = |a: f64, b: f64, t: f64| {
+        let m = 1. - t;
+        3. * m * m * t * a + 3. * m * t * t * b + t * t * t
+    };
+    let (mut lo, mut hi) = (0., 1.);
+    let mut t = u;
+    for _ in 0..40 {
+        let x = sample(x1, x2, t);
+        if (x - u).abs() < 1e-7 {
+            break;
+        }
+        if x < u {
+            lo = t;
+        } else {
+            hi = t;
+        }
+        t = (lo + hi) / 2.;
+    }
+    sample(y1, y2, t)
+}
+
+pub fn band_pose(motion: Motion, showing: bool, elapsed_ms: f64) -> (f64, f64) {
+    let p = cubic_bezier(motion.curve, elapsed_ms / motion.duration_ms);
+    if showing {
+        (motion.distance * (1. - p), p.clamp(0., 1.))
+    } else {
+        (motion.distance * p, (1. - p).clamp(0., 1.))
+    }
 }
 
 /// How long ago, in the steps the caption under each card uses.
@@ -470,6 +524,23 @@ pub fn close(cx: &mut App) {
     let Some(handle) = cx.global_mut::<HistoryWindows>().band.take() else {
         return;
     };
+    #[cfg(target_os = "macos")]
+    if !crate::meetings_ui::documents::style::reduce_motion()
+        && let Some(ns_window) = handle
+            .update(cx, |_, window, _| platform::ns_window(window))
+            .ok()
+            .flatten()
+    {
+        ns_window.setIgnoresMouseEvents(true);
+        cx.spawn(async move |cx| {
+            mac::animate(&ns_window, HIDE, false, cx).await;
+            handle
+                .update(cx, |_, window, _| window.remove_window())
+                .ok();
+        })
+        .detach();
+        return;
+    }
     handle
         .update(cx, |_, window, _| window.remove_window())
         .ok();
@@ -564,6 +635,7 @@ fn open_panel<V: 'static + Render>(
     display: &scap_targets::Display,
     frame: Frame,
     focus: bool,
+    band: bool,
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
     cx: &mut App,
 ) -> Option<WindowHandle<V>> {
@@ -618,10 +690,24 @@ fn open_panel<V: 'static + Render>(
         crate::app_windows::remove_popup_window_chrome(native, cx);
     }
     #[cfg(target_os = "macos")]
-    cx.spawn(async move |_| {
-        if let Some(native) = &native {
+    {
+        let ns_window = handle
+            .update(cx, |_, window, _| platform::ns_window(window))
+            .ok()
+            .flatten();
+        let animate = band && !crate::meetings_ui::documents::style::reduce_motion();
+        let any: gpui::AnyWindowHandle = handle.into();
+        cx.spawn(async move |cx| {
+            let Some(native) = &native else {
+                return;
+            };
             if hidden {
                 platform::set_window_capture_hidden(native, true);
+            }
+            if let Some(ns_window) = &ns_window
+                && animate
+            {
+                mac::set_alpha(ns_window, 0.);
             }
             platform::place_overlay_panel(
                 native,
@@ -631,9 +717,27 @@ fn open_panel<V: 'static + Render>(
                 frame.height,
                 platform::target_overlay_level(),
             );
-        }
-    })
-    .detach();
+            let Some(ns_window) = ns_window else {
+                return;
+            };
+            if band && mac::install_material(&ns_window, f64::from(BAND_RADIUS)) {
+                cx.update_window(any, |view, _, cx| {
+                    if let Ok(view) = view.downcast::<HistoryView>() {
+                        view.update(cx, |view, cx| {
+                            view.material = true;
+                            cx.notify();
+                        });
+                    }
+                })
+                .ok();
+            }
+            if animate {
+                mac::animate(&ns_window, SHOW, true, cx).await;
+            }
+        })
+        .detach();
+    }
+    let _ = band;
     Some(handle)
 }
 
@@ -663,6 +767,7 @@ pub fn open(cx: &mut App) {
     let Some(handle) = open_panel(
         &display,
         band_frame(screen),
+        true,
         true,
         move |window, cx| HistoryView::new(display, window, cx),
         cx,
@@ -694,6 +799,7 @@ fn open_preview(display: &scap_targets::Display, image: Arc<RenderImage>, cx: &m
     let Some(handle) = open_panel(
         display,
         frame,
+        false,
         false,
         move |_, _| PreviewView { image },
         cx,
@@ -734,20 +840,23 @@ impl Render for PreviewView {
 // ---------------------------------------------------------------------------
 
 const BAND_BG: u32 = 0x141414ff;
-const BLUE: u32 = 0x447cf7ff;
+/// The system accent, as the reference draws it.
+const BLUE: u32 = 0x0a84ffff;
 const BAND_RADIUS: f32 = 20.;
 const PILL_TOP: f32 = 15.;
 const PILL_HEIGHT: f32 = 22.;
 const PILL_GAP: f32 = 15.;
 const PILL_RADIUS: f32 = 8.;
 const PILL_PAD: f32 = 11.;
-const PILL_FILL: u32 = 0x2b2b2bff;
-const PILL_TEXT: u32 = 0xaaaaaaff;
+// White over the band, so each reads the same as the reference over a dark
+// desktop (#2B2B2B, #AAAAAA, #787878, #959595) and over a light one.
+const PILL_FILL: u32 = 0xffffff19;
+const PILL_TEXT: u32 = 0xffffffa3;
 const CARD_TOP: f32 = 59.;
 const CARD_W: f32 = 185.;
 const CARD_H: f32 = 130.;
 const CARD_RADIUS: f32 = 10.;
-const CARD_STEP: f32 = 255.;
+const CARD_STEP: f32 = 256.;
 const SIDE_PAD: f32 = 55.;
 const OUTLINE: f32 = 4.;
 const OUTLINE_GAP: f32 = 1.;
@@ -756,16 +865,15 @@ const OUTLINE_RADIUS: f32 = 17.;
 /// Top of the Restore pill and of the caption line under each card.
 const CAPTION_TOP: f32 = CARD_TOP + CARD_H + 15.;
 const CAPTION_HEIGHT: f32 = 25.;
-const CAPTION_TEXT: u32 = 0x787878ff;
-const DOTS: u32 = 0x959595ff;
+const CAPTION_TEXT: u32 = 0xffffff70;
+const DOTS: u32 = 0xffffff8c;
+/// The soft shadow under each card that darkens the band just below it.
+const CARD_SHADOW_ALPHA: f32 = 0.35;
 const MENU_WIDTH: f32 = 230.;
 const MENU_ROW: f32 = 24.;
-const SLIDE: Duration = Duration::from_millis(200);
 /// Cards decoded on either side of what is in view.
 const DECODE_AHEAD: usize = 4;
 const DRAG_THRESHOLD: f32 = 5.;
-/// Wheel or trackpad travel that moves the row by one card.
-const SCROLL_PER_CARD: f32 = 64.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Popup {
@@ -818,11 +926,6 @@ struct Press {
     dragged: bool,
 }
 
-struct Slide {
-    from: f32,
-    started: Instant,
-}
-
 pub struct HistoryView {
     focus: FocusHandle,
     display: scap_targets::Display,
@@ -833,9 +936,13 @@ pub struct HistoryView {
     loaded: bool,
     filter: Filter,
     selected: usize,
-    /// The first card in view.
-    first: usize,
-    slide: Option<Slide>,
+    /// How far the row is scrolled, in points. It follows the wheel 1:1.
+    scroll: f32,
+    /// The width the cards scroll within, from the last layout.
+    row: f32,
+    /// Set once the band's native material is behind it, which replaces the
+    /// plain fill.
+    material: bool,
     thumbs: HashMap<PathBuf, Arc<RenderImage>>,
     decoding: HashSet<PathBuf>,
     preview: bool,
@@ -844,8 +951,6 @@ pub struct HistoryView {
     now: f64,
     /// Only the newest scan's result is applied.
     scan: u64,
-    /// Wheel movement not yet turned into whole cards.
-    scroll_carry: f32,
 }
 
 impl HistoryView {
@@ -866,8 +971,9 @@ impl HistoryView {
             loaded: false,
             filter: Filter::All,
             selected: 0,
-            first: 0,
-            slide: None,
+            scroll: 0.,
+            row: 0.,
+            material: false,
             thumbs: HashMap::new(),
             decoding: HashSet::new(),
             preview: false,
@@ -875,7 +981,6 @@ impl HistoryView {
             press: None,
             now: now_millis(),
             scan: 0,
-            scroll_carry: 0.,
         };
         view.rescan(cx);
         view
@@ -909,7 +1014,7 @@ impl HistoryView {
         self.items = visible(self.in_window.clone(), &self.prefs, self.now);
         let len = self.shown().len();
         self.selected = self.selected.min(len.saturating_sub(1));
-        self.first = self.first.min(self.selected);
+        self.scroll = self.scroll.min(max_scroll(len, self.row));
         cx.notify();
     }
 
@@ -928,37 +1033,9 @@ impl HistoryView {
         self.item_at(self.selected)
     }
 
-    fn fits(&self, width: f32) -> usize {
-        (((width - SIDE_PAD * 2. + (CARD_STEP - CARD_W)) / CARD_STEP).floor() as usize).max(1)
-    }
-
-    fn scroll_position(&self) -> f32 {
-        let target = self.first as f32;
-        match &self.slide {
-            Some(slide) => {
-                let t = (slide.started.elapsed().as_secs_f32() / SLIDE.as_secs_f32()).min(1.);
-                let eased = 1. - (1. - t).powi(3);
-                slide.from + (target - slide.from) * eased
-            }
-            None => target,
-        }
-    }
-
-    fn set_first(&mut self, first: usize) {
-        if first == self.first {
-            return;
-        }
-        let from = self.scroll_position();
-        self.first = first;
-        self.slide = (!crate::meetings_ui::documents::style::reduce_motion()).then(|| Slide {
-            from,
-            started: Instant::now(),
-        });
-    }
-
-    fn select(&mut self, selected: usize, fits: usize, cx: &mut Context<Self>) {
+    fn select(&mut self, selected: usize, cx: &mut Context<Self>) {
         self.selected = selected;
-        self.set_first(first_shown(self.first, selected, fits));
+        self.scroll = scroll_to_show(self.scroll, selected, self.row);
         if self.preview {
             self.show_preview(cx);
         }
@@ -971,8 +1048,7 @@ impl HistoryView {
         }
         self.filter = filter;
         self.selected = 0;
-        self.first = 0;
-        self.slide = None;
+        self.scroll = 0.;
         self.popup = None;
         self.set_preview(false, cx);
         cx.notify();
@@ -1093,8 +1169,8 @@ impl HistoryView {
         } else {
             modifiers.control
         };
-        let fits = self.fits(f32::from(window.viewport_size().width));
-        if self.press_key(&event.keystroke.key, command, modifiers.shift, fits, cx) {
+        let _ = window;
+        if self.press_key(&event.keystroke.key, command, modifiers.shift, cx) {
             cx.stop_propagation();
         }
     }
@@ -1104,7 +1180,6 @@ impl HistoryView {
         key: &str,
         command: bool,
         shift: bool,
-        fits: usize,
         cx: &mut Context<Self>,
     ) -> bool {
         if key == "escape" {
@@ -1126,8 +1201,8 @@ impl HistoryView {
         }
         let len = self.shown().len();
         match (key, command) {
-            ("left", false) => self.select(step(self.selected, len, -1), fits, cx),
-            ("right", false) => self.select(step(self.selected, len, 1), fits, cx),
+            ("left", false) => self.select(step(self.selected, len, -1), cx),
+            ("right", false) => self.select(step(self.selected, len, 1), cx),
             ("space", false) if len > 0 => self.run(Action::Preview, cx),
             ("enter", false) => self.run(Action::Restore, cx),
             ("backspace" | "delete", _) => self.run(Action::Remove, cx),
@@ -1151,9 +1226,10 @@ impl HistoryView {
     }
 
     fn decode_around(&mut self, shown: &[usize], window: &mut Window, cx: &mut Context<Self>) {
-        let fits = self.fits(f32::from(window.viewport_size().width));
-        let start = self.first.saturating_sub(DECODE_AHEAD);
-        let end = (self.first + fits + DECODE_AHEAD).min(shown.len());
+        let first = (self.scroll / CARD_STEP).floor() as usize;
+        let fits = (self.row / CARD_STEP).ceil() as usize + 1;
+        let start = first.saturating_sub(DECODE_AHEAD);
+        let end = (first + fits + DECODE_AHEAD).min(shown.len());
         let start = start.min(end);
         let wanted: Vec<PathBuf> = shown[start..end]
             .iter()
@@ -1228,19 +1304,14 @@ impl HistoryView {
 
     fn on_scroll(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(20.));
-        let steps = wheel_cards(
-            &mut self.scroll_carry,
-            -(f32::from(delta.x) + f32::from(delta.y)),
-        );
-        if steps == 0 {
-            return;
+        let travel = f32::from(delta.x) + f32::from(delta.y);
+        let _ = window;
+        let limit = max_scroll(self.shown().len(), self.row);
+        let scroll = (self.scroll - travel).clamp(0., limit);
+        if scroll != self.scroll {
+            self.scroll = scroll;
+            cx.notify();
         }
-        let fits = self.fits(f32::from(window.viewport_size().width));
-        let len = self.shown().len();
-        let last = len.saturating_sub(fits);
-        let first = self.first.saturating_add_signed(steps).min(last);
-        self.set_first(first);
-        cx.notify();
     }
 
     fn menu_rows(&self, popup: Popup, cx: &App) -> Vec<Row> {
@@ -1514,7 +1585,6 @@ impl HistoryView {
         slot: usize,
         item: &HistoryItem,
         x: f32,
-        fits: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = slot == self.selected;
@@ -1610,6 +1680,13 @@ impl HistoryView {
                             .size_full()
                             .rounded(px(CARD_RADIUS))
                             .bg(surface)
+                            .shadow(vec![gpui::BoxShadow {
+                                color: gpui::hsla(0., 0., 0., CARD_SHADOW_ALPHA),
+                                offset: gpui::point(px(0.), px(2.)),
+                                blur_radius: px(8.),
+                                spread_radius: px(0.),
+                                inset: false,
+                            }])
                             .child(body)
                             .children(crate::streaming_mode::veil(CARD_RADIUS, surface))
                             .when(item.kind != Kind::Screenshot, |card| {
@@ -1638,7 +1715,7 @@ impl HistoryView {
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             this.popup = None;
-                            this.select(slot, fits, cx);
+                            this.select(slot, cx);
                             if event.click_count >= 2 {
                                 this.press = None;
                                 this.run(Action::OpenEditor, cx);
@@ -1655,7 +1732,7 @@ impl HistoryView {
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            this.select(slot, fits, cx);
+                            this.select(slot, cx);
                             this.popup = Some(Popup::Item {
                                 slot,
                                 at: (f32::from(event.position.x), f32::from(event.position.y)),
@@ -1718,25 +1795,18 @@ impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
-        let fits = self.fits(width);
+        self.row = (width - SIDE_PAD * 2.).max(CARD_W);
 
         let shown = self.shown();
         self.decode_around(&shown, window, cx);
-        let position = self.scroll_position();
-        if self.slide.as_ref().is_some_and(|slide| slide.started.elapsed() < SLIDE) {
-            window.request_animation_frame();
-        } else {
-            self.slide = None;
-        }
-
         let cards: Vec<AnyElement> = shown
             .iter()
             .enumerate()
             .filter_map(|(slot, index)| {
-                let x = SIDE_PAD + (slot as f32 - position) * CARD_STEP;
+                let x = SIDE_PAD + slot as f32 * CARD_STEP - self.scroll;
                 (x > -CARD_STEP && x < width + CARD_STEP).then(|| {
                     let item = self.items[*index].clone();
-                    self.render_card(slot, &item, x, fits, cx)
+                    self.render_card(slot, &item, x, cx)
                 })
             })
             .collect();
@@ -1753,7 +1823,7 @@ impl Render for HistoryView {
             .size_full()
             .overflow_hidden()
             .rounded(px(BAND_RADIUS))
-            .bg(rgba(BAND_BG))
+            .when(!self.material, |band| band.bg(rgba(BAND_BG)))
             .text_color(rgba(0xffffffff))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -1853,12 +1923,12 @@ pub fn drive_from_env(cx: &mut App) {
                 };
                 handle
                     .update(cx, |view, window, cx| {
-                        let fits = view.fits(f32::from(window.viewport_size().width));
+                        let _ = window;
                         match name.as_str() {
                             "more" => view.popup = Some(Popup::More),
                             "menu" => {
                                 let slot = view.selected;
-                                let x = SIDE_PAD + (slot - view.first.min(slot)) as f32 * CARD_STEP;
+                                let x = SIDE_PAD + slot as f32 * CARD_STEP - view.scroll;
                                 view.popup = Some(Popup::Item {
                                     slot,
                                     at: (x + CARD_W / 2., CARD_TOP + 30.),
@@ -1878,9 +1948,9 @@ pub fn drive_from_env(cx: &mut App) {
                                 {
                                     view.run(Action::Keep(keep), cx);
                                 } else if let Some(key) = other.strip_prefix("cmd-") {
-                                    view.press_key(key, true, false, fits, cx);
+                                    view.press_key(key, true, false, cx);
                                 } else {
-                                    view.press_key(other, false, false, fits, cx);
+                                    view.press_key(other, false, false, cx);
                                 }
                             }
                         }
@@ -1906,6 +1976,124 @@ fn decode_thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
         image
     };
     Some(library::rgba_to_render_image(image.to_rgba8()))
+}
+
+/// The band's native material and its show and hide, which move the whole
+/// window (material included) rather than what gpui draws inside it.
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::{cell::Cell, time::Instant};
+
+    use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_app_kit::{
+        NSAutoresizingMaskOptions, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+        NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowOrderingMode,
+    };
+    use objc2_foundation::{MainThreadMarker, NSRect, NSString};
+
+    use super::{Motion, band_pose};
+
+    /// `NSVisualEffectMaterial::HUDWindow`: dark and blurred over a dark
+    /// desktop, mid grey over a light one, like the reference.
+    const MATERIAL: isize = 13;
+
+    thread_local! {
+        /// Bumped by each show or hide, so a hide stops a show still running.
+        static RUN: Cell<u64> = const { Cell::new(0) };
+        /// Where the band rests, captured once a show places it.
+        static REST: Cell<Option<NSRect>> = const { Cell::new(None) };
+    }
+
+    fn material() -> isize {
+        if cfg!(debug_assertions)
+            && let Some(kind) = std::env::var("CAP_GPUI_CAPTURE_HISTORY_MATERIAL")
+                .ok()
+                .and_then(|value| value.parse().ok())
+        {
+            return kind;
+        }
+        MATERIAL
+    }
+
+    pub fn install_material(ns_window: &NSWindow, radius: f64) -> bool {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        let Some(content) = ns_window.contentView() else {
+            return false;
+        };
+        content.setWantsLayer(true);
+        unsafe {
+            let layer: *mut AnyObject = msg_send![&*content, layer];
+            if !layer.is_null() {
+                let _: () = msg_send![layer, setCornerRadius: radius];
+                let _: () = msg_send![layer, setMasksToBounds: true];
+            }
+        }
+        let effect = NSVisualEffectView::initWithFrame(mtm.alloc(), content.bounds());
+        effect.setMaterial(NSVisualEffectMaterial(material()));
+        effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        effect.setState(NSVisualEffectState::Active);
+        effect.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        unsafe {
+            let name = NSString::from_str("NSAppearanceNameDarkAqua");
+            let appearance: *mut AnyObject =
+                msg_send![objc2::class!(NSAppearance), appearanceNamed: &*name];
+            if !appearance.is_null() {
+                let _: () = msg_send![&*effect, setAppearance: appearance];
+            }
+        }
+        content.addSubview_positioned_relativeTo(&effect, NSWindowOrderingMode::Below, None);
+        true
+    }
+
+    pub fn set_alpha(ns_window: &NSWindow, alpha: f64) {
+        // `platform::set_window_alpha` keeps windows at least 45% opaque.
+        let _: () = unsafe { msg_send![ns_window, setAlphaValue: alpha] };
+    }
+
+    /// Runs on the main thread with no gpui borrow held: moving the window
+    /// calls back into gpui.
+    pub async fn animate(
+        ns_window: &Retained<NSWindow>,
+        motion: Motion,
+        showing: bool,
+        cx: &mut gpui::AsyncApp,
+    ) {
+        let run = RUN.with(|run| {
+            run.set(run.get() + 1);
+            run.get()
+        });
+        let rest = if showing {
+            let frame = ns_window.frame();
+            REST.with(|rest| rest.set(Some(frame)));
+            frame
+        } else {
+            REST.with(Cell::get).unwrap_or_else(|| ns_window.frame())
+        };
+        let started = Instant::now();
+        loop {
+            if RUN.with(Cell::get) != run {
+                return;
+            }
+            let elapsed = started.elapsed().as_secs_f64() * 1000.;
+            let (up, alpha) = band_pose(motion, showing, elapsed);
+            let mut frame = rest;
+            // AppKit's y grows upwards.
+            frame.origin.y += up;
+            ns_window.setFrame_display(frame, true);
+            set_alpha(ns_window, alpha);
+            if elapsed >= motion.duration_ms {
+                return;
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(4))
+                .await;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2085,11 +2273,31 @@ mod tests {
 
     #[test]
     fn the_row_scrolls_only_to_keep_the_selection_in_view() {
-        assert_eq!(first_shown(0, 3, 7), 0);
-        assert_eq!(first_shown(0, 7, 7), 1);
-        assert_eq!(first_shown(4, 12, 7), 6);
-        assert_eq!(first_shown(6, 5, 7), 5);
-        assert_eq!(first_shown(2, 2, 0), 2);
+        let row = 7. * CARD_STEP;
+        assert_eq!(scroll_to_show(0., 3, row), 0.);
+        assert_eq!(scroll_to_show(0., 7, row), 7. * CARD_STEP + CARD_W - row);
+        assert_eq!(scroll_to_show(900., 2, row), 2. * CARD_STEP);
+        assert_eq!(max_scroll(0, row), 0.);
+        assert_eq!(max_scroll(5, row), 0.);
+        assert_eq!(max_scroll(10, row), 9. * CARD_STEP + CARD_W - row);
+    }
+
+    #[test]
+    fn show_and_hide_follow_the_fitted_curves() {
+        assert_eq!(band_pose(SHOW, true, 0.), (SHOW.distance, 0.));
+        assert_eq!(band_pose(SHOW, true, SHOW.duration_ms), (0., 1.));
+        assert_eq!(band_pose(HIDE, false, 0.), (0., 1.));
+        let (up, alpha) = band_pose(HIDE, false, HIDE.duration_ms);
+        assert!((up - HIDE.distance).abs() < 1e-6 && alpha.abs() < 1e-6);
+        // Reference frames: progress about 0.24, 0.59 and 0.90 at 27, 77 and
+        // 144 ms into the show.
+        for (ms, p) in [(27., 0.24), (77., 0.59), (144., 0.90)] {
+            let (_, alpha) = band_pose(SHOW, true, ms);
+            assert!((alpha - p).abs() < 0.04, "{ms} ms: {alpha}");
+        }
+        for u in [0., 0.25, 0.5, 0.75, 1.] {
+            assert!((cubic_bezier((0., 0., 1., 1.), u) - u).abs() < 1e-5);
+        }
     }
 
     #[test]
@@ -2256,13 +2464,4 @@ mod tests {
         assert_eq!(labels, ["Never", "1 day", "3 days", "1 week", "1 month"]);
     }
 
-    #[test]
-    fn slow_wheel_travel_adds_up_to_whole_cards() {
-        let mut carry = 0.;
-        let moved: isize = (0..20).map(|_| wheel_cards(&mut carry, 10.)).sum();
-        assert_eq!(moved, 3);
-        assert_eq!(carry, 200. - 3. * SCROLL_PER_CARD);
-        assert_eq!(wheel_cards(&mut carry, -200.), -3);
-        assert_eq!(wheel_cards(&mut carry, 130.), 2);
-    }
 }
