@@ -840,6 +840,7 @@ mod platform {
         let mut config = sc::StreamCfg::new();
         config.set_width(width);
         config.set_height(height);
+        config.set_pixel_format(cv::PixelFormat::_32_BGRA);
         config.set_scales_to_fit(true);
         config.set_shows_cursor(false);
 
