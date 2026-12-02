@@ -184,10 +184,10 @@ class CapDetailModel(
         CapManagement(this, api, media, session, session.scope)
     }
 
-    internal fun capUpdated(cap: CapSummary) {
+    internal fun capUpdated(change: (CapSummary) -> CapSummary) {
         if (!scope.isActive) return
         val current = detail ?: return
-        content = Content.Loaded(current.copy(cap = cap))
+        content = Content.Loaded(current.copy(cap = change(current.cap)))
     }
 
     val isOwner: Boolean
@@ -304,7 +304,8 @@ class CapDetailModel(
                 it.id !in deleted && it.parentCommentId !in deleted
             }
         content = Content.Loaded(fresh.copy(comments = comments))
-        if (fresh.cap.isOwned(session.credentials.userId)) session.capChanged(fresh.cap)
+        if (fresh.cap.isOwned(session.credentials.userId))
+            session.capChanged(fresh.cap.id) { fresh.cap }
         startPollingIfNeeded(fresh)
     }
 

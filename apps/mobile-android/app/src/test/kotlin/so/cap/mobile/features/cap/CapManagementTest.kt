@@ -101,7 +101,7 @@ class CapManagementTest {
             """{"public":false}""",
             sent("PATCH", "/api/mobile/caps/cap_a/sharing").single().body,
         )
-        assertEquals("From the server", model.cap.title)
+        assertEquals("Cap cap_a", model.cap.title)
         assertFalse(model.management.updatingSharing)
         assertEquals("Only you and your team can view", toast)
     }
@@ -250,6 +250,58 @@ class CapManagementTest {
 
         assertTrue(model.cap.isPublic)
         assertTrue(library.caps.single().isPublic)
+    }
+
+    @Test
+    fun aSharingReplyThatLandsAfterARenameKeepsTheNewTitle() = runBlocking {
+        val held = HeldReply(json(Samples.cap("cap_a", title = "Walkthrough", isPublic = false)))
+        val walkthrough = Samples.cap("cap_a", title = "Walkthrough")
+        val model =
+            loaded(walkthrough) {
+                when {
+                    it.path.endsWith("/sharing") -> held.answer()
+                    it.path.endsWith("/title") -> json(Samples.cap("cap_a", title = "Roadmap"))
+                    else -> libraryRoutes(it, walkthrough)
+                }
+            }
+        val library = libraryOf()
+
+        val sharing = checkNotNull(model.management.setPublic(false))
+        held.arrived.await()
+        checkNotNull(model.management.rename("Roadmap")).join()
+        held.release.complete(Unit)
+        sharing.join()
+
+        assertEquals("Roadmap", model.cap.title)
+        assertFalse(model.cap.isPublic)
+        assertEquals(listOf("Roadmap"), library.caps.map { it.title })
+        assertFalse(library.caps.single().isPublic)
+    }
+
+    @Test
+    fun aRenameReplyThatLandsAfterASharingChangeKeepsTheNewSharing() = runBlocking {
+        val held = HeldReply(json(Samples.cap("cap_a", title = "Roadmap", isPublic = true)))
+        val walkthrough = Samples.cap("cap_a", title = "Walkthrough")
+        val model =
+            loaded(walkthrough) {
+                when {
+                    it.path.endsWith("/title") -> held.answer()
+                    it.path.endsWith("/sharing") -> json(Samples.cap("cap_a", isPublic = false))
+                    else -> libraryRoutes(it, walkthrough)
+                }
+            }
+        val library = libraryOf()
+
+        val renaming = checkNotNull(model.management.rename("Roadmap"))
+        held.arrived.await()
+        checkNotNull(model.management.setPublic(false)).join()
+        held.release.complete(Unit)
+        renaming.join()
+
+        assertEquals("Roadmap", model.cap.title)
+        assertFalse(model.cap.isPublic)
+        assertEquals(listOf("Roadmap"), library.caps.map { it.title })
+        assertFalse(library.caps.single().isPublic)
     }
 
     @Test

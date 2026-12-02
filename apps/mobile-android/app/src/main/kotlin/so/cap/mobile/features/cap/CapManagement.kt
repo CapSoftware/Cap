@@ -49,22 +49,25 @@ class CapManagement(
         if (updatingSharing || (linkAccess != null && !cap.isPublic)) return null
         val saving = session.setPublic(cap, isPublic, linkAccess) ?: return null
         updatingSharing = true
-        model.capUpdated(cap.copy(isPublic = isPublic, linkAccess = linkAccess ?: cap.linkAccess))
+        model.capUpdated { it.copy(isPublic = isPublic, linkAccess = linkAccess ?: it.linkAccess) }
         return scope.launch {
             try {
                 when (val result = saving.await()) {
-                    is SharingResult.Saved -> model.capUpdated(result.cap)
-                    is SharingResult.Refused ->
-                        model.detail?.cap?.let {
-                            model.capUpdated(
-                                it.copy(isPublic = result.isPublic, linkAccess = cap.linkAccess)
+                    is SharingResult.Saved ->
+                        model.capUpdated {
+                            it.copy(
+                                isPublic = result.cap.isPublic,
+                                linkAccess = result.cap.linkAccess,
+                                linkRestricted = result.cap.linkRestricted,
                             )
+                        }
+                    is SharingResult.Refused ->
+                        model.capUpdated {
+                            it.copy(isPublic = result.isPublic, linkAccess = cap.linkAccess)
                         }
                     is SharingResult.Superseded ->
                         result.isPublic?.let { isPublic ->
-                            model.detail?.cap?.let {
-                                model.capUpdated(it.copy(isPublic = isPublic))
-                            }
+                            model.capUpdated { it.copy(isPublic = isPublic) }
                         }
                 }
             } finally {
@@ -80,8 +83,8 @@ class CapManagement(
         return scope.launch {
             try {
                 val updated = api.updateTitle(model.id, trimmed.take(MAX_TITLE))
-                model.capUpdated(updated)
-                session.capChanged(updated)
+                model.capUpdated { it.copy(title = updated.title) }
+                session.capChanged(updated.id) { it.copy(title = updated.title) }
                 session.toasts.show("Title updated", R.drawable.ic_edit)
             } catch (failure: CapApiException) {
                 session.toasts.show(failure.error)
@@ -95,8 +98,8 @@ class CapManagement(
         return scope.async {
             try {
                 val updated = api.updatePassword(model.id, password)
-                model.capUpdated(updated)
-                session.capChanged(updated)
+                model.capUpdated { it.copy(isProtected = updated.isProtected) }
+                session.capChanged(updated.id) { it.copy(isProtected = updated.isProtected) }
                 if (password == null) {
                     session.toasts.show("Password removed", R.drawable.ic_lock_open)
                 } else {

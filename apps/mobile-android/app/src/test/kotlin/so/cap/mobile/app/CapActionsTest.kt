@@ -93,7 +93,7 @@ class CapActionsTest {
         assertEquals("PATCH", request.method)
         assertEquals("""{"public":false}""", request.body)
         assertEquals(listOf(true, false, true), library.caps.map { it.isPublic })
-        assertEquals("From the server", library.cap("b").title)
+        assertEquals("Cap b", library.cap("b").title)
         assertEquals("Only you and your team can view", session.toast)
     }
 
@@ -288,7 +288,7 @@ class CapActionsTest {
         first.release.complete(Unit)
         older.join()
         assertEquals(false, library.bIsPublic)
-        assertEquals("From the server", library.cap("b").title)
+        assertEquals("Cap b", library.cap("b").title)
         assertEquals("Only you and your team can view", session.toast)
     }
 

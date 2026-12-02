@@ -251,7 +251,15 @@ class SessionModel(
                 if (!edits.visibilitySaved(cap.id, token, updated.isPublic)) {
                     return@async SharingResult.Superseded(edits.latestVisibility(cap.id))
                 }
-                libraries.values.forEach { library -> library.update(cap.id) { updated } }
+                libraries.values.forEach { library ->
+                    library.update(cap.id) {
+                        it.copy(
+                            isPublic = updated.isPublic,
+                            linkAccess = updated.linkAccess,
+                            linkRestricted = updated.linkRestricted,
+                        )
+                    }
+                }
                 val restricted = updated.isPublic && updated.linkRestricted == true
                 if (linkAccess != null) {
                     if (restricted) {
@@ -282,8 +290,8 @@ class SessionModel(
         }
     }
 
-    fun capChanged(cap: CapSummary) {
-        libraries.values.forEach { library -> library.update(cap.id) { cap } }
+    fun capChanged(id: String, change: (CapSummary) -> CapSummary) {
+        libraries.values.forEach { library -> library.update(id, change) }
     }
 
     fun delete(cap: CapSummary): Deferred<Boolean>? {
