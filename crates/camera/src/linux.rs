@@ -289,24 +289,30 @@ fn captured_pixels<'a>(buffer: &'a [u8], meta: &v4l::buffer::Metadata) -> Option
 }
 
 #[test]
-fn a_failed_usb_transfer_is_skipped_between_good_frames() {
+fn incomplete_buffers_are_skipped_between_good_frames() {
     use v4l::buffer::{Flags, Metadata};
     let buffer = [16, 128, 235, 128, 0, 0];
-    let flags = [Flags::empty(), Flags::ERROR, Flags::empty()];
-    let delivered: Vec<_> = flags
+    let packets = [
+        (4, Flags::empty()),
+        (4, Flags::ERROR),
+        (0, Flags::empty()),
+        (7, Flags::empty()),
+        (6, Flags::empty()),
+    ];
+    let delivered: Vec<_> = packets
         .into_iter()
-        .filter_map(|flags| {
+        .filter_map(|(bytesused, flags)| {
             captured_pixels(
                 &buffer,
                 &Metadata {
-                    bytesused: 4,
+                    bytesused,
                     flags,
                     ..Default::default()
                 },
             )
         })
         .collect();
-    assert_eq!(delivered, [&buffer[..4], &buffer[..4]]);
+    assert_eq!(delivered, [&buffer[..4], &buffer[..]]);
 }
 
 fn has_multiple_capture_buffers(stream: &MmapStream<'_>) -> bool {
