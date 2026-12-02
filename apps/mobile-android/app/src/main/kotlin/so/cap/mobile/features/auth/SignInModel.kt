@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.IOException
+import java.util.Locale
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
@@ -149,9 +150,15 @@ class SignInModel(
     }
 
     fun finishProvider(callbackUrl: String, fromAuthTab: Boolean): Job? {
-        if (activity !is Activity.Provider) return null
+        val provider = activity as? Activity.Provider ?: return null
         val expected = pendingState
         if (!fromAuthTab && (expected == null || AuthCallback.state(callbackUrl) != expected)) {
+            activity = null
+            pendingState = null
+            onProviderPending(null)
+            errorMessage =
+                provider.name.replaceFirstChar { it.titlecase(Locale.ROOT) } +
+                    BROWSER_COULD_NOT_FINISH
             return null
         }
         pendingState = null
@@ -257,5 +264,8 @@ class SignInModel(
             "This email can't sign in with a code. Try another sign in option."
         const val COULD_NOT_START = "Sign in couldn't start. Check your connection and try again."
         const val SESSION_NOT_SAVED = "Cap couldn't save your session securely. Try again."
+        const val BROWSER_COULD_NOT_FINISH =
+            " sign-in couldn't finish in this browser. Install or turn on Chrome, " +
+                "or sign in with your email."
     }
 }
