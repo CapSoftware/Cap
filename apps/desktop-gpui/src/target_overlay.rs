@@ -2217,10 +2217,15 @@ impl Render for OverlayWindow {
                 .relative()
                 .font_family(crate::theme::UI_FONT)
                 .locale_font()
+                .when(countdown.display != self.display_id, |root| {
+                    root.bg(gpui::hsla(0., 0., 0., 0.5))
+                })
                 .when(countdown.display == self.display_id, |root| {
                     root.child(crate::capture_overlay::countdown_view(
                         countdown.region,
+                        self.display_size,
                         countdown.remaining(),
+                        countdown.started.elapsed(),
                     ))
                 })
                 .into_any_element();
@@ -5579,11 +5584,27 @@ impl OverlayWindow {
         }
         let Some(drag) = &self.drag else { return };
 
-        // ⌥ while drawing a screenshot area keeps it square.
-        let square = self.pointer_modifiers.alt
+        // ⌥ while drawing a free screenshot area grows it from its centre.
+        if self.pointer_modifiers.alt
+            && self.area_ratio.is_none()
             && self.screenshot_aids(cx)
-            && matches!(drag, AreaDrag::Draw { .. });
-        let ratio = self.area_ratio.map(ratio_value).or(square.then_some(1.));
+            && let AreaDrag::Draw { anchor, .. } = drag
+        {
+            let (left, top, width, height) =
+                crate::capture_overlay::centred_rect(*anchor, (x, y), self.display_size);
+            self.crop = Some(AreaRect {
+                x: left,
+                y: top,
+                width,
+                height,
+            });
+            self.snap_guides.clear();
+            self.area_snapped = None;
+            self.area_camera_pending = true;
+            cx.notify();
+            return;
+        }
+        let ratio = self.area_ratio.map(ratio_value);
         let moving = matches!(drag, AreaDrag::Move { .. });
         let mut snapped = None;
         let (next, guides) = match (drag, ratio) {
@@ -5800,17 +5821,25 @@ impl OverlayWindow {
             Some(AreaDrag::Draw { .. }) => self.crop.map(|crop| (crop.width, crop.height)),
             _ => None,
         };
-        if let Some(label) =
-            crate::capture_overlay::readout_label(pointer, drawn, settings.show_coordinates)
-        {
-            aids.push(crate::capture_overlay::readout(pointer, display, label).into_any_element());
-        }
-        if crosshair
-            && settings.magnifier_enabled()
-            && let Some(image) = self.frozen_frame(cx).or_else(|| self.backdrop.image())
-            && let Some(loupe) = crate::capture_overlay::loupe(pointer, display, &image)
-        {
-            aids.push(loupe.into_any_element());
+        let label =
+            crate::capture_overlay::readout_label(pointer, drawn, settings.show_coordinates);
+        // With the magnifier up, the pill sits inside its bottom edge.
+        let loupe = (crosshair && settings.magnifier_enabled())
+            .then(|| self.frozen_frame(cx).or_else(|| self.backdrop.image()))
+            .flatten()
+            .and_then(|image| {
+                crate::capture_overlay::loupe(pointer, display, &image, label.clone())
+            });
+        match loupe {
+            Some(loupe) => aids.push(loupe.into_any_element()),
+            None => {
+                if let Some(label) = label {
+                    aids.push(
+                        crate::capture_overlay::readout(pointer, display, label)
+                            .into_any_element(),
+                    );
+                }
+            }
         }
         aids
     }

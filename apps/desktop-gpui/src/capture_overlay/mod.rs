@@ -128,8 +128,10 @@ impl Default for CaptureSettings {
     fn default() -> Self {
         Self {
             crosshair: CrosshairMode::Disabled,
-            magnifier: false,
-            freeze: false,
+            // On, but it shows nothing until the crosshair is.
+            magnifier: true,
+            // Grabbing the screen first is the default the reference ships.
+            freeze: true,
             timer_seconds: TIMER_DEFAULT,
             show_cursor: false,
             show_coordinates: false,
@@ -480,8 +482,9 @@ pub fn start_countdown(
     let started = Instant::now();
     let tick = cx.spawn(async move |cx| {
         loop {
+            // Often enough for the ring around the number to run smoothly.
             cx.background_executor()
-                .timer(Duration::from_millis(100))
+                .timer(Duration::from_millis(33))
                 .await;
             let done = cx.update(|cx| {
                 let Some(countdown) = countdown(cx) else {
@@ -853,7 +856,7 @@ pub fn readout_label(
     }
 }
 
-pub const READOUT_OFFSET: (f32, f32) = (8., 10.);
+pub const READOUT_OFFSET: (f32, f32) = (7., 7.);
 pub const READOUT_HEIGHT: f32 = 16.;
 const READOUT_PADDING: f32 = 5.;
 const READOUT_CHAR: f32 = 6.;
@@ -870,12 +873,15 @@ pub fn readout_origin(pointer: (f32, f32), width: f32, display: (f32, f32)) -> (
 }
 
 pub const LOUPE_CELLS: u32 = 13;
-pub const LOUPE_CELL: f32 = 10.;
-pub const LOUPE_SIZE: f32 = LOUPE_CELLS as f32 * LOUPE_CELL;
-pub const LOUPE_OFFSET: (f32, f32) = (8., 32.);
+/// Outside size, the 2 pt border included.
+pub const LOUPE_SIZE: f32 = 146.;
+const LOUPE_BORDER: f32 = 2.;
+const LOUPE_INNER: f32 = LOUPE_SIZE - LOUPE_BORDER * 2.;
+pub const LOUPE_CELL: f32 = LOUPE_INNER / LOUPE_CELLS as f32;
+pub const LOUPE_OFFSET: (f32, f32) = (7., 7.);
 
-/// Where the magnifier's top-left goes: below right of the pointer, under
-/// the readout, flipped at the display's edges.
+/// Where the magnifier's top-left goes: below right of the pointer, flipped
+/// at the display's edges. The pill moves inside it.
 pub fn loupe_origin(pointer: (f32, f32), display: (f32, f32)) -> (f32, f32) {
     flip_beside(pointer, LOUPE_OFFSET, (LOUPE_SIZE, LOUPE_SIZE), display)
 }
@@ -992,15 +998,20 @@ pub fn readout(pointer: (f32, f32), display: (f32, f32), label: String) -> impl 
         .absolute()
         .left(px(x))
         .top(px(y))
+        .child(pill(label))
+}
+
+fn pill(label: String) -> gpui::Div {
+    div()
         .h(px(READOUT_HEIGHT))
         .px(px(READOUT_PADDING))
         .flex()
         .items_center()
-        .rounded(px(4.))
-        .bg(gpui::hsla(0., 0., 0.22, 0.9))
+        .rounded(px(READOUT_HEIGHT / 2.))
+        .bg(gpui::rgb(0x606163))
         .text_size(px(10.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(gpui::hsla(0., 0., 0.96, 1.))
+        .text_color(gpui::white())
         .whitespace_nowrap()
         .child(label)
 }
@@ -1014,7 +1025,32 @@ pub fn drawn_selection(rect: (f32, f32, f32, f32)) -> impl IntoElement {
         .top(px(rect.1))
         .w(px(rect.2))
         .h(px(rect.3))
-        .bg(gpui::hsla(0., 0., 0.82, 0.55))
+        .bg(gpui::hsla(0., 0., 0.5, 0.22))
+}
+
+/// A selection drawn with ⌥ held: centred on where the drag started,
+/// reaching as far as the pointer on each side, kept on the display.
+pub fn centred_rect(
+    anchor: (f32, f32),
+    point: (f32, f32),
+    display: (f32, f32),
+) -> (f32, f32, f32, f32) {
+    let reach_x = (point.0 - anchor.0)
+        .abs()
+        .min(anchor.0)
+        .min(display.0 - anchor.0)
+        .max(0.);
+    let reach_y = (point.1 - anchor.1)
+        .abs()
+        .min(anchor.1)
+        .min(display.1 - anchor.1)
+        .max(0.);
+    (
+        anchor.0 - reach_x,
+        anchor.1 - reach_y,
+        reach_x * 2.,
+        reach_y * 2.,
+    )
 }
 
 /// The magnifier: `LOUPE_CELLS` square pixels of `image` around the pixel
@@ -1024,6 +1060,7 @@ pub fn loupe(
     pointer: (f32, f32),
     display: (f32, f32),
     image: &RenderImage,
+    label: Option<String>,
 ) -> Option<gpui::Div> {
     let size = image.size(0);
     let frame = (size.width.0 as u32, size.height.0 as u32);
@@ -1033,15 +1070,9 @@ pub fn loupe(
     let middle = LOUPE_CELLS / 2;
     let mut grid = div()
         .absolute()
-        .left(px(x))
-        .top(px(y))
-        .size(px(LOUPE_SIZE + 4.))
-        .rounded(px(12.))
-        .border_2()
-        .border_color(gpui::hsla(0., 0., 0.1, 0.75))
-        .bg(gpui::hsla(0., 0., 0., 0.85))
-        .shadow_md()
-        .overflow_hidden()
+        .left_0()
+        .top_0()
+        .size(px(LOUPE_INNER))
         .flex()
         .flex_wrap();
     for (index, pixel) in loupe_pixels(center, frame, LOUPE_CELLS)
@@ -1059,54 +1090,250 @@ pub fn loupe(
                 a: 1.,
             }))
         });
-        let on_cross = column == middle || row == middle;
         let centre = column == middle && row == middle;
         grid = grid.child(
             div()
                 .size(px(LOUPE_CELL))
                 .when_some(color, |cell, color| cell.bg(color))
-                .child(
-                    div()
-                        .size_full()
-                        .when(on_cross && !centre, |cell| {
-                            cell.bg(gpui::hsla(0., 0., 0., 0.4))
-                        })
-                        .when(centre, |cell| {
-                            cell.border_1().border_color(gpui::hsla(0., 0., 1., 0.95))
-                        }),
-                ),
+                // The faint pixel grid.
+                .border_r_1()
+                .border_b_1()
+                .border_color(gpui::hsla(0., 0., 0.5, 0.12))
+                .when(centre, |cell| {
+                    cell.child(
+                        div()
+                            .size_full()
+                            .border_1()
+                            .border_color(gpui::hsla(0., 0., 1., 0.9)),
+                    )
+                }),
         );
     }
-    Some(grid)
+    let centre = middle as f32 * LOUPE_CELL + LOUPE_CELL / 2.;
+    let line = gpui::hsla(0., 0., 0.35, 0.6);
+    Some(
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .size(px(LOUPE_SIZE))
+            .rounded(px(22.))
+            .border_2()
+            .border_color(gpui::black())
+            .bg(gpui::hsla(0., 0., 0., 0.85))
+            .overflow_hidden()
+            .child(
+                div()
+                    .relative()
+                    .size(px(LOUPE_INNER))
+                    .child(grid)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(centre))
+                            .top_0()
+                            .w(px(1.))
+                            .h_full()
+                            .bg(line),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(centre))
+                            .left_0()
+                            .h(px(1.))
+                            .w_full()
+                            .bg(line),
+                    )
+                    .when_some(label, |inner, label| {
+                        inner.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom(px(8.))
+                                .flex()
+                                .justify_center()
+                                .child(pill(label)),
+                        )
+                    }),
+            ),
+    )
 }
 
-/// The self-timer's number, large, in the middle of what it will capture,
-/// with that region outlined. Nothing else is drawn, so the screen being
-/// set up shows as it is.
-pub fn countdown_view(region: (f32, f32, f32, f32), remaining: u32) -> impl IntoElement {
+pub const CAPSULE_SIZE: (f32, f32) = (110., 62.);
+const CAPSULE_GAP: f32 = 23.;
+const CAPSULE_STROKE: f32 = 3.;
+
+/// Where the self-timer's capsule goes: centred above the selection with a
+/// 23 pt gap, else just below it, else inside its top.
+pub fn capsule_origin(region: (f32, f32, f32, f32), display: (f32, f32)) -> (f32, f32) {
     let (x, y, width, height) = region;
+    let left = (x + width / 2. - CAPSULE_SIZE.0 / 2.)
+        .clamp(0., (display.0 - CAPSULE_SIZE.0).max(0.));
+    let above = y - CAPSULE_GAP - CAPSULE_SIZE.1;
+    let below = y + height + CAPSULE_GAP;
+    let top = if above >= 0. {
+        above
+    } else if below + CAPSULE_SIZE.1 <= display.1 {
+        below
+    } else {
+        y + CAPSULE_GAP
+    };
+    (left, top)
+}
+
+/// How much of the current second is left, 1 just after a tick and 0 at
+/// the next: the ring around the capsule empties once a second.
+pub fn second_left(elapsed: Duration) -> f32 {
+    let into = elapsed.subsec_nanos() as f32 / 1_000_000_000.;
+    1. - into
+}
+
+/// Points along a capsule's outline, from the top centre clockwise, as far
+/// as `fraction` of the way round.
+pub fn capsule_outline(origin: (f32, f32), size: (f32, f32), fraction: f32) -> Vec<(f32, f32)> {
+    let radius = size.1 / 2.;
+    let straight = (size.0 - size.1).max(0.);
+    let arc = std::f32::consts::PI * radius;
+    let total = straight * 2. + arc * 2.;
+    let wanted = total * fraction.clamp(0., 1.);
+    let (left, top) = origin;
+    let (cx_left, cx_right, cy) = (left + radius, left + radius + straight, top + radius);
+    let point_at = |distance: f32| -> (f32, f32) {
+        let mut d = distance;
+        // Top centre to the top-right corner.
+        let half = straight / 2.;
+        if d <= half {
+            return (left + size.0 / 2. + d, top);
+        }
+        d -= half;
+        if d <= arc {
+            let angle = -std::f32::consts::FRAC_PI_2 + d / radius;
+            return (cx_right + radius * angle.cos(), cy + radius * angle.sin());
+        }
+        d -= arc;
+        if d <= straight {
+            return (cx_right - d, top + size.1);
+        }
+        d -= straight;
+        if d <= arc {
+            let angle = std::f32::consts::FRAC_PI_2 + d / radius;
+            return (cx_left + radius * angle.cos(), cy + radius * angle.sin());
+        }
+        d -= arc;
+        (cx_left + d.min(half), top)
+    };
+    let steps = 96;
+    (0..=steps)
+        .map(|step| step as f32 / steps as f32 * wanted)
+        .map(point_at)
+        .collect()
+}
+
+/// The self-timer: everything outside the selection dimmed by half, and a
+/// black capsule above it with a stopwatch, the seconds left, and a blue
+/// ring that empties every second.
+pub fn countdown_view(
+    region: (f32, f32, f32, f32),
+    display: (f32, f32),
+    remaining: u32,
+    elapsed: Duration,
+) -> impl IntoElement {
+    let (x, y, width, height) = region;
+    let dim = gpui::hsla(0., 0., 0., 0.5);
+    let (left, top) = capsule_origin(region, display);
+    let fraction = second_left(elapsed);
     div()
         .absolute()
-        .left(px(x))
-        .top(px(y))
-        .w(px(width))
-        .h(px(height))
-        .border_1()
-        .border_color(gpui::hsla(0., 0., 1., 0.9))
-        .flex()
-        .items_center()
-        .justify_center()
+        .inset_0()
         .child(
             div()
-                .size(px(112.))
+                .absolute()
+                .left_0()
+                .top_0()
+                .w(px(display.0))
+                .h(px(y.max(0.)))
+                .bg(dim),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(y + height))
+                .w(px(display.0))
+                .h(px((display.1 - y - height).max(0.)))
+                .bg(dim),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(y))
+                .w(px(x.max(0.)))
+                .h(px(height))
+                .bg(dim),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(x + width))
+                .top(px(y))
+                .w(px((display.0 - x - width).max(0.)))
+                .h(px(height))
+                .bg(dim),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(CAPSULE_SIZE.0))
+                .h(px(CAPSULE_SIZE.1))
                 .rounded_full()
+                .bg(gpui::black())
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(gpui::hsla(0., 0., 0., 0.6))
-                .text_size(px(56.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(gpui::white())
-                .child(remaining.max(1).to_string()),
+                .gap(px(10.))
+                .child(
+                    gpui::svg()
+                        .path("icons/timer.svg")
+                        .size(px(24.))
+                        .text_color(gpui::hsla(0., 0., 0.6, 1.)),
+                )
+                .child(
+                    div()
+                        .text_size(px(34.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(gpui::white())
+                        .child(remaining.max(1).to_string()),
+                ),
+        )
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    let inset = CAPSULE_STROKE / 2. + 1.;
+                    let points = capsule_outline(
+                        (left + inset, top + inset),
+                        (CAPSULE_SIZE.0 - inset * 2., CAPSULE_SIZE.1 - inset * 2.),
+                        fraction,
+                    );
+                    if points.len() < 2 || fraction <= 0. {
+                        return;
+                    }
+                    let mut builder = gpui::PathBuilder::stroke(px(CAPSULE_STROKE));
+                    builder.move_to(gpui::point(px(points[0].0), px(points[0].1)));
+                    for (px_x, px_y) in &points[1..] {
+                        builder.line_to(gpui::point(px(*px_x), px(*px_y)));
+                    }
+                    if let Ok(path) = builder.build() {
+                        window.paint_path(path, gpui::rgb(0x447CF7));
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
         )
 }

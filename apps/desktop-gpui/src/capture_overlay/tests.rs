@@ -13,15 +13,16 @@ fn section(value: serde_json::Value) -> serde_json::Map<String, serde_json::Valu
 }
 
 #[test]
-fn nothing_saved_means_every_capture_setting_is_off_and_the_timer_is_five_seconds() {
+fn nothing_saved_means_freeze_on_everything_else_off_and_a_five_second_timer() {
     let settings = CaptureSettings::from_section(&serde_json::Map::new());
     assert_eq!(settings, CaptureSettings::default());
     assert_eq!(settings.crosshair, CrosshairMode::Disabled);
-    assert!(!settings.magnifier && !settings.freeze && !settings.show_cursor);
+    assert!(settings.freeze && settings.magnifier);
+    assert!(!settings.show_cursor);
     assert!(!settings.show_coordinates);
     assert_eq!(settings.timer_seconds, 5);
     assert!(!settings.magnifier_enabled());
-    assert!(!settings.freeze_enabled());
+    assert_eq!(settings.freeze_enabled(), FREEZE_SUPPORTED);
     assert!(!settings.cursor_enabled());
 }
 
@@ -49,7 +50,7 @@ fn saved_capture_settings_read_back_and_bad_values_fall_back() {
         "selfTimerSeconds": 0,
     })));
     assert_eq!(bad.crosshair, CrosshairMode::Disabled);
-    assert!(!bad.magnifier);
+    assert_eq!(bad.magnifier, CaptureSettings::default().magnifier);
     assert_eq!(bad.timer_seconds, TIMER_MIN);
     let long = CaptureSettings::from_section(&section(json!({ "selfTimerSeconds": 5000 })));
     assert_eq!(long.timer_seconds, TIMER_MAX);
@@ -59,6 +60,7 @@ fn saved_capture_settings_read_back_and_bad_values_fall_back() {
 fn the_magnifier_needs_the_crosshair() {
     let settings = CaptureSettings {
         magnifier: true,
+        crosshair: CrosshairMode::Disabled,
         ..CaptureSettings::default()
     };
     assert!(!settings.magnifier_enabled());
@@ -136,7 +138,7 @@ fn the_pill_sits_below_right_and_flips_at_the_edges() {
     let display = (1512., 982.);
     let width = readout_width("255 \u{00D7} 190");
     assert!(width >= 9. * 5.);
-    assert_eq!(readout_origin((100., 100.), width, display), (108., 110.));
+    assert_eq!(readout_origin((100., 100.), width, display), (107., 107.));
     let (x, y) = readout_origin((1500., 975.), width, display);
     assert_eq!(x, 1500. - READOUT_OFFSET.0 - width);
     assert_eq!(y, 975. - READOUT_OFFSET.1 - READOUT_HEIGHT);
@@ -147,13 +149,61 @@ fn the_pill_sits_below_right_and_flips_at_the_edges() {
 #[test]
 fn the_magnifier_sits_below_right_and_flips_at_the_edges() {
     let display = (1512., 982.);
-    assert_eq!(loupe_origin((100., 100.), display), (108., 132.));
+    assert_eq!(loupe_origin((100., 100.), display), (107., 107.));
+    assert_eq!(LOUPE_SIZE, 146.);
     let (x, y) = loupe_origin((1450., 900.), display);
     assert!(x + LOUPE_SIZE <= 1450.);
     assert!(y + LOUPE_SIZE <= 900.);
     let (x, y) = loupe_origin((1450., 100.), display);
     assert!(x + LOUPE_SIZE <= 1450.);
-    assert_eq!(y, 132.);
+    assert_eq!(y, 107.);
+}
+
+#[test]
+fn option_grows_the_selection_from_where_the_drag_started() {
+    let display = (1000., 800.);
+    assert_eq!(centred_rect((500., 400.), (600., 450.), display), (400., 350., 200., 100.));
+    assert_eq!(centred_rect((500., 400.), (400., 350.), display), (400., 350., 200., 100.));
+    // Kept on the display: the reach stops at the nearest edge.
+    assert_eq!(centred_rect((100., 100.), (400., 150.), display), (0., 50., 200., 100.));
+    assert_eq!(centred_rect((500., 400.), (500., 400.), display), (500., 400., 0., 0.));
+}
+
+#[test]
+fn the_timer_capsule_sits_above_the_selection_or_below_when_there_is_no_room() {
+    let display = (1512., 982.);
+    let (x, y) = capsule_origin((300., 300., 400., 200.), display);
+    assert_eq!(x, 500. - CAPSULE_SIZE.0 / 2.);
+    assert_eq!(y + CAPSULE_SIZE.1, 300. - 23.);
+    let (_, y) = capsule_origin((300., 20., 400., 200.), display);
+    assert_eq!(y, 220. + 23.);
+    let (x, y) = capsule_origin((0., 0., 1512., 982.), display);
+    assert!(x >= 0. && y >= 0. && y + CAPSULE_SIZE.1 <= 982.);
+    let (x, _) = capsule_origin((0., 300., 20., 20.), display);
+    assert_eq!(x, 0.);
+}
+
+#[test]
+fn the_ring_empties_once_a_second_from_the_top_centre() {
+    assert_eq!(second_left(Duration::ZERO), 1.);
+    assert!((second_left(Duration::from_millis(250)) - 0.75).abs() < 1e-4);
+    assert!((second_left(Duration::from_millis(2750)) - 0.25).abs() < 1e-4);
+
+    let size = (110., 62.);
+    let full = capsule_outline((0., 0.), size, 1.);
+    assert_eq!(full.first().copied(), Some((55., 0.)));
+    let last = *full.last().unwrap();
+    assert!((last.0 - 55.).abs() < 0.5 && last.1.abs() < 0.5, "{last:?}");
+    // Every point lies on the capsule's outline.
+    for (x, y) in &full {
+        assert!(*x >= -0.01 && *x <= 110.01 && *y >= -0.01 && *y <= 62.01);
+    }
+    // Half way round is the bottom centre.
+    let half = *capsule_outline((0., 0.), size, 0.5).last().unwrap();
+    assert!((half.0 - 55.).abs() < 0.5 && (half.1 - 62.).abs() < 0.5, "{half:?}");
+    // A quarter is on the right end.
+    let quarter = *capsule_outline((0., 0.), size, 0.25).last().unwrap();
+    assert!(quarter.0 > 100., "{quarter:?}");
 }
 
 #[test]

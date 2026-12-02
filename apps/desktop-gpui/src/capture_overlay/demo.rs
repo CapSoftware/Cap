@@ -30,7 +30,7 @@ pub fn run(cx: &mut App) {
         drag(cx, (620., 380.), (1040., 660.), Modifiers::default(), true).await;
         pause(cx, 2500).await;
 
-        step("square selection with option held");
+        step("option grows the selection from its centre");
         arm_area(cx).await;
         glide(cx, (900., 300.), (700., 300.), 20, Modifiers::default()).await;
         let option = Modifiers {
