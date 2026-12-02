@@ -9,11 +9,13 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import so.cap.kit.ApiKeySession
+import so.cap.kit.AuthCallback
 import so.cap.kit.AuthConfig
 import so.cap.kit.CapApi
 import so.cap.kit.CapEnvironment
@@ -27,11 +29,14 @@ class SignInModelTest {
     private var server: LoopbackServer? = null
     private val sessions = mutableListOf<ApiKeySession>()
     private var saveFailure: IOException? = null
-    private val pending = mutableListOf<String?>()
-    private var restoredProvider: String? = null
+    private val pending = mutableListOf<SignInModel.Pending?>()
+    private var restored: SignInModel.Pending? = null
     private var saving: CompletableDeferred<Unit>? = null
     private val callback =
         "cap://auth?api_key=0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e&user_id=user_richie"
+    private val googleCouldNotFinish =
+        "Google sign-in couldn't finish in this browser. Install or turn on Chrome, " +
+            "or sign in with your email."
     private val session =
         """{"type":"api_key","apiKey":"0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e","userId":"user_richie"}"""
 
@@ -52,7 +57,7 @@ class SignInModelTest {
             api = CapApi(environment, "Cap-Android/test", credentials = { null }),
             scope = clock.scope,
             timeSource = clock.scheduler.timeSource,
-            pendingProvider = restoredProvider,
+            pending = restored,
             onProviderPending = { pending += it },
             onSession = { session ->
                 saving?.await()
@@ -335,11 +340,11 @@ class SignInModelTest {
     fun startingAProviderSignInGivesTheAddressToOpen() {
         val model = model { json("{}") }
 
-        val url = model.startProvider("google")
+        val url = checkNotNull(model.startProvider("google"))
 
         assertEquals(
             "${checkNotNull(server).origin}/api/mobile/session/request" +
-                "?redirectUri=cap%3A%2F%2Fauth&provider=google",
+                "?redirectUri=cap%3A%2F%2Fauth&provider=google&state=${AuthCallback.state(url)}",
             url,
         )
         assertEquals(SignInModel.Activity.Provider("google"), model.activity)
@@ -373,7 +378,7 @@ class SignInModelTest {
         val model = model { json("{}") }
         model.startProvider("google")
 
-        model.finishProvider(callback)
+        model.finishProvider(callback, fromAuthTab = true)
 
         assertEquals(
             listOf(ApiKeySession("0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e", "user_richie")),
@@ -385,15 +390,92 @@ class SignInModelTest {
 
     @Test
     fun aRestoredProviderSignInAcceptsItsCallback() {
-        restoredProvider = "google"
+        restored = SignInModel.Pending("google", "restored-state-0123456789")
         val model = model { json("{}") }
 
         assertEquals(SignInModel.Activity.Provider("google"), model.activity)
-        model.finishProvider(callback)
+        model.finishProvider("$callback&state=restored-state-0123456789", fromAuthTab = false)
 
         assertEquals(1, sessions.size)
         assertNull(model.activity)
-        assertEquals(listOf<String?>(null), pending)
+        assertEquals(listOf<SignInModel.Pending?>(null), pending)
+    }
+
+    @Test
+    fun aLinkIsAcceptedOnlyWithTheStateOfThePendingSignIn() {
+        val model = model { json("{}") }
+        val refused =
+            listOf(
+                callback,
+                "$callback&state=wrong-state-0123456789",
+                "cap://auth?error_description=Access%20denied",
+            )
+
+        for (link in refused) {
+            model.startProvider("google")
+            assertNull(model.finishProvider(link, fromAuthTab = false))
+            assertNull(model.activity)
+            assertEquals(googleCouldNotFinish, model.errorMessage)
+        }
+        assertTrue(sessions.isEmpty())
+
+        val state = checkNotNull(AuthCallback.state(checkNotNull(model.startProvider("google"))))
+        model.finishProvider("$callback&state=$state", fromAuthTab = false)
+
+        assertEquals(1, sessions.size)
+        assertNull(model.activity)
+        assertNull(model.finishProvider("$callback&state=$state", fromAuthTab = false))
+        assertEquals(1, sessions.size)
+    }
+
+    @Test
+    fun aRefusedLinkEndsTheSignInAndNamesTheProvider() {
+        val model = model { json("{}") }
+        model.startProvider("apple")
+
+        assertNull(model.finishProvider(callback, fromAuthTab = false))
+
+        assertNull(model.activity)
+        assertEquals(
+            "Apple sign-in couldn't finish in this browser. Install or turn on Chrome, " +
+                "or sign in with your email.",
+            model.errorMessage,
+        )
+        assertEquals("apple", pending.first()?.provider)
+        assertNull(pending.last())
+        assertNull(model.finishProvider(callback, fromAuthTab = true))
+        assertTrue(sessions.isEmpty())
+    }
+
+    @Test
+    fun aLinkWithNoProviderSignInPendingSaysNothing() {
+        val model = model { json("{}") }
+
+        assertNull(model.finishProvider(callback, fromAuthTab = false))
+        assertNull(model.finishProvider("$callback&state=wrong-state-0123456789", false))
+
+        assertNull(model.activity)
+        assertNull(model.errorMessage)
+        assertTrue(pending.isEmpty())
+    }
+
+    @Test
+    fun eachProviderSignInSendsAFreshStateAndReportsIt() {
+        val model = model { json("{}") }
+        val first = checkNotNull(AuthCallback.state(checkNotNull(model.startProvider("google"))))
+        model.cancelProvider()
+        val second = checkNotNull(AuthCallback.state(checkNotNull(model.startProvider("google"))))
+
+        assertNotEquals(first, second)
+        assertTrue(second, Regex("[A-Za-z0-9_-]{32}").matches(second))
+        assertEquals(
+            listOf(
+                SignInModel.Pending("google", first),
+                null,
+                SignInModel.Pending("google", second),
+            ),
+            pending,
+        )
     }
 
     @Test
@@ -405,19 +487,22 @@ class SignInModelTest {
         model.startProvider("apple")
         model.failProvider()
         model.startProvider("google")
-        model.finishProvider("cap://auth?error_description=Access%20denied")
+        model.finishProvider("cap://auth?error_description=Access%20denied", fromAuthTab = true)
         model.cancelProvider()
         model.failProvider()
 
-        assertEquals(listOf("google", null, "apple", null, "google", null), pending)
+        assertEquals(
+            listOf("google", null, "apple", null, "google", null),
+            pending.map { it?.provider },
+        )
     }
 
     @Test
     fun aCallbackWithNoProviderSignInPendingIsIgnored() {
         val model = model { json("{}") }
 
-        model.finishProvider(callback)
-        model.finishProvider("cap://auth?error_description=Access%20denied")
+        model.finishProvider(callback, fromAuthTab = true)
+        model.finishProvider("cap://auth?error_description=Access%20denied", fromAuthTab = true)
 
         assertTrue(sessions.isEmpty())
         assertNull(model.errorMessage)
@@ -428,8 +513,8 @@ class SignInModelTest {
         val model = model { json("{}") }
         model.startProvider("google")
 
-        model.finishProvider(callback)
-        model.finishProvider(callback)
+        model.finishProvider(callback, fromAuthTab = true)
+        model.finishProvider(callback, fromAuthTab = true)
 
         assertEquals(1, sessions.size)
     }
@@ -441,9 +526,9 @@ class SignInModelTest {
         val model = model { json("{}") }
         model.startProvider("google")
 
-        val finishing = checkNotNull(model.finishProvider(callback))
+        val finishing = checkNotNull(model.finishProvider(callback, fromAuthTab = true))
         assertEquals(SignInModel.Activity.Verifying, model.activity)
-        assertNull(model.finishProvider(callback))
+        assertNull(model.finishProvider(callback, fromAuthTab = true))
         model.cancelProvider()
         assertNull(model.startProvider("apple"))
         assertEquals(SignInModel.Activity.Verifying, model.activity)
@@ -464,7 +549,7 @@ class SignInModelTest {
         model.cancelProvider()
         assertNull(model.activity)
         assertNull(model.errorMessage)
-        model.finishProvider(callback)
+        model.finishProvider(callback, fromAuthTab = true)
 
         assertTrue(sessions.isEmpty())
     }
@@ -474,7 +559,7 @@ class SignInModelTest {
         val model = model { json("{}") }
         model.startProvider("google")
 
-        model.finishProvider("cap://auth?error_description=Access%20denied")
+        model.finishProvider("cap://auth?error_description=Access%20denied", fromAuthTab = true)
 
         assertEquals("Access denied", model.errorMessage)
         assertNull(model.activity)
@@ -486,7 +571,7 @@ class SignInModelTest {
         val model = model { json("{}") }
         model.startProvider("google")
 
-        model.finishProvider("cap://auth?api_key=nope&user_id=user_richie")
+        model.finishProvider("cap://auth?api_key=nope&user_id=user_richie", fromAuthTab = true)
 
         assertEquals("Sign in did not return a Cap session. Try again.", model.errorMessage)
         assertNull(model.activity)
@@ -499,7 +584,7 @@ class SignInModelTest {
         val model = model { json("{}") }
         model.startProvider("google")
 
-        model.finishProvider(callback)
+        model.finishProvider(callback, fromAuthTab = true)
 
         assertEquals("Cap couldn't save your session securely. Try again.", model.errorMessage)
         assertNull(model.activity)

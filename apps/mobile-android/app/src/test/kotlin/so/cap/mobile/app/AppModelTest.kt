@@ -21,6 +21,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import so.cap.kit.ApiKeySession
+import so.cap.kit.AuthCallback
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
@@ -191,23 +192,60 @@ class AppModelTest {
     fun anAuthCallbackSignsInWhileAProviderSignInIsPending() = runBlocking {
         val files = SessionFiles(folder.root)
         val model = model(files.vault())
-        (model.phase.value as Phase.SignedOut).signIn.startProvider("google")
+        val url = checkNotNull(signIn(model).startProvider("google"))
 
-        checkNotNull(model.open(callback)).join()
+        checkNotNull(model.open("$callback&state=${AuthCallback.state(url)}")).join()
 
         assertEquals(Phase.SignedIn(credentials), model.phase.value)
         assertEquals(credentials, files.store().load())
     }
 
     @Test
+    fun anAuthTabResultIsTrustedButALinkNeedsTheState() = runBlocking {
+        val files = SessionFiles(folder.root)
+        val model = model(files.vault())
+        for (link in listOf(callback, "$callback&state=wrong-state-0123456789")) {
+            signIn(model).startProvider("google")
+            assertNull(model.open(link))
+            assertNull(signIn(model).activity)
+            assertEquals(
+                "Google sign-in couldn't finish in this browser. Install or turn on Chrome, " +
+                    "or sign in with your email.",
+                signIn(model).errorMessage,
+            )
+        }
+        assertNull(files.store().load())
+
+        signIn(model).startProvider("google")
+        checkNotNull(model.finishAuthTab(callback)).join()
+
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
+        assertEquals(credentials, files.store().load())
+        assertTrue(saved.keys().isEmpty())
+    }
+
+    @Test
+    fun aSavedProviderWithoutAStateIsNotRestored() {
+        saved["pendingProvider"] = "google"
+        saved["pendingProviderSince"] = wallClock
+
+        val model = model(SessionFiles(folder.root).vault())
+        model.open(callback)
+
+        assertNull(signIn(model).activity)
+        assertTrue(model.phase.value is Phase.SignedOut)
+        assertTrue(saved.keys().isEmpty())
+    }
+
+    @Test
     fun aProviderSignInSurvivesTheProcessBeingRecreated() = runBlocking {
         val files = SessionFiles(folder.root)
-        signIn(model(files.vault())).startProvider("google")
+        val url = checkNotNull(signIn(model(files.vault())).startProvider("google"))
         wallClock += 9.minutes.inWholeMilliseconds
 
         val recreated = model(files.vault())
         assertEquals(SignInModel.Activity.Provider("google"), signIn(recreated).activity)
-        checkNotNull(recreated.open(callback)).join()
+        checkNotNull(recreated.open("$callback&state=${AuthCallback.state(url)}")).join()
 
         assertEquals(Phase.SignedIn(credentials), recreated.phase.value)
         assertEquals(credentials, files.store().load())
@@ -217,11 +255,11 @@ class AppModelTest {
     @Test
     fun aProviderSignInOlderThanTenMinutesIsNotRestored() {
         val files = SessionFiles(folder.root)
-        signIn(model(files.vault())).startProvider("google")
+        val url = checkNotNull(signIn(model(files.vault())).startProvider("google"))
         wallClock += 10.minutes.inWholeMilliseconds + 1
 
         val recreated = model(files.vault())
-        recreated.open(callback)
+        recreated.open("$callback&state=${AuthCallback.state(url)}")
 
         assertNull(signIn(recreated).activity)
         assertTrue(recreated.phase.value is Phase.SignedOut)
@@ -246,8 +284,9 @@ class AppModelTest {
         val model = model(SessionFiles(folder.root).vault())
         val signIn = signIn(model)
 
-        signIn.startProvider("google")
+        val url = checkNotNull(signIn.startProvider("google"))
         assertEquals("google", saved.get<String>("pendingProvider"))
+        assertEquals(AuthCallback.state(url), saved.get<String>("pendingProviderState"))
         assertEquals(wallClock, saved.get<Long>("pendingProviderSince"))
         signIn.cancelProvider()
         assertTrue(saved.keys().isEmpty())
@@ -257,7 +296,7 @@ class AppModelTest {
         assertTrue(saved.keys().isEmpty())
 
         signIn.startProvider("google")
-        model.open("cap://auth?error_description=Access%20denied")
+        model.finishAuthTab("cap://auth?error_description=Access%20denied")
         assertTrue(saved.keys().isEmpty())
         assertNull(model(SessionFiles(folder.root).vault()).let(::signIn).activity)
     }

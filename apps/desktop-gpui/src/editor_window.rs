@@ -686,6 +686,16 @@ pub(crate) enum ArrivingFrame {
     Rgba(RenderedFrame),
 }
 
+/// Whether the preview goes up as one image per frame rather than through
+/// the streamed texture: on Windows drawing on the CPU (WARP), where the
+/// streamed preview played slower than the image path. Linux on llvmpipe
+/// measured no difference and keeps the stream.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn preview_as_image(specs: Option<gpui::GpuSpecs>) -> bool {
+    cfg!(target_os = "windows")
+        && specs.is_some_and(|specs| crate::onboarding_window::draws_on_cpu(&specs))
+}
+
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn frame_can_stream(frame: &RenderedFrame) -> bool {
     let stride = frame.padded_bytes_per_row as usize;
@@ -14599,7 +14609,6 @@ pub(crate) fn surface_preview_frame(frame: cap_rendering::SurfaceFrame) -> Edito
 
 /// [`frame_image`], timed. The pump calls this so the CPU conversion's cost is
 /// a number rather than a hunch.
-#[cfg(target_os = "macos")]
 pub fn frame_image_timed(frame: &RenderedFrame, stats: &PumpStats) -> Option<Arc<RenderImage>> {
     let started = Instant::now();
     let image = frame_image(frame);
@@ -18390,6 +18399,35 @@ mod tests {
             assert_eq!(current.generation(), shown.generation());
             assert_eq!(current.bytes(), shown.bytes());
         }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn only_windows_on_the_cpu_takes_the_preview_as_images() {
+        let specs = |software: bool, name: &str| {
+            Some(gpui::GpuSpecs {
+                is_software_emulated: software,
+                device_name: name.into(),
+                driver_name: String::new(),
+                driver_info: String::new(),
+            })
+        };
+        let windows = cfg!(target_os = "windows");
+        assert_eq!(
+            preview_as_image(specs(false, "Microsoft Basic Render Driver")),
+            windows
+        );
+        assert_eq!(
+            preview_as_image(specs(true, "Microsoft Basic Render Driver")),
+            windows
+        );
+        assert_eq!(
+            preview_as_image(specs(true, "llvmpipe (LLVM 20.1.2, 256 bits)")),
+            windows
+        );
+        assert!(!preview_as_image(specs(false, "NVIDIA GeForce RTX 4090")));
+        assert!(!preview_as_image(specs(false, "AMD Radeon(TM) Graphics")));
+        assert!(!preview_as_image(None));
     }
 }
 
