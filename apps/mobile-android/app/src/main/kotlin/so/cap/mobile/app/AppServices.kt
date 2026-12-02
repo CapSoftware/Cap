@@ -52,7 +52,7 @@ class AppServices(
     val images: ImageLoader =
         imageLoader(
             context,
-            imageHttpClient(ImageRequestInterceptor(environment) { vault.credentials?.apiKey }),
+            imageHttpClient(ImageRequestInterceptor(environment, headers = api::mediaHeaders)),
             imageCache,
         )
 
