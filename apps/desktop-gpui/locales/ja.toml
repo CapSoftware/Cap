@@ -3557,7 +3557,7 @@ zoom_to_range = "範囲にズーム"
 
 [editor.window.transport]
 select = "選択"
-select_tooltip = "タイムライン上をドラッグして範囲を選択します。Escで終了。"
+select_tooltip = "ドラッグして選択。Escで終了。"
 done_splitting = "分割を終了"
 enhance = "画質向上"
 enhance_card_body = "AIモデルで各フレームの小さな文字や細部をくっきりさせ、拡大や縮小をしても動画を鮮明に保ちます。"

@@ -1,11 +1,13 @@
-//! The timeline tools long-form editing needs: zoom to fit, an in/out range
-//! (marked with I and O, or dragged out with the Select tool), ripple delete
-//! of that range, trim to playhead (Q and W), and a right-click menu that
-//! lists every one of them with its key.
+//! The timeline tools long-form editing needs: zoom to fit, a marquee, an
+//! in/out range, ripple delete of that range, trim to playhead (Q and W), and
+//! a right-click menu that lists every one of them with its key.
 //!
-//! The range lives in output seconds, like the playhead, and spans every
-//! track. Deleting it cuts the footage and closes the gap, and the overlay
-//! tracks move with the cut the same way they do for any other cut.
+//! One drag, one rule. A marquee that touches the video selects that stretch
+//! of time: the range, which lives in output seconds like the playhead and
+//! spans every track. Deleting it cuts the footage and closes the gap, and
+//! the overlay tracks move with the cut the same way they do for any other
+//! cut. A marquee drawn over effect rows only selects the segments it touches
+//! there, across as many rows as it covers.
 
 use super::*;
 use crate::editor_edits::{OutputRangeCut, RangeCut, TrimSide};
@@ -25,6 +27,20 @@ pub(super) struct RangeState {
     /// The view before zoom to fit, so pressing it again goes back.
     pub(super) before_fit: Option<Transform>,
     pub(super) menu: Option<TimelineMenu>,
+    /// Segments a marquee picked up on more than one track, one selection
+    /// per track. A marquee on one track becomes the ordinary selection.
+    pub(super) group: Vec<Selection>,
+    /// The box being dragged over effect rows: its time span and its window
+    /// y span. Drawn only while the drag lasts.
+    marquee: Option<Marquee>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Marquee {
+    start: f64,
+    end: f64,
+    top: f32,
+    bottom: f32,
 }
 
 impl RangeState {
@@ -99,6 +115,7 @@ impl EditorWindow {
             "backspace" | "delete"
                 if !command
                     && self.selection.is_none()
+                    && self.range.group.is_empty()
                     && self.range.range(self.total_duration()).is_some() =>
             {
                 self.delete_range(window, cx);
@@ -163,42 +180,164 @@ impl EditorWindow {
     }
 
     /// A press that started on bare timeline (or anywhere, with the Select
-    /// tool on, or on the ruler with Cmd held) has become a drag: the range
-    /// runs from where it started to the pointer.
-    pub(super) fn begin_range_drag(&mut self, anchor: f64, cx: &mut Context<Self>) {
-        self.scrub = Some(Scrub::Range { anchor });
-        if self.selection.is_some() {
-            self.set_selection(None, cx);
-        }
+    /// tool on, or on the ruler with Cmd held) has become a drag.
+    pub(super) fn begin_range_drag(
+        &mut self,
+        anchor: f64,
+        anchor_y: Option<f32>,
+        cx: &mut Context<Self>,
+    ) {
+        self.scrub = Some(Scrub::Range { anchor, anchor_y });
+        self.set_selection(None, cx);
         self.range.set(anchor, anchor);
         self.view.preview_time = None;
     }
 
+    /// The marquee moved. Touching the video row (or no row at all, or the
+    /// ruler) makes it a range of time; over effect rows only, it selects
+    /// the segments it touches there.
     pub(super) fn update_range_drag(
         &mut self,
-        anchor: f64,
-        time: f64,
+        (anchor, anchor_y): (f64, Option<f32>),
+        (time, y): (f64, f32),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.range.set(anchor, time);
+        let (start, end) = (anchor.min(time), anchor.max(time));
+        let rows = anchor_y.map(|anchor_y| self.rows_between(anchor_y.min(y), anchor_y.max(y)));
+        let effects_only = rows.as_ref().is_some_and(|rows| {
+            !rows.is_empty() && rows.iter().all(|row| row.kind != TrackKind::Clip)
+        });
+        let had_group = !self.range.group.is_empty();
+        if effects_only {
+            self.range.clear();
+            let group = rows
+                .map(|rows| self.segments_in(&rows, start, end))
+                .unwrap_or_default();
+            self.range.group = group;
+            self.range.marquee = anchor_y.map(|anchor_y| Marquee {
+                start,
+                end,
+                top: anchor_y.min(y),
+                bottom: anchor_y.max(y),
+            });
+        } else {
+            self.range.group.clear();
+            self.range.marquee = None;
+            self.range.set(anchor, time);
+        }
+        if had_group || !self.range.group.is_empty() {
+            self.timeline_view.update(cx, |_, cx| cx.notify());
+        }
         self.range_changed(window, cx);
     }
 
     pub(super) fn finish_range_drag(&mut self, cx: &mut Context<Self>) {
         let total = self.total_duration();
-        match self.range.range(total) {
-            Some((start, end)) => tracing::info!(
-                start = format!("{start:.3}"),
-                end = format!("{end:.3}"),
-                "timeline range selected"
-            ),
-            None => {
-                self.range.clear();
+        self.range.marquee = None;
+        if !self.range.group.is_empty() {
+            self.range.clear();
+            let picked = self
+                .range
+                .group
+                .iter()
+                .map(|selection| (selection.track, selection.indices.len()))
+                .collect::<Vec<_>>();
+            tracing::info!(picked = ?picked, "timeline marquee selected");
+            // One track: hand it to the ordinary selection, so the sidebar
+            // and every per-segment shortcut see it.
+            if self.range.group.len() == 1 {
+                let selection = self.range.group.pop();
+                self.set_selection(selection, cx);
+            }
+            self.timeline_view.update(cx, |_, cx| cx.notify());
+        } else {
+            match self.range.range(total) {
+                Some((start, end)) => tracing::info!(
+                    start = format!("{start:.3}"),
+                    end = format!("{end:.3}"),
+                    "timeline range selected"
+                ),
+                None => {
+                    self.range.clear();
+                }
             }
         }
         self.invalidate_playhead_layer(cx);
         cx.notify();
+    }
+
+    /// The track rows a window y span crosses, top to bottom.
+    fn rows_between(&self, top: f32, bottom: f32) -> Vec<TrackRow> {
+        let bounds = self.timeline_scroll.bounds();
+        let origin = f32::from(bounds.top()) + f32::from(self.timeline_scroll.offset().y);
+        let height = self.timeline.track_height();
+        let stride = height + TRACK_ROW_GAP;
+        self.timeline
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                let row_top = origin + *index as f32 * stride;
+                row_top < bottom && row_top + height > top
+            })
+            .map(|(_, row)| *row)
+            .collect()
+    }
+
+    /// Every segment on `rows` that overlaps `start..end`, one selection per
+    /// track, in timeline order.
+    fn segments_in(&self, rows: &[TrackRow], start: f64, end: f64) -> Vec<Selection> {
+        let mut group: Vec<Selection> = Vec::new();
+        for row in rows {
+            let indices = self
+                .timeline
+                .segments(row.kind)
+                .iter()
+                .enumerate()
+                .filter(|(_, segment)| {
+                    segment.lane == row.lane && segment.start < end && segment.end > start
+                })
+                .map(|(index, _)| index);
+            for index in indices {
+                match group
+                    .iter_mut()
+                    .find(|selection| selection.track == row.kind)
+                {
+                    Some(selection) => selection.indices.push(index),
+                    None => group.push(Selection::single(row.kind, index)),
+                }
+            }
+        }
+        group
+    }
+
+    /// Deletes every segment a marquee picked up across tracks, as one undo
+    /// step.
+    pub(super) fn delete_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let group = std::mem::take(&mut self.range.group);
+        let deleted = self.edit_timeline_project(
+            |project| {
+                let mut any = false;
+                for selection in &group {
+                    any |= if selection.track == TrackKind::Caption {
+                        delete_caption_segments(project, &selection.indices)
+                    } else {
+                        project.timeline.as_mut().is_some_and(|timeline| {
+                            edits::delete_segments(timeline, selection.track, &selection.indices)
+                        })
+                    };
+                }
+                any
+            },
+            window,
+            cx,
+        );
+        tracing::info!(tracks = group.len(), deleted, "timeline marquee delete");
+        if deleted {
+            self.note_edit("delete-group", None);
+        }
+        self.timeline_view.update(cx, |_, cx| cx.notify());
     }
 
     /// Cuts the range out of the video and closes the gap. All or nothing:
@@ -468,6 +607,42 @@ impl EditorWindow {
         )
     }
 
+    /// The marquee over effect rows while it is dragged: a soft accent box.
+    /// Its window y is mapped into the overlay layer, whose top sits the
+    /// ruler and the header gap above the first row.
+    pub(super) fn render_marquee(&self, viewport_width: f32) -> Option<gpui::AnyElement> {
+        let marquee = self.range.marquee?;
+        let content = timeline::content_width(viewport_width);
+        let secs_per_pixel = self.view.transform.secs_per_pixel(content);
+        let x0 = (((marquee.start - self.view.transform.position) / secs_per_pixel) as f32)
+            .clamp(0., content);
+        let x1 = (((marquee.end - self.view.transform.position) / secs_per_pixel) as f32)
+            .clamp(0., content);
+        let bounds = self.timeline_scroll.bounds();
+        let rows_top = f32::from(bounds.top());
+        let layer_top = rows_top
+            - (TIMELINE_TOP_PADDING + TIMELINE_HEADER_HEIGHT + timeline::TIMELINE_HEADER_GAP);
+        let top = marquee.top.max(rows_top) - layer_top;
+        let bottom = marquee.bottom.min(f32::from(bounds.bottom())) - layer_top;
+        if !(x0.is_finite() && x1.is_finite()) || bottom <= top {
+            return None;
+        }
+        let accent = Hsla::from(self.theme.editor.accent);
+        Some(
+            div()
+                .absolute()
+                .left(px(TIMELINE_PADDING + TRACK_GUTTER + x0))
+                .w(px((x1 - x0).max(1.)))
+                .top(px(top))
+                .h(px(bottom - top))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(accent.opacity(0.8))
+                .bg(accent.opacity(0.1))
+                .into_any_element(),
+        )
+    }
+
     /// The Select tool's toggle, next to Split in the transport bar.
     pub(super) fn render_range_tool_button(
         &self,
@@ -585,10 +760,11 @@ impl EditorWindow {
             edits::clip_at_output(timeline, self.view.preview_time.unwrap_or(self.playhead))
                 .is_some()
         });
-        let selected = self
-            .selection
-            .as_ref()
-            .is_some_and(|selection| selection.track != TrackKind::Clip);
+        let selected = !self.range.group.is_empty()
+            || self
+                .selection
+                .as_ref()
+                .is_some_and(|selection| selection.track != TrackKind::Clip);
         let divider = || div().h(px(1.)).bg(Hsla::from(theme.editor.line));
         let hint = tr::editor::window::timeline_menu::playhead_hint();
         let row = |id: &'static str,
@@ -841,6 +1017,9 @@ pub(super) enum TimelineCommand {
     ZoomIn,
     ZoomOut,
     ZoomToFit,
+    Undo,
+    Redo,
+    SelectAll,
 }
 
 impl EditorWindow {
@@ -853,6 +1032,8 @@ impl EditorWindow {
         // A shortcut typed into a field is the field's, never the timeline's.
         if !self.visual_ready() || self.transport.is_none() || ui::text_input_has_focus(window, cx)
         {
+            // Not ours: let the action carry on to whoever else wants it.
+            cx.propagate();
             return;
         }
         tracing::info!(command = ?command, "timeline command");
@@ -869,6 +1050,9 @@ impl EditorWindow {
             TimelineCommand::ZoomIn => self.zoom_by(1. / 1.1, self.playhead, cx),
             TimelineCommand::ZoomOut => self.zoom_by(1.1, self.playhead, cx),
             TimelineCommand::ZoomToFit => self.zoom_to_fit(window, cx),
+            TimelineCommand::Undo => self.undo(window, cx),
+            TimelineCommand::Redo => self.redo(window, cx),
+            TimelineCommand::SelectAll => self.select_all_on_track(cx),
         }
         window.refresh();
     }
@@ -903,7 +1087,17 @@ impl EditorWindow {
         let root = on!(root, action::SelectRangeTool, TimelineCommand::SelectTool);
         let root = on!(root, action::ZoomIn, TimelineCommand::ZoomIn);
         let root = on!(root, action::ZoomOut, TimelineCommand::ZoomOut);
-        on!(root, action::ZoomToFit, TimelineCommand::ZoomToFit)
+        let root = on!(root, action::ZoomToFit, TimelineCommand::ZoomToFit);
+        // The Edit menu's Undo, Redo and Select All carry the text field's
+        // actions. A focused field handles them first; with none focused
+        // they reach the editor and act on the project and the timeline.
+        let root = on!(root, crate::ui::text_input::Undo, TimelineCommand::Undo);
+        let root = on!(root, crate::ui::text_input::Redo, TimelineCommand::Redo);
+        on!(
+            root,
+            crate::ui::text_input::SelectAll,
+            TimelineCommand::SelectAll
+        )
     }
 }
 

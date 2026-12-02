@@ -1881,10 +1881,13 @@ enum Scrub {
     Press {
         time: f64,
         x: f32,
+        y: f32,
     },
-    /// A drag marking a range from `anchor` to the pointer.
+    /// A marquee from `anchor` to the pointer. `anchor_y` is where it began
+    /// over the tracks; a drag along the ruler has none and marks time only.
     Range {
         anchor: f64,
+        anchor_y: Option<f32>,
     },
 }
 
@@ -5329,6 +5332,9 @@ impl EditorWindow {
                     self.set_range_mode(false, cx);
                 } else if self.split_mode {
                     self.toggle_split_mode(cx);
+                } else if !self.range.group.is_empty() {
+                    self.set_selection(None, cx);
+                    self.note_edit("deselect", None);
                 } else if self.timeline_range().is_some() {
                     self.clear_range(window, cx);
                 } else if self.selection.is_some() {
@@ -5781,7 +5787,7 @@ impl EditorWindow {
         if ruler && (event.modifiers.platform || event.modifiers.control) {
             // Cmd-drag along the ruler sweeps out a range without changing
             // tools.
-            self.begin_range_drag(time, cx);
+            self.begin_range_drag(time, None, cx);
             self.invalidate_playhead_layer(cx);
         } else if ruler {
             // `applyScrub()` runs immediately on mousedown.
@@ -5791,6 +5797,7 @@ impl EditorWindow {
             self.scrub = Some(Scrub::Press {
                 time,
                 x: f32::from(event.position.x),
+                y: f32::from(event.position.y),
             });
         }
         cx.notify();
@@ -5815,19 +5822,34 @@ impl EditorWindow {
             // the marquee a click-to-seek never needed. Not when the press
             // also armed a segment drag: an empty zoom or 3D lane creates a
             // segment from the same press, and that drag owns it.
-            Some(Scrub::Press { time, x: press_x })
-                if self.drag.is_none()
-                    && (f32::from(event.position.x) - press_x).abs()
-                        >= timeline_tools::RANGE_DRAG_PX =>
+            Some(Scrub::Press {
+                time,
+                x: press_x,
+                y: press_y,
+            }) if self.drag.is_none()
+                && (f32::from(event.position.x) - press_x)
+                    .abs()
+                    .max((f32::from(event.position.y) - press_y).abs())
+                    >= timeline_tools::RANGE_DRAG_PX =>
             {
-                self.begin_range_drag(time, cx);
+                self.begin_range_drag(time, Some(press_y), cx);
                 let current = self.time_at(x, viewport_width);
-                self.update_range_drag(time, current, window, cx);
+                self.update_range_drag(
+                    (time, Some(press_y)),
+                    (current, f32::from(event.position.y)),
+                    window,
+                    cx,
+                );
                 return;
             }
-            Some(Scrub::Range { anchor }) => {
+            Some(Scrub::Range { anchor, anchor_y }) => {
                 let current = self.time_at(x, viewport_width);
-                self.update_range_drag(anchor, current, window, cx);
+                self.update_range_drag(
+                    (anchor, anchor_y),
+                    (current, f32::from(event.position.y)),
+                    window,
+                    cx,
+                );
                 return;
             }
             _ => return,
@@ -5929,6 +5951,11 @@ impl EditorWindow {
 
     /// `setEditorState("timeline", "selection", ...)`.
     pub(crate) fn set_selection(&mut self, selection: Option<Selection>, cx: &mut Context<Self>) {
+        // Any other selection replaces a marquee across tracks.
+        if !self.range.group.is_empty() {
+            self.range.group.clear();
+            self.timeline_view.update(cx, |_, cx| cx.notify());
+        }
         self.follow_selection_to_style(selection.as_ref(), cx);
         if self.selection != selection {
             self.text_menu = None;
@@ -8343,6 +8370,10 @@ impl EditorWindow {
         if let Some(popover) = self.transition_popover.take() {
             self.set_clip_transition(popover.index, None, window, cx);
             cx.notify();
+            return;
+        }
+        if !self.range.group.is_empty() {
+            self.delete_group(window, cx);
             return;
         }
         let Some(selection) = self.selection.clone() else {
@@ -11602,25 +11633,19 @@ impl EditorWindow {
             )
             .child(divider())
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(
-                        clip_menu_toggle_row(
-                            &theme,
-                            "clip-menu-hide-cursor",
-                            "icons/mouse-pointer-ban.svg",
-                            tr::editor::window::clip_menu::hide_cursor(),
-                            tr::editor::window::clip_menu::hide_cursor_description(),
-                            cursor_hidden,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.set_clip_hide_cursor(index, !cursor_hidden, window, cx);
-                            },
-                        )),
-                    ),
+                div().flex().flex_col().gap(px(4.)).child(
+                    clip_menu_toggle_row(
+                        &theme,
+                        "clip-menu-hide-cursor",
+                        "icons/mouse-pointer-ban.svg",
+                        tr::editor::window::clip_menu::hide_cursor(),
+                        tr::editor::window::clip_menu::hide_cursor_description(),
+                        cursor_hidden,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_clip_hide_cursor(index, !cursor_hidden, window, cx);
+                    })),
+                ),
             )
             // The transition sits with the cursor toggle: both are about how
             // this clip plays, not what it sounds like.
@@ -13914,6 +13939,7 @@ impl EditorWindow {
             // while paused and while the pointer is over the content
             // column.
             .children(self.render_range_band(viewport_width))
+            .children(self.render_marquee(viewport_width))
             .children(
                 ghost_x
                     .filter(|_| !self.markers.mode)
@@ -14129,8 +14155,11 @@ impl EditorWindow {
         let model = display.as_ref().unwrap_or(&self.timeline);
         let ui = timeline::SegmentUi {
             selection: self.selection.as_ref(),
+            group: &self.range.group,
             split_mode: self.split_mode,
-            marker_mode: self.markers.mode,
+            // The Select tool claims a press the same way marker mode does,
+            // so it hides the trim handles and create ghosts too.
+            marker_mode: self.markers.mode || self.range.mode,
             hovered: self.hovered_segment,
             dragging: self.drag.is_some(),
             audio_picker_lane: match self.audio_picker {

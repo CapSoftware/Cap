@@ -3557,7 +3557,7 @@ zoom_to_range = "Auf Bereich zoomen"
 
 [editor.window.transport]
 select = "Auswählen"
-select_tooltip = "Ziehen Sie über die Zeitleiste, um einen Bereich auszuwählen. Esc zum Beenden."
+select_tooltip = "Ziehen zum Auswählen. Esc zum Beenden."
 done_splitting = "Teilen beenden"
 enhance = "Verbessern"
 enhance_card_body = "Nutzt ein KI-Modell, um kleinen Text und feine Details in jedem Frame zu schärfen, damit dein Video auch vergrößert oder verkleinert scharf bleibt."

@@ -3557,7 +3557,7 @@ zoom_to_range = "Acercar al rango"
 
 [editor.window.transport]
 select = "Seleccionar"
-select_tooltip = "Arrastra sobre la línea de tiempo para seleccionar un rango. Esc para terminar."
+select_tooltip = "Arrastra para seleccionar. Esc para terminar."
 done_splitting = "Terminar de dividir"
 enhance = "Mejorar"
 enhance_card_body = "Usa un modelo de IA para hacer más nítidos el texto pequeño y los detalles finos de cada fotograma, para que tu vídeo se vea claro al ampliarlo o reducirlo."

@@ -3557,7 +3557,7 @@ zoom_to_range = "缩放到范围"
 
 [editor.window.transport]
 select = "选择"
-select_tooltip = "在时间线上拖动以选择一个范围。按 Esc 结束。"
+select_tooltip = "拖动以选择。按 Esc 结束。"
 done_splitting = "完成拆分"
 enhance = "增强"
 enhance_card_body = "使用 AI 模型让每一帧中的小字和细节更清晰，放大或缩小时视频依然清楚。"

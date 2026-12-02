@@ -3559,7 +3559,7 @@ zoom_to_range = "Zoom to range"
 
 [editor.window.transport]
 select = "Select"
-select_tooltip = "Drag across the timeline to select a range. Esc to finish."
+select_tooltip = "Drag to select. Esc to finish."
 done_splitting = "Done splitting"
 enhance = "Enhance"
 enhance_card_body = "Uses an AI model to sharpen small text and fine detail in every frame, so your video stays crisp when it is zoomed in or scaled down."

@@ -1605,7 +1605,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::window::transport::select(), "Select"),
         (
             tr::editor::window::transport::select_tooltip(),
-            "Drag across the timeline to select a range. Esc to finish.",
+            "Drag to select. Esc to finish.",
         ),
         (tr::editor::window::transport::zoom_in(), "Zoom in"),
         (tr::editor::window::transport::zoom_out(), "Zoom out"),
