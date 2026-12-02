@@ -66,6 +66,7 @@ import so.cap.kit.StudioProject
 import so.cap.kit.StudioRect
 import so.cap.kit.StudioSize
 import so.cap.mobile.R
+import so.cap.mobile.features.edit.cameraWaits
 
 sealed interface StudioExportResult {
     data class Done(val file: File) : StudioExportResult
@@ -387,7 +388,9 @@ private class CameraCutout(private val project: StudioProject, private val outpu
         CameraCutoutProgram(useHdr) { timeUs ->
             val seconds = timeUs / MICROS
             val track = project.recording.camera
-            if (track == null || seconds < project.recording.cameraOffset)
+            if (
+                track == null || cameraWaits(project.clips, project.recording.cameraOffset, seconds)
+            )
                 return@CameraCutoutProgram NO_HOLE
             val zoom = StudioLayout.zoom(project.zoomSegments, seconds)
             val rect = StudioLayout.camera(project.camera, track, output, zoom.progress)

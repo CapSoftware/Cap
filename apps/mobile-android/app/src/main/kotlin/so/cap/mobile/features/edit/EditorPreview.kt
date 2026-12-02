@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -17,6 +18,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +31,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import so.cap.kit.EditRange
 import so.cap.kit.EditTimeline
 
 @OptIn(UnstableApi::class)
@@ -55,6 +59,11 @@ class EditorPreview(
 
     var videoAspect by mutableFloatStateOf(9f / 16f)
         private set
+
+    var cameraShown by mutableStateOf(true)
+        private set
+
+    private var cameraClips = emptyList<CameraClip>()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var ticker: Job? = null
@@ -117,34 +126,43 @@ class EditorPreview(
         val (index, offset) = timeline.locate(output) ?: return
         shown = timeline
         player.setSeekParameters(SeekParameters.EXACT)
-        player.setMediaItems(clipped(timeline, url, 0.0), index, millis(offset))
+        player.setMediaItems(clipped(timeline, url), index, millis(offset))
         player.prepare()
         cameraPlayer?.let { camera ->
+            cameraClips = cameraClips(timeline, cameraOffset)
             camera.setSeekParameters(SeekParameters.EXACT)
             camera.setMediaItems(
-                clipped(timeline, cameraUrl ?: url, cameraOffset),
+                cameraClips.map { clipped(cameraUrl ?: url, it.startMs, it.endMs) },
                 index,
-                millis(offset),
+                cameraPosition(index, millis(offset)).coerceAtLeast(0),
             )
             camera.prepare()
+            cameraShown = cameraPosition(index, millis(offset)) >= 0
         }
     }
 
-    private fun clipped(timeline: EditTimeline, uri: String, shift: Double): List<MediaItem> =
+    private fun clipped(timeline: EditTimeline, uri: String): List<MediaItem> =
         timeline.clips.map { clip ->
-            val end =
-                if (clip.end >= timeline.sourceDuration) C.TIME_END_OF_SOURCE
-                else millis(maxOf(0.0, clip.end - shift))
-            MediaItem.Builder()
-                .setUri(uri)
-                .setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionMs(millis(maxOf(0.0, clip.start - shift)))
-                        .setEndPositionMs(end)
-                        .build()
-                )
-                .build()
+            clipped(
+                uri,
+                millis(clip.start),
+                if (clip.end >= timeline.sourceDuration) null else millis(clip.end),
+            )
         }
+
+    private fun clipped(uri: String, startMs: Long, endMs: Long?): MediaItem =
+        MediaItem.Builder()
+            .setUri(uri)
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(startMs)
+                    .setEndPositionMs(endMs ?: C.TIME_END_OF_SOURCE)
+                    .build()
+            )
+            .build()
+
+    private fun cameraPosition(index: Int, positionMs: Long): Long =
+        positionMs - (cameraClips.getOrNull(index)?.leadMs ?: 0)
 
     override fun seek(output: Double, exact: Boolean) {
         val (index, offset) = shown.locate(output) ?: return
@@ -152,8 +170,10 @@ class EditorPreview(
         player.setSeekParameters(parameters)
         player.seekTo(index, millis(offset))
         cameraPlayer?.let { camera ->
+            val position = cameraPosition(index, millis(offset))
             camera.setSeekParameters(parameters)
-            camera.seekTo(index, millis(offset))
+            camera.seekTo(index, position.coerceAtLeast(0))
+            cameraShown = position >= 0
         }
     }
 
@@ -166,7 +186,7 @@ class EditorPreview(
 
     override fun play() {
         player.play()
-        cameraPlayer?.play()
+        if (cameraShown) cameraPlayer?.play()
     }
 
     override fun pause() {
@@ -176,11 +196,22 @@ class EditorPreview(
 
     private fun followCamera() {
         val camera = cameraPlayer ?: return
+        val index = player.currentMediaItemIndex
+        val position = cameraPosition(index, player.currentPosition)
+        cameraShown = position >= 0
+        if (position < 0) {
+            camera.pause()
+            if (camera.currentMediaItemIndex != index || camera.currentPosition != 0L) {
+                camera.seekTo(index, 0)
+            }
+            return
+        }
+        if (!camera.playWhenReady) camera.play()
         if (
-            camera.currentMediaItemIndex != player.currentMediaItemIndex ||
-                abs(camera.currentPosition - player.currentPosition) > CAMERA_DRIFT_MILLIS
+            camera.currentMediaItemIndex != index ||
+                abs(camera.currentPosition - position) > CAMERA_DRIFT_MILLIS
         ) {
-            camera.seekTo(player.currentMediaItemIndex, player.currentPosition)
+            camera.seekTo(index, position)
         }
     }
 
@@ -191,8 +222,6 @@ class EditorPreview(
         cameraPlayer?.release()
     }
 
-    private fun millis(seconds: Double): Long = (seconds * 1000).roundToLong()
-
     private companion object {
         const val TICK_MILLIS = 33L
         const val CAMERA_DRIFT_MILLIS = 120L
@@ -201,3 +230,30 @@ class EditorPreview(
         const val MAX_ASPECT = 2.4f
     }
 }
+
+internal data class CameraClip(val leadMs: Long, val startMs: Long, val endMs: Long?)
+
+internal fun cameraClips(timeline: EditTimeline, offset: Double): List<CameraClip> =
+    timeline.clips.map { clip ->
+        val start = clip.start - offset
+        val end = clip.end - offset
+        CameraClip(
+            leadMs = millis(cameraLead(clip, offset)),
+            startMs = millis(max(0.0, start)),
+            endMs = if (clip.end >= timeline.sourceDuration || end <= 0) null else millis(end),
+        )
+    }
+
+internal fun cameraWaits(clips: List<EditRange>, offset: Double, output: Double): Boolean {
+    var clipStart = 0.0
+    for (clip in clips) {
+        if (output < clipStart + clip.duration) return output - clipStart < cameraLead(clip, offset)
+        clipStart += clip.duration
+    }
+    return false
+}
+
+private fun cameraLead(clip: EditRange, offset: Double): Double =
+    min(clip.duration, max(0.0, offset - clip.start))
+
+private fun millis(seconds: Double): Long = (seconds * 1000).roundToLong()

@@ -179,15 +179,17 @@ private fun StudioSession(
             exportOpen = true
         },
         camera =
-            preview.cameraPlayer?.let { player ->
-                { modifier ->
-                    PlayerSurface(
-                        player = player,
-                        modifier = modifier,
-                        surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-                    )
-                }
-            },
+            preview.cameraPlayer
+                ?.takeIf { preview.cameraShown }
+                ?.let { player ->
+                    { modifier ->
+                        PlayerSurface(
+                            player = player,
+                            modifier = modifier,
+                            surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+                        )
+                    }
+                },
         screen = { modifier ->
             Box(modifier) {
                 PlayerSurface(player = preview.player, modifier = Modifier.fillMaxSize())
