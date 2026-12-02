@@ -38,6 +38,7 @@ import androidx.core.graphics.createBitmap
 import so.cap.kit.Annotation
 import so.cap.kit.AnnotationPoint
 import so.cap.kit.AnnotationType
+import so.cap.kit.DeviceStyle
 import so.cap.kit.MaskType
 import so.cap.kit.Rgb
 import so.cap.kit.ScreenshotProject
@@ -121,6 +122,16 @@ fun sampleScreenshotBitmap(): Bitmap {
     val canvas = android.graphics.Canvas(bitmap)
     canvas.drawColor(0xFFF7F7FA.toInt())
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    paint.color = 0xFF000000.toInt()
+    paint.textSize = 40f
+    canvas.drawText("12:07", 54f, 70f, paint)
+    paint.color = 0xFF6C6C70.toInt()
+    for (index in 0 until 3) {
+        canvas.drawRoundRect(RectF(180f + index * 46f, 40f, 210f + index * 46f, 70f), 8f, 8f, paint)
+    }
+    canvas.drawRoundRect(RectF(990f, 36f, 1012f, 74f), 6f, 6f, paint)
+    paint.color = 0xFF000000.toInt()
+    canvas.drawText("62%", 900f, 70f, paint)
     fun card(top: Float, height: Float) {
         paint.color = 0xFFFFFFFF.toInt()
         canvas.drawRoundRect(RectF(48f, top, 1032f, top + height), 36f, 36f, paint)
@@ -174,6 +185,8 @@ fun sampleScreenshotProject(): ScreenshotProject =
         id = "sample",
         width = 1080,
         height = 2340,
+        insets = SampleInsets,
+        barColor = SampleBarColor,
         annotations =
             listOf(
                 Annotation("a", AnnotationType.ARROW, 720.0, 1000.0, -200.0, -280.0),
@@ -227,16 +240,23 @@ fun sampleScreenshotProject(): ScreenshotProject =
     )
 
 @Composable
-fun ScreenshotEditorSample(tool: ScreenshotEditorModel.Tool) {
+fun ScreenshotEditorSample(tool: ScreenshotEditorModel.Tool, device: DeviceStyle = DeviceStyle()) {
     val images = remember { ScreenshotImages.of(sampleScreenshotBitmap()) }
     val text = rememberTextMeasurer()
+    val style = sampleDevice(device)
     val model =
-        remember(tool) {
-            ScreenshotEditorModel(sampleScreenshotProject(), {}, { textSize(text, it) }).also {
-                it.choose(tool)
-                if (tool == ScreenshotEditorModel.Tool.SELECT)
-                    it.tap(AnnotationPoint(500.0, 840.0), 10.0)
-            }
+        remember(tool, style) {
+            val project = sampleScreenshotProject()
+            ScreenshotEditorModel(
+                    project.copy(background = project.background.copy(device = style)),
+                    {},
+                    { textSize(text, it) },
+                )
+                .also {
+                    it.choose(tool)
+                    if (tool == ScreenshotEditorModel.Tool.SELECT)
+                        it.tap(AnnotationPoint(500.0, 840.0), 10.0)
+                }
         }
     ScreenshotEditorScreen(model, images, onClose = {}, onDone = {})
 }

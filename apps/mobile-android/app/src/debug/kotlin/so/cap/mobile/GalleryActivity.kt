@@ -51,6 +51,7 @@ import so.cap.kit.AnalyticsRange
 import so.cap.kit.CapApiError
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CapSummary
+import so.cap.kit.DeviceStyle
 import so.cap.kit.UploadPhase
 import so.cap.kit.UploadProgress
 import so.cap.mobile.app.ImageRequestInterceptor
@@ -176,12 +177,62 @@ enum class GallerySection(
         true,
         { ScreenshotEditorSample(ScreenshotEditorModel.Tool.STYLE) },
     ),
+    ScreenshotFrame(
+        "Screenshot editor, phone frame",
+        true,
+        { ScreenshotEditorSample(ScreenshotEditorModel.Tool.STYLE, DeviceStyle(frame = true)) },
+    ),
+    ScreenshotStatusBar(
+        "Screenshot editor, clean status bar",
+        true,
+        {
+            ScreenshotEditorSample(
+                ScreenshotEditorModel.Tool.STYLE,
+                DeviceStyle(cleanStatusBar = true),
+            )
+        },
+    ),
+    ScreenshotDevice(
+        "Screenshot editor, phone frame and clean status bar",
+        true,
+        {
+            ScreenshotEditorSample(
+                ScreenshotEditorModel.Tool.STYLE,
+                DeviceStyle(frame = true, cleanStatusBar = true),
+            )
+        },
+    ),
     ScreenshotShare("Screenshot share", true, { ScreenshotShareSample() }),
     StudioClips("Studio editor, clips", true, { StudioEditorSample(StudioEditorModel.Tool.CLIPS) }),
     StudioBackground(
         "Studio editor, background",
         true,
         { StudioEditorSample(StudioEditorModel.Tool.BACKGROUND) },
+    ),
+    StudioFrame(
+        "Studio editor, phone frame",
+        true,
+        { StudioEditorSample(StudioEditorModel.Tool.BACKGROUND, DeviceStyle(frame = true)) },
+    ),
+    StudioStatusBar(
+        "Studio editor, clean status bar",
+        true,
+        {
+            StudioEditorSample(
+                StudioEditorModel.Tool.BACKGROUND,
+                DeviceStyle(cleanStatusBar = true),
+            )
+        },
+    ),
+    StudioDevice(
+        "Studio editor, phone frame and clean status bar",
+        true,
+        {
+            StudioEditorSample(
+                StudioEditorModel.Tool.BACKGROUND,
+                DeviceStyle(frame = true, cleanStatusBar = true),
+            )
+        },
     ),
     StudioCamera(
         "Studio editor, camera",
