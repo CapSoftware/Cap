@@ -169,7 +169,7 @@ class ScreenRecordingStopsTest {
 
     @Test
     fun aRecordingOfASecondIsKept() = runBlocking {
-        recorder(::created) { uploads, api, job ->
+        recorder(::createdThenUnavailable) { uploads, api, job ->
             assertTrue(keepScreenRecording(uploads, api, job.id, 1.0))
             val kept = uploads.job(job.id)
             assertEquals(1.0, kept?.durationSeconds)
@@ -189,14 +189,7 @@ class ScreenRecordingStopsTest {
 
     @Test
     fun aRecordingBeingConcludedIsLeftAloneByResumeAll() = runBlocking {
-        val unavailableAfterCreating = { request: RecordedRequest ->
-            if (request.method == "POST" && request.path == "/api/mobile/recordings") {
-                created(request)
-            } else {
-                Reply(503)
-            }
-        }
-        recorder(unavailableAfterCreating) { uploads, api, job ->
+        recorder(::createdThenUnavailable) { uploads, api, job ->
             RecordingUploads.markActive(job.id, true)
             val resumeFirst =
                 object : CoroutineDispatcher() {
@@ -226,6 +219,13 @@ class ScreenRecordingStopsTest {
             ApiServer.json("""{"id":"cap_rec","shareUrl":"https://cap.so/s/cap_rec"}""")
         } else {
             Reply(404)
+        }
+
+    private fun createdThenUnavailable(request: RecordedRequest): Reply =
+        if (request.method == "POST" && request.path == "/api/mobile/recordings") {
+            created(request)
+        } else {
+            Reply(503)
         }
 
     private suspend fun recorder(
