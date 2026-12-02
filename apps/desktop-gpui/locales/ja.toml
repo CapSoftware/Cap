@@ -4672,13 +4672,20 @@ error_save = "Capはこのスクリーンショットを保存できませんで
 error_title = "スクリーンショットを固定できませんでした"
 error_unreadable = "Capはこの画像を開けませんでした。"
 zoom_badge = "{percent}%"
+tooltip_lock = "ロック：ポインタが重なると薄くなり、クリックを下に通します"
+tooltip_unlock = "ロックを解除"
 
 [pinned_screenshots.menu]
 close = "閉じる"
 copy = "コピー"
 lock = "ロック"
 open_in_editor = "エディタで開く"
-save = "保存..."
+save = "別名で保存..."
+border = "枠線"
+opacity = "不透明度"
+rounded_corners = "角を丸くする"
+shadow = "影"
+zoom = "ズーム"
 
 [pinned_screenshots.settings]
 border = "枠線"

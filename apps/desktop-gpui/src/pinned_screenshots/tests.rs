@@ -9,11 +9,11 @@ fn close(a: f32, b: f32) -> bool {
 }
 
 #[test]
-fn settings_default_to_rounded_without_shadow_or_border() {
+fn settings_default_to_rounded_with_shadow_and_border() {
     let defaults = PinSettings::default();
     assert!(defaults.rounded_corners);
-    assert!(!defaults.shadow);
-    assert!(!defaults.border);
+    assert!(defaults.shadow);
+    assert!(defaults.border);
 }
 
 #[test]
@@ -24,11 +24,11 @@ fn settings_missing_from_the_state_file_read_as_defaults() {
         state.pinned_screenshots.unwrap_or_default(),
         PinSettings::default()
     );
-    let partial: PinSettings = serde_json::from_str(r#"{ "shadow": true }"#).unwrap();
+    let partial: PinSettings = serde_json::from_str(r#"{ "border": false }"#).unwrap();
     assert_eq!(
         partial,
         PinSettings {
-            shadow: true,
+            border: false,
             ..PinSettings::default()
         }
     );
@@ -171,31 +171,110 @@ fn corner_drags_scale_with_the_aspect_and_hold_the_opposite_corner() {
     assert_eq!(centred_origin((10., 10.), start, next), (-40., -15.));
 }
 
+fn state(locked: bool, settings: PinSettings) -> MenuState {
+    MenuState { locked, settings }
+}
+
+fn picked(rows: &[MenuRow]) -> Vec<MenuAction> {
+    rows.iter()
+        .filter_map(|row| match row {
+            MenuRow::Item { id, .. } => MenuAction::from_id(*id),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn the_menu_offers_every_action_and_ticks_lock() {
-    let ids: Vec<u32> = menu_rows(false).into_iter().flatten().map(|row| row.id).collect();
-    let actions: Vec<MenuAction> = ids.iter().filter_map(|id| MenuAction::from_id(*id)).collect();
+fn the_menu_matches_the_reference_layout() {
+    let rows = menu_rows(state(false, PinSettings::default()));
     assert_eq!(
-        actions,
+        picked(&rows),
         vec![
+            MenuAction::Close,
+            MenuAction::OpenInEditor,
             MenuAction::Copy,
             MenuAction::Save,
-            MenuAction::OpenInEditor,
             MenuAction::Lock,
-            MenuAction::Close,
+            MenuAction::Zoom(50),
+            MenuAction::Zoom(100),
+            MenuAction::Zoom(200),
+            MenuAction::Opacity(20),
+            MenuAction::Opacity(50),
+            MenuAction::Opacity(100),
+            MenuAction::Shadow,
+            MenuAction::RoundedCorners,
+            MenuAction::Border,
         ]
     );
-    let lock_checked = |locked| {
-        menu_rows(locked)
-            .into_iter()
-            .flatten()
-            .find(|row| MenuAction::from_id(row.id) == Some(MenuAction::Lock))
-            .unwrap()
-            .checked
-    };
-    assert!(!lock_checked(false));
-    assert!(lock_checked(true));
+    // Every id maps back to exactly the action that made it.
+    for row in &rows {
+        if let MenuRow::Item { id, .. } = row {
+            assert!(MenuAction::from_id(*id).is_some(), "{id}");
+        }
+    }
+    assert_eq!(rows.iter().filter(|row| matches!(row, MenuRow::Header(_))).count(), 2);
     assert_eq!(MenuAction::from_id(0), None);
+    assert_eq!(MenuAction::from_id(1000 + 75), None);
+    assert_eq!(MenuAction::from_id(2000 + 20), Some(MenuAction::Opacity(20)));
+}
+
+#[test]
+fn the_menu_shows_the_keys() {
+    let key = |action: MenuAction| {
+        menu_rows(state(false, PinSettings::default()))
+            .into_iter()
+            .find_map(|row| match row {
+                MenuRow::Item { id, key, .. } if MenuAction::from_id(id) == Some(action) => key,
+                _ => None,
+            })
+    };
+    let command = |key| Some(MenuKey { key, command: true });
+    let bare = |key| Some(MenuKey { key, command: false });
+    assert_eq!(key(MenuAction::Close), command("w"));
+    assert_eq!(key(MenuAction::OpenInEditor), command("e"));
+    assert_eq!(key(MenuAction::Copy), command("c"));
+    assert_eq!(key(MenuAction::Save), command("s"));
+    assert_eq!(key(MenuAction::Lock), command("l"));
+    assert_eq!(key(MenuAction::Zoom(100)), command("0"));
+    assert_eq!(key(MenuAction::Zoom(50)), None);
+    assert_eq!(key(MenuAction::Opacity(20)), bare("2"));
+    assert_eq!(key(MenuAction::Opacity(50)), bare("5"));
+    assert_eq!(key(MenuAction::Opacity(100)), bare("0"));
+}
+
+#[test]
+fn the_menu_ticks_lock_and_the_look_toggles() {
+    let checked = |rows: Vec<MenuRow>, action: MenuAction| {
+        rows.into_iter().any(|row| {
+            matches!(row, MenuRow::Item { id, checked: true, .. } if MenuAction::from_id(id) == Some(action))
+        })
+    };
+    let plain = PinSettings {
+        rounded_corners: false,
+        shadow: false,
+        border: false,
+    };
+    assert!(!checked(menu_rows(state(false, plain)), MenuAction::Lock));
+    assert!(checked(menu_rows(state(true, plain)), MenuAction::Lock));
+    for action in [MenuAction::Shadow, MenuAction::RoundedCorners, MenuAction::Border] {
+        assert!(!checked(menu_rows(state(false, plain)), action));
+        assert!(checked(menu_rows(state(false, PinSettings::default())), action));
+    }
+}
+
+#[test]
+fn a_locked_pin_takes_clicks_only_on_its_buttons() {
+    let pin = (400., 300.);
+    // Close: 9 pt in, 24 pt across.
+    assert!(on_control((9., 9.), pin));
+    assert!(on_control((33., 33.), pin));
+    assert!(!on_control((34., 20.), pin));
+    // Lock: top right.
+    assert!(on_control((400. - 9. - 12., 20.), pin));
+    assert!(!on_control((400. - 5., 20.), pin));
+    // The image itself lets clicks through.
+    assert!(!on_control((200., 150.), pin));
+    assert!(!on_control((20., 290.), pin));
 }
 
 fn temp_dir(tag: &str) -> PathBuf {

@@ -4672,13 +4672,20 @@ error_save = "Cap no pudo guardar esta captura."
 error_title = "No se pudo fijar la captura"
 error_unreadable = "Cap no pudo abrir esta imagen."
 zoom_badge = "{percent} %"
+tooltip_lock = "Bloquear: se atenúa y deja pasar los clics cuando el puntero está encima"
+tooltip_unlock = "Desbloquear"
 
 [pinned_screenshots.menu]
 close = "Cerrar"
 copy = "Copiar"
 lock = "Bloquear"
 open_in_editor = "Abrir en el editor"
-save = "Guardar..."
+save = "Guardar como..."
+border = "Borde"
+opacity = "Opacidad"
+rounded_corners = "Esquinas redondeadas"
+shadow = "Sombra"
+zoom = "Zoom"
 
 [pinned_screenshots.settings]
 border = "Borde"

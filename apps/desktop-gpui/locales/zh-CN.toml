@@ -4672,13 +4672,20 @@ error_save = "Cap 无法保存这张截图。"
 error_title = "无法固定截图"
 error_unreadable = "Cap 无法打开这张图片。"
 zoom_badge = "{percent}%"
+tooltip_lock = "锁定：指针移到上面时变淡，并让点击穿透"
+tooltip_unlock = "解锁"
 
 [pinned_screenshots.menu]
 close = "关闭"
 copy = "复制"
 lock = "锁定"
 open_in_editor = "在编辑器中打开"
-save = "保存..."
+save = "另存为..."
+border = "边框"
+opacity = "不透明度"
+rounded_corners = "圆角"
+shadow = "阴影"
+zoom = "缩放"
 
 [pinned_screenshots.settings]
 border = "边框"

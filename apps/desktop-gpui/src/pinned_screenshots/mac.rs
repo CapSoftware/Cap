@@ -24,12 +24,14 @@ static PICKED: AtomicIsize = AtomicIsize::new(0);
 
 /// `NSEventModifierFlagOption`.
 const OPTION_FLAG: usize = 1 << 19;
+/// `NSEventModifierFlagCommand`.
+const COMMAND_FLAG: usize = 1 << 20;
 /// The drag image's longer side, in points.
 const DRAG_IMAGE_SIDE: f64 = 160.;
 
 /// Show `rows` as a native menu at the pointer and return the picked row's
 /// id. Blocks while the menu is open, so the caller holds no gpui borrow.
-pub fn show_menu(rows: &[Option<MenuRow>]) -> Option<u32> {
+pub fn show_menu(rows: &[MenuRow]) -> Option<u32> {
     let target = menu_target()?;
     PICKED.store(0, Ordering::SeqCst);
     unsafe {
@@ -42,9 +44,9 @@ pub fn show_menu(rows: &[Option<MenuRow>]) -> Option<u32> {
         let _: () = msg_send![menu, setAutoenablesItems: false];
         for row in rows {
             let item: *mut AnyObject = match row {
-                None => msg_send![class!(NSMenuItem), separatorItem],
-                Some(row) => {
-                    let title = NSString::from_str(row.title);
+                MenuRow::Separator => msg_send![class!(NSMenuItem), separatorItem],
+                MenuRow::Header(title) => {
+                    let title = NSString::from_str(title);
                     let item: *mut AnyObject = msg_send![class!(NSMenuItem), alloc];
                     let item: *mut AnyObject = msg_send![
                         item,
@@ -55,11 +57,41 @@ pub fn show_menu(rows: &[Option<MenuRow>]) -> Option<u32> {
                     if item.is_null() {
                         continue;
                     }
+                    // No target and disabled (the menu does not auto-enable):
+                    // a label, never picked.
+                    let _: () = msg_send![item, setEnabled: false];
+                    let _: () = msg_send![menu, addItem: item];
+                    let _: () = msg_send![item, release];
+                    continue;
+                }
+                MenuRow::Item {
+                    id,
+                    title,
+                    checked,
+                    key,
+                } => {
+                    let title = NSString::from_str(title);
+                    let equivalent = NSString::from_str(key.map_or("", |key| key.key));
+                    let item: *mut AnyObject = msg_send![class!(NSMenuItem), alloc];
+                    let item: *mut AnyObject = msg_send![
+                        item,
+                        initWithTitle: &*title,
+                        action: sel!(pick:),
+                        keyEquivalent: &*equivalent
+                    ];
+                    if item.is_null() {
+                        continue;
+                    }
+                    let mask: usize = match key {
+                        Some(key) if key.command => COMMAND_FLAG,
+                        _ => 0,
+                    };
+                    let _: () = msg_send![item, setKeyEquivalentModifierMask: mask];
                     let _: () = msg_send![item, setTarget: target];
-                    let _: () = msg_send![item, setTag: row.id as isize];
+                    let _: () = msg_send![item, setTag: *id as isize];
                     let _: () = msg_send![item, setEnabled: true];
                     // NSControlStateValueOn / Off
-                    let state: isize = if row.checked { 1 } else { 0 };
+                    let state: isize = if *checked { 1 } else { 0 };
                     let _: () = msg_send![item, setState: state];
                     let _: () = msg_send![menu, addItem: item];
                     let _: () = msg_send![item, release];
@@ -81,6 +113,15 @@ pub fn show_menu(rows: &[Option<MenuRow>]) -> Option<u32> {
     }
     let picked = PICKED.swap(0, Ordering::SeqCst);
     (picked > 0).then_some(picked as u32)
+}
+
+/// The pointer in gpui's global space: the primary display's top-left, y down.
+pub fn pointer() -> Option<(f32, f32)> {
+    let location: NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
+    let primary_height = scap_targets::Display::primary()
+        .logical_size()?
+        .height();
+    Some((location.x as f32, (primary_height - location.y) as f32))
 }
 
 /// The menu items' target: records the picked item's tag.

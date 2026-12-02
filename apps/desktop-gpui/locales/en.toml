@@ -4673,14 +4673,21 @@ error_no_screenshot = "Take a screenshot first, then pin it."
 error_save = "Cap couldn't save this screenshot."
 error_title = "Couldn't pin the screenshot"
 error_unreadable = "Cap couldn't open this image."
-zoom_badge = { text = "{percent}%", context = "Zoom level of a pinned screenshot while it is resized, for example 100%." }
+zoom_badge = { text = "{percent}%", context = "A pinned screenshot's zoom or opacity as a whole percentage, for example 100%." }
+tooltip_lock = "Lock: fades and lets clicks through when the pointer is over it"
+tooltip_unlock = "Unlock"
 
 [pinned_screenshots.menu]
 close = "Close"
 copy = "Copy"
 lock = "Lock"
 open_in_editor = "Open in Editor"
-save = "Save..."
+save = "Save As..."
+border = "Border"
+opacity = "Opacity"
+rounded_corners = "Rounded Corners"
+shadow = "Shadow"
+zoom = "Zoom"
 
 [pinned_screenshots.settings]
 border = "Border"

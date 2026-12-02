@@ -4672,13 +4672,20 @@ error_save = "Cap konnte diesen Screenshot nicht sichern."
 error_title = "Screenshot konnte nicht angeheftet werden"
 error_unreadable = "Cap konnte dieses Bild nicht öffnen."
 zoom_badge = "{percent} %"
+tooltip_lock = "Sperren: blendet sich unter dem Zeiger aus und lässt Klicks durch"
+tooltip_unlock = "Entsperren"
 
 [pinned_screenshots.menu]
 close = "Schließen"
 copy = "Kopieren"
 lock = "Sperren"
 open_in_editor = "Im Editor öffnen"
-save = "Sichern..."
+save = "Sichern unter..."
+border = "Rahmen"
+opacity = "Deckkraft"
+rounded_corners = "Abgerundete Ecken"
+shadow = "Schatten"
+zoom = "Zoom"
 
 [pinned_screenshots.settings]
 border = "Rahmen"

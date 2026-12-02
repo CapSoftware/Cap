@@ -4672,13 +4672,20 @@ error_save = "Cap n'a pas pu enregistrer cette capture."
 error_title = "Impossible d'épingler la capture"
 error_unreadable = "Cap n'a pas pu ouvrir cette image."
 zoom_badge = "{percent} %"
+tooltip_lock = "Verrouiller : s'estompe et laisse passer les clics sous le pointeur"
+tooltip_unlock = "Déverrouiller"
 
 [pinned_screenshots.menu]
 close = "Fermer"
 copy = "Copier"
 lock = "Verrouiller"
 open_in_editor = "Ouvrir dans l'éditeur"
-save = "Enregistrer..."
+save = "Enregistrer sous..."
+border = "Bordure"
+opacity = "Opacité"
+rounded_corners = "Coins arrondis"
+shadow = "Ombre"
+zoom = "Zoom"
 
 [pinned_screenshots.settings]
 border = "Bordure"

@@ -74,20 +74,33 @@ const DISPLAY_MARGIN: f32 = 0.9;
 const OPACITY_SCROLL_RANGE: f32 = 400.;
 /// Pixels of ⌘-scroll for doubling the size.
 const ZOOM_SCROLL_DOUBLING: f32 = 300.;
-const KEY_ZOOM_STEP: f32 = 1.1;
+/// ⌘= and ⌘- step by a fifth of the image's own size.
+const KEY_ZOOM_STEP: f32 = 0.2;
+/// A locked pin under the pointer fades to this and lets clicks through.
+const LOCKED_HOVER_OPACITY: f32 = 0.2;
+/// How often a locked pin checks where the pointer is: it receives no mouse
+/// events of its own while clicks go through it.
+const LOCK_POLL: Duration = Duration::from_millis(33);
 const NUDGE: f32 = 1.;
 const NUDGE_FAST: f32 = 10.;
 const BADGE_LINGER: Duration = Duration::from_millis(900);
 const CORNER_RADIUS: f32 = 10.;
-const BUTTON_SIZE: f32 = 20.;
-const BUTTON_INSET: f32 = 6.;
+const BUTTON_SIZE: f32 = 24.;
+const BUTTON_INSET: f32 = 9.;
+const BADGE_SIZE: (f32, f32) = (35., 20.);
+const HANDLE_SIZE: (f32, f32) = (41., 15.);
+const LOCK_GLYPH: f32 = 16.;
 const CORNER_HIT: f32 = 14.;
-/// `NSFloatingWindowLevel`: over every normal window, under menus, the menu
-/// bar and Cap's own capture overlays.
+/// Over every app window and the menu bar, one level under Cap's capture
+/// overlay so an area can still be selected across a pin.
 #[cfg(target_os = "macos")]
-const PIN_LEVEL: isize = 3;
+fn pin_level() -> isize {
+    platform::target_overlay_level() - 1
+}
 #[cfg(not(target_os = "macos"))]
-const PIN_LEVEL: isize = 1;
+fn pin_level() -> isize {
+    1
+}
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -107,8 +120,8 @@ impl Default for PinSettings {
     fn default() -> Self {
         Self {
             rounded_corners: true,
-            shadow: false,
-            border: false,
+            shadow: true,
+            border: true,
         }
     }
 }
@@ -299,6 +312,15 @@ pub fn centred_origin(origin: (f32, f32), start: (f32, f32), next: (f32, f32)) -
         (origin.0 + (start.0 - next.0) / 2.).round(),
         (origin.1 + (start.1 - next.1) / 2.).round(),
     )
+}
+
+/// Whether a point inside a pin (pin-local points) is on its close or lock
+/// button, the parts of a locked pin that still take clicks.
+pub fn on_control(local: (f32, f32), pin: (f32, f32)) -> bool {
+    let within = |x: f32, y: f32| {
+        local.0 >= x && local.0 <= x + BUTTON_SIZE && local.1 >= y && local.1 <= y + BUTTON_SIZE
+    };
+    within(BUTTON_INSET, BUTTON_INSET) || within(pin.0 - BUTTON_INSET - BUTTON_SIZE, BUTTON_INSET)
 }
 
 /// A path the pin can show: a `.cap` screenshot bundle means its PNG.
@@ -650,7 +672,7 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
             platform::apply_panel_behavior(
                 window,
                 platform::PanelBehavior {
-                    level: PIN_LEVEL,
+                    level: pin_level(),
                     join_all_spaces: true,
                     shadow: view.settings.shadow,
                 },
@@ -841,67 +863,184 @@ fn write_harness_log(log: Option<&Path>, cx: &mut App) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
+    Close,
+    OpenInEditor,
     Copy,
     Save,
-    OpenInEditor,
     Lock,
-    Close,
+    /// Zoom to a percentage of the image's own size.
+    Zoom(u32),
+    /// Opacity as a percentage.
+    Opacity(u32),
+    Shadow,
+    RoundedCorners,
+    Border,
 }
+
+pub const ZOOM_PRESETS: [u32; 3] = [50, 100, 200];
+pub const OPACITY_PRESETS: [u32; 3] = [20, 50, 100];
+const ZOOM_ID_BASE: u32 = 1000;
+const OPACITY_ID_BASE: u32 = 2000;
 
 impl MenuAction {
     fn id(self) -> u32 {
         match self {
-            Self::Copy => 1,
-            Self::Save => 2,
-            Self::OpenInEditor => 3,
-            Self::Lock => 4,
-            Self::Close => 5,
+            Self::Close => 1,
+            Self::OpenInEditor => 2,
+            Self::Copy => 3,
+            Self::Save => 4,
+            Self::Lock => 5,
+            Self::Shadow => 6,
+            Self::RoundedCorners => 7,
+            Self::Border => 8,
+            Self::Zoom(percent) => ZOOM_ID_BASE + percent,
+            Self::Opacity(percent) => OPACITY_ID_BASE + percent,
         }
     }
 
     pub fn from_id(id: u32) -> Option<Self> {
-        [
+        let fixed = [
+            Self::Close,
+            Self::OpenInEditor,
             Self::Copy,
             Self::Save,
-            Self::OpenInEditor,
             Self::Lock,
-            Self::Close,
-        ]
-        .into_iter()
-        .find(|action| action.id() == id)
+            Self::Shadow,
+            Self::RoundedCorners,
+            Self::Border,
+        ];
+        if let Some(action) = fixed.into_iter().find(|action| action.id() == id) {
+            return Some(action);
+        }
+        if let Some(percent) = id.checked_sub(OPACITY_ID_BASE)
+            && OPACITY_PRESETS.contains(&percent)
+        {
+            return Some(Self::Opacity(percent));
+        }
+        id.checked_sub(ZOOM_ID_BASE)
+            .filter(|percent| ZOOM_PRESETS.contains(percent))
+            .map(Self::Zoom)
     }
 }
 
-/// One row of the pin's context menu. `None` is a separator.
-pub struct MenuRow {
-    pub id: u32,
-    /// Read by the native menus, which Linux does not have.
-    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
-    pub title: &'static str,
-    pub checked: bool,
+/// The key a menu row shows, with ⌘ (Ctrl on Windows) or bare. Only the
+/// native menus read rows, and Linux has none.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuKey {
+    pub key: &'static str,
+    pub command: bool,
 }
 
-pub fn menu_rows(locked: bool) -> Vec<Option<MenuRow>> {
-    let row = |action: MenuAction, title: &'static str, checked: bool| {
-        Some(MenuRow {
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq)]
+pub enum MenuRow {
+    Item {
+        id: u32,
+        title: String,
+        checked: bool,
+        key: Option<MenuKey>,
+    },
+    /// A greyed group label.
+    Header(String),
+    Separator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MenuState {
+    pub locked: bool,
+    pub settings: PinSettings,
+}
+
+pub fn menu_rows(state: MenuState) -> Vec<MenuRow> {
+    let item = |action: MenuAction, title: String, checked: bool, key: Option<MenuKey>| {
+        MenuRow::Item {
             id: action.id(),
             title,
             checked,
-        })
+            key,
+        }
     };
-    vec![
-        row(MenuAction::Copy, tr::pinned_screenshots::menu::copy(), false),
-        row(MenuAction::Save, tr::pinned_screenshots::menu::save(), false),
-        row(
-            MenuAction::OpenInEditor,
-            tr::pinned_screenshots::menu::open_in_editor(),
+    let command = |key| Some(MenuKey { key, command: true });
+    let bare = |key| Some(MenuKey {
+        key,
+        command: false,
+    });
+    let mut rows = vec![
+        item(
+            MenuAction::Close,
+            tr::pinned_screenshots::menu::close().into(),
             false,
+            command("w"),
         ),
+        MenuRow::Separator,
+        item(
+            MenuAction::OpenInEditor,
+            tr::pinned_screenshots::menu::open_in_editor().into(),
+            false,
+            command("e"),
+        ),
+        item(
+            MenuAction::Copy,
+            tr::pinned_screenshots::menu::copy().into(),
+            false,
+            command("c"),
+        ),
+        item(
+            MenuAction::Save,
+            tr::pinned_screenshots::menu::save().into(),
+            false,
+            command("s"),
+        ),
+        MenuRow::Separator,
+        item(
+            MenuAction::Lock,
+            tr::pinned_screenshots::menu::lock().into(),
+            state.locked,
+            command("l"),
+        ),
+        MenuRow::Separator,
+        MenuRow::Header(tr::pinned_screenshots::menu::zoom().into()),
+    ];
+    for percent in ZOOM_PRESETS {
+        let key = if percent == 100 { command("0") } else { None };
+        rows.push(item(
+            MenuAction::Zoom(percent),
+            tr::pinned_screenshots::zoom_badge(percent),
+            false,
+            key,
+        ));
+    }
+    rows.push(MenuRow::Separator);
+    rows.push(MenuRow::Header(tr::pinned_screenshots::menu::opacity().into()));
+    for (percent, key) in OPACITY_PRESETS.into_iter().zip(["2", "5", "0"]) {
+        rows.push(item(
+            MenuAction::Opacity(percent),
+            tr::pinned_screenshots::zoom_badge(percent),
+            false,
+            bare(key),
+        ));
+    }
+    rows.push(MenuRow::Separator);
+    rows.push(item(
+        MenuAction::Shadow,
+        tr::pinned_screenshots::menu::shadow().into(),
+        state.settings.shadow,
         None,
-        row(MenuAction::Lock, tr::pinned_screenshots::menu::lock(), locked),
+    ));
+    rows.push(item(
+        MenuAction::RoundedCorners,
+        tr::pinned_screenshots::menu::rounded_corners().into(),
+        state.settings.rounded_corners,
         None,
-        row(MenuAction::Close, tr::pinned_screenshots::menu::close(), false),
-    ]
+    ));
+    rows.push(item(
+        MenuAction::Border,
+        tr::pinned_screenshots::menu::border().into(),
+        state.settings.border,
+        None,
+    ));
+    rows
 }
 
 struct CornerDrag {
@@ -931,6 +1070,12 @@ pub struct PinView {
     badge_until: Option<std::time::Instant>,
     badge_task: Option<Task<()>>,
     focus: FocusHandle,
+    theme: crate::theme::Theme,
+    /// Locked and under the pointer: faded, with clicks going through.
+    locked_hover: bool,
+    /// What the native window was last told about click-through.
+    click_through: bool,
+    lock_poll: Option<Task<()>>,
 }
 
 impl PinView {
@@ -942,7 +1087,7 @@ impl PinView {
         zoom: f32,
         settings: PinSettings,
         frame: Bounds<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.on_release(move |_, cx| forget(id, cx)).detach();
@@ -962,6 +1107,10 @@ impl PinView {
             badge_until: None,
             badge_task: None,
             focus: cx.focus_handle(),
+            theme: crate::theme::Theme::for_window(window, cx, false),
+            locked_hover: false,
+            click_through: false,
+            lock_poll: None,
         }
     }
 
@@ -1074,8 +1223,10 @@ impl PinView {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
+        let command = modifiers.secondary();
+        let bare = !command && !modifiers.alt && !modifiers.control && !modifiers.platform;
         if let Some(arrow) = Arrow::from_key(&keystroke.key)
-            && !modifiers.secondary()
+            && !command
         {
             self.sync_frame(window);
             let origin = nudge(self.origin(), arrow, modifiers.shift);
@@ -1083,16 +1234,26 @@ impl PinView {
             cx.stop_propagation();
             return;
         }
-        match (keystroke.key.as_str(), modifiers.secondary()) {
+        match (keystroke.key.as_str(), command) {
             ("escape", _) | ("w", true) => self.close(window, cx),
             ("c", true) => self.copy(cx),
             ("s", true) => self.save(window, cx),
-            ("=" | "+", true) => self.zoom_to(self.zoom * KEY_ZOOM_STEP, window, cx),
-            ("-", true) => self.zoom_to(self.zoom / KEY_ZOOM_STEP, window, cx),
+            ("e", true) => self.open_in_editor(cx),
+            ("l", true) => self.set_locked(!self.locked, window, cx),
+            ("=" | "+", true) => self.zoom_to(self.zoom + KEY_ZOOM_STEP, window, cx),
+            ("-", true) => self.zoom_to(self.zoom - KEY_ZOOM_STEP, window, cx),
             ("0", true) => self.zoom_to(1., window, cx),
+            ("2", false) if bare => self.set_opacity(0.2, cx),
+            ("5", false) if bare => self.set_opacity(0.5, cx),
+            ("0", false) if bare => self.set_opacity(1., cx),
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    fn set_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+        self.opacity = clamp_opacity(opacity);
+        cx.notify();
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1167,23 +1328,75 @@ impl PinView {
         }
         self.locked = locked;
         self.hovered = false;
+        self.locked_hover = false;
         let id = self.id;
-        if let Some(native) = platform::native_window(window) {
-            cx.spawn(async move |_, _| {
-                platform::set_window_click_through(&native, locked);
-            })
-            .detach();
+        if locked {
+            // The pointer is on the lock button that was just clicked, so the
+            // pin keeps taking clicks until the first poll says otherwise.
+            self.lock_poll = Some(cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(LOCK_POLL).await;
+                    let polling = this
+                        .update_in(cx, |this, window, cx| this.poll_locked_pointer(window, cx))
+                        .unwrap_or(false);
+                    if !polling {
+                        break;
+                    }
+                }
+            }));
+        } else {
+            self.lock_poll = None;
+            self.apply_click_through(false, window, cx);
         }
         cx.defer(move |cx| mark_locked(id, locked, cx));
         tracing::info!(id, locked, "pin lock changed");
         cx.notify();
     }
 
+    /// A locked pin under the pointer fades and lets clicks through, except
+    /// on its close and lock buttons.
+    fn poll_locked_pointer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.locked {
+            return false;
+        }
+        let Some(pointer) = global_pointer(window) else {
+            return true;
+        };
+        let bounds = window.bounds();
+        let local = (
+            pointer.0 - f32::from(bounds.origin.x),
+            pointer.1 - f32::from(bounds.origin.y),
+        );
+        let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let inside = local.0 >= 0. && local.1 >= 0. && local.0 < size.0 && local.1 < size.1;
+        if inside != self.locked_hover {
+            self.locked_hover = inside;
+            cx.notify();
+        }
+        let through = !(inside && on_control(local, size));
+        self.apply_click_through(through, window, cx);
+        true
+    }
+
+    fn apply_click_through(&mut self, through: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.click_through == through {
+            return;
+        }
+        self.click_through = through;
+        if let Some(native) = platform::native_window(window) {
+            // Restyling re-enters gpui's window callbacks: no borrow held.
+            cx.spawn(async move |_, _| {
+                platform::set_window_click_through(&native, through);
+            })
+            .detach();
+        }
+    }
+
     fn apply_shadow(&self, window: &Window, _cx: &mut Context<Self>) {
         platform::apply_panel_behavior(
             window,
             platform::PanelBehavior {
-                level: PIN_LEVEL,
+                level: pin_level(),
                 join_all_spaces: true,
                 shadow: self.settings.shadow,
             },
@@ -1193,16 +1406,34 @@ impl PinView {
     fn run_menu_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         tracing::info!(id = self.id, ?action, "pin menu");
         match action {
+            MenuAction::Close => self.close(window, cx),
+            MenuAction::OpenInEditor => self.open_in_editor(cx),
             MenuAction::Copy => self.copy(cx),
             MenuAction::Save => self.save(window, cx),
-            MenuAction::OpenInEditor => self.open_in_editor(cx),
             MenuAction::Lock => self.set_locked(!self.locked, window, cx),
-            MenuAction::Close => self.close(window, cx),
+            MenuAction::Zoom(percent) => self.zoom_to(percent as f32 / 100., window, cx),
+            MenuAction::Opacity(percent) => self.set_opacity(percent as f32 / 100., cx),
+            MenuAction::Shadow => {
+                self.settings.shadow = !self.settings.shadow;
+                self.apply_shadow(window, cx);
+                cx.notify();
+            }
+            MenuAction::RoundedCorners => {
+                self.settings.rounded_corners = !self.settings.rounded_corners;
+                cx.notify();
+            }
+            MenuAction::Border => {
+                self.settings.border = !self.settings.border;
+                cx.notify();
+            }
         }
     }
 
     fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = menu_rows(self.locked);
+        let rows = menu_rows(MenuState {
+            locked: self.locked,
+            settings: self.settings,
+        });
         #[cfg(target_os = "windows")]
         let hwnd = platform::window_number(window);
         // The menu tracks the mouse modally, which runs gpui's own callbacks,
@@ -1295,14 +1526,17 @@ impl PinView {
         }
     }
 
+    /// A 24 pt round button in the pin's top corner.
     fn render_button(
         &self,
         id: &'static str,
         icon: &'static str,
         left: bool,
+        tooltip: Option<&'static str>,
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
+        let theme = self.theme;
         div()
             .id(id)
             .absolute()
@@ -1314,19 +1548,22 @@ impl PinView {
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(gpui::hsla(0., 0., 1., 0.92))
+            .bg(gpui::hsla(0., 0., 0.94, 0.9))
             .shadow(control_shadow())
             .cursor_pointer()
-            .hover(|this| this.bg(gpui::white()))
+            .hover(|this| this.bg(gpui::hsla(0., 0., 1., 0.98)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 on_click(this, window, cx);
             }))
+            .when_some(tooltip, |this, label| {
+                this.tooltip(move |_, cx| crate::ui::Tooltip::new(&theme, label).view(cx))
+            })
             .child(
                 svg()
                     .path(icon)
-                    .size(px(11.))
+                    .size(px(12.))
                     .text_color(gpui::hsla(0., 0., 0.12, 1.)),
             )
             .into_any_element()
@@ -1366,6 +1603,25 @@ fn control_shadow() -> Vec<gpui::BoxShadow> {
         spread_radius: px(0.),
         inset: false,
     }]
+}
+
+/// The pointer in gpui's global space, for a window that gets no mouse
+/// events while clicks go through it.
+fn global_pointer(window: &Window) -> Option<(f32, f32)> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
+        mac::pointer()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        win::pointer(window.scale_factor())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = window;
+        None
+    }
 }
 
 fn screen_point(position: Point<Pixels>, window: &Window) -> (f32, f32) {
@@ -1430,14 +1686,23 @@ impl Render for PinView {
         } else {
             px(0.)
         };
-        let show_controls = self.hovered && !self.locked;
-        let badge = self.badge_visible().then(|| zoom_percent(self.zoom));
+        let locked = self.locked;
+        let show_controls = !locked && self.hovered;
+        let show_locked_controls = locked && self.locked_hover;
+        let badge = (show_controls || self.badge_visible()).then(|| zoom_percent(self.zoom));
         let dragging_corner = self.corner_drag.is_some();
+        let opacity = if show_locked_controls {
+            self.opacity.min(LOCKED_HOVER_OPACITY)
+        } else {
+            self.opacity
+        };
+        let theme = self.theme;
+        let ink = gpui::hsla(0., 0., 0.12, 1.);
 
         let image = div()
             .absolute()
             .inset_0()
-            .opacity(self.opacity)
+            .opacity(opacity)
             .child(
                 img(self.png.clone())
                     .size_full()
@@ -1451,7 +1716,7 @@ impl Render for PinView {
                         .inset_0()
                         .rounded(radius)
                         .border_1()
-                        .border_color(gpui::hsla(0., 0., 0.5, 0.6)),
+                        .border_color(gpui::hsla(0., 0., 0.18, 0.55)),
                 )
             });
 
@@ -1476,7 +1741,7 @@ impl Render for PinView {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     window.focus(&this.focus, cx);
-                    if this.corner_drag.is_none() {
+                    if this.corner_drag.is_none() && !this.locked {
                         window.start_window_move();
                     }
                 }),
@@ -1519,19 +1784,55 @@ impl Render for PinView {
                     },
                 ))
             })
+            // Locked and away from the pointer: a small lock glyph says so.
+            .when(locked && !show_locked_controls, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(BUTTON_INSET + (BUTTON_SIZE - LOCK_GLYPH) / 2.))
+                        .right(px(BUTTON_INSET + (BUTTON_SIZE - LOCK_GLYPH) / 2.))
+                        .size(px(LOCK_GLYPH))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(gpui::hsla(0., 0., 0.94, 0.85))
+                        .child(svg().path("icons/lock.svg").size(px(9.)).text_color(ink)),
+                )
+            })
+            .when(show_locked_controls, |this| {
+                this.child(self.render_button(
+                    "pin-close",
+                    "icons/x.svg",
+                    true,
+                    None,
+                    cx,
+                    |this, window, cx| this.close(window, cx),
+                ))
+                .child(self.render_button(
+                    "pin-unlock",
+                    "icons/lock.svg",
+                    false,
+                    Some(tr::pinned_screenshots::tooltip_unlock()),
+                    cx,
+                    |this, window, cx| this.set_locked(false, window, cx),
+                ))
+            })
             .when(show_controls, |this| {
                 this.children(Corner::ALL.map(|corner| self.render_corner(corner, cx)))
                     .child(self.render_button(
                         "pin-close",
                         "icons/x.svg",
                         true,
+                        None,
                         cx,
                         |this, window, cx| this.close(window, cx),
                     ))
                     .child(self.render_button(
                         "pin-lock",
-                        "icons/lock.svg",
+                        "icons/lock-open.svg",
                         false,
+                        Some(tr::pinned_screenshots::tooltip_lock()),
                         cx,
                         |this, window, cx| this.set_locked(true, window, cx),
                     ))
@@ -1549,16 +1850,21 @@ impl Render for PinView {
                                         .id("pin-drag-out")
                                         .flex()
                                         .items_center()
-                                        .gap(px(4.))
-                                        .h(px(BUTTON_SIZE))
-                                        .px(px(8.))
-                                        .rounded_full()
-                                        .bg(gpui::hsla(0., 0., 1., 0.92))
+                                        .justify_center()
+                                        .gap(px(3.))
+                                        .w(px(HANDLE_SIZE.0))
+                                        .h(px(HANDLE_SIZE.1))
+                                        .rounded(px(4.))
+                                        .bg(gpui::hsla(0., 0., 0.94, 0.9))
                                         .shadow(control_shadow())
                                         .cursor(CursorStyle::OpenHand)
-                                        .text_size(px(11.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(gpui::hsla(0., 0., 0.12, 1.))
+                                        .tooltip(move |_, cx| {
+                                            crate::ui::Tooltip::new(
+                                                &theme,
+                                                tr::pinned_screenshots::drag_me(),
+                                            )
+                                            .view(cx)
+                                        })
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, window, cx| {
@@ -1567,11 +1873,22 @@ impl Render for PinView {
                                         )
                                         .child(
                                             svg()
-                                                .path("icons/grip.svg")
-                                                .size(px(10.))
-                                                .text_color(gpui::hsla(0., 0., 0.12, 1.)),
+                                                .path("icons/grip-vertical.svg")
+                                                .size(px(9.))
+                                                .text_color(ink.opacity(0.6)),
                                         )
-                                        .child(tr::pinned_screenshots::drag_me()),
+                                        .child(
+                                            svg()
+                                                .path("icons/file-text.svg")
+                                                .size(px(10.))
+                                                .text_color(ink),
+                                        )
+                                        .child(
+                                            svg()
+                                                .path("icons/grip-vertical.svg")
+                                                .size(px(9.))
+                                                .text_color(ink.opacity(0.6)),
+                                        ),
                                 ),
                         )
                     })
@@ -1580,22 +1897,24 @@ impl Render for PinView {
                 this.child(
                     div()
                         .absolute()
-                        .top(px(BUTTON_INSET))
+                        .top(px(BUTTON_INSET + (BUTTON_SIZE - BADGE_SIZE.1) / 2.))
                         .left_0()
                         .right_0()
                         .flex()
                         .justify_center()
                         .child(
                             div()
-                                .h(px(BUTTON_SIZE))
-                                .px(px(8.))
+                                .min_w(px(BADGE_SIZE.0))
+                                .h(px(BADGE_SIZE.1))
+                                .px(px(6.))
                                 .flex()
                                 .items_center()
+                                .justify_center()
                                 .rounded_full()
-                                .bg(gpui::hsla(0., 0., 0.1, 0.72))
+                                .bg(gpui::hsla(0., 0., 0.94, 0.85))
                                 .text_size(px(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(gpui::white())
+                                .text_color(ink)
                                 .child(tr::pinned_screenshots::zoom_badge(percent)),
                         ),
                 )
