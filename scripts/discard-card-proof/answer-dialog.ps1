@@ -60,10 +60,12 @@ if ($null -ne $target) {
 		exit 0
 	}
 }
-$shell = New-Object -ComObject WScript.Shell
-$dialogProcess = $dialog.Current.ProcessId
-if (-not $shell.AppActivate($dialogProcess)) { Write-Output "could not activate the dialog" }
-Start-Sleep -Milliseconds 500
-if ($Answer -eq "yes") { $shell.SendKeys("{ENTER}") } else { $shell.SendKeys("{ESC}") }
-Write-Output ("answered " + $Answer + " with the keyboard")
-exit 0
+if ($null -ne $target -and $target.Current.NativeWindowHandle -ne 0) {
+	Add-Type -Namespace CardProof -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr window, uint message, System.IntPtr w, System.IntPtr l);'
+	$handle = [System.IntPtr]$target.Current.NativeWindowHandle
+	[CardProof.Native]::PostMessage($handle, 0x00F5, [System.IntPtr]::Zero, [System.IntPtr]::Zero) | Out-Null
+	Write-Output ("pressed " + $target.Current.Name + " (BM_CLICK to the button)")
+	exit 0
+}
+Write-Output "no button to press"
+exit 1
