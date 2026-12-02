@@ -4673,6 +4673,7 @@ overlay_pill = "OCR"
 
 [text_capture.link]
 copy = "Copy to Clipboard"
+never = "Never open links"
 open = "Open Link in Browser"
 title = "Do you want to open this link?"
 

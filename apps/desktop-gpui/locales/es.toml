@@ -4671,6 +4671,7 @@ overlay_pill = "OCR"
 
 [text_capture.link]
 copy = "Copiar al portapapeles"
+never = "No abrir nunca los enlaces"
 open = "Abrir enlace en el navegador"
 title = "¿Quieres abrir este enlace?"
 

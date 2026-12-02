@@ -38,6 +38,7 @@ pub const STORE_SECTION: &str = "text_recognition";
 pub const KEEP_LINE_BREAKS_KEY: &str = "keepLineBreaks";
 pub const DETECT_LINKS_KEY: &str = "detectLinks";
 pub const LANGUAGE_KEY: &str = "language";
+pub const NEVER_OPEN_LINKS_KEY: &str = "neverOpenLinks";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -221,23 +222,73 @@ fn finished(result: anyhow::Result<Option<Clip>>, cx: &mut App) {
     }
 }
 
+pub fn never_open_links() -> bool {
+    store::store_section(STORE_SECTION)
+        .get(NEVER_OPEN_LINKS_KEY)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 /// Runs from a spawned task: the alert's modal loop re-enters gpui, which must
 /// not happen with the App borrowed.
 fn offer_to_open(link: String, cx: &mut App) {
+    if never_open_links() {
+        return;
+    }
     cx.activate(true);
     cx.spawn(async move |cx| {
-        let open = crate::platform::confirm_dialog(
-            crate::i18n::tr::text_capture::link::title(),
-            &link,
-            crate::i18n::tr::text_capture::link::open(),
-            crate::i18n::tr::text_capture::link::copy(),
-            false,
-        );
+        let (open, never) = ask_to_open(&link);
+        if never {
+            save(NEVER_OPEN_LINKS_KEY, Value::Bool(true));
+        }
         if open {
             cx.update(|cx| cx.open_url(&link));
         }
     })
     .detach();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn ask_to_open(link: &str) -> (bool, bool) {
+    use crate::i18n::tr::text_capture::link;
+    let open = crate::platform::confirm_dialog(link::title(), link, link::open(), link::copy(), false);
+    (open, false)
+}
+
+/// Returns whether to open the link, and whether "Never open links" was ticked.
+#[cfg(target_os = "macos")]
+fn ask_to_open(link: &str) -> (bool, bool) {
+    use crate::i18n::tr::text_capture::link as text;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    const NS_ALERT_STYLE_INFORMATIONAL: usize = 1;
+    const NS_ALERT_FIRST_BUTTON_RETURN: isize = 1000;
+    const NS_CONTROL_STATE_VALUE_ON: isize = 1;
+
+    unsafe {
+        let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+        let _: () = msg_send![&*alert, setMessageText: &*NSString::from_str(text::title())];
+        let _: () = msg_send![&*alert, setInformativeText: &*NSString::from_str(link)];
+        let _: () = msg_send![&*alert, setAlertStyle: NS_ALERT_STYLE_INFORMATIONAL];
+        let _: *mut AnyObject =
+            msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(text::open())];
+        let _: *mut AnyObject =
+            msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(text::copy())];
+        let _: () = msg_send![&*alert, setShowsSuppressionButton: Bool::YES];
+        let suppression: *mut AnyObject = msg_send![&*alert, suppressionButton];
+        if !suppression.is_null() {
+            let _: () = msg_send![suppression, setTitle: &*NSString::from_str(text::never())];
+        }
+        let response: isize = msg_send![&*alert, runModal];
+        let never = !suppression.is_null() && {
+            let state: isize = msg_send![suppression, state];
+            state == NS_CONTROL_STATE_VALUE_ON
+        };
+        (response == NS_ALERT_FIRST_BUTTON_RETURN, never)
+    }
 }
 
 #[cfg(target_os = "macos")]

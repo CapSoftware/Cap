@@ -4671,6 +4671,7 @@ overlay_pill = "OCR"
 
 [text_capture.link]
 copy = "クリップボードにコピー"
+never = "リンクを開かない"
 open = "ブラウザでリンクを開く"
 title = "このリンクを開きますか？"
 

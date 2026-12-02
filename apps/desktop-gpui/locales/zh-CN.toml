@@ -4671,6 +4671,7 @@ overlay_pill = "OCR"
 
 [text_capture.link]
 copy = "复制到剪贴板"
+never = "永不打开链接"
 open = "在浏览器中打开链接"
 title = "要打开此链接吗？"
 
