@@ -2769,7 +2769,9 @@ mod tests {
                 .map(|m| (m.x * 1000.0, (m.x + m.w) * 1000.0, m.h * 500.0))
                 .next()
         };
-        assert!(mask(0.15).is_none(), "{regions:?}");
+        // The line showed the address later, so its whole life is masked,
+        // including the earlier read of other text.
+        assert!(mask(0.15).is_some(), "{regions:?}");
         let (left, right, _) = mask(0.45).expect("masked before the hit");
         assert!(
             left <= 100.5 && right >= 299.5,
