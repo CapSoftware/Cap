@@ -35,7 +35,7 @@ fn mode_id(mode: HudMode) -> &'static str {
 
 fn mode_icon(mode: HudMode) -> &'static str {
     match mode {
-        HudMode::Area => "icons/corners.svg",
+        HudMode::Area => "icons/area.svg",
         HudMode::Fullscreen => "icons/monitor.svg",
         HudMode::Window => "icons/app-window-mac.svg",
         HudMode::Scrolling => "icons/arrow-down.svg",
@@ -375,6 +375,13 @@ impl OverlayWindow {
             true,
             PILL_RADIUS,
             &self.backdrop,
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(PILL_RADIUS))
+                .bg(gpui::rgba(0x28292bd4)),
         )
         .h(px(PILL_HEIGHT))
         .p(px(PILL_PADDING))

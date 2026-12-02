@@ -144,7 +144,7 @@ pub fn apply_ratio(rect: AreaRect, ratio: (u32, u32), display: (f32, f32)) -> Ar
         width = height * value;
     }
     let (width, height) = (width.round().max(MIN_SIDE), height.round().max(MIN_SIDE));
-    fit(
+    let fitted = fit(
         AreaRect {
             x: center_x - width / 2.,
             y: center_y - height / 2.,
@@ -152,7 +152,12 @@ pub fn apply_ratio(rect: AreaRect, ratio: (u32, u32), display: (f32, f32)) -> Ar
             height,
         },
         display,
-    )
+    );
+    AreaRect {
+        x: fitted.x.round(),
+        y: fitted.y.round(),
+        ..fitted
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -766,6 +771,12 @@ mod tests {
         assert_eq!(shaped.height, 360.);
         assert_eq!(shaped.x + shaped.width / 2., 420.);
         assert_eq!(shaped.y + shaped.height / 2., 250.);
+    }
+
+    #[test]
+    fn a_ratio_lands_on_whole_points() {
+        let shaped = apply_ratio(rect(560., 300., 800., 455.), (16, 9), DISPLAY);
+        assert_eq!(shaped, rect(560., 303., 800., 450.));
     }
 
     #[test]
