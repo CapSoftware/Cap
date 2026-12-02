@@ -453,11 +453,22 @@ struct CompletionsArgs {
 }
 
 fn main() {
+    cap_enc_ffmpeg::isolated_self_test::run_child_or_register_host();
+
     #[cfg(target_os = "linux")]
     if let Some(threads) = cap_utils::linux_runtime::llvmpipe_thread_count() {
         // Mesa counts host CPUs inside containers; configure it before creating the CLI runtime.
         unsafe {
             std::env::set_var("LP_NUM_THREADS", threads.to_string());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Some(config) = cap_utils::linux_package::bundled_alsa_config_path() {
+        // The rpm's `cap` runs this binary directly; load Cap's ALSA pulse
+        // plugin before any thread starts, as the desktop app does.
+        unsafe {
+            std::env::set_var("ALSA_CONFIG_PATH", config);
         }
     }
 
@@ -559,6 +570,15 @@ fn main() {
                 drop(runtime.spawn(cap_utils::operation_diagnostics::run_checkpoints()));
             }
             let result = runtime.block_on(run(cli));
+            #[cfg(windows)]
+            if let Err(failure) = &result {
+                record::terminate_if_studio_still_finishing(|| {
+                    if json_mode && !JSON_WRITTEN.load(Ordering::SeqCst) {
+                        failure.emit_json();
+                    }
+                    eprintln!("error: {}", failure.describe());
+                });
+            }
             drop(_diagnostic_guard);
             if exit_after_success && result.is_ok() {
                 // Successful export/preview workers have already written their output by here.
@@ -598,7 +618,7 @@ fn main() {
                 failure.emit_json();
             }
             eprintln!("error: {}", failure.describe());
-            std::process::exit(1);
+            std::process::exit(record::failure_exit_code());
         }
         Err(_) => {
             eprintln!("error: CLI runtime thread panicked");

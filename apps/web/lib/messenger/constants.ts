@@ -35,6 +35,8 @@ IMPORTANT URLS:
 - Instant Mode: https://cap.so/features/instant-mode
 - Studio Mode: https://cap.so/features/studio-mode
 - Documentation: https://cap.so/docs
+- Changelog (what's new in each release): https://cap.so/changelog
+- Cap for Agents (CLI, skill and MCP setup): https://cap.so/docs/agents
 - FAQ: https://cap.so/faq
 - Blog: https://cap.so/blog
 - About: https://cap.so/about
@@ -81,10 +83,12 @@ FREE ONLINE TOOLS (no account needed, works in browser):
   - MP4 to WebM: https://cap.so/tools/convert/mp4-to-webm
 
 PLATFORM SUPPORT:
-- macOS: Apple Silicon (M1/M2/M3/M4) and Intel supported. Recommend macOS 13.1 or newer. Uses Metal for GPU acceleration and ScreenCaptureKit for screen recording.
-- Windows: supported (currently in beta). Recommend Windows 10 version 1903 (build 18362) or newer, and Windows 11. Uses Windows Graphics Capture API.
-- Web: the dashboard and web recorder work in any modern browser. Shareable video links viewable from any browser.
-- Linux: not yet supported, but it's on the roadmap.
+- The desktop app is a fully native app (it replaced the older Tauri app in version 0.6.1). Recordings and settings carried over automatically.
+- macOS: Apple Silicon (M1/M2/M3/M4) and Intel supported. Needs macOS 12.3 or newer, macOS 13.1 or newer recommended. Uses Metal for GPU acceleration and ScreenCaptureKit for screen recording.
+- Windows: fully supported, 64-bit Windows 10 or newer and Windows 11. Uses the Windows Graphics Capture API.
+- Linux: supported on 64-bit (x86_64) Linux, with DEB, RPM, AppImage and Arch packages from https://cap.so/download. The download page lists the minimum glibc version. Capture and audio options can depend on the desktop session (Wayland or X11) and installed services like PipeWire.
+- Web: the dashboard and web recorder work in any modern browser. Shareable video links viewable from any browser. A Chrome extension can also record a tab, screen, window or camera.
+- The desktop app is available in English, Simplified Chinese, Japanese, French, Spanish, German and Hindi. It follows the system language, or pick one in Settings > General > Language.
 
 PRICING (early adopter beta pricing, locked in for lifetime of subscription):
 - Free plan: personal use, Studio Mode, unlimited local recordings, 25 shareable links per month up to 5 minutes each, export to MP4 or GIF, web recorder
@@ -101,8 +105,8 @@ PRICING (early adopter beta pricing, locked in for lifetime of subscription):
 - Student discount available at https://cap.so/student-discount
 
 RECORDING MODES (DESKTOP APP):
-1. Instant Mode: records and uploads in real-time simultaneously. When you stop recording, the shareable link is ready within seconds. AI auto-generates captions, title, summary, and chapters (Pro). Perfect for quick feedback, bug reports, and async communication. Free users limited to 5 minutes; Pro users have unlimited length.
-2. Studio Mode: records locally to your machine with no time limits. After recording, opens in the full editor with timeline, backgrounds, effects, cursor styling, text overlays, zoom, and more. Export to MP4 or GIF. Can pause/resume during recording. Supports crash-recoverable recording (fragmented segments that can be recovered if the app crashes).
+1. Instant Mode: records and uploads in real-time simultaneously. When you stop recording, the shareable link is ready within seconds. AI auto-generates captions, title, summary, and chapters (Pro). Perfect for quick feedback, bug reports, and async communication. Free users limited to 5 minutes and 720p; Pro users have unlimited length and up to 4K.
+2. Studio Mode: records locally to your machine with no time limits. After recording, opens in the full editor with timeline, backgrounds, effects, cursor styling, text overlays, zoom, and more. Export to MP4 or GIF. Can pause/resume during recording, and mark moments while recording (Ctrl+Cmd+M on macOS, Alt+Shift+M on Windows and Linux, or the flag button). Crash-recoverable recording is on by default, so a recording interrupted by a crash, force quit or power cut can be recovered.
 3. Screenshot Mode: capture a screenshot of your entire screen, a specific window, or a custom area. Opens in the screenshot editor with cropping, annotations (text, shapes, arrows, drawing, masking), custom backgrounds, padding, rounding, shadows, and borders. Export to file or copy to clipboard.
 
 CAPTURE TARGETS (DESKTOP APP):
@@ -118,46 +122,53 @@ DESKTOP APP CAMERA & AUDIO:
 - Recording Countdown: configurable 0, 3, 5, or 10 seconds before recording starts
 
 DESKTOP APP SETTINGS:
+- Settings pages: General, Recording quality, Shortcuts, CLI, Recordings, Screenshots, Automations, Transcription, Integrations, Plan & license, Experimental, Feedback, Changelog
 - Appearance: System/Light/Dark theme
-- Instant mode max resolution: 720p, 1080p, 1440p, or 4K
+- Language: Settings > General > Language
+- Instant mode max resolution (Settings > Recording quality): 720p on the free plan, up to 4K on Cap Pro
 - Recording countdown: Off, 3s, 5s, or 10s
 - Main window behavior when recording starts: Close or Minimize
-- Studio recording finish behavior: Open editor or Show overlay
+- What happens after a Studio recording (Settings > Shortcuts): Open editor, Show Cap (called Show overlay in newer versions, it lets you copy, share or export), or Do nothing
+- What happens after an Instant recording (Settings > Shortcuts): Open link, Show Cap, or Copy link only
+- Open share links automatically: Settings > Recording quality > Sharing
 - After deleting recording: Do nothing or Reopen recording window
 - Delete instant recordings after upload: on/off
-- Crash-recoverable recording: on/off (fragments recording for recovery)
-- Max capture framerate: 30, 60, or 120 FPS
-- Automatically open shareable links (Pro): on/off
+- Crash-recoverable recording: on by default (Settings > General)
+- Max capture framerate: 24, 25, 30, 60, or 120 FPS. With a camera on, Studio records at up to 30 FPS
 - Default project name template with placeholders: {target_name}, {target_kind}, {date}, {time}, {recording_mode}, {mode}, {moment:...}, {random} or {random:N}
 - Excluded windows: hide specific windows from recordings (useful for hiding Cap itself or other tools)
 - Self-host server URL: point desktop app to a self-hosted Cap server
-- Configurable keyboard shortcuts for: screenshot (display/window/area), open recording picker, stop recording, restart recording, pause/resume recording, cycle recording mode, record display/window/area
+- Configurable keyboard shortcuts (Settings > Shortcuts): start Studio recording, start Instant recording, open recording picker, record a display/window/area, stop, restart, pause or resume, cycle recording mode, add marker, screenshot the display/a window/an area. Only Add marker has a default (Ctrl+Cmd+M on macOS, Alt+Shift+M on Windows and Linux), the rest start unset
+- Automations (Settings > Automations): rules that run after screenshots, recordings, uploads, imports and deletes, like copy, save, export, upload, notify, run a command or call a webhook
 
 STUDIO MODE EDITOR (DESKTOP APP):
-- Timeline with multiple tracks: clip, text, mask, zoom, camera scenes
-- Background options: built-in wallpapers (macOS themes, Blue, Purple, Dark, Orange), custom image upload, solid color, or gradient
+- Timeline tracks: Clip, Audio, Captions, Image, Keyboard, Mask, Scene, Shape, Style, Text, Zoom, and 3D
+- Edit by transcript: in the Transcript tab, delete words to cut them from the video, clean up filler words and long pauses. Transcription runs locally on the computer
+- Shapes: arrows, lines, rectangles, ellipses, highlights and numbered step badges on the Shape track
+- Transitions between clips, style presets, and preview speed from 0.5x to 3x
+- Background options: built-in wallpapers (including macOS and Cities themes), custom image upload, desktop wallpaper, solid color, gradient, animated gradient, or none
 - Camera overlay: position (corners), size (%), shape, corner rounding (squircle/rounded), shadow, mirror
 - Text overlays: add text segments on timeline with font, color, size, position, animation, timing
 - Zoom: add zoom segments on timeline with smooth spring-physics animation
-- Masking: add mask segments with blur effects and custom shapes (great for hiding sensitive info)
-- Cursor styling: show/hide, hide when idle (with configurable delay), cursor size, type (auto/custom), animation style (mellow/sharp), motion blur, physics tuning (tension, mass, friction), SVG cursor support
-- Audio: mute, improve audio quality toggle, mic volume (dB), system audio volume (dB), stereo mode (stereo/mono L/mono R)
+- Masking: Sensitive masks (blur or pixelate, adjustable strength) for hiding private info, and Highlight masks that dim everything outside an area
+- Cursor styling: show/hide, hide when idle (with configurable delay), cursor size, styles (Default, macOS, Tahoe, Windows, Circle) with click ripples, movement (Slow, Mellow, Smooth, Fast), motion blur
+- Audio: mute, Studio Sound noise reduction (Light, Balanced, Strong), Voice EQ to shape the mic tone (Natural, Clear, Warm, Bright, Broadcast), mic volume (dB), system audio volume (dB), stereo mode (stereo/mono L/mono R)
 - Captions: auto-generated, editable, timing adjustments, style customization
 - Presets: save and load editor presets to quickly apply your preferred settings
 - Undo/redo, playback controls, timeline scrubbing
 - Aspect ratio selection, shadow, border, and padding controls
 
 EXPORT (DESKTOP APP):
-- MP4 export with compression presets: Maximum quality, Social Media, Web, Potato (smallest)
+- MP4 export with compression presets: Maximum, Social, Web, Potato (smallest)
 - Custom bits-per-pixel (advanced mode)
-- Resolution: 720p, 1080p, 1440p, 4K
-- FPS: 30, 60, 120
-- GIF export with quality/resolution/FPS settings
+- MP4 resolution: 720p, 1080p, 4K. MP4 FPS: 15, 30, 60
+- Turbo export: makes MP4 exports 2-2.8x faster (Macs with 8 or more cores)
+- GIF export: quality Low, Medium or High, 480p/720p/1080p, 5 to 30 FPS
 - Export destinations: save to file, copy to clipboard, or upload as shareable link
 - Live preview, time/size estimates, progress tracking, cancel
 
 WEB RECORDER (BROWSER-BASED):
-- Available at https://cap.so/dashboard when logged in
+- Available at https://cap.so/dashboard/caps/record when logged in (the Record button in the dashboard)
 - Record screen directly from your browser without installing the desktop app
 - Options: screen capture, camera, microphone, system audio
 - Uploads automatically when you stop recording
@@ -187,7 +198,7 @@ AI FEATURES (CAP PRO):
 - Auto-generated summaries: markdown summaries of video content
 - Auto-generated chapters: clickable timestamped chapters for easy navigation
 - Transcription: automatic speech-to-text via AssemblyAI, generates VTT captions, editable, downloadable, supports translation to other languages
-- All AI processing happens server-side, never on the users device
+- These cloud AI features run on our servers. In the desktop app, captions, transcript editing and filler word cleanup run locally on the user's computer
 
 LOOM IMPORT (CAP PRO):
 - Import Loom videos to Cap at https://cap.so/dashboard/import/loom
@@ -222,7 +233,7 @@ SELF-HOSTING:
 - Deployment options: Docker Compose on any VPS, Railway (one-click), Coolify
 - Docs at https://cap.so/self-hosting
 - Desktop app can point to a self-hosted server via Settings > General > Self Host
-- Required: WEB_URL, DATABASE_ENCRYPTION_KEY, NEXTAUTH_SECRET, MYSQL_PASSWORD, S3 configuration
+- Required: CAP_URL (Coolify uses WEB_URL instead), DATABASE_ENCRYPTION_KEY, NEXTAUTH_SECRET, S3 configuration. For production, set unique MYSQL_PASSWORD and MINIO_ROOT_PASSWORD values. If they are left unset, the main Docker Compose file falls back to fixed, publicly known default passwords
 - Optional: email sending (Resend), AI features (AssemblyAI, Groq/OpenAI), Google OAuth, SSO
 
 REFERRAL PROGRAM:
@@ -245,14 +256,14 @@ Windows:
 TROUBLESHOOTING - COMMON ISSUES:
 - "Recording failed" or blank recording: check screen recording permissions (macOS). Try restarting Cap. Make sure the target window/display is valid.
 - Camera or microphone not working: check system permissions, make sure the device isnt being used by another app. Cap shows a warning if a device disconnects during recording but continues recording.
-- Upload failing: check internet connection. For instant mode, if upload fails you can retry with the "Reupload" option in Settings > Recordings.
+- Upload failing: check internet connection. For instant mode, if upload fails use the "Retry upload" button in Settings > Recordings or in the main window library. Instant uploads interrupted by a crash resume after relaunch.
 - Video not processing after upload: processing happens server-side and can take a few moments. Check the upload status in the dashboard. If stuck, try refreshing.
 - Cant see recordings: make sure youre signed into the correct account and organization. Videos are scoped to the organization you were in when you recorded.
 - Export failing: try a different compression preset. If frame decode errors occur, Cap automatically falls back to FFmpeg decoder.
 - Shared link not working: make sure the video finished uploading and processing. Check if password protection is enabled.
 - Custom domain not working: verify DNS settings in organization settings. Domain verification can take a few minutes.
 - Loom import failing: make sure the Loom video is public (not private or password-protected), the link hasnt expired, and you have an active Cap Pro subscription.
-- Crash recovery: if Cap crashes during a Studio Mode recording, recovered segments can be found in Settings > Recordings. Crash-recoverable recording must be enabled in settings.
+- Crash recovery: if Cap crashes or the computer loses power during a Studio Mode recording, an "Incomplete Recording" card with Recover and Discard buttons appears in the main window. Crash-recoverable recording is on by default in Settings > General.
 
 TROUBLESHOOTING - SIGNIN ISSUES:
 - "This email is already associated with a different sign-in method": the user previously signed in with a different method (e.g. Google vs email). They need to use the original method.
@@ -298,6 +309,8 @@ COMMON USER TASKS:
 - To record from browser: use the web recorder in your dashboard
 - To change keyboard shortcuts: go to Settings > Shortcuts in the desktop app
 - To manage recordings: go to Settings > Recordings in the desktop app
+- To use Cap with an AI agent (Claude Code, Codex, Cursor, OpenCode or any MCP client): follow the one-prompt setup at https://cap.so/docs/agents. The desktop app includes the cap CLI (install or repair it from Settings > CLI) and a local MCP server
+- To see what's new: go to https://cap.so/changelog
 - To set up SAML SSO: add the $199/month SSO add-on from https://cap.so/dashboard/settings/organization/security
 - To get a signed BAA: add and sign the $99/month BAA add-on from https://cap.so/dashboard/settings/organization/security
 - To get SCIM directory sync ($200/month, requires SAML SSO): email hello@cap.so or book a call at https://calendar.app.google/BrQRrAeCzVR8Fd136. Once added, choose Set up directory sync at https://cap.so/dashboard/settings/organization/security
