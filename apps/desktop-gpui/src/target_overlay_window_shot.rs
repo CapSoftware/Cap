@@ -16,9 +16,9 @@ const CORNER_RADIUS: f32 = if cfg!(target_os = "macos") {
 };
 
 // Fitted to the reference's sampled tint over its test page and over white
-// (both within ΔE 0.9); its own tint is not a single-colour blend.
-const TINT: u32 = 0x99D4FF;
-const TINT_ALPHA: f32 = 0.46;
+// (both within ΔE2000 1.4 as measured on screen); its own tint is not a single-colour blend.
+const TINT: u32 = 0x92CCFF;
+const TINT_ALPHA: f32 = 0.45;
 
 /// Not visible, but enough for the overlay to take a click anywhere on its
 /// display rather than let it fall through to the app below.
