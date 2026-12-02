@@ -21,6 +21,7 @@ mod camera_loading;
 mod camera_picture;
 mod camera_window;
 mod caption_export;
+mod capture_overlay;
 mod capture_history;
 mod capture_wallpaper;
 mod controls_window;
@@ -103,7 +104,6 @@ mod picker_benchmark;
 #[cfg(debug_assertions)]
 mod picker_probe;
 #[cfg(debug_assertions)]
-mod capture_overlay;
 mod picker_ui_benchmark;
 mod pinned_screenshots;
 mod platform;
