@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiException
 import so.cap.kit.CapId
+import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingUploads
 
 enum class ScreenRecordingStop {
@@ -58,8 +59,11 @@ suspend fun keepScreenRecording(
     jobId: String,
     durationSeconds: Double,
 ): Boolean {
-    if (uploads.job(jobId) == null) return false
-    if (durationSeconds >= ScreenRecordingStops.MINIMUM_SECONDS) {
+    val job = uploads.job(jobId) ?: return false
+    if (
+        job.phase != RecordingJob.Phase.FAILED &&
+            durationSeconds >= ScreenRecordingStops.MINIMUM_SECONDS
+    ) {
         uploads.finish(jobId, durationSeconds)
         return true
     }

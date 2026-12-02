@@ -40,6 +40,7 @@ class RecordingCoordinator(
     private val scope: CoroutineScope,
     private val clipboard: (String) -> Unit,
     private val startUploads: () -> Unit,
+    private val stopScreenRecording: (jobId: String, message: String) -> Unit,
 ) : RecordingUploadFeed {
     var session: SessionModel? = null
         set(value) {
@@ -154,9 +155,12 @@ class RecordingCoordinator(
                 update(event.job.id) { it.copy(status = RecentStatus.Failed(event.message)) }
                 publish(event.job, LivePhase.Failed, event.message)
                 activeModel?.uploadFailed(event.job.id)
+                val capturing = RecordingUploads.isActive(event.job.id)
+                if (capturing) stopScreenRecording(event.job.id, event.message)
                 if (!isRecorderVisible) {
                     session?.toasts?.show(event.message, R.drawable.ic_warning, Toast.Style.Error)
                 }
+                if (capturing) return
                 recordings.dismissFailed(event.job.id)
                 event.job.capId?.let(::deleteCap)
             }

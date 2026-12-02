@@ -575,7 +575,7 @@ class RecordingUploads(
             synchronized(active) { if (isActive) active += jobId else active -= jobId }
         }
 
-        private fun isActive(jobId: String): Boolean = synchronized(active) { jobId in active }
+        fun isActive(jobId: String): Boolean = synchronized(active) { jobId in active }
 
         internal fun retryDelay(failures: Int): kotlin.time.Duration =
             minOf(30.0, 0.5 * 2.0.pow(minOf(failures, 7) - 1)).seconds

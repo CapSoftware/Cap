@@ -83,6 +83,7 @@ class ScreenRecordingService : Service() {
     private var startedAt = 0L
     private var projection: MediaProjection? = null
     private var recording: Recording? = null
+    private var uploadFailure: String? = null
 
     private val projectionStopped =
         object : MediaProjection.Callback() {
@@ -101,6 +102,7 @@ class ScreenRecordingService : Service() {
         when (intent?.action) {
             ACTION_START -> start(intent)
             ACTION_STOP -> stop(ScreenRecordingStop.APP)
+            ACTION_UPLOAD_FAILED -> uploadFailed(intent)
         }
         return START_NOT_STICKY
     }
@@ -117,6 +119,7 @@ class ScreenRecordingService : Service() {
             intent.getBooleanExtra(EXTRA_MICROPHONE, false) &&
                 checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED
+        uploadFailure = null
         startedAt = System.currentTimeMillis()
         startForeground(
             NOTIFICATION_ID,
@@ -205,6 +208,12 @@ class ScreenRecordingService : Service() {
         }
     }
 
+    private fun uploadFailed(intent: Intent) {
+        if (recording?.job?.id != intent.getStringExtra(EXTRA_JOB)) return
+        uploadFailure = intent.getStringExtra(EXTRA_MESSAGE)
+        stop(ScreenRecordingStop.FAILED)
+    }
+
     private fun stop(reason: ScreenRecordingStop) {
         val current = recording
         if (current != null) {
@@ -242,7 +251,10 @@ class ScreenRecordingService : Service() {
                 withContext(Dispatchers.IO) {
                     keepScreenRecording(uploads, services.api, job.id, duration)
                 }
-            if (kept) {
+            val failure = uploadFailure
+            if (failure != null) {
+                notifications.post(SAVED_NOTIFICATION_ID, notifications.recordingFailed(failure))
+            } else if (kept) {
                 services.recordingCoordinator.screenRecordingStopped(job.id)
                 saved(uploads.job(job.id), reason)
             } else if (reason == ScreenRecordingStop.APP) {
@@ -291,6 +303,9 @@ class ScreenRecordingService : Service() {
         private const val ACTION_STOP = "so.cap.mobile.screen-recording.stop"
         private const val EXTRA_CONSENT = "consent"
         private const val EXTRA_MICROPHONE = "microphone"
+        private const val ACTION_UPLOAD_FAILED = "so.cap.mobile.screen-recording.upload-failed"
+        private const val EXTRA_JOB = "job"
+        private const val EXTRA_MESSAGE = "message"
         private const val NOTIFICATION_ID = 3
         private const val SAVED_NOTIFICATION_ID = 4
         private const val FPS = 30
@@ -311,6 +326,16 @@ class ScreenRecordingService : Service() {
             if (state.value == ScreenRecordingState.Idle) return
             context.startService(
                 Intent(context, ScreenRecordingService::class.java).setAction(ACTION_STOP)
+            )
+        }
+
+        fun uploadFailed(context: Context, jobId: String, message: String) {
+            if (state.value == ScreenRecordingState.Idle) return
+            context.startService(
+                Intent(context, ScreenRecordingService::class.java)
+                    .setAction(ACTION_UPLOAD_FAILED)
+                    .putExtra(EXTRA_JOB, jobId)
+                    .putExtra(EXTRA_MESSAGE, message)
             )
         }
     }

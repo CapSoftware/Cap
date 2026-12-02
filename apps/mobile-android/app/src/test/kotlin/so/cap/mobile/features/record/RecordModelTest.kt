@@ -99,6 +99,7 @@ class RecordModelTest {
                 clock.scope,
                 clipboard = {},
                 startUploads = { uploadsStarted++ },
+                stopScreenRecording = { _, _ -> },
             )
         coordinator.session = session
         val model =

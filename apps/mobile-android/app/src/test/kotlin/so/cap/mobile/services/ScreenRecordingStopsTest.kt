@@ -126,6 +126,16 @@ class ScreenRecordingStopsTest {
     }
 
     @Test
+    fun aRecordingWhoseCapCouldNotBeCreatedIsDiscardedNotKept() = runBlocking {
+        recorder({ Reply(404) }, until = { it is RecordingUploadEvent.Failed }) { uploads, api, job
+            ->
+            assertFalse(keepScreenRecording(uploads, api, job.id, 4.0))
+            assertNull(uploads.job(job.id))
+            assertFalse(File(uploads.root, job.id).exists())
+        }
+    }
+
+    @Test
     fun aRecordingDiscardedBySignOutIsNotKept() = runBlocking {
         recorder(::created) { uploads, api, job ->
             uploads.discardAll()
@@ -143,6 +153,7 @@ class ScreenRecordingStopsTest {
 
     private suspend fun recorder(
         handler: (RecordedRequest) -> Reply,
+        until: (RecordingUploadEvent) -> Boolean = { it is RecordingUploadEvent.Created },
         body: suspend (RecordingUploads, CapApi, RecordingJob) -> Unit,
     ) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -157,9 +168,7 @@ class ScreenRecordingStopsTest {
                     currentUserId = { Samples.richie.userId },
                     scope = scope,
                 )
-            val created = scope.async {
-                uploads.events.first { it is RecordingUploadEvent.Created }
-            }
+            val created = scope.async { uploads.events.first(until) }
             val job =
                 RecordingJob(
                     userId = Samples.richie.userId,

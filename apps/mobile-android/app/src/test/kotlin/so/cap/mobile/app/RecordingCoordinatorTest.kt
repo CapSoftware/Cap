@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.runBlocking
@@ -33,6 +34,7 @@ class RecordingCoordinatorTest {
     private val uploadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val deleted = CompletableDeferred<String>()
     private val copied = CompletableDeferred<String>()
+    private val screenStopped = CompletableDeferred<Pair<String, String>>()
     private var server: ApiServer? = null
 
     @After
@@ -48,11 +50,12 @@ class RecordingCoordinatorTest {
             """"${it.value}":{"type":"put","url":"$origin/storage/${it.value}","headers":{}}"""
         }
 
-    private fun coordinator(): RecordingCoordinator {
+    private fun coordinator(refusesRecordings: Boolean = false): RecordingCoordinator {
         val started = ApiServer { request ->
             when {
                 request.method == "POST" && request.path == "/api/mobile/recordings" ->
-                    json("""{"id":"cap_rec","shareUrl":"https://cap.so/s/cap_rec"}""")
+                    if (refusesRecordings) Reply(404)
+                    else json("""{"id":"cap_rec","shareUrl":"https://cap.so/s/cap_rec"}""")
                 request.path.endsWith("/segments/targets") ->
                     json("""{"uploads":{${targets(request.body)}}}""")
                 request.method == "PUT" -> Reply(200)
@@ -82,6 +85,9 @@ class RecordingCoordinatorTest {
                 clock.scope,
                 clipboard = { copied.complete(it) },
                 startUploads = {},
+                stopScreenRecording = { jobId, message ->
+                    screenStopped.complete(jobId to message)
+                },
             )
         coordinator.session =
             SessionModel(api, SnapshotCache(folder.newFolder("cache")), Samples.richie, clock.scope)
@@ -137,6 +143,27 @@ class RecordingCoordinatorTest {
             "Recordings on the free plan can be up to 5 minutes. Upgrade to Cap Pro for longer ones."
         assertEquals(RecentStatus.Failed(message), coordinator.recent.single().status)
         assertEquals(message, coordinator.session?.toasts?.current?.value?.message)
+    }
+
+    @Test
+    fun aRecordingStillCapturingWhenItsCapCannotBeCreatedIsStoppedBeforeItsFilesGo() {
+        val coordinator = coordinator(refusesRecordings = true)
+        val job = job()
+        RecordingUploads.markActive(job.id, true)
+        try {
+            coordinator.recordings.begin(job)
+            val message = "This couldn't be found. It may have been deleted or moved."
+            runBlocking {
+                checkNotNull(coordinator.session).toasts.current.first { it?.message == message }
+            }
+
+            assertTrue(screenStopped.isCompleted)
+            assertEquals(job.id to message, runBlocking { screenStopped.await() })
+            assertEquals(RecordingJob.Phase.FAILED, coordinator.recordings.job(job.id)?.phase)
+            assertTrue(File(coordinator.recordings.root, job.id).isDirectory)
+        } finally {
+            RecordingUploads.markActive(job.id, false)
+        }
     }
 
     @Test

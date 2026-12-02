@@ -26,6 +26,7 @@ import so.cap.kit.SnapshotCache
 import so.cap.kit.UploadEngine
 import so.cap.mobile.R
 import so.cap.mobile.services.RecordingUploadWorker
+import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.UploadWorker
 
 class AppVersion(val name: String, val build: Long)
@@ -99,6 +100,9 @@ class AppServices(
                         )
                 },
                 startUploads = { RecordingUploadWorker.enqueue(context) },
+                stopScreenRecording = { jobId, message ->
+                    ScreenRecordingService.uploadFailed(context, jobId, message)
+                },
             )
             .also(uploadCenter::followRecordings)
     }

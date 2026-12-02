@@ -34,8 +34,11 @@ class ScreenRecordingTest {
 
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()
     private val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-    private val fixture =
-        InstrumentationRegistry.getArguments().getString("capFixtureUrl") ?: "http://localhost:4310"
+    private val relay =
+        FixtureRelay(
+            InstrumentationRegistry.getArguments().getString("capFixtureUrl")
+                ?: "http://localhost:4310"
+        )
     private lateinit var scenario: ActivityScenario<MainActivity>
 
     @Before
@@ -52,7 +55,7 @@ class ScreenRecordingTest {
         scenario =
             ActivityScenario.launch(
                 Intent(app, MainActivity::class.java)
-                    .putExtra(LaunchArguments.API_BASE_URL, fixture)
+                    .putExtra(LaunchArguments.API_BASE_URL, relay.origin)
                     .putExtra(
                         LaunchArguments.DEBUG_SESSION,
                         "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie",
@@ -67,11 +70,13 @@ class ScreenRecordingTest {
         ScreenRecordingService.stop(app)
         runBlocking { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
         scenario.close()
+        relay.close()
         app.services.vault.clear()
     }
 
     @Test
     fun stoppingFromTheNotificationEndsTheRecordingAndOpensCap() {
+        relay.createsRecordings = true
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         runBlocking {
@@ -85,6 +90,19 @@ class ScreenRecordingTest {
         runBlocking { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
 
         assertTrue(device.wait(Until.hasObject(By.pkg(app.packageName).depth(0)), WAIT_MILLIS))
+    }
+
+    @Test
+    fun aRecordingWhoseCapCannotBeCreatedStopsAndSaysWhy() {
+        relay.refusesRecordings = true
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        device.openNotification()
+        val failure = device.wait(Until.findObject(By.text(NOT_FOUND)), WAIT_MILLIS)
+        device.pressHome()
+
+        assertNotNull(failure)
+        assertTrue("POST /api/mobile/recordings" in relay.requests)
     }
 
     private fun acceptCaptureConsent() {
@@ -102,6 +120,7 @@ class ScreenRecordingTest {
     private companion object {
         const val WAIT_MILLIS = 10_000L
         const val CHOICE_MILLIS = 3_000L
+        const val NOT_FOUND = "This couldn't be found. It may have been deleted or moved."
         val STOP: Pattern = Pattern.compile("Stop", Pattern.CASE_INSENSITIVE)
         val SINGLE_APP: Pattern =
             Pattern.compile("A single app|Share one app", Pattern.CASE_INSENSITIVE)
