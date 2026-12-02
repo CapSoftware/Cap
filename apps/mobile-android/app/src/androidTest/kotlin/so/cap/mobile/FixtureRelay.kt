@@ -75,6 +75,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var editDuration: Double? = null
 
+    @Volatile var editHold: Hold? = null
+
     @Volatile var refusesMedia = false
 
     @Volatile var createsRecordings = false
@@ -195,6 +197,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
         }
         val edits = editDuration
         if (edits != null && target.matches(Regex("/api/mobile/caps/[^/]+/edit(/restore)?"))) {
+            if (method == "POST") editHold?.await()
             val answer =
                 if (method == "GET") """{"status":"available","duration":$edits,"hasEdits":false}"""
                 else """{"success":true}"""
@@ -326,6 +329,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
         folderHold?.release()
         commentHold?.release()
         passwordHold?.release()
+        editHold?.release()
         socket.close()
     }
 }

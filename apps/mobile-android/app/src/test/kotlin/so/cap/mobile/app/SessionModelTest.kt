@@ -782,6 +782,29 @@ class SessionModelTest {
     }
 
     @Test
+    fun aBootstrapAskedForBeforeAnOrganizationChangeIsReplacedByAFreshOne() = runBlocking {
+        val held = HeldReply(json(Samples.bootstrap(userName = "Stale")))
+        val model = model { request ->
+            when {
+                request.path == "/api/desktop/plan" -> json(Samples.plan(upgraded = true))
+                bootstrapRequests() == 2 -> held.answer()
+                else -> json(Samples.bootstrap())
+            }
+        }
+        checkNotNull(model.start()).join()
+
+        val stale = model.refreshBootstrap()
+        held.arrived.await()
+        val fresh = model.reloadBootstrap()
+        held.release.complete(Unit)
+        fresh.join()
+        stale.join()
+
+        assertEquals(3, bootstrapRequests())
+        assertEquals("Richie", model.bootstrap?.user?.name)
+    }
+
+    @Test
     fun signingOutEndsTheSessionAndItsWork() {
         val phase = MutableStateFlow<Phase>(Phase.SignedIn(Samples.richie))
         val scopes = mutableListOf<CoroutineScope>()
