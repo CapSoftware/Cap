@@ -2,7 +2,9 @@ package so.cap.mobile
 
 import android.content.Intent
 import android.net.Uri
+import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
@@ -160,6 +162,43 @@ class CapDetailTest {
         await { model.content is CapDetailModel.Content.Loaded }
 
         compose.onNode(hasText("Board update (password protected)")).assertIsDisplayed()
+    }
+
+    private fun screenKeptOn(): Boolean {
+        compose.waitForIdle()
+        var on = false
+        checkNotNull(scenario).onActivity { on = it.window.decorView.keepsScreenOn() }
+        return on
+    }
+
+    private fun View.keepsScreenOn(): Boolean =
+        keepScreenOn ||
+            (this is ViewGroup && (0 until childCount).any { getChildAt(it).keepsScreenOn() })
+
+    @Test
+    fun theScreenStaysOnOnlyWhileAVideoPlays() {
+        open("cap://s/cap_stress")
+        val player = player(Route.Cap("cap_stress"))
+        assertFalse(screenKeptOn())
+
+        compose.onNode(hasContentDescription("Play")).performClick()
+        await { player.isPlaying }
+        assertTrue(screenKeptOn())
+
+        await { !player.controls.visible }
+        compose.onNode(hasContentDescription("Video")).performClick()
+        compose.mainClock.advanceTimeBy(ViewConfiguration.getDoubleTapTimeout().toLong())
+        compose.onNode(hasContentDescription("Pause")).performClick()
+        await { !player.isPlaying }
+        assertFalse(screenKeptOn())
+
+        compose.onNode(hasContentDescription("Play")).performClick()
+        await { player.isPlaying }
+        assertTrue(screenKeptOn())
+        compose.onNode(hasContentDescription("Back")).performClick()
+        await { models.player(Route.Cap("cap_stress")) == null }
+
+        assertFalse(screenKeptOn())
     }
 
     @Test
