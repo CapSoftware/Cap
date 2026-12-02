@@ -18,6 +18,7 @@ pub(super) fn rows(count: usize) -> Vec<RecordingRow> {
                 sort_time_millis: index as f64 * 60_000.,
                 thumbnail: None,
                 thumbnail_version: None,
+                audio_only: false,
             },
             thumbnail: (index % 5 != 0).then(|| {
                 Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
