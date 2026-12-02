@@ -312,6 +312,15 @@ pub const SPRING_BACK: Motion = Motion {
     curve: (0.33, 1.09, 0.77, 0.92),
 };
 const RUBBER_STIFFNESS: f32 = 0.065;
+/// The coast after a gesture slows by this much each frame (reference:
+/// 0.87 to 0.89, about 0.5 s).
+pub const COAST_DECAY: f32 = 0.88;
+const COAST_STOP: f32 = 0.05;
+
+/// How far a coast that starts at `velocity` points per frame travels.
+pub fn coast_distance(velocity: f32) -> f32 {
+    velocity * COAST_DECAY / (1. - COAST_DECAY) + velocity
+}
 
 /// Offset above the rest position and opacity of the band, `elapsed_ms` into
 /// a show or hide. Both follow one progress curve, fitted to the reference.
@@ -804,6 +813,8 @@ pub fn open(cx: &mut App) {
         tracing::warn!("capture history: no display to open on");
         return;
     };
+    #[cfg(target_os = "macos")]
+    mac::reset_painted();
     let Some(handle) = open_panel(
         &display,
         band_frame(screen),
@@ -918,6 +929,8 @@ const MENU_ROW: f32 = 24.;
 /// Cards decoded on either side of what is in view.
 const DECODE_AHEAD: usize = 4;
 const DRAG_THRESHOLD: f32 = 5.;
+/// Decoded thumbnails kept beyond the ones in and near view.
+const THUMB_CACHE: usize = 48;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Popup {
@@ -992,6 +1005,16 @@ pub struct HistoryView {
     overscroll: f32,
     /// The give left over when the fingers lifted, easing back to rest.
     spring: Option<(f32, std::time::Instant)>,
+    /// The row's speed during a trackpad gesture, in points per frame.
+    velocity: f32,
+    last_scroll: Option<std::time::Instant>,
+    /// After the fingers lift the row keeps going: speed and last step.
+    coast: Option<(f32, std::time::Instant)>,
+    /// The pointer over the band and the card it last entered, so the
+    /// highlight follows hover the way the reference's tracking areas do.
+    pointer: Option<Point<Pixels>>,
+    hovered: Option<usize>,
+    painted: bool,
     /// Show or hide drawn inside a fixed window, where the window itself
     /// cannot move (Windows, Linux). macOS moves the window instead.
     motion: Option<(bool, std::time::Instant)>,
@@ -1030,6 +1053,12 @@ impl HistoryView {
             row: 0.,
             overscroll: 0.,
             spring: None,
+            velocity: 0.,
+            last_scroll: None,
+            coast: None,
+            pointer: None,
+            hovered: None,
+            painted: false,
             motion: (!cfg!(target_os = "macos")
                 && !crate::meetings_ui::documents::style::reduce_motion())
             .then(|| (true, std::time::Instant::now())),
@@ -1296,10 +1325,12 @@ impl HistoryView {
             .filter_map(|index| self.items[*index].thumbnail.clone())
             .collect();
 
+        // Kept up to a bound, so switching filters back shows cards at once.
         let evicted: Vec<PathBuf> = self
             .thumbs
             .keys()
             .filter(|path| !wanted.contains(*path))
+            .take(self.thumbs.len().saturating_sub(THUMB_CACHE))
             .cloned()
             .collect();
         for path in evicted {
@@ -1341,8 +1372,15 @@ impl HistoryView {
         &mut self,
         event: &MouseMoveEvent,
         window: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
+        self.pointer = Some(event.position);
+        if self.press.is_none() {
+            if self.follow_pointer() {
+                cx.notify();
+            }
+            return;
+        }
         let Some(press) = self.press.as_mut() else {
             return;
         };
@@ -1371,9 +1409,12 @@ impl HistoryView {
         let _ = window;
         let limit = max_scroll(self.shown().len(), self.row);
         let gesture = matches!(event.delta, ScrollDelta::Pixels(_));
+        self.pointer = Some(event.position);
         let delta = event.delta.pixel_delta(px(20.));
         let travel = f32::from(delta.x) + f32::from(delta.y);
         if gesture && event.touch_phase == TouchPhase::Started {
+            self.coast = None;
+            self.velocity = 0.;
             // Catch a spring back mid-way, so the row does not jump.
             if let Some(give) = self.spring_give() {
                 self.overscroll = rubber_band_raw(give, self.row);
@@ -1383,10 +1424,20 @@ impl HistoryView {
         if !gesture {
             self.overscroll = 0.;
             self.spring = None;
+            self.coast = None;
             self.scroll = (self.scroll - travel).clamp(0., limit);
+            self.follow_pointer();
             cx.notify();
             return;
         }
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last_scroll {
+            let frames = (now - last).as_secs_f32() * 60.;
+            if frames > 0.05 && frames < 6. {
+                self.velocity = self.velocity * 0.5 - travel / frames * 0.5;
+            }
+        }
+        self.last_scroll = Some(now);
         // One position past either end becomes overscroll, so pushing back
         // unwinds the give before the row scrolls again.
         let wanted = self.scroll + self.overscroll - travel;
@@ -1400,15 +1451,20 @@ impl HistoryView {
             self.scroll = wanted;
             self.overscroll = 0.;
         }
-        if matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
-            && self.overscroll != 0.
-        {
-            self.spring = Some((
-                rubber_band(self.overscroll, self.row),
-                std::time::Instant::now(),
-            ));
-            self.overscroll = 0.;
+        if matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            self.last_scroll = None;
+            if self.overscroll != 0. {
+                self.spring = Some((
+                    rubber_band(self.overscroll, self.row),
+                    std::time::Instant::now(),
+                ));
+                self.overscroll = 0.;
+            } else if self.velocity.abs() > COAST_STOP {
+                self.coast = Some((self.velocity, now));
+            }
+            self.velocity = 0.;
         }
+        self.follow_pointer();
         cx.notify();
     }
 
@@ -1445,6 +1501,65 @@ impl HistoryView {
         let elapsed = started.elapsed().as_secs_f64() * 1000.;
         let p = cubic_bezier(SPRING_BACK.curve, elapsed / SPRING_BACK.duration_ms) as f32;
         (elapsed < SPRING_BACK.duration_ms).then_some(from * (1. - p))
+    }
+
+    /// Advance the coast by the whole frames since its last step.
+    fn step_coast(&mut self) -> bool {
+        let Some((mut velocity, last)) = self.coast else {
+            return false;
+        };
+        let frames = (last.elapsed().as_secs_f32() * 60.).floor() as u32;
+        if frames == 0 {
+            return true;
+        }
+        let limit = max_scroll(self.shown().len(), self.row);
+        for _ in 0..frames {
+            self.scroll += velocity;
+            velocity *= COAST_DECAY;
+        }
+        let clamped = self.scroll.clamp(0., limit);
+        let stopped = clamped != self.scroll || velocity.abs() < COAST_STOP;
+        self.scroll = clamped;
+        self.coast = (!stopped).then(|| {
+            (
+                velocity,
+                last + std::time::Duration::from_secs_f32(frames as f32 / 60.),
+            )
+        });
+        !stopped
+    }
+
+    fn slot_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let ring = OUTLINE + OUTLINE_GAP;
+        let y = f32::from(position.y);
+        if y < CARD_TOP - ring || y > CARD_TOP + CARD_H + ring {
+            return None;
+        }
+        let x = f32::from(position.x) - SIDE_PAD + self.shown_scroll();
+        let slot = (x / CARD_STEP).floor();
+        let within = x - slot * CARD_STEP;
+        (slot >= 0. && within <= CARD_W + ring && (slot as usize) < self.shown().len())
+            .then_some(slot as usize)
+    }
+
+    /// Select the card the pointer has just entered, whether the pointer or
+    /// the row moved. Returns whether the selection changed.
+    fn follow_pointer(&mut self) -> bool {
+        let Some(pointer) = self.pointer else {
+            return false;
+        };
+        let hovered = self.slot_at(pointer);
+        if hovered == self.hovered {
+            return false;
+        }
+        self.hovered = hovered;
+        match hovered {
+            Some(slot) if slot != self.selected => {
+                self.selected = slot;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Where the row is drawn: the scroll, plus any rubber-band give.
@@ -1953,6 +2068,20 @@ impl Render for HistoryView {
                 self.spring = None;
             }
         }
+        if self.coast.is_some() {
+            if self.step_coast() {
+                window.request_animation_frame();
+            }
+            self.follow_pointer();
+        }
+        if self.spring.is_some() {
+            self.follow_pointer();
+        }
+        #[cfg(target_os = "macos")]
+        if !self.painted {
+            self.painted = true;
+            window.on_next_frame(|_, _| mac::mark_painted());
+        }
         let offset = self.shown_scroll();
         let (lift, opacity, moving) = self.content_pose();
         if moving {
@@ -2158,17 +2287,29 @@ mod mac {
     };
     use objc2_foundation::{MainThreadMarker, NSRect, NSString};
 
-    use super::{Motion, band_pose};
+    use super::Motion;
 
-    /// `NSVisualEffectMaterial::HUDWindow`: dark and blurred over a dark
-    /// desktop, mid grey over a light one, like the reference.
-    const MATERIAL: isize = 13;
+    /// `NSVisualEffectMaterial::Popover`: of every material, the closest to
+    /// the reference over the same page (within a few levels at both
+    /// sampled points).
+    const MATERIAL: isize = 6;
 
     thread_local! {
         /// Bumped by each show or hide, so a hide stops a show still running.
         static RUN: Cell<u64> = const { Cell::new(0) };
         /// Where the band rests, captured once a show places it.
         static REST: Cell<Option<NSRect>> = const { Cell::new(None) };
+        /// Set once gpui has presented the band's first frame, so the show
+        /// never starts on an empty window.
+        static PAINTED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub fn reset_painted() {
+        PAINTED.with(|painted| painted.set(false));
+    }
+
+    pub fn mark_painted() {
+        PAINTED.with(|painted| painted.set(true));
     }
 
     fn material() -> isize {
@@ -2222,8 +2363,10 @@ mod mac {
         let _: () = unsafe { msg_send![ns_window, setAlphaValue: alpha] };
     }
 
-    /// Runs on the main thread with no gpui borrow held: moving the window
-    /// calls back into gpui.
+    /// AppKit animates the window's frame and opacity together on the
+    /// display's clock, with the fitted curve as the timing function. Runs on
+    /// the main thread with no gpui borrow held: moving the window calls back
+    /// into gpui.
     pub async fn animate(
         ns_window: &Retained<NSWindow>,
         motion: Motion,
@@ -2234,6 +2377,17 @@ mod mac {
             run.set(run.get() + 1);
             run.get()
         });
+        if showing {
+            let waited = Instant::now();
+            while !PAINTED.with(Cell::get) && waited.elapsed().as_millis() < 300 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(4))
+                    .await;
+            }
+            if RUN.with(Cell::get) != run {
+                return;
+            }
+        }
         let rest = if showing {
             let frame = ns_window.frame();
             REST.with(|rest| rest.set(Some(frame)));
@@ -2241,25 +2395,36 @@ mod mac {
         } else {
             REST.with(Cell::get).unwrap_or_else(|| ns_window.frame())
         };
-        let started = Instant::now();
-        loop {
-            if RUN.with(Cell::get) != run {
-                return;
-            }
-            let elapsed = started.elapsed().as_secs_f64() * 1000.;
-            let (up, alpha) = band_pose(motion, showing, elapsed);
-            let mut frame = rest;
-            // AppKit's y grows upwards.
-            frame.origin.y += up;
-            ns_window.setFrame_display(frame, true);
-            set_alpha(ns_window, alpha);
-            if elapsed >= motion.duration_ms {
-                return;
-            }
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(4))
-                .await;
+        let mut raised = rest;
+        // AppKit's y grows upwards.
+        raised.origin.y += motion.distance;
+        let (end, end_alpha) = if showing {
+            ns_window.setFrame_display(raised, true);
+            set_alpha(ns_window, 0.);
+            (rest, 1.)
+        } else {
+            (raised, 0.)
+        };
+        let (x1, y1, x2, y2) = motion.curve;
+        let timing = objc2_quartz_core::CAMediaTimingFunction::functionWithControlPoints(
+            x1 as f32, y1 as f32, x2 as f32, y2 as f32,
+        );
+        unsafe {
+            let context_class = objc2::class!(NSAnimationContext);
+            let _: () = msg_send![context_class, beginGrouping];
+            let context: *mut AnyObject = msg_send![context_class, currentContext];
+            let _: () = msg_send![context, setDuration: motion.duration_ms / 1000.];
+            let _: () = msg_send![context, setTimingFunction: &*timing];
+            let animator: *mut AnyObject = msg_send![&**ns_window, animator];
+            let _: () = msg_send![animator, setFrame: end, display: objc2::runtime::Bool::YES];
+            let _: () = msg_send![animator, setAlphaValue: end_alpha];
+            let _: () = msg_send![context_class, endGrouping];
         }
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(
+                motion.duration_ms as u64 + 16,
+            ))
+            .await;
     }
 }
 
@@ -2490,6 +2655,21 @@ mod tests {
         for shown in [-50., -5., 5., 40.] {
             assert!((rubber_band(rubber_band_raw(shown, row), row) - shown).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn a_coast_runs_about_half_a_second() {
+        // About 7.3 frames' worth of the release speed, nearly all of it in
+        // the first 30 frames (0.5 s).
+        let total = coast_distance(10.);
+        assert!((total - 83.3).abs() < 0.5, "{total}");
+        let mut v = 10.;
+        let mut moved = 0.;
+        for _ in 0..30 {
+            moved += v;
+            v *= COAST_DECAY;
+        }
+        assert!(moved / total > 0.97);
     }
 
     #[test]
