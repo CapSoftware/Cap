@@ -148,13 +148,14 @@ fn closing_distance(dx: f32, side: Side) -> f32 {
     }
 }
 
-/// What a finished two-finger swipe does, from the scroll totals as the
-/// system reports them.
+/// What a finished two-finger swipe does, from scroll totals in the
+/// device's own direction (natural scrolling undone; see
+/// `native::scroll_inverted`): negative `dy` is fingers moving down.
 pub fn swipe(dx: f32, dy: f32, side: Side) -> Option<Swipe> {
     if dx.abs() >= dy.abs() {
         (closing_distance(dx, side) >= SWIPE_DISTANCE).then_some(Swipe::Close)
     } else {
-        (dy >= SWIPE_DISTANCE).then_some(Swipe::Hide)
+        (-dy >= SWIPE_DISTANCE).then_some(Swipe::Hide)
     }
 }
 
@@ -320,8 +321,8 @@ mod tests {
         assert_eq!(swipe(-80., 5., Side::Right), Some(Swipe::Close));
         assert_eq!(swipe(80., 5., Side::Right), None);
         assert_eq!(swipe(30., 2., Side::Left), None, "too short");
-        assert_eq!(swipe(5., 90., Side::Left), Some(Swipe::Hide));
-        assert_eq!(swipe(5., -90., Side::Left), None, "up does nothing");
+        assert_eq!(swipe(5., -90., Side::Left), Some(Swipe::Hide));
+        assert_eq!(swipe(5., 90., Side::Left), None, "up does nothing");
     }
 
     #[test]

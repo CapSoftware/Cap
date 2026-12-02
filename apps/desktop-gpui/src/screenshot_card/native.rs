@@ -79,6 +79,34 @@ pub fn begin_file_drag(
     false
 }
 
+/// Whether the scroll event being handled now had its direction flipped by
+/// natural scrolling. Swipes are read in the device's own direction, so the
+/// same finger movement does the same thing whichever way the setting is.
+pub fn scroll_inverted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{class, msg_send, runtime::AnyObject};
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let event: *mut AnyObject = msg_send![app, currentEvent];
+            if event.is_null() {
+                return false;
+            }
+            // NSEventTypeScrollWheel
+            let kind: usize = msg_send![event, type];
+            if kind != 22 {
+                return false;
+            }
+            let inverted: bool = msg_send![event, isDirectionInvertedFromDevice];
+            inverted
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 pub fn drag_supported() -> bool {
     cfg!(target_os = "macos")
 }

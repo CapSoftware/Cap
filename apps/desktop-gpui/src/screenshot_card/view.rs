@@ -787,6 +787,8 @@ impl Render for CardView {
                     ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
                     ScrollDelta::Lines(_) => (0., 0.),
                 };
+                let sign = if native::scroll_inverted() { -1. } else { 1. };
+                let (dx, dy) = (dx * sign, dy * sign);
                 if matches!(phase, gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled) {
                     this.swiping = None;
                 }
