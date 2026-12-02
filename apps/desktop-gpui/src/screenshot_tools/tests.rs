@@ -616,3 +616,26 @@ fn duplicates_get_a_new_id_and_shift_drags_keep_one_axis() {
     assert_eq!(lock_axis(10., -3.), (10., 0.));
     assert_eq!(lock_axis(2., -30.), (0., -30.));
 }
+
+#[test]
+fn a_closing_popover_fades_over_200_ms_with_the_measured_curve() {
+    use std::time::Duration;
+    assert_eq!(popover_fade_opacity(Duration::ZERO), 1.);
+    assert_eq!(popover_fade_opacity(POPOVER_FADE), 0.);
+    assert_eq!(popover_fade_opacity(Duration::from_millis(400)), 0.);
+    let mut previous = 1.;
+    for ms in (0..=200).step_by(4) {
+        let opacity = popover_fade_opacity(Duration::from_millis(ms));
+        assert!(opacity <= previous, "{ms}");
+        previous = opacity;
+    }
+    let crossing = |level: f32| {
+        (0..=2000)
+            .map(|tenth| f64::from(tenth) / 10.)
+            .find(|ms| popover_fade_opacity(Duration::from_secs_f64(ms / 1000.)) <= level)
+            .unwrap()
+    };
+    // The reference fades 5-95% in about 150 ms (MOTION-SPEC rows 69-70).
+    let span = crossing(0.05) - crossing(0.95);
+    assert!((span - 150.).abs() <= 16., "{span}");
+}

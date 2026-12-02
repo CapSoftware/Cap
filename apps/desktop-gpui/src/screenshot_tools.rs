@@ -1621,6 +1621,32 @@ pub fn smooth_stroke(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     out
 }
 
+pub const POPOVER_FADE: std::time::Duration = std::time::Duration::from_millis(200);
+pub const OWN_BUTTON_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(140);
+pub const POPOVER_FADE_CURVE: (f64, f64, f64, f64) = (0.25, 0.42, 0.35, 0.94);
+
+pub fn cubic_bezier((x1, y1, x2, y2): (f64, f64, f64, f64), t: f64) -> f64 {
+    let t = t.clamp(0., 1.);
+    let curve = |a: f64, b: f64, s: f64| {
+        3. * (1. - s) * (1. - s) * s * a + 3. * (1. - s) * s * s * b + s * s * s
+    };
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..48 {
+        let mid = (lo + hi) / 2.;
+        if curve(x1, x2, mid) < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    curve(y1, y2, (lo + hi) / 2.)
+}
+
+pub fn popover_fade_opacity(elapsed: std::time::Duration) -> f32 {
+    let t = elapsed.as_secs_f64() / POPOVER_FADE.as_secs_f64();
+    (1. - cubic_bezier(POPOVER_FADE_CURVE, t)).clamp(0., 1.) as f32
+}
+
 pub fn duplicate(annotation: &Annotation, id: String, offset: (f64, f64)) -> Annotation {
     let mut copy = annotation.clone();
     copy.id = id;

@@ -247,7 +247,7 @@ impl ScreenshotEditorWindow {
         if tool != Tool::Select {
             self.selected_annotation = None;
         }
-        self.annotation_state.tool_popover = None;
+        self.fade_out_tool_popover(cx);
         self.annotation_state.picking = false;
         if self.annotation_state.tools.tool != tool {
             self.annotation_state.tools.tool = tool;
@@ -529,6 +529,7 @@ impl ScreenshotEditorWindow {
     ) -> bool {
         if key == "escape" {
             if self.annotation_state.tool_popover.take().is_some() {
+                self.annotation_state.popover_fade = None;
                 cx.notify();
                 return true;
             }
@@ -800,6 +801,8 @@ impl ScreenshotEditorWindow {
                 None
             } else {
                 self.dismiss_chrome_popups();
+                self.annotation_state.popover_fade = None;
+                self.annotation_state.own_button_close = false;
                 self.annotation_state.favorites_full = false;
                 self.annotation_state.tools.refresh_settings();
                 let focus = self.focus.clone();
@@ -1070,9 +1073,48 @@ impl ScreenshotEditorWindow {
                 .into_any_element(),
             );
         }
-        let Some(popover) = self.annotation_state.tool_popover else {
-            return layers;
-        };
+        if let Some(popover) = self.annotation_state.tool_popover {
+            layers.push(
+                div()
+                    .id("screenshot-tool-popover-backdrop")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.popover_backdrop_down(event.position, cx);
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                            this.popover_backdrop_up(window, cx);
+                        }),
+                    )
+                    .into_any_element(),
+            );
+            layers.push(self.popover_panel(popover, 1., window, cx));
+        } else if let Some((popover, started)) = self.annotation_state.popover_fade {
+            let opacity = tools::popover_fade_opacity(started.elapsed());
+            if opacity > 0. {
+                window.request_animation_frame();
+                layers.push(self.popover_panel(popover, opacity, window, cx));
+            }
+        }
+        layers
+    }
+
+    fn popover_panel(
+        &self,
+        popover: ToolPopover,
+        opacity: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let anchor = self
             .annotation_state
             .tool_anchors
@@ -1107,43 +1149,72 @@ impl ScreenshotEditorWindow {
         };
         let left = left.clamp(8., (f32::from(viewport.width) - width - 8.).max(8.));
         let top = top.max(4.);
-        layers.push(
-            div()
-                .id("screenshot-tool-popover-backdrop")
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                        cx.stop_propagation();
-                        this.annotation_state.tool_popover = None;
-                        cx.notify();
-                    }),
-                )
-                .into_any_element(),
-        );
-        layers.push(
-            div()
-                .id("screenshot-tool-popover")
-                .occlude()
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .w(px(width))
-                .p(px(POPOVER_INSET))
-                .rounded(px(POPOVER_RADIUS))
-                .border_1()
-                .border_color(self.theme.gray_5)
-                .bg(self.theme.gray_2)
-                .shadow_lg()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(content)
-                .into_any_element(),
-        );
-        layers
+        div()
+            .id(if opacity < 1. {
+                "screenshot-tool-popover-closing"
+            } else {
+                "screenshot-tool-popover"
+            })
+            .occlude()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(width))
+            .p(px(POPOVER_INSET))
+            .rounded(px(POPOVER_RADIUS))
+            .border_1()
+            .border_color(self.theme.gray_5)
+            .bg(self.theme.gray_2)
+            .shadow_lg()
+            .opacity(opacity)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(content)
+            .into_any_element()
+    }
+
+    /// A press outside the popover starts its fade at once; a press on the
+    /// button that opened it waits for the release (MOTION-SPEC rows 69-70).
+    fn popover_backdrop_down(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let on_own_button = self.annotation_state.tool_popover.is_some_and(|popover| {
+            self.annotation_state
+                .tool_anchors
+                .get(&popover.anchor())
+                .and_then(|cell| cell.get())
+                .is_some_and(|bounds| bounds.contains(&position))
+        });
+        if on_own_button {
+            self.annotation_state.own_button_close = true;
+        } else {
+            self.fade_out_tool_popover(cx);
+        }
+    }
+
+    fn popover_backdrop_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.annotation_state.own_button_close) {
+            return;
+        }
+        let Some(popover) = self.annotation_state.tool_popover else {
+            return;
+        };
+        self.annotation_state.popover_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(tools::OWN_BUTTON_CLOSE_DELAY)
+                .await;
+            this.update(cx, |this, cx| {
+                if this.annotation_state.tool_popover == Some(popover) {
+                    this.fade_out_tool_popover(cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    pub(super) fn fade_out_tool_popover(&mut self, cx: &mut Context<Self>) {
+        self.annotation_state.own_button_close = false;
+        if let Some(popover) = self.annotation_state.tool_popover.take() {
+            self.annotation_state.popover_fade = Some((popover, std::time::Instant::now()));
+        }
+        cx.notify();
     }
 
     fn popover_layout(&self, popover: ToolPopover) -> (f32, Placement) {
@@ -1248,7 +1319,7 @@ impl ScreenshotEditorWindow {
                     .when(names, |this| this.child(name()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.annotation_state.tool_popover = None;
+                        this.fade_out_tool_popover(cx);
                         this.set_tool_color(hex_owned.clone(), window, cx);
                     })),
             );
@@ -1429,7 +1500,7 @@ impl ScreenshotEditorWindow {
     }
 
     fn start_eyedropper(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.annotation_state.tool_popover = None;
+        self.fade_out_tool_popover(cx);
         #[cfg(target_os = "macos")]
         {
             let (send, receive) = tokio::sync::oneshot::channel::<[u8; 3]>();
@@ -1487,7 +1558,7 @@ impl ScreenshotEditorWindow {
                         )
                         .into_any_element(),
                     move |this, window, cx| {
-                        this.annotation_state.tool_popover = None;
+                        this.fade_out_tool_popover(cx);
                         this.set_tool_size(size, window, cx);
                     },
                     cx,
@@ -1528,7 +1599,7 @@ impl ScreenshotEditorWindow {
                     .child(preview)
                     .into_any_element(),
                 move |this, window, cx| {
-                    this.annotation_state.tool_popover = None;
+                    this.fade_out_tool_popover(cx);
                     this.set_tool_size(size, window, cx);
                 },
                 cx,
@@ -1563,7 +1634,7 @@ impl ScreenshotEditorWindow {
                     .child(arrow_style_label(style))
                     .into_any_element(),
                 move |this, window, cx| {
-                    this.annotation_state.tool_popover = None;
+                    this.fade_out_tool_popover(cx);
                     this.set_arrow_style(style, window, cx);
                 },
                 cx,
@@ -1645,7 +1716,7 @@ impl ScreenshotEditorWindow {
                     .child(text_style_label(style))
                     .into_any_element(),
                 move |this, window, cx| {
-                    this.annotation_state.tool_popover = None;
+                    this.fade_out_tool_popover(cx);
                     this.set_text_style(style, window, cx);
                 },
                 cx,
@@ -1684,7 +1755,7 @@ impl ScreenshotEditorWindow {
                     .child(label(entry))
                     .into_any_element(),
                 move |this, window, cx| {
-                    this.annotation_state.tool_popover = None;
+                    this.fade_out_tool_popover(cx);
                     choose(this, entry, window, cx);
                 },
                 cx,
