@@ -304,11 +304,11 @@ pub fn hud_position(selection: Option<AreaRect>, hud: (f32, f32), work: AreaRect
 
 /// The measured reference: hints after about 1.5 s, shown in one frame.
 pub const HINT_DELAY: Duration = Duration::from_millis(1490);
-/// Measured against the reference at 60 fps: the menu holds for about 50 ms,
+/// Measured against the reference at 60 fps: the menu holds for about 25 ms,
 /// then fades on the fitted curve. gpui fades the menu's layers one by one,
 /// which reads about a frame faster than a single layer, so the time base is
 /// 15% longer than the reference fit's 614 ms.
-pub const MENU_FADE_HOLD: Duration = Duration::from_millis(50);
+pub const MENU_FADE_HOLD: Duration = Duration::from_millis(25);
 pub const MENU_FADE: Duration = Duration::from_millis(706);
 const MENU_FADE_CURVE: (f32, f32, f32, f32) = (0.07, 1.42, 0.41, 0.78);
 
