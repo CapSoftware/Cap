@@ -4946,3 +4946,37 @@ save_to_export_location = "Auf dem Schreibtisch sichern"
 seconds = { one = "{count} Sekunde", other = "{count} Sekunden" }
 card_size = "Kartengröße"
 title = "Screenshot-Karte"
+
+[capture_output]
+background = "Hintergrund"
+choose_image = "Auswählen…"
+color = "Farbe"
+desktop = "Schreibtisch"
+follow_spaces = "Hintergrundbild beim Wechsel der Spaces aktualisieren"
+hide_now = "Schreibtischsymbole ausblenden"
+hide_now_description_mac = "Doppelklicken Sie auf den Schreibtisch, um sie wieder einzublenden. Dateien können Sie weiterhin darauf ablegen."
+hide_while_capturing = "Schreibtischsymbole beim Aufnehmen ausblenden"
+icons_title = "Schreibtischsymbole"
+image = "Bild"
+no_image = "Noch kein Bild ausgewählt, daher wird das Schreibtisch-Hintergrundbild verwendet."
+padding = "Rand"
+reset = "Standardwerte"
+shadow = "Fensterschatten aufnehmen"
+shadow_description = "Schalten Sie auch den Schatten aus, wenn Sie gar keinen Rand möchten."
+transparent = "Transparent"
+wallpaper = "Hintergrundbild"
+wallpaper_description = "Wird hinter Fenster-Screenshots und zum Ausblenden der Schreibtischsymbole verwendet."
+wallpaper_title = "Hintergrundbild"
+window_description = "Halten Sie beim Aufnehmen Umschalt gedrückt für einen transparenten Hintergrund oder Alt, um den Schatten wegzulassen."
+window_description_mac = "Halten Sie beim Aufnehmen ⇧ Umschalt gedrückt für einen transparenten Hintergrund oder ⌥ Option, um den Schatten wegzulassen."
+window_title = "Fenster-Screenshots"
+with_wallpaper = "Mit Hintergrundbild"
+
+[capture_output.shortcut]
+effect = "Ihre Schreibtischsymbole aus- oder einzublenden"
+label = "Schreibtischsymbole ein- oder ausblenden"
+sentence = "Schreibtischsymbole aus- oder einblenden."
+
+[tray.desktop_icons]
+hide = "Schreibtischsymbole ausblenden"
+show = "Schreibtischsymbole einblenden"

@@ -2210,9 +2210,13 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     ) {
         return;
     }
+    let screenshot = request.recording_mode == Mode::Screenshot;
     if !open_overlays_core(request, cx) {
         reject_unavailable_window(cx);
         return;
+    }
+    if screenshot {
+        crate::desktop_icons::picker_opened(cx);
     }
     hide_main_for_picker(cx);
 }

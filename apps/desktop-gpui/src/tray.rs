@@ -93,6 +93,7 @@ pub enum TrayItem {
     MeetingEvent(String),
     Shot(crate::screenshot_entry::ShotAction),
     RestoreLastCapture,
+    DesktopIcons,
 }
 
 /// A global hotkey as the menu renders it: the NSMenuItem key equivalent on
@@ -252,6 +253,7 @@ fn row_symbol(item: &TrayItem) -> Option<&'static str> {
         TrayItem::ImportMedia => Some("square.and.arrow.down"),
         TrayItem::OpenSettings => Some("gear"),
         TrayItem::Shot(action) => Some(screenshots::symbol(*action, false)),
+        TrayItem::DesktopIcons => Some("eye.slash"),
         _ => None,
     }
 }
@@ -699,6 +701,7 @@ fn hotkey_action(item: &TrayItem) -> Option<HotkeyAction> {
         TrayItem::MeetingNewNote => Some(HotkeyAction::NewNote),
         TrayItem::Shot(action) => Some(HotkeyAction::for_shot(*action)),
         TrayItem::RestoreLastCapture => Some(HotkeyAction::RestoreLastCapture),
+        TrayItem::DesktopIcons => Some(HotkeyAction::ToggleDesktopIcons),
         _ => None,
     }
 }
@@ -737,6 +740,7 @@ fn current_menu_entries(cx: &App, mode: Mode, previous: &[PreviousItem]) -> Vec<
     let meeting = meetings::state(cx);
     meetings::remember_started(&meeting);
     meetings::insert(&mut entries, meetings::entries(&meeting));
+    insert_desktop_icons(&mut entries, crate::desktop_icons::hidden_by_user(cx));
     decorate_accelerators(&mut entries, cx);
     entries
 }
@@ -767,6 +771,36 @@ fn insert_screenshot_extras(entries: &mut Vec<Entry>, has_previous_area: bool) {
         TrayItem::ScreenshotSelfTimer,
     ));
     entries.splice(at + 1..at + 1, extras);
+}
+
+fn insert_desktop_icons(entries: &mut Vec<Entry>, hidden: bool) {
+    if !crate::desktop_icons::SUPPORTED {
+        return;
+    }
+    let Some(last_capture) = entries.iter().rposition(|entry| {
+        matches!(
+            entry,
+            Entry::Item {
+                item: Some(
+                    TrayItem::RecordArea | TrayItem::ScreenshotArea | TrayItem::TakeScreenshot
+                ),
+                ..
+            }
+        )
+    }) else {
+        return;
+    };
+    let title = if hidden {
+        tr::tray::desktop_icons::show()
+    } else {
+        tr::tray::desktop_icons::hide()
+    };
+    entries.insert(last_capture + 1, Entry::item(title, TrayItem::DesktopIcons));
+    entries.insert(last_capture + 1, Entry::Separator);
+}
+
+pub fn refresh_desktop_icons(cx: &mut App) {
+    refresh_menu(cx);
 }
 
 static LOGS_UPLOADING: AtomicBool = AtomicBool::new(false);
@@ -868,6 +902,7 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
         }
         TrayItem::UploadLogs => upload_logs(cx),
         TrayItem::StreamingMode => crate::streaming_mode::toggle(cx),
+        TrayItem::DesktopIcons => crate::desktop_icons::toggle(cx),
         TrayItem::RequestPermissions => {
             app_windows::open_onboarding(cx);
             cx.activate(true);
@@ -1191,6 +1226,7 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "settings" => TrayItem::OpenSettings,
         "upload_logs" => TrayItem::UploadLogs,
         "streaming_mode" => TrayItem::StreamingMode,
+        "desktop_icons" => TrayItem::DesktopIcons,
         "quit" => TrayItem::Quit,
         "mode_studio" => TrayItem::ModeStudio,
         "mode_instant" => TrayItem::ModeInstant,
@@ -2324,6 +2360,58 @@ fn _global_bound<T: Global>() {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_desktop_icons_row_follows_the_capture_rows_in_its_own_group() {
+        for mode in [Mode::Studio, Mode::Screenshot] {
+            let mut entries = build_menu(mode, &[], "1.0.0");
+            let before = entries.len();
+            insert_desktop_icons(&mut entries, false);
+            if !crate::desktop_icons::SUPPORTED {
+                assert_eq!(entries.len(), before);
+                continue;
+            }
+            let at = entries
+                .iter()
+                .position(|entry| {
+                    matches!(
+                        entry,
+                        Entry::Item {
+                            item: Some(TrayItem::DesktopIcons),
+                            ..
+                        }
+                    )
+                })
+                .expect("the row is there");
+            assert_eq!(entries[at - 1], Entry::Separator);
+            let last_capture = if mode == Mode::Screenshot {
+                TrayItem::ScreenshotArea
+            } else {
+                TrayItem::TakeScreenshot
+            };
+            assert!(matches!(
+                &entries[at - 2],
+                Entry::Item { item: Some(item), .. } if *item == last_capture
+            ));
+            assert_eq!(entries[at + 1], Entry::Separator);
+            assert!(matches!(
+                &entries[at],
+                Entry::Item { title, .. } if title == tr::tray::desktop_icons::hide()
+            ));
+
+            let mut hidden = build_menu(mode, &[], "1.0.0");
+            insert_desktop_icons(&mut hidden, true);
+            assert!(hidden.iter().any(|entry| matches!(
+                entry,
+                Entry::Item { title, item: Some(TrayItem::DesktopIcons), .. }
+                    if title == tr::tray::desktop_icons::show()
+            )));
+        }
+        assert_eq!(
+            hotkey_action(&TrayItem::DesktopIcons),
+            Some(HotkeyAction::ToggleDesktopIcons)
+        );
+    }
 
     #[test]
     fn titles_truncate_at_thirty_characters() {

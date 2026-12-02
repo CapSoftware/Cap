@@ -40,6 +40,8 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
     let (after, armed_for) = crate::screenshot_entry::take_armed();
     #[cfg(not(target_os = "linux"))]
     let _ = armed_for;
+    // Read now, while the keys that picked the window are still down.
+    let window_shot = window_shot_plan(&target);
 
     #[cfg(target_os = "linux")]
     if cap_recording::screenshot::uses_wayland_portal()
@@ -60,7 +62,7 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
             Ok(()) => {
                 WAYLAND_SCREENSHOTS_ALLOWED.store(true, std::sync::atomic::Ordering::Release);
                 tracing::info!("the desktop allows Cap's screenshots");
-                cx.update(|cx| capture(target, after, options, cx));
+                cx.update(|cx| capture(target, after, options, window_shot, cx));
             }
             // The picker is still up, so the user can try again.
             Err(error) => {
@@ -71,7 +73,21 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
         .detach();
         return;
     }
-    capture(target, after, options, cx);
+    capture(target, after, options, window_shot, cx);
+}
+
+#[derive(Clone)]
+struct WindowShotPlan {
+    settings: crate::window_shot::Settings,
+    wallpaper: crate::capture_wallpaper::Source,
+}
+
+fn window_shot_plan(target: &ScreenCaptureTarget) -> Option<WindowShotPlan> {
+    matches!(target, ScreenCaptureTarget::Window { .. }).then(|| WindowShotPlan {
+        settings: crate::window_shot::Settings::load()
+            .with_modifiers(crate::window_shot::held_keys()),
+        wallpaper: crate::capture_wallpaper::Settings::load().source,
+    })
 }
 
 /// Set once the screenshot portal has answered a request: the permission it
@@ -84,6 +100,7 @@ fn capture(
     target: ScreenCaptureTarget,
     after: Option<crate::screenshot_entry::AfterCapture>,
     options: CaptureOptions,
+    window_shot: Option<WindowShotPlan>,
     cx: &mut App,
 ) {
     // A Wayland compositor keeps drawing a closed window while it animates it
@@ -99,18 +116,19 @@ fn capture(
     {
         cx.spawn(async move |cx| {
             emptied.await;
-            cx.update(|cx| capture_without_overlays(target, after, options, cx));
+            cx.update(|cx| capture_without_overlays(target, after, options, window_shot, cx));
         })
         .detach();
         return;
     }
-    capture_without_overlays(target, after, options, cx);
+    capture_without_overlays(target, after, options, window_shot, cx);
 }
 
 fn capture_without_overlays(
     target: ScreenCaptureTarget,
     after: Option<crate::screenshot_entry::AfterCapture>,
     options: CaptureOptions,
+    window_shot: Option<WindowShotPlan>,
     cx: &mut App,
 ) {
     let settle = app_windows::prepare_for_screenshot_capture(cx);
@@ -126,15 +144,24 @@ fn capture_without_overlays(
         .zip(crate::capture_overlay::cursor::target_frame(&target));
     let frozen = options.frozen.clone();
     let finish = options.clone();
+    let icons_hiding = crate::desktop_icons::begin_capture(cx);
+    let settle = settle || icons_hiding.is_some();
 
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
+        if let Some(hidden) = icons_hiding
+            && tokio::time::timeout(crate::desktop_icons::COVER_TIMEOUT, hidden.recv_async())
+                .await
+                .is_err()
+        {
+            tracing::warn!("desktop icons did not hide in time; capturing anyway");
+        }
         if settle {
             // The 150ms the Tauri command sleeps after hiding overlays
             // (`recording.rs:2893-2895`): the windows close synchronously but
             // the compositor needs a beat to actually drop them from screen.
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        capture_and_write(target, frozen, cursor).await
+        capture_and_write(target, frozen, cursor, window_shot).await
     });
 
     cx.spawn(async move |cx| {
@@ -158,6 +185,7 @@ fn capture_without_overlays(
             _ => (None, false),
         };
         cx.update(|cx| {
+            crate::desktop_icons::end_capture(cx);
             app_windows::screenshot_finished(
                 captured,
                 editor_choice,
@@ -178,19 +206,31 @@ async fn capture_and_write(
     target: ScreenCaptureTarget,
     frozen: Option<FrozenCrop>,
     cursor: Option<(crate::capture_overlay::cursor::CursorShot, ((f64, f64), f64))>,
+    window_shot: Option<WindowShotPlan>,
 ) -> anyhow::Result<PathBuf> {
-    let image = match frozen {
+    let (image, bare_window) = match (window_shot, frozen) {
+        // A window screenshot grabs the window alone, for its background and
+        // shadow, even when the picker froze the screen.
+        (Some(plan), _) => {
+            crate::window_shot::capture(target.clone(), plan.settings, plan.wallpaper)
+                .await
+                .context("capturing the window screenshot")?
+        }
         // Cut from the still the picker showed: what was on screen when it
         // opened, not what is there now.
-        Some(frozen) => tokio::task::spawn_blocking(move || {
-            crate::capture_overlay::crop_frozen(&frozen)
-        })
-        .await
-        .context("the frozen crop task died")?
-        .context("cutting the screenshot from the frozen screen")?,
-        None => cap_recording::screenshot::capture_screenshot(target.clone())
-            .await
-            .context("capturing the screenshot")?,
+        (None, Some(frozen)) => (
+            tokio::task::spawn_blocking(move || crate::capture_overlay::crop_frozen(&frozen))
+                .await
+                .context("the frozen crop task died")?
+                .context("cutting the screenshot from the frozen screen")?,
+            None,
+        ),
+        (None, None) => (
+            cap_recording::screenshot::capture_screenshot(target.clone())
+                .await
+                .context("capturing the screenshot")?,
+            None,
+        ),
     };
     let image = match cursor {
         Some((shot, (origin, points_wide))) if points_wide > 0. => {
@@ -264,6 +304,12 @@ async fn capture_and_write(
 
     let png = bundle.join("original.png");
     write_png(png.clone(), image).await?;
+    if let Some((window, placement)) = bare_window {
+        // After the result is on disk, so it never waits on this.
+        tokio::task::spawn_blocking(move || {
+            crate::window_shot::write_sidecar(&bundle, window, &placement)
+        });
+    }
     Ok(png)
 }
 

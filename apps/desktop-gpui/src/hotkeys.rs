@@ -62,17 +62,19 @@ pub enum HotkeyAction {
     /// `screenshot_entry::ShotAction::store_key`.
     Shot(crate::screenshot_entry::ShotAction),
     RestoreLastCapture,
+    ToggleDesktopIcons,
 }
 
 pub const MEETING_TOGGLE_HOTKEY: &str = "toggleMeetingNotes";
 pub const MEETING_OPEN_HOTKEY: &str = "openMeetingNotes";
 pub const NEW_NOTE_HOTKEY: &str = "newNote";
 pub const RESTORE_LAST_CAPTURE_HOTKEY: &str = "restoreLastCapture";
+pub const DESKTOP_ICONS_HOTKEY: &str = "toggleDesktopIcons";
 
 pub const PREVIOUS_AREA_HOTKEY: &str = "screenshotPreviousArea";
 pub const SELF_TIMER_HOTKEY: &str = "screenshotSelfTimer";
 
-const ACTION_KEYS: [(&str, HotkeyAction); 22] = [
+const ACTION_KEYS: [(&str, HotkeyAction); 23] = [
     ("startRecording", HotkeyAction::StartRecording),
     ("startStudioRecording", HotkeyAction::StartStudioRecording),
     ("startInstantRecording", HotkeyAction::StartInstantRecording),
@@ -110,6 +112,7 @@ const ACTION_KEYS: [(&str, HotkeyAction); 22] = [
         RESTORE_LAST_CAPTURE_HOTKEY,
         HotkeyAction::RestoreLastCapture,
     ),
+    (DESKTOP_ICONS_HOTKEY, HotkeyAction::ToggleDesktopIcons),
 ];
 
 impl HotkeyAction {
@@ -176,8 +179,8 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
             ModePlan::Picker(TargetType::Area, selected.for_recording())
         }
         HotkeyAction::ScreenshotArea => ModePlan::Picker(TargetType::Area, Mode::Screenshot),
+        HotkeyAction::ScreenshotWindow => ModePlan::Picker(TargetType::Window, Mode::Screenshot),
         HotkeyAction::ScreenshotDisplay
-        | HotkeyAction::ScreenshotWindow
         | HotkeyAction::ScreenshotPreviousArea
         | HotkeyAction::ScreenshotSelfTimer
         | HotkeyAction::Shot(_) => ModePlan::Capture,
@@ -195,7 +198,8 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
         | HotkeyAction::ToggleMeetingNotes
         | HotkeyAction::OpenMeetingNotes
         | HotkeyAction::NewNote
-        | HotkeyAction::RestoreLastCapture => ModePlan::Unrelated,
+        | HotkeyAction::RestoreLastCapture
+        | HotkeyAction::ToggleDesktopIcons => ModePlan::Unrelated,
     }
 }
 
@@ -1222,17 +1226,6 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
                 cx,
             );
         }
-        // Falls through our own windows to the one beneath, like the picker
-        // list and the overlay hover (`devices::topmost_foreign_window_at_cursor`).
-        HotkeyAction::ScreenshotWindow => {
-            match crate::devices::topmost_foreign_window_at_cursor() {
-                Some(window) => crate::screenshot::take_screenshot(
-                    ScreenCaptureTarget::Window { id: window.id() },
-                    cx,
-                ),
-                None => tracing::warn!("no window under the cursor to screenshot"),
-            }
-        }
         HotkeyAction::ScreenshotPreviousArea => crate::capture_overlay::capture_previous_area(cx),
         HotkeyAction::ScreenshotSelfTimer => crate::capture_overlay::start_self_timer(cx),
         HotkeyAction::StartRecording
@@ -1242,6 +1235,7 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
         | HotkeyAction::OpenRecordingPickerDisplay
         | HotkeyAction::OpenRecordingPickerWindow
         | HotkeyAction::OpenRecordingPickerArea
+        | HotkeyAction::ScreenshotWindow
         | HotkeyAction::ScreenshotArea => {
             tracing::error!(?action, "mode shortcut reached the modeless dispatch");
         }
@@ -1258,6 +1252,7 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
         }
         HotkeyAction::Shot(action) => crate::screenshot_entry::run(action, cx),
         HotkeyAction::RestoreLastCapture => crate::screenshot_card::restore_last(cx),
+        HotkeyAction::ToggleDesktopIcons => crate::desktop_icons::toggle(cx),
     }
 }
 
@@ -1651,8 +1646,10 @@ mod tests {
                     HotkeyAction::ScreenshotArea => {
                         ModePlan::Picker(TargetType::Area, Mode::Screenshot)
                     }
-                    HotkeyAction::ScreenshotWindow
-                    | HotkeyAction::ScreenshotDisplay
+                    HotkeyAction::ScreenshotWindow => {
+                        ModePlan::Picker(TargetType::Window, Mode::Screenshot)
+                    }
+                    HotkeyAction::ScreenshotDisplay
                     | HotkeyAction::ScreenshotPreviousArea
                     | HotkeyAction::ScreenshotSelfTimer
                     | HotkeyAction::Shot(_) => ModePlan::Capture,
@@ -1670,7 +1667,8 @@ mod tests {
                     | HotkeyAction::ToggleMeetingNotes
                     | HotkeyAction::OpenMeetingNotes
                     | HotkeyAction::NewNote
-                    | HotkeyAction::RestoreLastCapture => ModePlan::Unrelated,
+                    | HotkeyAction::RestoreLastCapture
+                    | HotkeyAction::ToggleDesktopIcons => ModePlan::Unrelated,
                 };
                 assert_eq!(
                     mode_plan(action, selected),
@@ -1748,6 +1746,10 @@ mod tests {
         assert_eq!(
             HotkeyAction::from_store_key("openMeetingNotes"),
             Some(HotkeyAction::OpenMeetingNotes)
+        );
+        assert_eq!(
+            HotkeyAction::from_store_key("toggleDesktopIcons"),
+            Some(HotkeyAction::ToggleDesktopIcons)
         );
         for (key, action) in ACTION_KEYS {
             assert_eq!(action.store_key(), key);

@@ -4946,3 +4946,37 @@ save_to_export_location = "デスクトップに保存"
 seconds = { other = "{count}秒" }
 card_size = "カードのサイズ"
 title = "スクリーンショットカード"
+
+[capture_output]
+background = "背景"
+choose_image = "選択…"
+color = "色"
+desktop = "デスクトップ"
+follow_spaces = "操作スペースの切り替え時に壁紙を更新"
+hide_now = "デスクトップアイコンを隠す"
+hide_now_description_mac = "デスクトップをダブルクリックすると再び表示されます。ファイルは引き続きドロップできます。"
+hide_while_capturing = "撮影中はデスクトップアイコンを隠す"
+icons_title = "デスクトップアイコン"
+image = "画像"
+no_image = "画像がまだ選択されていないため、デスクトップの壁紙が使われます。"
+padding = "余白"
+reset = "デフォルトに戻す"
+shadow = "ウィンドウの影を含める"
+shadow_description = "余白をまったく付けない場合は影もオフにしてください。"
+transparent = "透明"
+wallpaper = "壁紙"
+wallpaper_description = "ウィンドウのスクリーンショットの背景と、デスクトップアイコンを隠すときに使われます。"
+wallpaper_title = "壁紙"
+window_description = "撮影中にShiftを押すと背景が透明になり、Altを押すと影なしになります。"
+window_description_mac = "撮影中に⇧ Shiftを押すと背景が透明になり、⌥ Optionを押すと影なしになります。"
+window_title = "ウィンドウのスクリーンショット"
+with_wallpaper = "壁紙あり"
+
+[capture_output.shortcut]
+effect = "デスクトップアイコンを隠すか表示します"
+label = "デスクトップアイコンの表示/非表示"
+sentence = "デスクトップアイコンを隠すか表示します。"
+
+[tray.desktop_icons]
+hide = "デスクトップアイコンを隠す"
+show = "デスクトップアイコンを表示"

@@ -20,9 +20,11 @@ mod camera_loading;
 mod camera_picture;
 mod camera_window;
 mod caption_export;
+mod capture_wallpaper;
 mod controls_window;
 mod crash_capture;
 mod deeplink;
+mod desktop_icons;
 mod dev_restore;
 mod devices;
 mod diagnostics;
@@ -119,6 +121,7 @@ mod screenshot_shortcuts;
 mod screenshot_tool_window;
 mod script_text;
 mod session;
+mod settings_capture_output;
 mod settings_pages;
 mod settings_window;
 mod sign_in;
@@ -143,6 +146,7 @@ mod unused_media;
 mod updates;
 mod upload;
 mod window_arrange;
+mod window_shot;
 
 use gpui::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
 
@@ -594,6 +598,8 @@ fn main() {
         // The store's global shortcuts, after the registry they dispatch into.
         hotkeys::init(cx);
         screenshot_output::migrate_settings();
+        window_shot::seed_existing_users();
+        desktop_icons::init(cx);
         // Remember which grants this process started with: an Input Monitoring
         // grant that lands later only reaches the next launch.
         cx.background_executor()
@@ -620,6 +626,7 @@ fn main() {
         }
         // `CAP_GPUI_AUTO_TRAY` / `CAP_GPUI_TRAY_DUMP`: the tray's harness path.
         tray::drive_from_env(cx);
+        window_shot::drive_from_env(cx);
         // `CAP_GPUI_AUTO_CLOSE=settings|main:<secs>`: run the ⌘W body against
         // that window after a delay -- exercises the exact deferred close path
         // without synthetic keypresses (which race whatever the user has

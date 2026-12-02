@@ -50,6 +50,9 @@ use crate::{
     ui::Hint,
 };
 
+#[path = "target_overlay_window_shot.rs"]
+mod window_shot_picker;
+
 /// How often the cursor probe runs. The Tauri loop sleeps 50ms between
 /// `Display::get_containing_cursor` / `Window::get_topmost_at_cursor` reads;
 /// this one is a touch lazier because each probe walks the whole window list
@@ -684,6 +687,8 @@ impl TargetSelect {
                 let Ok((icon_wanted, active, changed, microphone_changed)) =
                     this.update(cx, |this: &mut Self, cx| {
                         let (display, window, pinned) = probe;
+                        let pointer_led =
+                            window_shot_picker::pointer_led(this.mode, this.recording_mode);
                         let pinned_moved = pinned.as_ref().is_some_and(|pinned| {
                             this.pinned_window
                                 .as_ref()
@@ -697,11 +702,13 @@ impl TargetSelect {
                         // drawing the meter repaint for it, below.
                         let changed = pinned_moved
                             || this.cursor_display != display
-                            || this.hovered_window != window;
+                            || (!pointer_led && this.hovered_window != window);
                         let microphone_changed = this.microphone_fill != microphone_fill;
                         this.microphone_fill = microphone_fill;
                         this.cursor_display = display;
-                        this.hovered_window = window;
+                        if !pointer_led {
+                            this.hovered_window = window;
+                        }
                         if changed {
                             cx.notify();
                         }

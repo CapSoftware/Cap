@@ -918,6 +918,7 @@ pub struct SettingsWindow {
     /// The Recordings page.
     recordings: Recordings,
     screenshots: Screenshots,
+    pub(crate) capture_output: crate::settings_capture_output::CaptureOutputState,
     /// `Collapsible` under the project-name input, with the content's measured
     /// height so the reveal animates a real layout property.
     placeholders: ui::CollapsibleState,
@@ -1090,6 +1091,7 @@ impl SettingsWindow {
             recordings: Recordings::new(recordings_search),
             screenshots: Screenshots::new(screenshots_search),
             output,
+            capture_output: crate::settings_capture_output::CaptureOutputState::load(),
             placeholders: ui::CollapsibleState::new(false),
             placeholders_task: None,
             slider_track: Rc::new(Cell::new(None)),
@@ -2106,6 +2108,7 @@ impl Render for SettingsWindow {
             .children(self.render_bitrate_drag_layer(cx))
             .children(self.render_output_overlays(cx))
             .children(self.render_card_size_drag_layer(cx))
+            .children(self.render_capture_output_drag_layer(cx))
             .children(crate::keylat::probe())
     }
 }
@@ -2741,6 +2744,7 @@ impl SettingsWindow {
 
         let mut sections = self.render_capture_settings(cx);
         sections.extend(self.render_screenshot_output(cx));
+        sections.extend(self.render_capture_output(cx));
         sections.push(
             self.section(
                 tr::settings::screenshots::title(),
