@@ -1930,7 +1930,7 @@ impl Render for Bar {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum GuideThen {
     ChooseArea,
     StartCapture,
