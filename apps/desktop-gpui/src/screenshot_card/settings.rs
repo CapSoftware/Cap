@@ -41,9 +41,9 @@ pub const CARD_ASPECT: f32 = 150. / 210.;
 pub const AUTO_CLOSE_INTERVALS: [u32; 8] = [5, 10, 15, 30, 60, 120, 300, 600];
 pub const DEFAULT_AUTO_CLOSE_SECONDS: u32 = 30;
 
-/// Whether the pin action exists yet. Its checkbox, button and menu item
-/// stay hidden until pinning ships.
-pub const PIN_AVAILABLE: bool = false;
+/// Whether this platform can pin; its checkbox, button and menu item stay
+/// hidden where it cannot.
+pub const PIN_AVAILABLE: bool = crate::pinned_screenshots::SUPPORTED;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -451,15 +451,14 @@ pub fn apply(change: Change) -> bool {
     })
 }
 
-/// The folder Save writes to.
+/// The folder Save writes to: the output settings' export location, unless
+/// the card has its own.
 pub fn export_dir(prefs: &CardPrefs) -> std::path::PathBuf {
     prefs
         .export_location
         .as_ref()
         .map(std::path::PathBuf::from)
-        .or_else(dirs::desktop_dir)
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(std::env::temp_dir)
+        .unwrap_or_else(|| crate::screenshot_output::OutputSettings::load().export_dir())
 }
 
 #[cfg(test)]

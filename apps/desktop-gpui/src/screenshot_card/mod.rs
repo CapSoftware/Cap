@@ -49,12 +49,10 @@ const FAILURE_VISIBLE: Duration = Duration::from_secs(5);
 const THUMBNAIL_SCALE: f32 = 2.;
 const BLUR_SIGMA: f32 = 6.;
 
-/// What the capture itself asked for, on top of the settings. The capture
-/// overlay sets `copy_to_clipboard` when ⌃ is held as the capture finishes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CaptureOptions {
-    pub copy_to_clipboard: bool,
-}
+/// What the capture itself asked for, on top of the settings: one type with
+/// the capture overlay's (⌃ copies, ⇧ skips the background preset).
+#[allow(unused_imports)]
+pub use crate::capture_overlay::CaptureOptions;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Job {
@@ -251,6 +249,9 @@ fn existing_model(cx: &App) -> Option<Entity<Stack>> {
 /// caller, which already owns those.
 pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
     let after = settings.after;
+    if after.pin && settings::PIN_AVAILABLE {
+        crate::pinned_screenshots::pin_screenshot(png.to_path_buf(), cx);
+    }
     if !after.show_card && !after.save && !after.upload {
         return;
     }
@@ -388,6 +389,26 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Shows a card for this capture again: Capture History's Restore.
+pub fn restore(png: PathBuf, cx: &mut App) {
+    if !png.exists() {
+        return;
+    }
+    let model = model(cx);
+    model.update(cx, |stack, cx| {
+        if stack.cards.iter().any(|card| card.png == png && card.visible) {
+            return;
+        }
+        stack.prefs = Settings::load().card;
+        if stack.prefs.follow_active_screen {
+            stack.display = active_display();
+        }
+        stack.folded = false;
+        stack.fold_anim = None;
+        stack.add(png, true, cx);
+    });
 }
 
 /// Brings back the most recently closed card. Tray, shortcut and the card's
@@ -1497,10 +1518,11 @@ impl Stack {
         if !self.begin(id, Job::Copy, cx) {
             return;
         }
-        let Some(png) = self.card(id).map(|card| card.png.clone()) else {
+        let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
             return;
         };
-        let copied = platform::copy_image_to_clipboard(png, cx);
+        // Through the output settings: format, scale, border and sRGB.
+        let copied = crate::screenshot_output::copy_bundle(bundle, cx);
         let then = if keep { Then::Stay } else { Then::Close };
         let task = cx.spawn(async move |this, cx| {
             let result = copied.await;
@@ -1525,26 +1547,26 @@ impl Stack {
     /// an Upload asked for at the same time still runs. Only a failure shows
     /// on the card.
     fn save_after_capture(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some((png, stem)) = self
-            .card(id)
-            .map(|card| (card.png.clone(), card.stem.clone()))
-        else {
+        let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
             return;
         };
-        let dir = settings::export_dir(&self.prefs);
         if let Some(card) = self.card_mut(id) {
             card.saving = true;
         }
-        let write = cx
-            .background_executor()
-            .spawn(async move { write_into_folder(&png, &dir, &stem) });
+        // Through the output settings: export location, file name, format.
+        let write = crate::screenshot_output::save_bundle(bundle, cx);
         cx.spawn(async move |this, cx| {
             let result = write.await;
             this.update(cx, |stack, cx| {
                 if let Some(card) = stack.card_mut(id) {
                     card.saving = false;
                 }
-                stack.after_capture_saved(id, result, cx);
+                match result {
+                    Ok(Some(destination)) => stack.after_capture_saved(id, Ok(destination), cx),
+                    // The name prompt was cancelled.
+                    Ok(None) => stack.drop_if_spent(id, cx),
+                    Err(error) => stack.after_capture_saved(id, Err(error), cx),
+                }
             })
             .ok();
         })
@@ -1616,29 +1638,43 @@ impl Stack {
         if !self.begin(id, Job::Save, cx) {
             return;
         }
-        let Some((png, stem)) = self
+        let Some((png, bundle)) = self
             .card(id)
-            .map(|card| (card.png.clone(), card.stem.clone()))
+            .map(|card| (card.png.clone(), card.bundle.clone()))
         else {
             return;
         };
-        let write = cx.background_executor().spawn(async move {
-            match target {
-                SaveTarget::File(file) => std::fs::copy(&png, &file)
-                    .map(|_| file)
-                    .map_err(|error| error.to_string()),
-                SaveTarget::Folder(dir) => write_into_folder(&png, &dir, &stem),
-            }
-        });
+        let write: gpui::Task<Result<Option<PathBuf>, String>> = match target {
+            SaveTarget::File(file) => cx.background_executor().spawn(async move {
+                std::fs::copy(&png, &file)
+                    .map(|_| Some(file))
+                    .map_err(|error| error.to_string())
+            }),
+            // Through the output settings: export location, file name and
+            // format.
+            SaveTarget::Folder(_) => crate::screenshot_output::save_bundle(bundle, cx),
+        };
         let task = cx.spawn(async move |this, cx| {
             let result = write.await;
             this.update(cx, |stack, cx| {
-                let result = result.map(|destination| {
-                    tracing::info!(path = %destination.display(), "screenshot card saved");
-                    if let Some(card) = stack.card_mut(id) {
-                        card.saved_to = Some(destination);
+                let result = match result {
+                    // The name prompt was cancelled: nothing was saved.
+                    Ok(None) => {
+                        if let Some(card) = stack.card_mut(id) {
+                            card.job = None;
+                        }
+                        stack.set_state(id, CardState::Idle, Then::Stay, cx);
+                        return;
                     }
-                });
+                    Ok(Some(destination)) => {
+                        tracing::info!(path = %destination.display(), "screenshot card saved");
+                        if let Some(card) = stack.card_mut(id) {
+                            card.saved_to = Some(destination);
+                        }
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                };
                 stack.finish(id, Job::Save, result, then, cx);
             })
             .ok();
@@ -1816,10 +1852,11 @@ impl Stack {
         }
     }
 
-    /// Pinning does not exist yet; the button, key and menu item stay hidden
-    /// until it does, and this is where they will call.
-    pub fn pin(&mut self, id: u64, _cx: &mut Context<Self>) {
-        tracing::debug!(id, "pin is not available yet");
+    /// Pins the capture above other windows; the card stays.
+    pub fn pin(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(png) = self.card(id).map(|card| card.png.clone()) {
+            crate::pinned_screenshots::pin_screenshot(png, cx);
+        }
     }
 
     fn key(&mut self, id: u64, key: Key, cx: &mut Context<Self>) {
@@ -1955,6 +1992,7 @@ enum SaveTarget {
 }
 
 /// `stem.png` in `dir`, numbered when that name is taken.
+#[cfg_attr(not(test), allow(dead_code))]
 fn write_into_folder(png: &Path, dir: &Path, stem: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|error| format!("Could not create the folder: {error}"))?;
     let destination = layout::unique_path(dir, stem, "png", Path::exists);
