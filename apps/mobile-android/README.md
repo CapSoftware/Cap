@@ -23,13 +23,12 @@ export ANDROID_HOME=$HOME/Library/Android/sdk
 Run the checks from this directory. This is also what CI runs, apart from the debug build:
 
 ```sh
-./gradlew spotlessCheck :capkit:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+./gradlew spotlessCheck :capkit:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease :media:testDebugUnitTest :media:lintDebug
 ```
 
-The `media` module has its own checks. The last one drives real encoders, so it needs a running emulator or a connected device:
+The `media` module's instrumented tests drive real encoders, so they need a running emulator or a connected device:
 
 ```sh
-./gradlew :media:lintDebug :media:testDebugUnitTest
 ./gradlew :media:connectedDebugAndroidTest
 ```
 
