@@ -333,7 +333,6 @@ fn english_matches_the_literals_it_replaced() {
             tr::streaming_mode::rename_blocked(),
             "Turn off streaming mode to rename.".into(),
         ),
-        (tr::all_in_one::tray(), "All-In-One".into()),
         (tr::all_in_one::mode::area(), "Area".into()),
         (tr::all_in_one::mode::fullscreen(), "Fullscreen".into()),
         (tr::all_in_one::mode::record(), "Record".into()),
@@ -357,20 +356,11 @@ fn english_matches_the_literals_it_replaced() {
             tr::all_in_one::settings::description(),
             "One shortcut opens an area selection with every capture mode next to it.".into(),
         ),
-        (
-            tr::all_in_one::settings::effect(),
-            "select an area with every capture mode at hand".into(),
-        ),
         (tr::all_in_one::settings::remember(), "Remember last selection".into()),
         (
             tr::all_in_one::settings::remember_description(),
             "Open with last time's area already selected.".into(),
         ),
-        (
-            tr::all_in_one::settings::sentence(),
-            "Select an area with every capture mode at hand.".into(),
-        ),
-        (tr::all_in_one::settings::shortcut(), "All-In-One".into()),
         (tr::all_in_one::settings::title(), "All-In-One".into()),
         (
             tr::settings::general::recording::keep_drawings::label(),
@@ -592,11 +582,6 @@ fn english_matches_the_literals_it_replaced() {
         ),
         (tr::capture_output::window_title(), "Window screenshots".into()),
         (tr::capture_output::with_wallpaper(), "With wallpaper".into()),
-        (tr::capture_output::shortcut::effect(), "hide or show your desktop icons".into()),
-        (tr::capture_output::shortcut::label(), "Toggle desktop icons".into()),
-        (tr::capture_output::shortcut::sentence(), "Hide or show your desktop icons.".into()),
-        (tr::tray::desktop_icons::hide(), "Hide Desktop Icons".into()),
-        (tr::tray::desktop_icons::show(), "Show Desktop Icons".into()),
     ];
     for (translated, literal) in pairs {
         assert_eq!(*translated, literal.as_str());
