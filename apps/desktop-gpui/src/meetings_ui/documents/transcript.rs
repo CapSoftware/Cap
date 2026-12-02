@@ -71,7 +71,6 @@ pub fn minute_label(started_at: Option<DateTime<Utc>>, minute: u64) -> String {
     }
 }
 
-/// The user's own line while they have no name, if the rows have one.
 pub fn unnamed_user(rows: &[TRow]) -> Option<&TurnRow> {
     let label = tr::documents::transcript::you();
     rows.iter().find_map(|row| match row {
