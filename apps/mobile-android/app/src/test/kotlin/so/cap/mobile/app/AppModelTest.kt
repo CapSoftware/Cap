@@ -213,13 +213,19 @@ class AppModelTest {
     fun anAuthTabResultIsTrustedButALinkNeedsTheState() = runBlocking {
         val files = SessionFiles(folder.root)
         val model = model(files.vault())
-        signIn(model).startProvider("google")
-
-        assertNull(model.open(callback))
-        assertNull(model.open("$callback&state=wrong-state-0123456789"))
-        assertEquals(SignInModel.Activity.Provider("google"), signIn(model).activity)
+        for (link in listOf(callback, "$callback&state=wrong-state-0123456789")) {
+            signIn(model).startProvider("google")
+            assertNull(model.open(link))
+            assertNull(signIn(model).activity)
+            assertEquals(
+                "Google sign-in couldn't finish in this browser. Install or turn on Chrome, " +
+                    "or sign in with your email.",
+                signIn(model).errorMessage,
+            )
+        }
         assertNull(files.store().load())
 
+        signIn(model).startProvider("google")
         checkNotNull(model.finishAuthTab(callback)).join()
 
         assertEquals(Phase.SignedIn(credentials), model.phase.value)
