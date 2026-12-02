@@ -87,6 +87,13 @@ private constructor(
         val systemInfo: String
             get() = if (NativeLibrary.load()) WhisperNative.systemInfo() else ""
 
+        val library: String?
+            get() = NativeLibrary.name
+
+        fun useBaselineLibraryOnly() {
+            NativeLibrary.baselineOnly = true
+        }
+
         suspend fun load(
             file: File,
             model: String,

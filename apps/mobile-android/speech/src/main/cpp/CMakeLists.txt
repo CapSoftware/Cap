@@ -26,8 +26,56 @@ endif()
 
 FetchContent_MakeAvailable(whisper)
 
-add_library(capspeech SHARED capspeech.cpp)
-target_compile_features(capspeech PRIVATE cxx_std_17)
-target_compile_options(capspeech PRIVATE -Wall -Wextra -Werror -fvisibility=hidden)
+function(capspeech_library name)
+    add_library(${name} SHARED capspeech.cpp)
+    target_compile_features(${name} PRIVATE cxx_std_17)
+    target_compile_options(${name} PRIVATE -Wall -Wextra -Werror -fvisibility=hidden)
+    target_link_options(${name} PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)
+endfunction()
+
+capspeech_library(capspeech)
 target_link_libraries(capspeech PRIVATE whisper log)
-target_link_options(capspeech PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)
+
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+    include(ExternalProject)
+    set(armv8_build ${CMAKE_CURRENT_BINARY_DIR}/whisper-armv8)
+    set(armv8_libraries
+        ${armv8_build}/src/libwhisper.a
+        ${armv8_build}/ggml/src/libggml.a
+        ${armv8_build}/ggml/src/libggml-cpu.a
+        ${armv8_build}/ggml/src/libggml-base.a
+    )
+    ExternalProject_Add(
+        whisper_armv8
+        SOURCE_DIR ${whisper_SOURCE_DIR}
+        BINARY_DIR ${armv8_build}
+        CMAKE_ARGS
+            -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
+            -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
+            -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+            -DANDROID_ABI=${ANDROID_ABI}
+            -DANDROID_PLATFORM=${ANDROID_PLATFORM}
+            -DANDROID_STL=${ANDROID_STL}
+            -DBUILD_SHARED_LIBS=OFF
+            -DWHISPER_BUILD_TESTS=OFF
+            -DWHISPER_BUILD_EXAMPLES=OFF
+            -DWHISPER_BUILD_SERVER=OFF
+            -DWHISPER_ALL_WARNINGS=OFF
+            -DGGML_NATIVE=OFF
+            -DGGML_OPENMP=OFF
+            -DGGML_LLAMAFILE=OFF
+            -DGGML_CCACHE=OFF
+            -DGGML_ALL_WARNINGS=OFF
+            -DGGML_CPU_ARM_ARCH=armv8-a
+        INSTALL_COMMAND ""
+        BUILD_BYPRODUCTS ${armv8_libraries}
+    )
+    capspeech_library(capspeech_armv8)
+    add_dependencies(capspeech_armv8 whisper_armv8)
+    target_include_directories(
+        capspeech_armv8 PRIVATE ${whisper_SOURCE_DIR}/include ${whisper_SOURCE_DIR}/ggml/include
+    )
+    target_link_libraries(
+        capspeech_armv8 PRIVATE -Wl,--start-group ${armv8_libraries} -Wl,--end-group log m dl
+    )
+endif()

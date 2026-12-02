@@ -120,8 +120,8 @@ Read from each artefact's published POM on 30 November 2026, and AndroidX Browse
 | Shipped in the app | The Google mark on "Continue with Google", the iOS app's `GoogleLogo` image as a vector drawable | From this repository; the mark is a trademark of Google |
 | Shipped in the app | The Apple mark on "Continue with Apple", the `apple` icon from [simple-icons](https://github.com/simple-icons/simple-icons) as a vector drawable | CC0 1.0 for the drawing, from that repository's LICENSE.md on 1 December 2026; the mark is a trademark of Apple |
 | Shipped in the app | Material Symbols icons (Rounded), copied from [google/material-design-icons](https://github.com/google/material-design-icons) as vector drawables in `app/src/main/res/drawable` | Apache 2.0, from that repository's LICENSE file |
-| Shipped in the app | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6 with the ggml it includes, built from the release tarball pinned by SHA-256 in `speech/src/main/cpp/CMakeLists.txt` and linked into `libcapspeech.so` | MIT, from that repository's LICENSE file |
-| Shipped in the app | LLVM libc++ from NDK 30.0.16248370, linked statically into `libcapspeech.so` | Apache 2.0 with LLVM exceptions |
+| Shipped in the app | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6 with the ggml it includes, built from the release tarball pinned by SHA-256 in `speech/src/main/cpp/CMakeLists.txt` and linked into `libcapspeech.so` and, for arm64 CPUs without dot product, `libcapspeech_armv8.so` | MIT, from that repository's LICENSE file |
+| Shipped in the app | LLVM libc++ from NDK 30.0.16248370, linked statically into `libcapspeech.so` and `libcapspeech_armv8.so` | Apache 2.0 with LLVM exceptions |
 | Downloaded on demand | OpenAI's Whisper `base.en` model, or `tiny.en` on phones under 3 GB, in ggml format quantised to q5_1 (`ggml-base.en-q5_1.bin`, `ggml-tiny.en-q5_1.bin`), from [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) on Hugging Face at a pinned revision and checked against a pinned SHA-256; not part of the APK | MIT, from that model card on 2 December 2026 and OpenAI's whisper repository |
 | `capkit` | kotlinx.serialization JSON 1.13.0 and the kotlinx-serialization-core it brings in | Apache 2.0 |
 | `capkit` | OkHttp 5.5.1 and the Okio 3.18.1 it brings in | Apache 2.0 |
@@ -131,6 +131,7 @@ Read from each artefact's published POM on 30 November 2026, and AndroidX Browse
 | Tests only | Hamcrest core 1.3, brought in by JUnit | New BSD, stated in `hamcrest-parent` |
 | Tests only | Compose UI test (`ui-test-junit4` from the BOM), AndroidX Test ext JUnit 1.3.0, runner 1.7.0, Espresso core 3.7.0 and UI Automator 2.4.1 (with `uiautomator-shell`), and what they bring in: 16 artefacts that are not in the app, among them `javax.inject` | Apache 2.0 for all 16 |
 | Tests only | Hamcrest library 1.3, brought in by Espresso | New BSD, stated in `hamcrest-parent` |
+| Tests only | Two `/proc/cpuinfo` dumps of a Snapdragon 625 phone (arm64 and 32-bit), copied from [pytorch/cpuinfo](https://github.com/pytorch/cpuinfo) `test/cpuinfo/xiaomi-redmi-note-4*.log` into `capkit/src/test/resources/cpuinfo` | BSD 2-Clause, from that repository's LICENSE file |
 | Baseline profile generator | Macrobenchmark JUnit4 1.5.0 (`benchmark-macro-junit4`) and what it brings that the instrumented tests do not: 15 artefacts, among them the Perfetto tracing libraries, Moshi 1.13.0 and the Wire runtime 6.4.0 | Apache 2.0 for all 15 |
 | Build | Android Gradle plugin 9.5.3 | Apache 2.0 |
 | Build | Kotlin Gradle plugin, Compose compiler plugin and serialization plugin 2.4.21 | Apache 2.0 |
