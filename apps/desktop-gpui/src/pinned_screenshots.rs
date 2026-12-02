@@ -105,12 +105,17 @@ mod curves {
     pub const CLOSE_SCALE: Curve = Curve::new(155, Easing::CubicBezier(0.82, 0.1, 0.6, 0.2)).delayed(15);
     pub const CLOSE_ALPHA: Curve = Curve::new(170, Easing::CubicBezier(0.91, 0.06, 0.68, 0.2));
 }
-const CORNER_RADIUS: f32 = 10.;
-const BUTTON_SIZE: f32 = 24.;
-const BUTTON_INSET: f32 = 9.;
+const CORNER_RADIUS: f32 = 15.;
+const BUTTON_SIZE: f32 = 22.;
+const BUTTON_INSET: f32 = 10.;
 const BADGE_SIZE: (f32, f32) = (35., 20.);
-const HANDLE_SIZE: (f32, f32) = (41., 15.);
+const HANDLE_SIZE: (f32, f32) = (52., 22.);
+const HANDLE_INSET: f32 = 10.;
 const LOCK_GLYPH: f32 = 16.;
+/// Icon sizes that draw Cap's ✕ and padlock glyphs at the reference's 8 and
+/// 12 pt.
+const CLOSE_GLYPH: f32 = 9.6;
+const LOCK_GLYPH_SIZE: f32 = 14.4;
 const CORNER_HIT: f32 = 14.;
 /// Over every app window and the menu bar, one level under Cap's capture
 /// overlay so an area can still be selected across a pin.
@@ -1613,6 +1618,7 @@ impl PinView {
         &self,
         id: &'static str,
         icon: &'static str,
+        icon_size: f32,
         left: bool,
         tooltip: Option<&'static str>,
         cx: &mut Context<Self>,
@@ -1630,8 +1636,7 @@ impl PinView {
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(gpui::rgb(0xDCDFE1))
-            .shadow(control_shadow())
+            .bg(gpui::rgb(0xDEE3E7))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -1644,7 +1649,7 @@ impl PinView {
             .child(
                 svg()
                     .path(icon)
-                    .size(px(12.))
+                    .size(px(icon_size))
                     .text_color(gpui::rgb(0x151616)),
             )
             .into_any_element()
@@ -1695,16 +1700,6 @@ fn retarget(
     if tween.target() != before {
         tween.start_on_next_frame();
     }
-}
-
-fn control_shadow() -> Vec<gpui::BoxShadow> {
-    vec![gpui::BoxShadow {
-        color: gpui::hsla(0., 0., 0., 0.25),
-        offset: point(px(0.), px(1.)),
-        blur_radius: px(3.),
-        spread_radius: px(0.),
-        inset: false,
-    }]
 }
 
 /// The pointer in gpui's global space, for a window that gets no mouse
@@ -1878,7 +1873,7 @@ impl Render for PinView {
                         .inset_0()
                         .rounded(radius)
                         .border_1()
-                        .border_color(gpui::hsla(0., 0., 0.18, 0.55)),
+                        .border_color(gpui::hsla(0., 0., 0., 0.1)),
                 )
             });
 
@@ -1975,6 +1970,7 @@ impl Render for PinView {
                 this.child(div().absolute().inset_0().opacity(chrome).child(self.render_button(
                     "pin-close",
                     "icons/x.svg",
+                    CLOSE_GLYPH,
                     true,
                     None,
                     cx,
@@ -1983,6 +1979,7 @@ impl Render for PinView {
                 .child(self.render_button(
                     "pin-unlock",
                     "icons/lock.svg",
+                    LOCK_GLYPH_SIZE,
                     false,
                     Some(tr::pinned_screenshots::tooltip_unlock()),
                     cx,
@@ -1994,6 +1991,7 @@ impl Render for PinView {
                     .child(div().absolute().inset_0().opacity(chrome).child(self.render_button(
                         "pin-close",
                         "icons/x.svg",
+                        CLOSE_GLYPH,
                         true,
                         None,
                         cx,
@@ -2002,6 +2000,7 @@ impl Render for PinView {
                     .child(self.render_button(
                         "pin-lock",
                         "icons/lock-open.svg",
+                        LOCK_GLYPH_SIZE,
                         false,
                         Some(tr::pinned_screenshots::tooltip_lock()),
                         cx,
@@ -2011,7 +2010,7 @@ impl Render for PinView {
                         this.child(
                             div()
                                 .absolute()
-                                .bottom(px(BUTTON_INSET))
+                                .bottom(px(HANDLE_INSET))
                                 .left_0()
                                 .right_0()
                                 .flex()
@@ -2022,12 +2021,11 @@ impl Render for PinView {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .gap(px(3.))
+                                        .gap(px(5.))
                                         .w(px(HANDLE_SIZE.0))
                                         .h(px(HANDLE_SIZE.1))
-                                        .rounded(px(4.))
-                                        .bg(gpui::rgb(0xD9D9E1))
-                                        .shadow(control_shadow())
+                                        .rounded(px(6.))
+                                        .bg(gpui::rgb(0xDFDFE4))
                                         .tooltip(move |_, cx| {
                                             crate::ui::Tooltip::new(
                                                 &theme,
@@ -2044,21 +2042,21 @@ impl Render for PinView {
                                         )
                                         .child(
                                             svg()
-                                                .path("icons/grip-vertical.svg")
-                                                .size(px(9.))
-                                                .text_color(gpui::rgb(0x414143)),
+                                                .path("icons/align-center.svg")
+                                                .size(px(10.))
+                                                .text_color(gpui::rgb(0x3F3F42)),
                                         )
                                         .child(
                                             svg()
                                                 .path("icons/file-text.svg")
-                                                .size(px(10.))
-                                                .text_color(gpui::rgb(0x414143)),
+                                                .size(px(12.))
+                                                .text_color(gpui::rgb(0x3F3F42)),
                                         )
                                         .child(
                                             svg()
-                                                .path("icons/grip-vertical.svg")
-                                                .size(px(9.))
-                                                .text_color(gpui::rgb(0x414143)),
+                                                .path("icons/align-center.svg")
+                                                .size(px(10.))
+                                                .text_color(gpui::rgb(0x3F3F42)),
                                         ),
                                 ),
                         )
