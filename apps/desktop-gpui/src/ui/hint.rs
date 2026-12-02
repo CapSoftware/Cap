@@ -278,9 +278,15 @@ pub struct Hints {
     serial: u64,
     showings: u64,
     side: Cell<Option<Side>>,
+    /// Native-style hints: their own delay, shown and taken down in one frame.
+    native: Option<Duration>,
 }
 
 impl Hints {
+    pub fn set_native(&mut self, delay: Option<Duration>) {
+        self.native = delay;
+    }
+
     pub fn begin_frame(&mut self) {
         self.frame += 1;
     }
@@ -356,7 +362,8 @@ impl Hints {
                     showing: 0,
                     instant: false,
                 });
-                later(SHOW_DELAY, serial, cx, hints, move |hints| {
+                let delay = self.native.unwrap_or(SHOW_DELAY);
+                later(delay, serial, cx, hints, move |hints| {
                     hints.show(id, false)
                 });
             }
@@ -368,6 +375,7 @@ impl Hints {
         };
         match active.phase {
             Phase::Waiting => self.active = None,
+            Phase::Shown if self.native.is_some() => self.active = None,
             Phase::Shown => {
                 active.phase = Phase::Leaving;
                 later(FADE_OUT, serial, cx, hints, |hints| hints.active = None);
@@ -564,7 +572,7 @@ impl Hints {
             .child(arrow(0., fill));
         // Moving from one control straight to the next swaps the hint at
         // once, as macOS does; fading it in again would blink.
-        if active.instant && !leaving {
+        if (active.instant || self.native.is_some()) && !leaving {
             return Some(bubble.into_any_element());
         }
         Some(

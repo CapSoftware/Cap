@@ -302,6 +302,39 @@ pub fn hud_position(selection: Option<AreaRect>, hud: (f32, f32), work: AreaRect
     (x, y)
 }
 
+/// The measured reference: hints after about 1.5 s, shown in one frame.
+pub const HINT_DELAY: Duration = Duration::from_millis(1490);
+pub const MENU_FADE: Duration = Duration::from_millis(200);
+const MENU_FADE_CURVE: (f32, f32, f32, f32) = (0.07, 1.42, 0.41, 0.78);
+
+pub fn cubic_bezier((x1, y1, x2, y2): (f32, f32, f32, f32), t: f32) -> f32 {
+    if t <= 0. {
+        return 0.;
+    }
+    if t >= 1. {
+        return 1.;
+    }
+    let axis = |a: f32, b: f32, s: f32| {
+        let u = 1. - s;
+        3. * u * u * s * a + 3. * u * s * s * b + s * s * s
+    };
+    let (mut low, mut high) = (0f32, 1f32);
+    for _ in 0..40 {
+        let mid = (low + high) / 2.;
+        if axis(x1, x2, mid) < t {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    axis(y1, y2, (low + high) / 2.)
+}
+
+pub fn menu_fade_opacity(elapsed: Duration) -> f32 {
+    let t = elapsed.as_secs_f32() / MENU_FADE.as_secs_f32();
+    (1. - cubic_bezier(MENU_FADE_CURVE, t)).clamp(0., 1.)
+}
+
 pub fn hud_stacks(work_width: f32, row_width: f32) -> bool {
     work_width < row_width + EDGE_MARGIN * 2.
 }
@@ -743,6 +776,27 @@ mod tests {
         assert!(!hud_stacks(744., 716.));
         assert!(hud_stacks(743., 716.));
         assert!(hud_stacks(720., 716.));
+    }
+
+    #[test]
+    fn cubic_bezier_matches_its_endpoints_and_named_curves() {
+        let linear = (0.0, 0.0, 1.0, 1.0);
+        for t in [0., 0.25, 0.5, 0.9, 1.] {
+            assert!((cubic_bezier(linear, t) - t).abs() < 1e-3);
+        }
+        let ease = (0.25, 0.1, 0.25, 1.0);
+        assert!((cubic_bezier(ease, 0.5) - 0.8024).abs() < 2e-3);
+        assert!(cubic_bezier(ease, 0.) .abs() < 1e-4);
+        assert!((cubic_bezier(ease, 1.) - 1.).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_ratio_menu_fades_out_over_200_ms() {
+        assert_eq!(menu_fade_opacity(Duration::ZERO), 1.);
+        assert_eq!(menu_fade_opacity(MENU_FADE), 0.);
+        assert!(menu_fade_opacity(Duration::from_millis(400)) == 0.);
+        let mid = menu_fade_opacity(Duration::from_millis(100));
+        assert!(mid > 0. && mid < 1.);
     }
 
     #[test]

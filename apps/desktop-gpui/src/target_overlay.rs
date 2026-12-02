@@ -2306,7 +2306,7 @@ impl Render for OverlayWindow {
             .children(self.render_aspect_menu(cx))
             .children(self.render_window_menu(cx))
             .children(self.render_device_menu(cx))
-            .children(self.render_all_in_one_menu(cx))
+            .children(self.render_all_in_one_menu(window, cx))
             .children(hint)
             .into_any_element()
     }

@@ -19,6 +19,7 @@ pub(super) struct Hud {
     edit: Option<SizeEdit>,
     ratio_menu: Option<crate::ui::MenuState>,
     before_fullscreen: Option<AreaRect>,
+    closing_menu: Option<(crate::ui::MenuState, Instant)>,
 }
 
 fn mode_id(mode: HudMode) -> &'static str {
@@ -101,6 +102,7 @@ impl OverlayWindow {
             .map(|saved| saved.bounds.clamped(self.display_size))
             .filter(|bounds| bounds.is_valid_for(SCREENSHOT_MIN_SIZE));
         self.area_camera_pending = false;
+        self.hints.set_native(Some(all_in_one::HINT_DELAY));
     }
 
     pub(super) fn all_in_one_shown(&self, cx: &App) -> bool {
@@ -165,6 +167,7 @@ impl OverlayWindow {
                 // The recording picker keeps this overlay and its selection;
                 // the camera follows the area once it is a recording one.
                 self.area_camera_pending = true;
+                self.hints.set_native(None);
                 cx.defer(|cx: &mut App| {
                     all_in_one::end(cx);
                     let mode = Mode::from_store().for_recording();
@@ -203,7 +206,7 @@ impl OverlayWindow {
             let resized =
                 all_in_one::resize(crop, edit.field, value, self.area_ratio, self.display_size);
             if resized != crop {
-                self.reshape_area(resized, cx);
+                self.hud_jump(resized, cx);
             }
         }
         cx.notify();
@@ -215,12 +218,13 @@ impl OverlayWindow {
         let (to, before) =
             all_in_one::toggle_fullscreen(self.crop, self.hud.before_fullscreen, self.display_size);
         self.hud.before_fullscreen = before;
-        self.reshape_area(to, cx);
+        self.hud_jump(to, cx);
     }
 
     fn hud_open_ratio_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.hud_commit_edit(cx);
         let items = self.hud_ratio_items();
+        self.hud.closing_menu = None;
         self.hud.ratio_menu = Some(crate::ui::MenuState::new(position, &items));
         cx.notify();
     }
@@ -232,8 +236,22 @@ impl OverlayWindow {
             .collect()
     }
 
+    fn hud_jump(&mut self, to: AreaRect, cx: &mut Context<Self>) {
+        self.reshape = None;
+        self.crop = Some(to.clamped(self.display_size));
+        self.area_snapped = None;
+        cx.notify();
+    }
+
+    fn hud_close_menu(&mut self, cx: &mut Context<Self>) {
+        if let Some(menu) = self.hud.ratio_menu.take() {
+            self.hud.closing_menu = Some((menu, Instant::now()));
+        }
+        cx.notify();
+    }
+
     fn hud_choose_ratio(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.hud.ratio_menu = None;
+        self.hud_close_menu(cx);
         let Some(ratio) = all_in_one::RATIOS.get(index).copied() else {
             cx.notify();
             return;
@@ -243,7 +261,7 @@ impl OverlayWindow {
         all_in_one::store_ratio(ratio);
         match (ratio, self.crop) {
             (Some(ratio), Some(crop)) => {
-                self.reshape_area(all_in_one::apply_ratio(crop, ratio, self.display_size), cx)
+                self.hud_jump(all_in_one::apply_ratio(crop, ratio, self.display_size), cx)
             }
             _ => cx.notify(),
         }
@@ -261,10 +279,7 @@ impl OverlayWindow {
         if let Some(menu) = &mut self.hud.ratio_menu {
             match menu.on_key(key) {
                 crate::ui::MenuKey::Commit(index) => self.hud_choose_ratio(index, cx),
-                crate::ui::MenuKey::Dismiss => {
-                    self.hud.ratio_menu = None;
-                    cx.notify();
-                }
+                crate::ui::MenuKey::Dismiss => self.hud_close_menu(cx),
                 crate::ui::MenuKey::Moved => cx.notify(),
                 crate::ui::MenuKey::Ignored => {}
             }
@@ -318,17 +333,39 @@ impl OverlayWindow {
         true
     }
 
-    pub(super) fn render_all_in_one_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let state = self.hud.ratio_menu.as_ref()?;
+    pub(super) fn render_all_in_one_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if let Some(state) = self.hud.ratio_menu.as_ref() {
+            return Some(
+                crate::ui::Menu::plain(&self.theme, "aio-ratio-menu", self.hud_ratio_items(), state)
+                    .on_select(cx.listener(|this, index: &usize, _, cx| {
+                        this.hud_choose_ratio(*index, cx);
+                    }))
+                    .on_dismiss(cx.listener(|this, _, _, cx| this.hud_close_menu(cx)))
+                    .into_any_element(),
+            );
+        }
+        let (state, closed_at) = self.hud.closing_menu.as_ref()?;
+        let opacity = all_in_one::menu_fade_opacity(closed_at.elapsed());
+        if opacity <= 0. {
+            self.hud.closing_menu = None;
+            return None;
+        }
+        window.request_animation_frame();
         Some(
-            crate::ui::Menu::plain(&self.theme, "aio-ratio-menu", self.hud_ratio_items(), state)
-                .on_select(cx.listener(|this, index: &usize, _, cx| {
-                    this.hud_choose_ratio(*index, cx);
-                }))
-                .on_dismiss(cx.listener(|this, _, _, cx| {
-                    this.hud.ratio_menu = None;
-                    cx.notify();
-                }))
+            div()
+                .absolute()
+                .inset_0()
+                .opacity(opacity)
+                .child(crate::ui::Menu::plain(
+                    &self.theme,
+                    "aio-ratio-menu-closing",
+                    self.hud_ratio_items(),
+                    state,
+                ))
                 .into_any_element(),
         )
     }
@@ -341,6 +378,7 @@ impl OverlayWindow {
         if self.drag.is_some() {
             self.hud.edit = None;
             self.hud.ratio_menu = None;
+            self.hud.closing_menu = None;
             return None;
         }
         let work = self.controls_work_area.clamped(self.display_size);
