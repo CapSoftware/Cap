@@ -126,8 +126,9 @@ sealed interface OverlayStep {
     data class Record(val overlay: Boolean) : OverlayStep
 }
 
-class OverlayPermissionFlow(private val declined: Boolean) {
-    private var inSettings = false
+class OverlayPermissionFlow(val declined: Boolean, inSettings: Boolean = false) {
+    var inSettings = inSettings
+        private set
 
     fun start(granted: Boolean): OverlayStep {
         inSettings = false

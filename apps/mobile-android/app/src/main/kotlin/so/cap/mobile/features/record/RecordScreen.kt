@@ -59,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -120,6 +121,12 @@ import so.cap.mobile.services.StudioRecordingState
 private val Glass = Color.White.copy(alpha = 0.16f)
 private val Selected = Color.White.copy(alpha = 0.22f)
 
+private val OverlayFlowSaver =
+    Saver<OverlayPermissionFlow?, BooleanArray>(
+        save = { flow -> flow?.let { booleanArrayOf(it.declined, it.inSettings) } },
+        restore = { OverlayPermissionFlow(declined = it[0], inSettings = it[1]) },
+    )
+
 @Composable
 fun RecordScreen(
     session: SessionModel,
@@ -154,11 +161,14 @@ fun RecordScreen(
     var studioCamera by rememberSaveable { mutableStateOf(true) }
     var studioMicrophone by rememberSaveable { mutableStateOf(true) }
     var screenCamera by rememberSaveable { mutableStateOf(true) }
-    var withOverlay by remember { mutableStateOf(false) }
+    var withOverlay by rememberSaveable { mutableStateOf(false) }
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
-    var overlayFlow by remember { mutableStateOf<OverlayPermissionFlow?>(null) }
-    var overlayFor by remember { mutableStateOf<CaptureMode?>(null) }
-    var overlaySheet by remember { mutableStateOf(false) }
+    var overlayFlow by
+        rememberSaveable(stateSaver = OverlayFlowSaver) {
+            mutableStateOf<OverlayPermissionFlow?>(null)
+        }
+    var overlayFor by rememberSaveable { mutableStateOf<CaptureMode?>(null) }
+    var overlaySheet by rememberSaveable { mutableStateOf(false) }
     val studio by StudioRecordingService.current.collectAsState()
     val studioConsent =
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->

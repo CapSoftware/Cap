@@ -578,6 +578,29 @@ class OverlayTest {
     }
 
     @Test
+    fun recreatingTheRecorderMidwayStillStartsTheRecordingWithTheOverlay() {
+        overlay(allowed = false)
+        openRecorderScreen()
+        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        compose.onNode(hasText("Continue")).performClick()
+        assertTrue(device.wait(Until.hasObject(By.pkg(SETTINGS)), WAIT_MILLIS))
+        overlay(allowed = true)
+
+        scenario.onActivity { it.recreate() }
+        device.pressBack()
+        assertNotNull(device.wait(Until.findObject(By.text(START)), WAIT_MILLIS))
+        scenario.onActivity { it.recreate() }
+        acceptCaptureConsent()
+        waitFor {
+            ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+        }
+        device.pressHome()
+
+        assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+    }
+
+    @Test
     fun aBubbleAtTheTopStaysBelowATallCutout() {
         val cutouts = shell("cmd overlay list android")
         assumeTrue(TALL_CUTOUT in cutouts)
