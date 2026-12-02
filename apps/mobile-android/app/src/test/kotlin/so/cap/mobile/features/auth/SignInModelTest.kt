@@ -34,6 +34,9 @@ class SignInModelTest {
     private var saving: CompletableDeferred<Unit>? = null
     private val callback =
         "cap://auth?api_key=0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e&user_id=user_richie"
+    private val googleCouldNotFinish =
+        "Google sign-in couldn't finish in this browser. Install or turn on Chrome, " +
+            "or sign in with your email."
     private val session =
         """{"type":"api_key","apiKey":"0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e","userId":"user_richie"}"""
 
@@ -401,28 +404,59 @@ class SignInModelTest {
     @Test
     fun aLinkIsAcceptedOnlyWithTheStateOfThePendingSignIn() {
         val model = model { json("{}") }
-        val state = checkNotNull(AuthCallback.state(checkNotNull(model.startProvider("google"))))
-
-        assertNull(model.finishProvider(callback, fromAuthTab = false))
-        assertNull(
-            model.finishProvider("$callback&state=wrong-state-0123456789", fromAuthTab = false)
-        )
-        assertNull(
-            model.finishProvider(
+        val refused =
+            listOf(
+                callback,
+                "$callback&state=wrong-state-0123456789",
                 "cap://auth?error_description=Access%20denied",
-                fromAuthTab = false,
             )
-        )
-        assertEquals(SignInModel.Activity.Provider("google"), model.activity)
-        assertTrue(sessions.isEmpty())
-        assertNull(model.errorMessage)
 
+        for (link in refused) {
+            model.startProvider("google")
+            assertNull(model.finishProvider(link, fromAuthTab = false))
+            assertNull(model.activity)
+            assertEquals(googleCouldNotFinish, model.errorMessage)
+        }
+        assertTrue(sessions.isEmpty())
+
+        val state = checkNotNull(AuthCallback.state(checkNotNull(model.startProvider("google"))))
         model.finishProvider("$callback&state=$state", fromAuthTab = false)
 
         assertEquals(1, sessions.size)
         assertNull(model.activity)
         assertNull(model.finishProvider("$callback&state=$state", fromAuthTab = false))
         assertEquals(1, sessions.size)
+    }
+
+    @Test
+    fun aRefusedLinkEndsTheSignInAndNamesTheProvider() {
+        val model = model { json("{}") }
+        model.startProvider("apple")
+
+        assertNull(model.finishProvider(callback, fromAuthTab = false))
+
+        assertNull(model.activity)
+        assertEquals(
+            "Apple sign-in couldn't finish in this browser. Install or turn on Chrome, " +
+                "or sign in with your email.",
+            model.errorMessage,
+        )
+        assertEquals("apple", pending.first()?.provider)
+        assertNull(pending.last())
+        assertNull(model.finishProvider(callback, fromAuthTab = true))
+        assertTrue(sessions.isEmpty())
+    }
+
+    @Test
+    fun aLinkWithNoProviderSignInPendingSaysNothing() {
+        val model = model { json("{}") }
+
+        assertNull(model.finishProvider(callback, fromAuthTab = false))
+        assertNull(model.finishProvider("$callback&state=wrong-state-0123456789", false))
+
+        assertNull(model.activity)
+        assertNull(model.errorMessage)
+        assertTrue(pending.isEmpty())
     }
 
     @Test
