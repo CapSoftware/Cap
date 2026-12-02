@@ -2500,6 +2500,11 @@ mod tests {
             "Record Window",
             "Record Area",
             "Take a Screenshot",
+        ]);
+        if crate::scrolling_capture::supported() {
+            expected.push("Scrolling Capture");
+        }
+        expected.extend([
             "-",
             "Previous",
             "View all recordings",
