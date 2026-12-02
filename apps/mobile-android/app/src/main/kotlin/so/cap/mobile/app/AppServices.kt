@@ -86,6 +86,9 @@ class AppServices(
             imageCache,
         )
 
+    suspend fun discardUnfinishedRecordings() =
+        withContext(Dispatchers.IO) { recordingUploads.discardUnfinished() }
+
     suspend fun removeLocalData() {
         cache.removeAll()
         workManager.cancelAllWorkByTag(UploadWorker.TAG)
