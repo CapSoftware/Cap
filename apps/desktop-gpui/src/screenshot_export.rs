@@ -91,6 +91,7 @@ pub fn scale_annotations(list: &[Annotation], scale_x: f64, scale_y: f64) -> Vec
 
 /// Include stroke and glyph overhang, rounding outward to keep the frame on
 /// whole pixels when annotations extend past its edges.
+#[cfg(test)]
 pub fn export_bounds(scaled: &[Annotation], canvas: (u32, u32)) -> ExportBounds {
     export_bounds_at(scaled, canvas, 1.)
 }
@@ -463,6 +464,7 @@ fn skia_stroke(width: f64, round: bool) -> tiny_skia::Stroke {
 }
 
 /// order -- rect, ellipse, arrow, freehand with tiny-skia, text with
+#[cfg(test)]
 fn draw_annotations_onto(canvas: &mut [u8], width: u32, height: u32, scaled: &[Annotation]) {
     draw_annotations_at(canvas, width, height, scaled, 1.);
 }
