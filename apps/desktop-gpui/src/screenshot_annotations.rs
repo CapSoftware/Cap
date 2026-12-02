@@ -4587,7 +4587,7 @@ fn paint_styled_text(
     }
     let left = origin.x + px(annotation.x as f32 * scale);
     let baseline = origin.y + px(baseline_frame as f32 * scale);
-    let mut draw = |dx: f64, dy: f64, color: Hsla, window: &mut Window, cx: &mut App| {
+    let draw = |dx: f64, dy: f64, color: Hsla, window: &mut Window, cx: &mut App| {
         let line = shape_run(text, look.family, look.bold, size, color, window);
         let _ = line.paint(
             gpui::point(

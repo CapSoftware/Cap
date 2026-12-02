@@ -1650,7 +1650,7 @@ impl ScreenshotEditorWindow {
                 cx,
             ));
         }
-        let stepper = |id: &'static str, icon: &'static str, delta: i64| {
+        let mut stepper = |id: &'static str, icon: &'static str, delta: i64| {
             div()
                 .id(id)
                 .flex()
@@ -1764,13 +1764,15 @@ fn sample_screen_color(send: tokio::sync::oneshot::Sender<[u8; 3]>) {
         let _ = send.send(rgb);
     });
     unsafe {
-        let sampler: *mut AnyObject = msg_send![class!(NSColorSampler), new];
-        if sampler.is_null() {
+        let sampler: Option<objc2::rc::Retained<AnyObject>> =
+            msg_send![class!(NSColorSampler), new];
+        let Some(sampler) = sampler else {
             return;
-        }
+        };
         // The sampler copies the handler. The sampler itself is left alive:
         // one small object per pick, and releasing it while its magnifier is
         // up is not safe.
-        let _: () = msg_send![sampler, showSamplerWithSelectionHandler: &*handler];
+        let _: () = msg_send![&*sampler, showSamplerWithSelectionHandler: &*handler];
+        std::mem::forget(sampler);
     }
 }
