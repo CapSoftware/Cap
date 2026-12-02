@@ -1650,7 +1650,7 @@ impl ScreenshotEditorWindow {
                 cx,
             ));
         }
-        let mut stepper = |id: &'static str, icon: &'static str, delta: i64| {
+        let stepper = |id: &'static str, icon: &'static str, delta: i64| {
             div()
                 .id(id)
                 .flex()

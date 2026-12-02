@@ -996,7 +996,7 @@ fn rasterize_run(
     mut pixel: impl FnMut((f64, f64), (u32, u32), [u8; 4]),
 ) {
     with_text_stack(|font_system, swash_cache| {
-        let mut buffer = run_buffer(font_system, text, family, bold, size);
+        let buffer = run_buffer(font_system, text, family, bold, size);
         let line_y = buffer
             .layout_runs()
             .next()
