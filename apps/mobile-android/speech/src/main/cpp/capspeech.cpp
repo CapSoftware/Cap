@@ -21,6 +21,7 @@ constexpr jint kCancelled = -2;
 struct Engine {
     whisper_context *context = nullptr;
     std::atomic<bool> cancelled{false};
+    std::atomic<int> progress{0};
     std::vector<jbyte> text;
     std::vector<jint> layout;
     std::vector<jfloat> probabilities;
@@ -44,6 +45,10 @@ bool should_abort(void *data) { return static_cast<std::atomic<bool> *>(data)->l
 
 bool should_encode(whisper_context *, whisper_state *, void *data) {
     return !static_cast<std::atomic<bool> *>(data)->load();
+}
+
+void record_progress(whisper_context *, whisper_state *, int progress, void *data) {
+    static_cast<std::atomic<int> *>(data)->store(progress);
 }
 
 }
@@ -86,11 +91,17 @@ JNIEXPORT void JNICALL Java_so_cap_speech_WhisperNative_cancel(JNIEnv *, jobject
     if (engine != nullptr) engine->cancelled.store(true);
 }
 
+JNIEXPORT jint JNICALL Java_so_cap_speech_WhisperNative_progress(JNIEnv *, jobject, jlong handle) {
+    Engine *engine = engine_from(handle);
+    return engine == nullptr ? 0 : engine->progress.load();
+}
+
 JNIEXPORT jint JNICALL Java_so_cap_speech_WhisperNative_transcribe(
     JNIEnv *env, jobject, jlong handle, jfloatArray samples, jint threads, jstring prompt) {
     Engine *engine = engine_from(handle);
     if (engine == nullptr || samples == nullptr) return kFailed;
     engine->cancelled.store(false);
+    engine->progress.store(0);
     engine->text.clear();
     engine->layout.clear();
     engine->probabilities.clear();
@@ -125,6 +136,8 @@ JNIEXPORT jint JNICALL Java_so_cap_speech_WhisperNative_transcribe(
         params.abort_callback_user_data = &engine->cancelled;
         params.encoder_begin_callback = should_encode;
         params.encoder_begin_callback_user_data = &engine->cancelled;
+        params.progress_callback = record_progress;
+        params.progress_callback_user_data = &engine->progress;
 
         const int result = whisper_full(engine->context, params, audio.data(), count);
         if (engine->cancelled.load()) return kCancelled;
