@@ -4666,3 +4666,32 @@ editor = "Open in editor"
 heading = "After a screenshot"
 set_up = "Set up"
 shortcuts = "Keyboard shortcuts"
+
+[text_capture]
+capture_text = "Capture Text"
+
+[text_capture.settings]
+automatic_language = "Automatically detect language"
+description = "How Capture Text reads a selection. Recognition runs on this device."
+detect_links = "Detect links"
+detect_links_description = "When the text is a single link, copy it as a link."
+keep_line_breaks = "Keep line breaks"
+keep_line_breaks_description = "Copy each line as it appears. When off, lines join into paragraphs."
+language = "Language"
+title = "Text recognition"
+
+[text_capture.shortcuts]
+capture_text = "Capture text"
+capture_text_effect = "copy the text in an area"
+capture_text_sentence = "Copy the text in an area."
+with_line_breaks = "Capture text with line breaks"
+with_line_breaks_effect = "copy the text in an area, keeping its line breaks"
+with_line_breaks_sentence = "Copy the text in an area, keeping its line breaks."
+without_line_breaks = "Capture text without line breaks"
+without_line_breaks_effect = "copy the text in an area as joined paragraphs"
+without_line_breaks_sentence = "Copy the text in an area as joined paragraphs."
+
+[text_capture.toast]
+copied = "Text copied"
+failed = "Couldn't read the text"
+no_text = "No text detected"

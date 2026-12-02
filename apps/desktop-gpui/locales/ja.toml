@@ -4664,3 +4664,32 @@ editor = "エディタで開く"
 heading = "スクリーンショットの後"
 set_up = "設定"
 shortcuts = "キーボードショートカット"
+
+[text_capture]
+capture_text = "テキストを取り込む"
+
+[text_capture.settings]
+automatic_language = "言語を自動で検出"
+description = "「テキストを取り込む」で選択範囲を読み取る方法です。認識はこのデバイス上で行われます。"
+detect_links = "リンクを検出"
+detect_links_description = "テキストが1つのリンクだけの場合、リンクとしてコピーします。"
+keep_line_breaks = "改行を保持"
+keep_line_breaks_description = "各行を表示どおりにコピーします。オフにすると、行が段落にまとめられます。"
+language = "言語"
+title = "テキスト認識"
+
+[text_capture.shortcuts]
+capture_text = "テキストを取り込む"
+capture_text_effect = "範囲内のテキストをコピーします"
+capture_text_sentence = "範囲内のテキストをコピーします。"
+with_line_breaks = "改行ありでテキストを取り込む"
+with_line_breaks_effect = "範囲内のテキストを改行を保ったままコピーします"
+with_line_breaks_sentence = "範囲内のテキストを改行を保ったままコピーします。"
+without_line_breaks = "改行なしでテキストを取り込む"
+without_line_breaks_effect = "範囲内のテキストを段落ごとにつなげてコピーします"
+without_line_breaks_sentence = "範囲内のテキストを段落ごとにつなげてコピーします。"
+
+[text_capture.toast]
+copied = "テキストをコピーしました"
+failed = "テキストを読み取れませんでした"
+no_text = "テキストが見つかりませんでした"

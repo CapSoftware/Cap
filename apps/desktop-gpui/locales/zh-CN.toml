@@ -4664,3 +4664,32 @@ editor = "在编辑器中打开"
 heading = "截图之后"
 set_up = "设置"
 shortcuts = "键盘快捷键"
+
+[text_capture]
+capture_text = "提取文字"
+
+[text_capture.settings]
+automatic_language = "自动检测语言"
+description = "“提取文字”读取所选区域的方式。识别在此设备上完成。"
+detect_links = "检测链接"
+detect_links_description = "当文字只是一个链接时，以链接形式复制。"
+keep_line_breaks = "保留换行"
+keep_line_breaks_description = "按原样复制每一行。关闭后，各行会合并为段落。"
+language = "语言"
+title = "文字识别"
+
+[text_capture.shortcuts]
+capture_text = "提取文字"
+capture_text_effect = "复制区域中的文字"
+capture_text_sentence = "复制区域中的文字。"
+with_line_breaks = "提取文字（保留换行）"
+with_line_breaks_effect = "复制区域中的文字并保留换行"
+with_line_breaks_sentence = "复制区域中的文字并保留换行。"
+without_line_breaks = "提取文字（不保留换行）"
+without_line_breaks_effect = "将区域中的文字合并为段落后复制"
+without_line_breaks_sentence = "将区域中的文字合并为段落后复制。"
+
+[text_capture.toast]
+copied = "文字已复制"
+failed = "无法读取文字"
+no_text = "未检测到文字"
