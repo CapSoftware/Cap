@@ -54,6 +54,7 @@ import so.cap.kit.CapSummary
 import so.cap.kit.UploadPhase
 import so.cap.kit.UploadProgress
 import so.cap.mobile.app.ImageRequestInterceptor
+import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.imageHttpClient
@@ -207,6 +208,33 @@ enum class GallerySection(
                 model.selectZoom(index)
             }
         },
+    ),
+    StudioCaptions("Studio editor, captions", true, { StudioCaptionsReadySample() }),
+    StudioTranscribing(
+        "Studio editor, transcribing",
+        true,
+        { StudioCaptionsTranscribingSample() },
+    ),
+    StudioCaptionsSmallPhone(
+        "Studio editor, captions on a small phone",
+        true,
+        { StudioCaptionsSmallPhoneSample() },
+    ),
+    StudioTidy("Studio tidy up", true, { StudioTidySample(fillersUnavailable = false) }),
+    StudioTidySmallPhone(
+        "Studio tidy up on a small phone",
+        true,
+        { StudioTidySample(fillersUnavailable = true) },
+    ),
+    CaptionSettings(
+        "Caption settings",
+        true,
+        { CaptionSettingsSample(SpeechModelStatus.Downloading(21_000_000, 59_721_011)) },
+    ),
+    CaptionSettingsReady(
+        "Caption settings, installed",
+        true,
+        { CaptionSettingsSample(SpeechModelStatus.Ready) },
     ),
 }
 

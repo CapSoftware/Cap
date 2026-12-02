@@ -5,6 +5,8 @@ import so.cap.kit.CapEnvironment
 import so.cap.mobile.app.AppServices
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.PlaybackPreferences
+import so.cap.mobile.app.SpeechModels
+import so.cap.mobile.app.SpeechPreferences
 import so.cap.mobile.app.imageDiskCache
 import so.cap.mobile.features.cap.NowPlaying
 
@@ -16,9 +18,12 @@ open class CapApplication : Application() {
     private val capture by lazy {
         CapturePreferences(filesDir.resolve("datastore/capture.preferences_pb"))
     }
+    private val speech by lazy {
+        SpeechModels(this, SpeechPreferences(filesDir.resolve("datastore/speech.preferences_pb")))
+    }
     val nowPlaying = NowPlaying()
     private var provider = lazy {
-        AppServices(this, CapEnvironment.PRODUCTION, imageCache, playback, capture)
+        AppServices(this, CapEnvironment.PRODUCTION, imageCache, playback, capture, speech)
     }
 
     val services: AppServices
@@ -26,6 +31,6 @@ open class CapApplication : Application() {
 
     protected fun pointAt(environment: CapEnvironment) {
         if (provider.isInitialized() && services.environment == environment) return
-        provider = lazy { AppServices(this, environment, imageCache, playback, capture) }
+        provider = lazy { AppServices(this, environment, imageCache, playback, capture, speech) }
     }
 }

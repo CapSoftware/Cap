@@ -65,6 +65,11 @@ private enum class ToolItem(
     ),
     Camera(StudioEditorModel.Tool.CAMERA, R.drawable.ic_videocam, R.string.studio_tool_camera),
     Zoom(StudioEditorModel.Tool.ZOOM, R.drawable.ic_zoom_in, R.string.studio_tool_zoom),
+    Captions(
+        StudioEditorModel.Tool.CAPTIONS,
+        R.drawable.ic_closed_caption,
+        R.string.studio_tool_captions,
+    ),
 }
 
 @Composable
@@ -74,6 +79,8 @@ fun StudioEditorScreen(
     onClose: () -> Unit,
     onExport: () -> Unit,
     camera: (@Composable (Modifier) -> Unit)?,
+    overlay: (@Composable (Modifier) -> Unit)?,
+    captions: @Composable (Modifier) -> Unit,
     screen: @Composable (Modifier) -> Unit,
 ) {
     BackHandler(onBack = onClose)
@@ -104,6 +111,7 @@ fun StudioEditorScreen(
                     model.change(project.copy(camera = project.camera.copy(position = it)))
                 },
                 camera = camera,
+                overlay = overlay,
                 screen = screen,
             )
             val panelHeight by animateDpAsState(model.tool.panelHeight.dp, label = "panel-height")
@@ -140,6 +148,7 @@ fun StudioEditorScreen(
                             modifier = scroll,
                         )
                     StudioEditorModel.Tool.ZOOM -> ZoomPanel(model, filmstrip, aspect, scroll)
+                    StudioEditorModel.Tool.CAPTIONS -> captions(scroll)
                 }
             }
             ToolBar(model)
@@ -235,4 +244,5 @@ private val StudioEditorModel.Tool.panelHeight: Int
             StudioEditorModel.Tool.ZOOM -> 256
             StudioEditorModel.Tool.BACKGROUND -> 300
             StudioEditorModel.Tool.CAMERA -> 290
+            StudioEditorModel.Tool.CAPTIONS -> 290
         }

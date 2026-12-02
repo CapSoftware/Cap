@@ -38,7 +38,30 @@ class Notifications(private val context: Context) {
                 NotificationManager.IMPORTANCE_LOW,
             )
         )
+        manager.createNotificationChannel(
+            NotificationChannel(
+                TRANSCRIPTION,
+                context.getString(R.string.notification_channel_transcription),
+                NotificationManager.IMPORTANCE_LOW,
+            )
+        )
     }
+
+    fun transcribing(percent: Int?, timeLeft: String?, cancel: PendingIntent): Notification =
+        builder(TRANSCRIPTION, context.getString(R.string.captions_notification_title), null)
+            .setSmallIcon(R.drawable.ic_closed_caption)
+            .setContentText(timeLeft)
+            .setOngoing(true)
+            .setProgress(100, percent ?: 0, percent == null)
+            .addAction(
+                Notification.Action.Builder(
+                        null as Icon?,
+                        context.getString(R.string.captions_cancel),
+                        cancel,
+                    )
+                    .build()
+            )
+            .build()
 
     fun recording(
         startedAtMillis: Long,
@@ -232,6 +255,7 @@ class Notifications(private val context: Context) {
     private companion object {
         const val UPLOADS = "uploads"
         const val RECORDING = "recording"
+        const val TRANSCRIPTION = "transcription"
         const val ID = 1
     }
 }

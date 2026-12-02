@@ -73,6 +73,7 @@ fun StudioStage(
     onTapScreen: ((Double, Double) -> Unit)? = null,
     onMoveCamera: ((CameraPosition) -> Unit)? = null,
     camera: (@Composable (Modifier) -> Unit)? = null,
+    overlay: (@Composable (Modifier) -> Unit)? = null,
     screen: @Composable (Modifier) -> Unit,
 ) {
     val base = StudioLayout.baseSize(project)
@@ -122,6 +123,7 @@ fun StudioStage(
             if (camera != null && cameraRect != null) {
                 CameraBubble(project, frame, cameraRect, onMoveCamera, camera)
             }
+            overlay?.invoke(Modifier.fillMaxSize())
         }
     }
 }

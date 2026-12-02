@@ -35,11 +35,26 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import so.cap.kit.CaptionSettings
+import so.cap.kit.CaptionStyle
+import so.cap.kit.CaptionTrack
+import so.cap.kit.CutList
+import so.cap.kit.EditRange
+import so.cap.kit.EditTimeline
+import so.cap.kit.SpeechCatalogue
+import so.cap.kit.SpokenWord
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
+import so.cap.kit.Transcript
+import so.cap.mobile.app.SpeechModelStatus
+import so.cap.mobile.features.settings.CaptionSettingsContent
+import so.cap.mobile.features.studio.CaptionPreview
+import so.cap.mobile.features.studio.CaptionsPanel
+import so.cap.mobile.features.studio.CutReview
 import so.cap.mobile.features.studio.StudioEditorModel
 import so.cap.mobile.features.studio.StudioEditorScreen
+import so.cap.mobile.features.studio.StudioSpeech
 
 fun sampleStudioProject(): StudioProject =
     StudioProject(
@@ -56,7 +71,12 @@ fun sampleStudioProject(): StudioProject =
     )
 
 @Composable
-fun StudioEditorSample(tool: StudioEditorModel.Tool, prepare: (StudioEditorModel) -> Unit = {}) {
+fun StudioEditorSample(
+    tool: StudioEditorModel.Tool,
+    overlay: (@Composable (Modifier) -> Unit)? = null,
+    captions: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
+    prepare: (StudioEditorModel) -> Unit = {},
+) {
     val scope = rememberCoroutineScope()
     val model =
         remember(tool) {
@@ -72,6 +92,8 @@ fun StudioEditorSample(tool: StudioEditorModel.Tool, prepare: (StudioEditorModel
         onClose = {},
         onExport = {},
         camera = { SampleCamera(it) },
+        overlay = overlay,
+        captions = { captions(model, it) },
         screen = { SampleScreen(it) },
     )
 }
@@ -185,4 +207,116 @@ private fun StatCard(title: String, value: String, accent: Color, modifier: Modi
         Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.Black)
         Box(Modifier.size(width = 36.dp, height = 4.dp).clip(CircleShape).background(accent))
     }
+}
+
+private val sampleWords =
+    listOf(
+        SpokenWord("So", 6.0, 6.2, 0.95),
+        SpokenWord("today", 6.2, 6.6, 0.95),
+        SpokenWord("I", 6.7, 6.8, 0.95),
+        SpokenWord("want", 6.8, 7.0, 0.95),
+        SpokenWord("to", 7.0, 7.1, 0.95),
+        SpokenWord("show", 7.1, 7.4, 0.95),
+        SpokenWord("you", 7.4, 7.5, 0.95),
+        SpokenWord("um,", 7.9, 8.3, 0.6),
+        SpokenWord("the", 8.6, 8.7, 0.95),
+        SpokenWord("new", 8.7, 8.9, 0.95),
+        SpokenWord("captions.", 8.9, 9.6, 0.95),
+    )
+
+private val sampleTranscript = Transcript("whisper.cpp", "base.en-q5_1", "en", sampleWords)
+
+@Composable
+fun StudioCaptionsSample(
+    state: StudioSpeech.State,
+    transcript: Transcript?,
+    findsFillers: Boolean = true,
+) {
+    StudioEditorSample(
+        StudioEditorModel.Tool.CAPTIONS,
+        overlay =
+            transcript?.let {
+                { modifier ->
+                    CaptionPreview(
+                        CaptionTrack(it.words, EditTimeline(42.0)),
+                        CaptionStyle.HIGHLIGHT,
+                        7.2,
+                        modifier,
+                    )
+                }
+            },
+        captions = { model, modifier ->
+            CaptionsPanel(
+                model = model,
+                transcript = transcript,
+                state = state,
+                modelStatus = SpeechModelStatus.Ready,
+                modelBytes = SpeechCatalogue.BASE_EN.bytes,
+                findsFillers = findsFillers,
+                onTranscribe = {},
+                onCancel = {},
+                onDownloadModel = {},
+                onUseMobileData = {},
+                onTidy = {},
+                modifier = modifier,
+            )
+        },
+        prepare = {
+            it.seek(7.2)
+            if (transcript != null) {
+                it.change(
+                    it.project.copy(
+                        captions = CaptionSettings(enabled = true, style = CaptionStyle.HIGHLIGHT)
+                    )
+                )
+            }
+        },
+    )
+}
+
+@Composable
+fun StudioCaptionsTranscribingSample() =
+    StudioCaptionsSample(StudioSpeech.State.Transcribing(40, 75), null)
+
+@Composable
+fun StudioCaptionsReadySample() = StudioCaptionsSample(StudioSpeech.State.Idle, sampleTranscript)
+
+@Composable
+fun StudioCaptionsSmallPhoneSample() =
+    StudioCaptionsSample(
+        StudioSpeech.State.Idle,
+        sampleTranscript.copy(model = "tiny.en-q5_1"),
+        false,
+    )
+
+@Composable
+fun StudioTidySample(fillersUnavailable: Boolean) {
+    Box(Modifier.fillMaxSize().background(Color(0xFF1C1C1E)).padding(top = 48.dp)) {
+        CutReview(
+            cuts =
+                CutList.build(
+                    EditTimeline(42.0),
+                    listOf(EditRange(12.0, 14.4), EditRange(30.2, 31.6)),
+                    if (fillersUnavailable) emptyList() else sampleWords,
+                    removeFillers = false,
+                ),
+            fillersUnavailable = fillersUnavailable,
+            onSeek = {},
+            onApply = {},
+        )
+    }
+}
+
+@Composable
+fun CaptionSettingsSample(status: SpeechModelStatus) {
+    CaptionSettingsContent(
+        status = status,
+        mobileData = false,
+        size = SpeechCatalogue.BASE_EN.bytes,
+        onDownload = {},
+        onCancel = {},
+        onDelete = {},
+        onMobileData = {},
+        onBack = {},
+    )
 }

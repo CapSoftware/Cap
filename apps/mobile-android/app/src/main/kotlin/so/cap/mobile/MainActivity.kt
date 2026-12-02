@@ -53,6 +53,7 @@ import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.ScreenshotProjects
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapTheme
@@ -173,6 +174,7 @@ class MainActivity : ComponentActivity() {
                             services.screenshotProjects,
                             services.media,
                             services.capture,
+                            services.speechModels,
                             ::signInWith,
                         )
                         pictureInPicture.player?.let { PictureInPictureContent(it) }
@@ -280,6 +282,7 @@ private fun Root(
     screenshotProjects: ScreenshotProjects,
     mediaClient: OkHttpClient,
     capture: CapturePreferences,
+    speechModels: SpeechModels,
     onProvider: (String) -> Unit,
 ) {
     val phase by model.phase.collectAsState()
@@ -311,6 +314,7 @@ private fun Root(
                             screenshotProjects = screenshotProjects,
                             mediaClient = mediaClient,
                             capture = capture,
+                            speechModels = speechModels,
                         )
                     }
         }

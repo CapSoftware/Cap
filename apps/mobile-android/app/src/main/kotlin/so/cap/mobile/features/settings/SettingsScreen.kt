@@ -85,6 +85,7 @@ enum class SettingsDestination {
     Profile,
     Organization,
     Notifications,
+    Captions,
     DeleteAccount,
 }
 
@@ -126,6 +127,13 @@ fun SettingsScreen(
                 icon = R.drawable.ic_notifications,
                 label = stringResource(R.string.settings_notifications),
                 onClick = { onOpen(SettingsDestination.Notifications) },
+            ) {
+                SettingsChevron()
+            }
+            SettingsRow(
+                icon = R.drawable.ic_closed_caption,
+                label = stringResource(R.string.settings_captions),
+                onClick = { onOpen(SettingsDestination.Captions) },
             ) {
                 SettingsChevron()
             }

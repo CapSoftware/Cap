@@ -34,6 +34,7 @@ import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.StudioRecordingService
+import so.cap.mobile.services.TranscriptionWorker
 import so.cap.mobile.services.UploadWorker
 
 class AppVersion(val name: String, val build: Long)
@@ -44,6 +45,7 @@ class AppServices(
     val imageCache: DiskCache,
     val playback: PlaybackPreferences,
     val capture: CapturePreferences,
+    val speechModels: SpeechModels,
 ) {
     val version: AppVersion =
         context.packageManager.getPackageInfo(context.packageName, 0).let {
@@ -146,6 +148,7 @@ class AppServices(
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenshotService.discard(context) }
         cache.removeAll()
         workManager.cancelAllWorkByTag(UploadWorker.TAG)
+        workManager.cancelAllWorkByTag(TranscriptionWorker.TAG)
         withContext(Dispatchers.IO) {
             try {
                 pendingUploads.removeAll()

@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import so.cap.kit.Cut
 import so.cap.kit.EditTimeline
 import so.cap.kit.StudioLayout
 import so.cap.kit.StudioProject
@@ -29,6 +30,7 @@ class StudioEditorModel(
         BACKGROUND,
         CAMERA,
         ZOOM,
+        CAPTIONS,
     }
 
     var history by mutableStateOf(UndoHistory(initial))
@@ -143,6 +145,14 @@ class StudioEditorModel(
         val index = selectedZoom ?: return
         selectedZoom = null
         change(project.deletingZoom(index))
+    }
+
+    fun applyCuts(cuts: List<Cut>) {
+        val next = project.cutting(cuts.map { it.range })
+        if (next == project) return
+        selectedClip = null
+        selectedZoom = null
+        change(next)
     }
 
     fun focusZoom(x: Double, y: Double) {

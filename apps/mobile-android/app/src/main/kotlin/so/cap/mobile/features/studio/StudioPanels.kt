@@ -376,7 +376,7 @@ fun CameraPanel(
 }
 
 @Composable
-private fun SwitchRow(@StringRes label: Int, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(@StringRes label: Int, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(CapTheme.controlRadius))

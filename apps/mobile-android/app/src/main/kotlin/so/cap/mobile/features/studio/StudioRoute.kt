@@ -21,6 +21,8 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -37,6 +39,7 @@ import androidx.core.content.FileProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
+import androidx.work.WorkManager
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -44,8 +47,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import so.cap.kit.CaptionTrack
+import so.cap.kit.CutList
+import so.cap.kit.SpeechCatalogue
 import so.cap.kit.StudioProject
 import so.cap.mobile.R
+import so.cap.mobile.app.SpeechModelStatus
+import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
@@ -67,6 +75,7 @@ fun StudioRoute(
     client: OkHttpClient,
     uploads: UploadCenter,
     toasts: ToastCenter,
+    speechModels: SpeechModels,
     onClose: () -> Unit,
 ) {
     val project by
@@ -86,7 +95,7 @@ fun StudioRoute(
         }
         return
     }
-    StudioSession(loaded, projects, client, uploads, toasts, onClose)
+    StudioSession(loaded, projects, client, uploads, toasts, speechModels, onClose)
 }
 
 @OptIn(UnstableApi::class)
@@ -98,6 +107,7 @@ private fun StudioSession(
     client: OkHttpClient,
     uploads: UploadCenter,
     toasts: ToastCenter,
+    speechModels: SpeechModels,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -112,6 +122,24 @@ private fun StudioSession(
                     Toast.Style.Error,
                 )
             }
+        }
+    }
+    val speech = remember {
+        StudioSpeech(initial.id, projects, WorkManager.getInstance(context.applicationContext))
+    }
+    LaunchedEffect(speech) { speech.follow() }
+    val modelStatus by speechModels.status.collectAsState(SpeechModelStatus.Absent)
+    val words = speech.analysis?.transcript?.words
+    val captionTrack =
+        remember(words, model.project.timeline) {
+            words?.takeIf { it.isNotEmpty() }?.let { CaptionTrack(it, model.project.timeline) }
+        }
+    var reviewing by remember { mutableStateOf(false) }
+    var tidyAfterAnalysis by remember { mutableStateOf(false) }
+    LaunchedEffect(speech.state, speech.analysis) {
+        if (tidyAfterAnalysis && !speech.working) {
+            tidyAfterAnalysis = false
+            reviewing = speech.analysis != null
         }
     }
     val camera = projects.camera(initial.id).takeIf { initial.recording.camera != null }
@@ -148,6 +176,7 @@ private fun StudioSession(
                 projects.screen(initial.id),
                 camera,
                 quality,
+                captionTrack?.takeIf { model.project.captions.enabled },
                 out,
                 scope,
                 onProgress = { progress = it },
@@ -189,6 +218,44 @@ private fun StudioSession(
                         )
                     }
                 },
+        overlay =
+            captionTrack
+                ?.takeIf { model.project.captions.enabled && !model.isTrimming }
+                ?.let { track ->
+                    { modifier ->
+                        CaptionPreview(
+                            track,
+                            model.project.captions.style,
+                            model.outputTime,
+                            modifier,
+                        )
+                    }
+                },
+        captions = { modifier ->
+            CaptionsPanel(
+                model = model,
+                transcript = speech.analysis?.transcript,
+                state = speech.state,
+                modelStatus = modelStatus,
+                modelBytes = speechModels.model.bytes,
+                findsFillers =
+                    speech.analysis?.transcript?.let { SpeechCatalogue.findsFillers(it.model) }
+                        ?: speechModels.findsFillers,
+                onTranscribe = speech::analyse,
+                onCancel = speech::cancel,
+                onDownloadModel = { scope.launch { speechModels.download() } },
+                onUseMobileData = { speechModels.allowMobileData(true) },
+                onTidy = {
+                    if (speech.analysis == null) {
+                        tidyAfterAnalysis = true
+                        speech.analyse()
+                    } else {
+                        reviewing = true
+                    }
+                },
+                modifier = modifier,
+            )
+        },
         screen = { modifier ->
             Box(modifier) {
                 PlayerSurface(player = preview.player, modifier = Modifier.fillMaxSize())
@@ -202,6 +269,45 @@ private fun StudioSession(
             }
         },
     )
+    val analysis = speech.analysis
+    if (reviewing && analysis != null) {
+        val cuts =
+            remember(analysis, model.timeline) {
+                CutList.build(
+                    model.timeline,
+                    analysis.silences,
+                    analysis.transcript
+                        ?.takeIf { SpeechCatalogue.findsFillers(it.model) }
+                        ?.words
+                        .orEmpty(),
+                    removeFillers = false,
+                )
+            }
+        ModalBottomSheet(
+            onDismissRequest = { reviewing = false },
+            sheetState =
+                rememberBottomSheetState(
+                    SheetValue.Hidden,
+                    setOf(SheetValue.Hidden, SheetValue.Expanded),
+                ),
+            containerColor = Color(0xFF1C1C1E),
+        ) {
+            CutReview(
+                cuts = cuts,
+                fillersUnavailable =
+                    analysis.transcript?.let { !SpeechCatalogue.findsFillers(it.model) }
+                        ?: !speechModels.findsFillers,
+                onSeek = { model.seekSource(it) },
+                onApply = {
+                    model.applyCuts(it)
+                    reviewing = false
+                },
+                modifier =
+                    Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(bottom = 16.dp),
+            )
+        }
+    }
     if (exportOpen) {
         ModalBottomSheet(
             onDismissRequest = {

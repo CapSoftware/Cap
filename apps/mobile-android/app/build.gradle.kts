@@ -16,6 +16,7 @@ plugins {
 
 android {
     namespace = "so.cap.mobile"
+    ndkVersion = "30.0.16248370"
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
@@ -88,6 +89,7 @@ dependencies {
     implementation(libs.work.runtime)
 
     implementation(project(":media"))
+    implementation(project(":speech"))
     baselineProfile(project(":baselineprofile"))
 
     testImplementation(libs.junit)
