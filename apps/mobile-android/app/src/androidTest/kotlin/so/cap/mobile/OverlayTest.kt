@@ -52,7 +52,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.BubbleSpot
 import so.cap.kit.OverlaySide
-import so.cap.mobile.services.RecordingOverlay
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
@@ -64,7 +63,7 @@ class OverlayTest {
     @get:Rule val compose = createEmptyComposeRule()
 
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    private val app = ApplicationProvider.getApplicationContext<CapApplication>()
+    private val app = ApplicationProvider.getApplicationContext<DebugCapApplication>()
     private val device = UiDevice.getInstance(instrumentation)
     private val relay =
         FixtureRelay(
@@ -91,7 +90,7 @@ class OverlayTest {
         }
         relay.createsRecordings = true
         app.services.studioProjects.removeAll()
-        RecordingOverlay.foldAfterMillis = null
+        app.overlayFoldMillis = null
     }
 
     @After
@@ -111,7 +110,7 @@ class OverlayTest {
         app.services.capture.setMode("INSTANT")
         app.services.studioProjects.removeAll()
         if (::scenario.isInitialized) scenario.close()
-        RecordingOverlay.foldAfterMillis = AUTO_HIDE_MILLIS
+        app.overlayFoldMillis = AUTO_HIDE_MILLIS
         relay.close()
         app.services.vault.clear()
     }
@@ -119,7 +118,7 @@ class OverlayTest {
     @Test
     fun anInstantRecordingFloatsTheCameraBubbleAndControlsOverOtherApps() {
         overlay(allowed = true)
-        RecordingOverlay.foldAfterMillis = AUTO_HIDE_MILLIS
+        app.overlayFoldMillis = AUTO_HIDE_MILLIS
         startInstant()
         device.pressHome()
 
@@ -127,7 +126,7 @@ class OverlayTest {
         assertNotNull(bubble)
         assertTrue(device.wait(Until.gone(By.desc(PAUSE)), WAIT_MILLIS))
         assertNotNull(device.findObject(By.desc(BUBBLE)))
-        RecordingOverlay.foldAfterMillis = null
+        app.overlayFoldMillis = null
         bubble.click()
         assertNotNull(device.wait(Until.findObject(By.desc(PAUSE)), WAIT_MILLIS))
         assertNotNull(device.findObject(By.desc(STOP)))
@@ -167,7 +166,7 @@ class OverlayTest {
         val started = SystemClock.elapsedRealtime()
         device.pressHome()
 
-        RecordingOverlay.foldAfterMillis = AUTO_HIDE_MILLIS
+        app.overlayFoldMillis = AUTO_HIDE_MILLIS
         tap(PAUSE)
         waitFor {
             ScreenRecordingService.current.first {
@@ -176,7 +175,7 @@ class OverlayTest {
         }
         val pausedAt = SystemClock.elapsedRealtime()
         assertTrue(device.wait(Until.gone(By.desc(RESUME)), WAIT_MILLIS))
-        RecordingOverlay.foldAfterMillis = null
+        app.overlayFoldMillis = null
         tap(RESUME)
         waitFor {
             ScreenRecordingService.current.first {
@@ -203,7 +202,7 @@ class OverlayTest {
     @Test
     fun aStudioRecordingFloatsOnlyTheControlsAndFoldsThemIntoAnEdgeHandle() {
         overlay(allowed = true)
-        RecordingOverlay.foldAfterMillis = AUTO_HIDE_MILLIS
+        app.overlayFoldMillis = AUTO_HIDE_MILLIS
         startStudio()
         device.pressHome()
 
@@ -212,7 +211,7 @@ class OverlayTest {
         assertNull(device.findObject(By.desc(PAUSE)))
         assertNull(device.findObject(By.desc(BUBBLE)))
         save("overlay-studio-handle")
-        RecordingOverlay.foldAfterMillis = null
+        app.overlayFoldMillis = null
         handle.click()
         assertNotNull(device.wait(Until.findObject(By.desc(PAUSE)), WAIT_MILLIS))
         assertNull(device.findObject(By.desc(HANDLE)))
@@ -232,7 +231,7 @@ class OverlayTest {
         val started = SystemClock.elapsedRealtime()
         device.pressHome()
 
-        RecordingOverlay.foldAfterMillis = AUTO_HIDE_MILLIS
+        app.overlayFoldMillis = AUTO_HIDE_MILLIS
         tap(PAUSE)
         waitFor {
             StudioRecordingService.current.first {
@@ -241,7 +240,7 @@ class OverlayTest {
         }
         val pausedAt = SystemClock.elapsedRealtime()
         assertNotNull(device.wait(Until.findObject(By.desc(HANDLE)), WAIT_MILLIS))
-        RecordingOverlay.foldAfterMillis = null
+        app.overlayFoldMillis = null
         tap(RESUME)
         waitFor {
             StudioRecordingService.current.first {

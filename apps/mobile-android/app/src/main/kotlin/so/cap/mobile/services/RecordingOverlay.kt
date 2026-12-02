@@ -37,7 +37,6 @@ import android.widget.Chronometer
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
-import androidx.annotation.VisibleForTesting
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -50,6 +49,7 @@ import so.cap.kit.OverlayPlacement
 import so.cap.kit.RecordingClock
 import so.cap.media.CameraCapture
 import so.cap.media.GlFrameRenderer
+import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
 
@@ -77,6 +77,7 @@ class RecordingOverlay(
     private val display =
         service.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
     private val windows = context.getSystemService(WindowManager::class.java)
+    private val app = service.applicationContext as CapApplication
     private val appOps = context.getSystemService(AppOpsManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     private val density = context.resources.displayMetrics.density
@@ -220,7 +221,7 @@ class RecordingOverlay(
         controls?.expanded(true)
         relayout()
         main.removeCallbacks(hide)
-        foldAfterMillis?.let { main.postDelayed(hide, it) }
+        app.overlayFoldMillis?.let { main.postDelayed(hide, it) }
     }
 
     private fun collapse() {
@@ -231,7 +232,7 @@ class RecordingOverlay(
 
     private fun touched() {
         main.removeCallbacks(hide)
-        if (expanded) foldAfterMillis?.let { main.postDelayed(hide, it) }
+        if (expanded) app.overlayFoldMillis?.let { main.postDelayed(hide, it) }
     }
 
     private fun dp(value: Int): Int = (value * density).roundToInt()
@@ -536,8 +537,6 @@ class RecordingOverlay(
     }
 
     companion object {
-        @Volatile @VisibleForTesting var foldAfterMillis: Long? = 3_000L
-
         private const val BUBBLE_TITLE = "Cap camera bubble"
         private const val CONTROLS_TITLE = "Cap recording controls"
         private const val LEGACY_STATUS_BAR = 24
