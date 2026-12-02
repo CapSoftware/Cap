@@ -2234,7 +2234,7 @@ impl Render for OverlayWindow {
                 .font_family(crate::theme::UI_FONT)
                 .locale_font()
                 .when(countdown.display != self.display_id, |root| {
-                    root.bg(gpui::hsla(0., 0., 0., 0.5))
+                    root.bg(crate::capture_overlay::countdown_dim())
                 })
                 .when(countdown.display == self.display_id, |root| {
                     root.child(crate::capture_overlay::countdown_view(

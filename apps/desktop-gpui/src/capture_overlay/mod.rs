@@ -1298,6 +1298,13 @@ pub fn loupe(
     )
 }
 
+/// Outside the selection the screen goes to half brightness (243 -> 119 in
+/// the reference). gpui's blend lands alpha 0.5 at 0.54x, so the alpha is
+/// set from the measured result.
+pub fn countdown_dim() -> Hsla {
+    gpui::hsla(0., 0., 0., 0.547)
+}
+
 pub const CAPSULE_SIZE: (f32, f32) = (112., 64.);
 const CAPSULE_GAP: f32 = 24.;
 const CAPSULE_STROKE: f32 = 3.;
@@ -1383,7 +1390,7 @@ pub fn countdown_view(
     elapsed: Duration,
 ) -> impl IntoElement {
     let (x, y, width, height) = region;
-    let dim = gpui::hsla(0., 0., 0., 0.5);
+    let dim = countdown_dim();
     let (left, top) = capsule_origin(region, display);
     let fraction = countdown_left(seconds, elapsed);
     let remaining = remaining_seconds(seconds, elapsed);
