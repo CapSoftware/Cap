@@ -193,7 +193,9 @@ impl GifEncoderWrapper {
             .as_mut()
             .ok_or(GifEncodingError::EncoderFinished)?;
 
-        let pts = (self.frame_index as f64) / (self.fps as f64);
+        // gifski treats a first timestamp above one centisecond as the last frame duration.
+        let offset = u32::from(self.fps < 100);
+        let pts = (f64::from(self.frame_index) + f64::from(offset)) / f64::from(self.fps);
 
         collector
             .add_frame_rgba(self.frame_index as usize, img, pts)
@@ -311,6 +313,20 @@ impl Drop for GifEncoderWrapper {
 mod tests {
     use super::*;
     use std::io;
+
+    #[test]
+    fn a_single_frame_lasts_one_frame_interval() {
+        let path = std::env::temp_dir().join(format!("cap-gif-delay-{}.gif", std::process::id()));
+        let mut encoder = GifEncoderWrapper::new(&path, 4, 4, 5).unwrap();
+        encoder.add_frame_owned(vec![255; 64], 16).unwrap();
+        encoder.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let mut decoder = gif::DecodeOptions::new()
+            .read_info(bytes.as_slice())
+            .unwrap();
+        assert_eq!(decoder.read_next_frame().unwrap().unwrap().delay, 20);
+    }
 
     fn single_frame_writer() -> gifski::Writer {
         let (collector, writer) = gifski::new(Settings {
