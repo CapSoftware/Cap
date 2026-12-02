@@ -241,7 +241,7 @@ pub fn begin_image_drag(window: &Window, path: &Path) -> Option<flume::Receiver<
     Some(receiver.clone())
 }
 
-/// The `NSDraggingSource`: copy out of the app, nothing inside it, and the
+/// The `NSDraggingSource`: a copy out of the app, nothing inside it, and the
 /// end of each drag sent down [`drag_channel`].
 fn drag_source() -> Option<*mut AnyObject> {
     unsafe extern "C" fn operation_mask(
@@ -251,12 +251,10 @@ fn drag_source() -> Option<*mut AnyObject> {
         context: isize,
     ) -> usize {
         const OUTSIDE_APPLICATION: isize = 0;
-        const COPY_LINK_GENERIC: usize = 1 | 2 | 4;
-        if context == OUTSIDE_APPLICATION {
-            COPY_LINK_GENERIC
-        } else {
-            0
-        }
+        // Copy only: offered link too, Finder drops an alias of the bundle's
+        // PNG instead of the image.
+        const COPY: usize = 1;
+        if context == OUTSIDE_APPLICATION { COPY } else { 0 }
     }
 
     unsafe extern "C" fn ended(
