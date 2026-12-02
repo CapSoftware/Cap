@@ -103,17 +103,15 @@ private fun StudioSession(
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val model = remember {
-        StudioEditorModel(
-            initial,
-            scope,
-            projects.saver(scope) {
+        StudioEditorModel(initial, scope) { next ->
+            projects.saveLater(next) {
                 toasts.show(
                     resources.getString(R.string.studio_save_failed),
                     R.drawable.ic_warning,
                     Toast.Style.Error,
                 )
-            },
-        )
+            }
+        }
     }
     val camera = projects.camera(initial.id).takeIf { initial.recording.camera != null }
     val preview = remember {

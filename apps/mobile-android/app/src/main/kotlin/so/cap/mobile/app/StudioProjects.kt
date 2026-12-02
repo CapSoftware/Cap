@@ -3,17 +3,40 @@ package so.cap.mobile.app
 import java.io.File
 import java.io.IOException
 import java.util.UUID
-import kotlinx.coroutines.CoroutineDispatcher
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import so.cap.kit.CapJson
 import so.cap.kit.StudioProject
 
-class StudioProjects(private val root: File, private val exports: File) {
+class StudioProjects(
+    private val root: File,
+    private val exports: File,
+    saves: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) {
+    private class Edit(val project: StudioProject, val onFailure: () -> Unit)
+
+    private val pending = ConcurrentHashMap<String, StudioProject>()
+    private val edits = Channel<Edit>(Channel.UNLIMITED)
+
+    init {
+        saves.launch {
+            for (edit in edits) {
+                val project = edit.project
+                try {
+                    if (directory(project.id).isDirectory) save(project)
+                } catch (_: IOException) {
+                    edit.onFailure()
+                }
+                pending.remove(project.id, project)
+            }
+        }
+    }
+
     fun create(): String = UUID.randomUUID().toString().also { directory(it).mkdirs() }
 
     fun directory(id: String): File = File(root, id)
@@ -32,7 +55,7 @@ class StudioProjects(private val root: File, private val exports: File) {
         return File(directory, "$name.mp4")
     }
 
-    fun load(id: String): StudioProject? = read(File(directory(id), PROJECT))
+    fun load(id: String): StudioProject? = pending[id] ?: read(File(directory(id), PROJECT))
 
     fun save(project: StudioProject) = write(project, PROJECT)
 
@@ -53,33 +76,22 @@ class StudioProjects(private val root: File, private val exports: File) {
         File(directory(id), DRAFT).delete()
     }
 
-    fun saver(
-        scope: CoroutineScope,
-        io: CoroutineDispatcher = Dispatchers.IO,
-        onFailure: () -> Unit,
-    ): (StudioProject) -> Unit {
-        val edits = Channel<StudioProject>(Channel.CONFLATED)
-        scope.launch {
-            for (project in edits) {
-                try {
-                    withContext(io) { save(project) }
-                } catch (_: IOException) {
-                    onFailure()
-                }
-            }
-        }
-        return { edits.trySend(it) }
+    fun saveLater(project: StudioProject, onFailure: () -> Unit) {
+        pending[project.id] = project
+        edits.trySend(Edit(project, onFailure))
     }
 
     fun all(): List<StudioProject> =
         root.listFiles().orEmpty().mapNotNull { load(it.name) }.sortedByDescending { it.createdAt }
 
     fun delete(id: String) {
+        pending.remove(id)
         directory(id).deleteRecursively()
         File(exports, id).deleteRecursively()
     }
 
     fun removeAll() {
+        pending.clear()
         root.deleteRecursively()
         exports.deleteRecursively()
     }
@@ -95,15 +107,18 @@ class StudioProjects(private val root: File, private val exports: File) {
             null
         }
 
-    private fun write(project: StudioProject, name: String) {
-        val directory = directory(project.id)
-        val next = File(directory, "$name.next")
-        next.writeText(CapJson.json.encodeToString(project))
-        if (!next.renameTo(File(directory, name))) throw IOException("Couldn't save the project")
-    }
+    private fun write(project: StudioProject, name: String) =
+        synchronized(WRITES) {
+            val directory = directory(project.id)
+            val next = File(directory, "$name.next")
+            next.writeText(CapJson.json.encodeToString(project))
+            if (!next.renameTo(File(directory, name)))
+                throw IOException("Couldn't save the project")
+        }
 
     private companion object {
         const val PROJECT = "project.json"
         const val DRAFT = "recording.json"
+        val WRITES = Any()
     }
 }

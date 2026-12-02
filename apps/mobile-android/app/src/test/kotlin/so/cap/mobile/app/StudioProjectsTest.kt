@@ -1,6 +1,7 @@
 package so.cap.mobile.app
 
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -87,34 +88,62 @@ class StudioProjectsTest {
 
     @Test
     fun editsSaveInTheOrderTheyWereMadeAndTheLastOneWins() = runTest {
-        val projects = StudioProjects(folder.newFolder("studio"), folder.newFolder("exports"))
+        val root = folder.newFolder("studio")
+        val projects =
+            StudioProjects(
+                root,
+                folder.newFolder("exports"),
+                CoroutineScope(StandardTestDispatcher(testScheduler)),
+            )
         val id = projects.create()
         var failures = 0
-        val save =
-            projects.saver(backgroundScope, StandardTestDispatcher(testScheduler)) { failures++ }
         val edits = (1..5).map { project(id, 1).copy(title = "Edit $it") }
 
-        edits.forEach(save)
+        edits.forEach { projects.saveLater(it) { failures++ } }
         runCurrent()
 
         assertEquals(edits.last(), projects.load(id))
+        assertEquals(edits.last(), StudioProjects(root, folder.root).load(id))
         assertEquals(0, failures)
         assertEquals(listOf("project.json"), projects.directory(id).list()?.toList())
     }
 
     @Test
+    fun aProjectOpenedAgainBeforeItsLastEditIsWrittenShowsThatEdit() = runTest {
+        val root = folder.newFolder("studio")
+        val projects =
+            StudioProjects(
+                root,
+                folder.newFolder("exports"),
+                CoroutineScope(StandardTestDispatcher(testScheduler)),
+            )
+        val id = projects.create().also { projects.save(project(it, 1)) }
+        val edited = project(id, 1).copy(title = "Edited")
+
+        projects.saveLater(edited) {}
+
+        assertEquals(edited, projects.load(id))
+        assertEquals(project(id, 1), StudioProjects(root, folder.root).load(id))
+        runCurrent()
+        assertEquals(edited, StudioProjects(root, folder.root).load(id))
+    }
+
+    @Test
     fun aFailedSaveIsReportedAndTheNextEditStillSaves() = runTest {
-        val projects = StudioProjects(folder.newFolder("studio"), folder.newFolder("exports"))
+        val projects =
+            StudioProjects(
+                folder.newFolder("studio"),
+                folder.newFolder("exports"),
+                CoroutineScope(StandardTestDispatcher(testScheduler)),
+            )
         val id = projects.create()
         var failures = 0
-        val save =
-            projects.saver(backgroundScope, StandardTestDispatcher(testScheduler)) { failures++ }
-        projects.directory(id).delete()
+        val blocker = File(projects.directory(id), "project.json.next").apply { mkdirs() }
 
-        save(project(id, 1))
+        projects.saveLater(project(id, 1)) { failures++ }
         runCurrent()
-        projects.directory(id).mkdirs()
-        save(project(id, 2))
+        blocker.delete()
+        projects.saveLater(project(id, 2)) { failures++ }
         runCurrent()
 
         assertEquals(1, failures)
