@@ -20,6 +20,7 @@ import {
 } from "drizzle-orm";
 import type { UserPreferences } from "@/app/(org)/dashboard/dashboard-data";
 import { getSessionHash } from "@/lib/anonymous-names";
+import { queueNotificationPush } from "@/lib/mobile-push";
 
 export type NotificationType = Notification["type"];
 
@@ -174,6 +175,14 @@ export async function createNotification(
 					dedupKey: `reply:${recipientId}:${notification.comment.id}`,
 				});
 
+			queueNotificationPush({
+				type,
+				recipientId,
+				videoId: notification.videoId,
+				authorId: notification.authorId,
+				content: notification.comment.content,
+			});
+
 			return { success: true, notificationId };
 		}
 
@@ -254,6 +263,14 @@ export async function createNotification(
 						? `view:${videoResult.ownerId}:${notification.videoId}:${notification.authorId}`
 						: `${type}:${videoResult.ownerId}:${notification.comment.id}`,
 			});
+
+		queueNotificationPush({
+			type,
+			recipientId: videoResult.ownerId,
+			videoId: notification.videoId,
+			authorId: notification.authorId,
+			content: "comment" in notification ? notification.comment.content : null,
+		});
 
 		if (type === "comment") {
 			await sendNewCommentEmail({
@@ -421,6 +438,13 @@ export async function createAnonymousViewNotification({
 			videoId,
 			dedupKey,
 		});
+
+		queueNotificationPush({
+			type: "anon_view",
+			recipientId: videoWithOwner.ownerId,
+			videoId,
+			anonName,
+		});
 	} catch (error) {
 		if (isDuplicateEntryError(error)) return;
 		throw error;
@@ -460,7 +484,12 @@ export async function sendFirstViewEmail(
 
 		const [result] = await database
 			.update(videos)
-			.set({ firstViewEmailSentAt: new Date() })
+			// Views are not counted for two minutes after a Cap changes, so
+			// claiming the first view must not count as a change.
+			.set({
+				firstViewEmailSentAt: new Date(),
+				updatedAt: sql`${videos.updatedAt}`,
+			})
 			.where(
 				and(
 					eq(videos.id, Video.VideoId.make(params.videoId)),
