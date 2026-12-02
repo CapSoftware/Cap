@@ -256,6 +256,18 @@ impl Menu {
         self
     }
 
+    pub fn max_height(mut self, height: Pixels) -> Self {
+        self.max_height = height;
+        self
+    }
+
+    pub fn surface(mut self, bg: Hsla, border: Hsla, radius: Pixels) -> Self {
+        self.bg = bg;
+        self.border = border;
+        self.radius = radius;
+        self
+    }
+
     pub fn trigger(
         element: gpui::Stateful<gpui::Div>,
         handler: impl Fn(&Bounds<Pixels>, &mut Window, &mut App) + 'static,

@@ -221,12 +221,29 @@ impl OverlayWindow {
         self.hud_jump(to, cx);
     }
 
-    fn hud_open_ratio_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+    fn hud_open_ratio_menu(&mut self, button: gpui::Bounds<Pixels>, cx: &mut Context<Self>) {
         self.hud_commit_edit(cx);
         let items = self.hud_ratio_items();
         self.hud.closing_menu = None;
-        self.hud.ratio_menu = Some(crate::ui::MenuState::new(position, &items));
+        // Measured: the menu drops 5 pt below the pill and 12 pt left of the
+        // button, which is 14 pt further down than the button's own bottom.
+        let anchor = gpui::Bounds::new(
+            gpui::point(button.origin.x - px(12.), button.origin.y),
+            gpui::size(button.size.width + px(12.), button.size.height + px(14.)),
+        );
+        self.hud.ratio_menu = Some(crate::ui::MenuState::anchored(anchor, &items));
         cx.notify();
+    }
+
+    fn hud_menu(&self, id: &'static str, state: &crate::ui::MenuState) -> crate::ui::Menu {
+        crate::ui::Menu::settings(&Theme::dark(), id, self.hud_ratio_items(), state)
+            .min_width(px(125.))
+            .max_height(px(420.))
+            .surface(
+                gpui::hsla(0., 0., 0., 0.06),
+                gpui::hsla(0., 0., 1., 0.16),
+                px(8.),
+            )
     }
 
     fn hud_ratio_items(&self) -> Vec<crate::ui::MenuItem> {
@@ -352,7 +369,7 @@ impl OverlayWindow {
     ) -> Option<gpui::AnyElement> {
         if let Some(state) = self.hud.ratio_menu.as_ref() {
             return Some(
-                crate::ui::Menu::plain(&Theme::dark(), "aio-ratio-menu", self.hud_ratio_items(), state)
+                self.hud_menu("aio-ratio-menu", state)
                     .on_select(cx.listener(|this, index: &usize, _, cx| {
                         this.hud_choose_ratio(*index, cx);
                     }))
@@ -372,12 +389,7 @@ impl OverlayWindow {
                 .absolute()
                 .inset_0()
                 .opacity(opacity)
-                .child(crate::ui::Menu::plain(
-                    &Theme::dark(),
-                    "aio-ratio-menu-closing",
-                    self.hud_ratio_items(),
-                    state,
-                ))
+                .child(self.hud_menu("aio-ratio-menu-closing", state))
                 .into_any_element(),
         )
     }
@@ -607,10 +619,6 @@ impl OverlayWindow {
             .when(locked, |button| button.bg(gpui::hsla(0., 0., 1., 0.12)))
             .hover(|style| style.bg(gpui::hsla(0., 0., 1., 0.1)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.hud_open_ratio_menu(event.position(), cx);
-            }))
             .child(
                 svg()
                     .path("icons/crop.svg")
@@ -623,6 +631,13 @@ impl OverlayWindow {
                     .size(px(10.))
                     .text_color(gpui::hsla(0., 0., 1., 0.7)),
             );
+        let overlay = cx.entity().downgrade();
+        let ratio = crate::ui::Menu::trigger(ratio, move |bounds, _, cx| {
+            let bounds = *bounds;
+            overlay
+                .update(cx, |this, cx| this.hud_open_ratio_menu(bounds, cx))
+                .ok();
+        });
         self.hud_pill()
             .w(px(SIZE_PILL_WIDTH))
             .gap(px(6.))
