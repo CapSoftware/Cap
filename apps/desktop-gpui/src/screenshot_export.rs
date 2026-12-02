@@ -335,11 +335,20 @@ pub fn encode_for_share(
 
 /// Copy: always PNG, composited over white when transparency is not needed
 /// (`:183-198` -- `withWhiteBackground` only on the clipboard path).
+#[cfg(test)]
 pub fn encode_for_copy(out: &Composited, config: &ProjectConfiguration) -> Result<Vec<u8>, String> {
     if has_no_visible_background(&config.background.source) || pixels::is_opaque(&out.rgba) {
         encode_png(out)
     } else {
         encode_png(&flatten_onto_white(out))
+    }
+}
+
+pub fn for_copy(out: Composited, config: &ProjectConfiguration) -> Composited {
+    if has_no_visible_background(&config.background.source) || pixels::is_opaque(&out.rgba) {
+        out
+    } else {
+        flatten_onto_white(&out)
     }
 }
 

@@ -4775,3 +4775,75 @@ two = "2.  **कीबोर्ड** पैनल खोलें और **क�
 description = "macOS के बजाय Cap स्क्रीनशॉट के लिए ⇧⌘3 और ⇧⌘4 इस्तेमाल करें।"
 set_up = "सेट अप करें"
 title = "Cap को अपना स्क्रीनशॉट टूल बनाएँ?"
+
+[screenshot_output.output]
+background = "बैकग्राउंड प्रीसेट"
+background_description = "हर नए स्क्रीनशॉट में बैकग्राउंड जोड़ता है। इसे छोड़ने के लिए कैप्चर करते समय Shift दबाए रखें।"
+border = "सभी स्क्रीनशॉट में 1px बॉर्डर जोड़ें"
+format = "फ़ाइल फ़ॉर्मैट"
+none = "कोई नहीं"
+quality = "क्वालिटी"
+quality_value = "{value}%"
+scale = "Retina स्क्रीनशॉट को 1x पर स्केल करें"
+srgb = "sRGB प्रोफ़ाइल में बदलें"
+title = "आउटपुट"
+
+[screenshot_output.export]
+choose = "चुनें…"
+description = "वह फ़ोल्डर जिसमें सेव स्क्रीनशॉट रखता है: कैप्चर कार्ड, कैप्चर के बाद और एडिटर से।"
+desktop = "डेस्कटॉप"
+location = "एक्सपोर्ट लोकेशन"
+title = "एक्सपोर्ट"
+
+[screenshot_output.file_name]
+ask = "हर कैप्चर के बाद नाम पूछें"
+customize = "कस्टमाइज़ करें…"
+format = "फ़ाइल नाम फ़ॉर्मैट"
+hint = "अपना फ़ॉर्मैट बनाने के लिए टेक्स्ट लिखें और आइटम फ़ील्ड में खींचें।"
+preview_label = "प्रीव्यू:"
+remove_illegal = "अमान्य कैरेक्टर हटाएँ"
+restore = "डिफ़ॉल्ट वापस लाएँ"
+retina_suffix = "Retina स्क्रीनशॉट में @2x सफ़िक्स जोड़ें"
+retina_suffix_description = "दूसरे ऐप्स को Retina स्क्रीनशॉट सही साइज़ में दिखाने में मदद करता है।"
+start_number = "ऑटो-इंक्रीमेंट यहाँ से शुरू होता है"
+title = "फ़ाइल नाम"
+use_utc = "UTC टाइम ज़ोन इस्तेमाल करें"
+
+[screenshot_output.token]
+am_pm = "AM/PM"
+app_name = "ऐप का नाम"
+day = "दिन"
+hour = "घंटा"
+increment = "ऑटो-इंक्रीमेंट"
+minutes = "मिनट"
+month = "महीना (संख्या)"
+month_name = "महीना (नाम)"
+random = "रैंडम कैरेक्टर"
+seconds = "सेकंड"
+weekday = "हफ़्ते का दिन"
+window_title = "विंडो टाइटल"
+with_colon = "{label}:"
+year = "साल"
+
+[screenshot_output.clipboard]
+description = "कॉपी क्लिपबोर्ड पर क्या रखता है। अगर किसी ऐप या क्लिपबोर्ड मैनेजर में पेस्ट नहीं होता, तो इसे बदलें।"
+file = "सिर्फ़ फ़ाइल"
+file_and_image = "फ़ाइल और इमेज (डिफ़ॉल्ट)"
+image = "सिर्फ़ इमेज"
+label = "क्लिपबोर्ड पर कॉपी करें"
+title = "क्लिपबोर्ड"
+
+[screenshot_output.sounds]
+classic = "क्लासिक"
+eight_bit = "8-बिट"
+play = "आवाज़ें चलाएँ"
+pop = "पॉप"
+shutter = "शटर की आवाज़"
+subtle = "हल्की"
+system_default = "सिस्टम डिफ़ॉल्ट"
+title = "आवाज़ें"
+
+[screenshot_output.preset]
+black = "काला"
+gradient = "ग्रेडिएंट {number}"
+white = "सफ़ेद"

@@ -112,7 +112,6 @@ pub struct LoadedSource {
     pub rgba: Vec<u8>,
     pub width: u32,
     pub height: u32,
-    pub pretty_name: String,
     pub config: ProjectConfiguration,
     pub meta: RecordingMeta,
     pub studio_meta: StudioRecordingMeta,
@@ -159,7 +158,6 @@ pub fn load_source(bundle: &Path) -> Result<LoadedSource, String> {
         rgba: image.to_rgba8().into_raw(),
         width,
         height,
-        pretty_name: meta.pretty_name.clone(),
         config,
         meta,
         studio_meta,
@@ -345,7 +343,7 @@ async fn render_still(
 /// strip the wgpu row padding into tight straight-alpha RGBA. The preview's
 /// own dimensions for the same config ride along, because that is the space
 /// the annotations live in and the compositor's scale denominator.
-async fn render_export_rgba(
+pub(crate) async fn render_export_rgba(
     constants: &RenderVideoConstants,
     frame_renderer: &mut FrameRenderer<'_>,
     layers: &mut RendererLayers,
@@ -919,7 +917,6 @@ type BoundsCell = Rc<Cell<Option<Bounds<Pixels>>>>;
 pub struct ScreenshotEditorWindow {
     pub(crate) theme: Theme,
     pub(crate) bundle: PathBuf,
-    pretty_name: String,
     error: Option<String>,
     /// The live config, published to the render loop on every edit.
     pub(crate) project: ProjectConfiguration,
@@ -1002,16 +999,9 @@ impl ScreenshotEditorWindow {
             true
         });
 
-        let pretty_name = bundle
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("Screenshot")
-            .to_string();
-
         let mut this = Self {
             theme: Theme::for_window(window, cx, false),
             bundle,
-            pretty_name,
             error: None,
             project: ProjectConfiguration::default(),
             history: ProjectHistory::new(ProjectConfiguration::default()),
@@ -1113,7 +1103,6 @@ impl ScreenshotEditorWindow {
 
     fn set_loaded(
         &mut self,
-        pretty_name: String,
         loaded: LoadedScreenshot,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1124,7 +1113,6 @@ impl ScreenshotEditorWindow {
             config_tx,
             export_tx,
         } = loaded;
-        self.pretty_name = pretty_name;
         self.bg_tab = BgTab::for_source(&config.background.source);
         self.border_body
             .set_open(config.background.border.as_ref().is_some_and(|b| b.enabled));
@@ -1143,6 +1131,14 @@ impl ScreenshotEditorWindow {
             && !dest.trim().is_empty()
         {
             self.export_image(ExportDestination::Harness(PathBuf::from(dest)), window, cx);
+        }
+        // `CAP_GPUI_AUTO_SCREENSHOT_SAVE=1` / `CAP_GPUI_AUTO_SCREENSHOT_COPY=1`:
+        // the header's Save or Copy, through the output settings, for the
+        // harness that cannot click.
+        if std::env::var("CAP_GPUI_AUTO_SCREENSHOT_SAVE").is_ok_and(|value| value == "1") {
+            self.export_image(ExportDestination::File, window, cx);
+        } else if std::env::var("CAP_GPUI_AUTO_SCREENSHOT_COPY").is_ok_and(|value| value == "1") {
+            self.export_image(ExportDestination::Clipboard, window, cx);
         }
         // `CAP_GPUI_AUTO_SCREENSHOT_CROP=1`: open the crop dialog once the
         // image size is known -- the same reason as `CAP_GPUI_AUTO_CROP` on
@@ -1488,7 +1484,7 @@ impl ScreenshotEditorWindow {
     /// picking a visible background with everything at zero would render as a
     /// bare screenshot, so the first pick also gives it padding, a corner
     /// radius and a shadow -- as one history entry.
-    fn ensure_padding_for_background(project: &mut ProjectConfiguration) {
+    pub(crate) fn ensure_padding_for_background(project: &mut ProjectConfiguration) {
         let background = &mut project.background;
         let padding_zero = background.padding == 0.;
         let rounding_zero = background.rounding == 0.;
@@ -1976,7 +1972,7 @@ impl ScreenshotEditorWindow {
         cx.notify();
 
         let config = self.project.clone();
-        let name = self.pretty_name.clone();
+        let bundle = self.bundle.clone();
         cx.spawn_in(window, async move |this, cx| {
             let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
             let request = ExportRequest::Render {
@@ -2008,6 +2004,70 @@ impl ScreenshotEditorWindow {
                 Err(error) => Err(error),
             };
 
+            if matches!(
+                destination,
+                ExportDestination::Clipboard | ExportDestination::File
+            ) {
+                let for_clipboard = destination == ExportDestination::Clipboard;
+                let copy_config = config.clone();
+                let image = match composited {
+                    Ok(out) => {
+                        cx.background_executor()
+                            .spawn(async move {
+                                let out = if for_clipboard {
+                                    crate::screenshot_export::for_copy(out, &copy_config)
+                                } else {
+                                    out
+                                };
+                                image::RgbaImage::from_raw(out.width, out.height, out.rgba)
+                                    .ok_or_else(|| "The rendered screenshot has the wrong size".to_string())
+                            })
+                            .await
+                    }
+                    Err(error) => Err(error),
+                };
+                let done = match image {
+                    Ok(image) => {
+                        let bundle = Some(bundle);
+                        if for_clipboard {
+                            match this.update_in(cx, |_, _, cx| {
+                                crate::screenshot_output::copy_image(image, bundle, cx)
+                            }) {
+                                Ok(task) => task.await.map(|()| true),
+                                Err(_) => return,
+                            }
+                        } else {
+                            match this.update_in(cx, |_, _, cx| {
+                                crate::screenshot_output::save_image(image, bundle, cx)
+                            }) {
+                                Ok(task) => task.await.map(|saved| saved.is_some()),
+                                Err(_) => return,
+                            }
+                        }
+                    }
+                    Err(error) => Err(error),
+                };
+                this.update_in(cx, |this, window, cx| {
+                    match done {
+                        Ok(true) if for_clipboard => {
+                            this.toast_success(tr::screenshot_editor::toast::copied(), window, cx)
+                        }
+                        Ok(true) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
+                        Ok(false) => {}
+                        Err(error) => {
+                            tracing::error!(for_clipboard, "screenshot output failed: {error}");
+                            this.toast_error(error, window, cx);
+                        }
+                    }
+                    this.exporting = false;
+                    this.export_status = ExportStatus::Idle;
+                    cx.notify();
+                })
+                .ok();
+                return;
+            }
+
+            // Only the harness gets here: a straight PNG to its path.
             let result = match composited {
                 Ok(out) => {
                     this.update_in(cx, |this, _window, cx| {
@@ -2015,91 +2075,20 @@ impl ScreenshotEditorWindow {
                         cx.notify();
                     })
                     .ok();
-                    let encode_config = config.clone();
-                    let for_clipboard = destination == ExportDestination::Clipboard;
                     cx.background_executor()
-                        .spawn(async move {
-                            if for_clipboard {
-                                crate::screenshot_export::encode_for_copy(&out, &encode_config)
-                            } else {
-                                crate::screenshot_export::encode_for_save(&out)
-                            }
-                        })
+                        .spawn(async move { crate::screenshot_export::encode_for_save(&out) })
                         .await
                 }
                 Err(error) => Err(error),
             };
 
-            match result {
-                Ok(bytes) => match destination {
-                    ExportDestination::Clipboard => {
-                        let image = cx
-                            .background_executor()
-                            .spawn(async move { crate::platform::prepare_clipboard_image(bytes) })
-                            .await;
-                        this.update_in(cx, |this, window, cx| {
-                            match image
-                                .and_then(|image| crate::platform::write_clipboard_image(image, cx))
-                            {
-                                Ok(()) => {
-                                    this.toast_success(
-                                        tr::screenshot_editor::toast::copied(),
-                                        window,
-                                        cx,
-                                    );
-                                }
-                                Err(error) => {
-                                    tracing::error!("copying the screenshot failed: {error}");
-                                    this.toast_error(error, window, cx);
-                                }
-                            }
-                        })
-                        .ok();
-                    }
-                    ExportDestination::File => {
-                        let dest = crate::platform::save_file_panel_async(
-                            &format!("{name}.png"),
-                            &["png"],
-                            cx,
-                        )
-                        .await;
-                        if this.update_in(cx, |_, _, _| ()).is_err() {
-                            return;
-                        }
-                        if let Some(dest) = dest {
-                            let written = cx
-                                .background_executor()
-                                .spawn(async move { std::fs::write(&dest, &bytes) })
-                                .await;
-                            match written {
-                                Ok(()) => {
-                                    this.update_in(cx, |this, window, cx| {
-                                        this.toast_success(
-                                            tr::screenshot_editor::toast::saved(),
-                                            window,
-                                            cx,
-                                        )
-                                    })
-                                    .ok();
-                                }
-                                Err(error) => {
-                                    tracing::error!("saving the screenshot failed: {error}");
-                                    this.update_in(cx, |this, window, cx| {
-                                        this.toast_error(error.to_string(), window, cx)
-                                    })
-                                    .ok();
-                                }
-                            }
-                        }
-                    }
-                    ExportDestination::Harness(dest) => match std::fs::write(&dest, &bytes) {
-                        Ok(()) => {
-                            tracing::info!(path = %dest.display(), "harness export written")
-                        }
-                        Err(error) => tracing::error!("harness export failed: {error}"),
-                    },
+            match (result, destination) {
+                (Ok(bytes), ExportDestination::Harness(dest)) => match std::fs::write(&dest, &bytes) {
+                    Ok(()) => tracing::info!(path = %dest.display(), "harness export written"),
+                    Err(error) => tracing::error!("harness export failed: {error}"),
                 },
-                Err(error) => {
+                (Ok(_), _) => {}
+                (Err(error), _) => {
                     tracing::error!("screenshot export failed: {error}");
                     this.update_in(cx, |this, window, cx| this.toast_error(error, window, cx))
                         .ok();
@@ -4928,7 +4917,6 @@ pub fn load_screenshot_project(
         if handle
             .update(cx, |view, window, cx| {
                 view.set_loaded(
-                    source.pretty_name.clone(),
                     LoadedScreenshot {
                         config: source.config.clone(),
                         image_size,
@@ -5466,7 +5454,6 @@ mod tests {
             rgba,
             width,
             height,
-            pretty_name: "bench".into(),
             config,
             meta,
             studio_meta,

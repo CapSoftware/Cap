@@ -6336,9 +6336,9 @@ impl MainWindow {
                 "icons/copy.svg",
                 tr::settings::screenshots::copy(),
                 {
-                    let png = png.clone();
+                    let bundle = bundle.clone();
                     move |_, _, cx| {
-                        let copied = crate::platform::copy_image_to_clipboard(png.clone(), cx);
+                        let copied = crate::screenshot_output::copy_bundle(bundle.clone(), cx);
                         cx.spawn(async move |_| {
                             if let Err(error) = copied.await {
                                 tracing::warn!("copying screenshot failed: {error}");

@@ -4775,3 +4775,75 @@ two = "2.  打开“**键盘**”面板，点击“**键盘快捷键…**”按�
 description = "用 ⇧⌘3 和 ⇧⌘4 进行 Cap 截图，代替 macOS 自带截图。"
 set_up = "设置"
 title = "将 Cap 设为你的截图工具？"
+
+[screenshot_output.output]
+background = "背景预设"
+background_description = "为每张新截图添加背景。截图时按住 Shift 可跳过。"
+border = "为所有截图添加 1px 边框"
+format = "文件格式"
+none = "无"
+quality = "质量"
+quality_value = "{value}%"
+scale = "将 Retina 截图缩放到 1x"
+srgb = "转换为 sRGB 配置文件"
+title = "输出"
+
+[screenshot_output.export]
+choose = "选择…"
+description = "“保存”使用的文件夹：适用于截图卡片、截图后操作和编辑器。"
+desktop = "桌面"
+location = "导出位置"
+title = "导出"
+
+[screenshot_output.file_name]
+ask = "每次截图后询问名称"
+customize = "自定义…"
+format = "文件名格式"
+hint = "输入文字，并把项目拖到输入框中来创建自定义格式。"
+preview_label = "预览："
+remove_illegal = "移除非法字符"
+restore = "恢复默认"
+retina_suffix = "为 Retina 截图添加 @2x 后缀"
+retina_suffix_description = "帮助其他应用以正确尺寸显示 Retina 截图。"
+start_number = "自动递增起始值"
+title = "文件名"
+use_utc = "使用 UTC 时区"
+
+[screenshot_output.token]
+am_pm = "AM/PM"
+app_name = "应用名称"
+day = "日"
+hour = "时"
+increment = "自动递增"
+minutes = "分"
+month = "月（数字）"
+month_name = "月（名称）"
+random = "随机字符"
+seconds = "秒"
+weekday = "星期几"
+window_title = "窗口标题"
+with_colon = "{label}："
+year = "年"
+
+[screenshot_output.clipboard]
+description = "“复制”放到剪贴板上的内容。如果在某个应用或剪贴板管理器中无法粘贴，请更改此项。"
+file = "仅文件"
+file_and_image = "文件和图像（默认）"
+image = "仅图像"
+label = "复制到剪贴板"
+title = "剪贴板"
+
+[screenshot_output.sounds]
+classic = "经典"
+eight_bit = "8 位"
+play = "播放声音"
+pop = "清脆"
+shutter = "快门声"
+subtle = "轻柔"
+system_default = "系统默认"
+title = "声音"
+
+[screenshot_output.preset]
+black = "黑色"
+gradient = "渐变 {number}"
+white = "白色"

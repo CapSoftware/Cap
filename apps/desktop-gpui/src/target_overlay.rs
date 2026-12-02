@@ -1845,7 +1845,7 @@ impl OverlayWindow {
     /// The overlay's Start button: close every overlay, then hand the target to
     /// the main window's start path (which opens the bar, hides the main
     /// window and starts the engine).
-    pub fn start_recording(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn start_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.target(cx) else {
             return;
         };
@@ -1878,6 +1878,9 @@ impl OverlayWindow {
         }
         tracing::info!(target = ?target.kind_str(), "overlay start pressed");
         if self.recording_mode(cx) == Mode::Screenshot {
+            if window.modifiers().shift {
+                crate::screenshot_output::skip_background_preset_for_next_capture();
+            }
             // Screenshots never reach the recording actors: the target goes
             // straight to the capture path, which closes these overlays
             // itself (`startRecording`'s screenshot branch,
@@ -3854,6 +3857,9 @@ impl OverlayWindow {
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseUpEvent, _window, cx| {
+                            if event.modifiers.shift {
+                                crate::screenshot_output::skip_background_preset_for_next_capture();
+                            }
                             this.area_mouse_up(event.position, snap_off(&event.modifiers), cx);
                         }),
                     )

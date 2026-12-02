@@ -4775,3 +4775,75 @@ two = "2.  Abre el panel **Teclado** y haz clic en **Funciones rápidas de tecla
 description = "Usa ⇧⌘3 y ⇧⌘4 para las capturas de Cap en lugar de las de macOS."
 set_up = "Configurar"
 title = "¿Usar Cap para tus capturas de pantalla?"
+
+[screenshot_output.output]
+background = "Fondo predefinido"
+background_description = "Añade un fondo a cada captura nueva. Mantén Mayús al capturar para omitirlo."
+border = "Añadir un borde de 1 px a todas las capturas"
+format = "Formato de archivo"
+none = "Ninguno"
+quality = "Calidad"
+quality_value = "{value} %"
+scale = "Escalar capturas Retina a 1x"
+srgb = "Convertir al perfil sRGB"
+title = "Salida"
+
+[screenshot_output.export]
+choose = "Elegir…"
+description = "La carpeta que usa Guardar para las capturas: desde la tarjeta de captura, Después de capturar y el editor."
+desktop = "Escritorio"
+location = "Ubicación de exportación"
+title = "Exportar"
+
+[screenshot_output.file_name]
+ask = "Pedir un nombre tras cada captura"
+customize = "Personalizar…"
+format = "Formato del nombre"
+hint = "Escribe texto y arrastra elementos al campo para crear un formato propio."
+preview_label = "Vista previa:"
+remove_illegal = "Quitar caracteres no válidos"
+restore = "Restaurar valores"
+retina_suffix = "Añadir el sufijo @2x a las capturas Retina"
+retina_suffix_description = "Ayuda a otras apps a mostrar las capturas Retina al tamaño correcto."
+start_number = "El autoincremento empieza en"
+title = "Nombre de archivo"
+use_utc = "Usar la zona horaria UTC"
+
+[screenshot_output.token]
+am_pm = "AM/PM"
+app_name = "Nombre de la app"
+day = "Día"
+hour = "Hora"
+increment = "Autoincremento"
+minutes = "Minutos"
+month = "Mes (número)"
+month_name = "Mes (nombre)"
+random = "Caracteres aleatorios"
+seconds = "Segundos"
+weekday = "Día de la semana"
+window_title = "Título de la ventana"
+with_colon = "{label}:"
+year = "Año"
+
+[screenshot_output.clipboard]
+description = "Lo que Copiar pone en el portapapeles. Cámbialo si pegar no funciona en una app o un gestor de portapapeles."
+file = "Solo archivo"
+file_and_image = "Archivo e imagen (predeterminado)"
+image = "Solo imagen"
+label = "Copiar al portapapeles"
+title = "Portapapeles"
+
+[screenshot_output.sounds]
+classic = "Clásico"
+eight_bit = "8 bits"
+play = "Reproducir sonidos"
+pop = "Pop"
+shutter = "Sonido del obturador"
+subtle = "Sutil"
+system_default = "Predeterminado del sistema"
+title = "Sonidos"
+
+[screenshot_output.preset]
+black = "Negro"
+gradient = "Degradado {number}"
+white = "Blanco"

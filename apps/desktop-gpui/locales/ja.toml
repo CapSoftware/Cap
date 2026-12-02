@@ -4775,3 +4775,75 @@ two = "2.  「**キーボード**」パネルを開き、「**キーボードシ
 description = "macOSの代わりに、⇧⌘3と⇧⌘4でCapのスクリーンショットを撮ります。"
 set_up = "設定する"
 title = "Capをスクリーンショットツールにしますか？"
+
+[screenshot_output.output]
+background = "背景プリセット"
+background_description = "新しいスクリーンショットすべてに背景を付けます。付けない場合はShiftを押しながら撮影します。"
+border = "すべてのスクリーンショットに1pxの枠線を追加"
+format = "ファイル形式"
+none = "なし"
+quality = "画質"
+quality_value = "{value}%"
+scale = "Retinaスクリーンショットを1xに縮小"
+srgb = "sRGBプロファイルに変換"
+title = "出力"
+
+[screenshot_output.export]
+choose = "選択…"
+description = "保存で使うフォルダです。撮影後のカード、撮影後の動作、エディタからの保存に使います。"
+desktop = "デスクトップ"
+location = "書き出し先"
+title = "書き出し"
+
+[screenshot_output.file_name]
+ask = "撮影のたびに名前を確認"
+customize = "カスタマイズ…"
+format = "ファイル名の形式"
+hint = "テキストを入力し、項目をフィールドにドラッグして独自の形式を作成します。"
+preview_label = "プレビュー："
+remove_illegal = "使用できない文字を削除"
+restore = "デフォルトに戻す"
+retina_suffix = "Retinaスクリーンショットに@2xを付ける"
+retina_suffix_description = "ほかのアプリでRetinaスクリーンショットを正しいサイズで表示しやすくなります。"
+start_number = "連番の開始値"
+title = "ファイル名"
+use_utc = "UTCタイムゾーンを使用"
+
+[screenshot_output.token]
+am_pm = "AM/PM"
+app_name = "アプリ名"
+day = "日"
+hour = "時"
+increment = "連番"
+minutes = "分"
+month = "月（数字）"
+month_name = "月（名前）"
+random = "ランダムな文字"
+seconds = "秒"
+weekday = "曜日"
+window_title = "ウィンドウタイトル"
+with_colon = "{label}："
+year = "年"
+
+[screenshot_output.clipboard]
+description = "コピーでクリップボードに入れる内容です。アプリやクリップボード管理ツールでうまく貼り付けられない場合に変更してください。"
+file = "ファイルのみ"
+file_and_image = "ファイルと画像（デフォルト）"
+image = "画像のみ"
+label = "クリップボードにコピー"
+title = "クリップボード"
+
+[screenshot_output.sounds]
+classic = "クラシック"
+eight_bit = "8ビット"
+play = "サウンドを再生"
+pop = "ポップ"
+shutter = "シャッター音"
+subtle = "控えめ"
+system_default = "システムのデフォルト"
+title = "サウンド"
+
+[screenshot_output.preset]
+black = "黒"
+gradient = "グラデーション{number}"
+white = "白"
