@@ -1626,7 +1626,12 @@ pub const OWN_BUTTON_CLOSE_DELAY: std::time::Duration = std::time::Duration::fro
 pub const POPOVER_FADE_CURVE: (f64, f64, f64, f64) = (0.25, 0.42, 0.35, 0.94);
 
 pub fn cubic_bezier((x1, y1, x2, y2): (f64, f64, f64, f64), t: f64) -> f64 {
-    let t = t.clamp(0., 1.);
+    if t <= 0. {
+        return 0.;
+    }
+    if t >= 1. {
+        return 1.;
+    }
     let curve = |a: f64, b: f64, s: f64| {
         3. * (1. - s) * (1. - s) * s * a + 3. * (1. - s) * s * s * b + s * s * s
     };
