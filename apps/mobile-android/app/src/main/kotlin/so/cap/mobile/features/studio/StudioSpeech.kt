@@ -113,6 +113,7 @@ class StudioSpeech(
             TranscriptionFailure.NO_AUDIO.name -> R.string.captions_no_audio
             TranscriptionFailure.UNSUPPORTED.name -> R.string.captions_unsupported
             TranscriptionFailure.MODEL.name -> R.string.captions_model_damaged
+            TranscriptionFailure.TOO_LONG.name -> R.string.captions_too_long
             else -> R.string.captions_failed
         }
 }

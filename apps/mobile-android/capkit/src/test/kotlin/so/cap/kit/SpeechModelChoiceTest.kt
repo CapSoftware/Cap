@@ -25,16 +25,33 @@ class SpeechModelChoiceTest {
     @Test
     fun aRunUsesTheBaseModelOnlyWhenThereIsRoomForIt() {
         val both = listOf(tiny, base)
-        assertEquals(base, SpeechModelChoice.forRun(both, headroom = 300 * mib))
-        assertEquals(tiny, SpeechModelChoice.forRun(both, headroom = 300 * mib - 1))
-        assertEquals(tiny, SpeechModelChoice.forRun(both, headroom = 100 * mib))
+        assertEquals(base, SpeechModelChoice.forRun(both, headroom = 300 * mib, seconds = 0.0))
+        assertEquals(tiny, SpeechModelChoice.forRun(both, headroom = 300 * mib - 1, seconds = 0.0))
+        assertEquals(tiny, SpeechModelChoice.forRun(both, headroom = 100 * mib, seconds = 0.0))
+    }
+
+    @Test
+    fun aLongerRecordingNeedsMoreRoomForTheBaseModel() {
+        val both = listOf(tiny, base)
+        val hour = SpeechModelChoice.LONGEST_SECONDS.toDouble()
+        val needed = SpeechModelChoice.BASE_RUN + (hour * SpeechModelChoice.RUN_PER_SECOND).toLong()
+
+        assertEquals(base, SpeechModelChoice.forRun(both, headroom = needed, seconds = hour))
+        assertEquals(tiny, SpeechModelChoice.forRun(both, headroom = needed - 1, seconds = hour))
+        assertEquals(tiny, SpeechModelChoice.forRun(both, headroom = 300 * mib, seconds = 60.0))
     }
 
     @Test
     fun aRunStillUsesTheOnlyInstalledModelWhenMemoryIsTight() {
-        assertEquals(base, SpeechModelChoice.forRun(listOf(base), headroom = 50 * mib))
-        assertEquals(tiny, SpeechModelChoice.forRun(listOf(tiny), headroom = 50 * mib))
-        assertNull(SpeechModelChoice.forRun(emptyList(), headroom = 4 * gib))
+        assertEquals(
+            base,
+            SpeechModelChoice.forRun(listOf(base), headroom = 50 * mib, seconds = 0.0),
+        )
+        assertEquals(
+            tiny,
+            SpeechModelChoice.forRun(listOf(tiny), headroom = 50 * mib, seconds = 0.0),
+        )
+        assertNull(SpeechModelChoice.forRun(emptyList(), headroom = 4 * gib, seconds = 0.0))
     }
 
     @Test

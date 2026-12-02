@@ -128,14 +128,15 @@ class SpeechModels(context: Context, val preferences: SpeechPreferences) {
             }
             .flowOn(Dispatchers.Default)
 
-    suspend fun forRun(): Pair<SpeechModel, File>? {
+    suspend fun forRun(seconds: Double): Pair<SpeechModel, File>? {
         val installed =
             withContext(Dispatchers.IO) {
                 SpeechCatalogue.ALL.filter { store.installed(it) != null }
             }
         val memory = memory()
         val chosen =
-            SpeechModelChoice.forRun(installed, memory.availMem - memory.threshold) ?: return null
+            SpeechModelChoice.forRun(installed, memory.availMem - memory.threshold, seconds)
+                ?: return null
         store.verified(chosen)?.let {
             return chosen to it
         }

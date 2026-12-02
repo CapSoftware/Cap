@@ -23,6 +23,7 @@ import so.cap.kit.Pcm
 import so.cap.kit.Silence
 import so.cap.kit.SpeechAnalysis
 import so.cap.kit.SpeechModel
+import so.cap.kit.SpeechModelChoice
 import so.cap.kit.Transcript
 import so.cap.kit.TranscriptionEstimate
 import so.cap.mobile.CapApplication
@@ -39,6 +40,7 @@ enum class TranscriptionFailure {
     NO_AUDIO,
     UNSUPPORTED,
     MODEL,
+    TOO_LONG,
     FAILED,
 }
 
@@ -72,6 +74,10 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
         }
         return try {
             setProgress(workDataOf(PHASE to LISTENING))
+            val seconds =
+                withContext(Dispatchers.IO) { projects.load(projectId) }?.recording?.duration
+            if (seconds != null && !fitsInMemory(seconds))
+                return failed(TranscriptionFailure.TOO_LONG)
             val audio = AudioDecoder.decode(projects.screen(projectId).absolutePath)
             val silences =
                 withContext(Dispatchers.Default) { Silence.detect(audio, Pcm.SPEECH_RATE) }
@@ -79,7 +85,9 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
             withContext(Dispatchers.IO) {
                 projects.saveSpeech(projectId, SpeechAnalysis(silences, previous?.transcript))
             }
-            val (model, file) = services.speechModels.forRun() ?: return Result.success()
+            val (model, file) =
+                services.speechModels.forRun(audio.size.toDouble() / Pcm.SPEECH_RATE)
+                    ?: return Result.success()
             val transcript =
                 try {
                     withContext(Dispatchers.IO) { projects.markTranscribing(projectId) }
@@ -145,6 +153,13 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
             }
         TranscriptionEstimate.rate(elapsed, audioSeconds)?.let { preferences.saveRate(model, it) }
         return transcript
+    }
+
+    private fun fitsInMemory(seconds: Double): Boolean {
+        if (seconds > SpeechModelChoice.LONGEST_SECONDS) return false
+        val runtime = Runtime.getRuntime()
+        val free = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+        return seconds * Pcm.SPEECH_RATE * Float.SIZE_BYTES * 2 < free
     }
 
     private fun failed(failure: TranscriptionFailure) =

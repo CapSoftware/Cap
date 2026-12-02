@@ -57,16 +57,19 @@ object SpeechModelChoice {
     private const val MIB = 1L shl 20
     const val SMALL_PHONE = 3L shl 30
     val BASE_RUN = 300 * MIB
+    const val RUN_PER_SECOND = 512L * 1024
+    const val LONGEST_SECONDS = 60 * 60
 
     fun forDownload(totalMemory: Long, lowRam: Boolean): SpeechModel =
         if (lowRam || totalMemory < SMALL_PHONE) SpeechCatalogue.TINY_EN
         else SpeechCatalogue.BASE_EN
 
-    fun forRun(installed: List<SpeechModel>, headroom: Long): SpeechModel? {
+    fun forRun(installed: List<SpeechModel>, headroom: Long, seconds: Double): SpeechModel? {
         val base = SpeechCatalogue.BASE_EN.takeIf { it in installed }
         val tiny = SpeechCatalogue.TINY_EN.takeIf { it in installed }
+        val needed = BASE_RUN + (seconds * RUN_PER_SECOND).toLong()
         return when {
-            base != null && (headroom >= BASE_RUN || tiny == null) -> base
+            base != null && (headroom >= needed || tiny == null) -> base
             else -> tiny
         }
     }

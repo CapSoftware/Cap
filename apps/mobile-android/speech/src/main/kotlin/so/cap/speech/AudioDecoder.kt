@@ -39,7 +39,13 @@ object AudioDecoder {
                 var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                 var resampler =
                     Resampler(format.getInteger(MediaFormat.KEY_SAMPLE_RATE), Pcm.SPEECH_RATE)
-                val output = FloatCollector()
+                val output =
+                    FloatCollector(
+                        if (format.containsKey(MediaFormat.KEY_DURATION))
+                            (format.getLong(MediaFormat.KEY_DURATION) * Pcm.SPEECH_RATE / 1_000_000)
+                                .toInt() + Pcm.SPEECH_RATE
+                        else Pcm.SPEECH_RATE * 60
+                    )
                 val info = MediaCodec.BufferInfo()
                 var inputDone = false
                 var outputDone = false
@@ -110,8 +116,8 @@ object AudioDecoder {
             }
         }
 
-    private class FloatCollector {
-        private var samples = FloatArray(Pcm.SPEECH_RATE * 60)
+    private class FloatCollector(capacity: Int) {
+        private var samples = FloatArray(capacity)
         private var size = 0
 
         fun add(chunk: FloatArray) {

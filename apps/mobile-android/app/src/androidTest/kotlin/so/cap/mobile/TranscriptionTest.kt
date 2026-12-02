@@ -228,6 +228,25 @@ class TranscriptionTest {
         assertNotEquals(SpeechModelStatus.Ready, runBlocking { models.status.first() })
     }
 
+    @Test
+    fun aRecordingTooLongToHoldInMemoryFailsWithItsOwnReasonBeforeDecoding() {
+        val id = project(repeats = 1)
+        projects.save(
+            checkNotNull(projects.load(id)).let {
+                it.copy(recording = it.recording.copy(duration = 2.0 * 60 * 60))
+            }
+        )
+        TranscriptionWorker.start(workManager, id)
+
+        val finished = finished(id)
+
+        assertEquals(WorkInfo.State.FAILED, finished.state)
+        assertEquals(
+            TranscriptionFailure.TOO_LONG.name,
+            finished.outputData.getString(TranscriptionWorker.FAILURE),
+        )
+    }
+
     private fun phase(id: String, phase: String): WorkInfo = runBlocking {
         workManager
             .getWorkInfosForUniqueWorkFlow(TranscriptionWorker.name(id))
