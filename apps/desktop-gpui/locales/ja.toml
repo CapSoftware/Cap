@@ -4730,5 +4730,5 @@ save_button = "保存ボタン"
 save_button_description = "保存をクリックするときに⌥またはAltを押すと、もう一方の動作になります。"
 save_to_export_location = "デスクトップに保存"
 seconds = { other = "{count}秒" }
-size = "カードのサイズ"
+card_size = "カードのサイズ"
 title = "スクリーンショットカード"

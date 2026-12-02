@@ -4730,5 +4730,5 @@ save_button = "Botón Guardar"
 save_button_description = "Mantén ⌥ o Alt al hacer clic en Guardar para la otra opción."
 save_to_export_location = "Guardar en el escritorio"
 seconds = { one = "{count} segundo", many = "{count} de segundos", other = "{count} segundos" }
-size = "Tamaño de la tarjeta"
+card_size = "Tamaño de la tarjeta"
 title = "Tarjeta de captura"

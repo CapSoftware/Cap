@@ -4730,5 +4730,5 @@ save_button = "Taste „Sichern“"
 save_button_description = "Halten Sie beim Klick auf „Sichern“ ⌥ oder Alt gedrückt, um die andere Option zu wählen."
 save_to_export_location = "Auf dem Schreibtisch sichern"
 seconds = { one = "{count} Sekunde", other = "{count} Sekunden" }
-size = "Kartengröße"
+card_size = "Kartengröße"
 title = "Screenshot-Karte"

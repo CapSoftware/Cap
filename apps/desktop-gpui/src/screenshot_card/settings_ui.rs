@@ -300,12 +300,12 @@ impl SettingsWindow {
             this.set_card_size_from(event.position, cx);
         }));
         self.setting_row(
-            tr::screenshot_card::settings::size(),
+            tr::screenshot_card::settings::card_size(),
             None,
             div()
                 .id("screenshot-card-size-row")
                 .tab_index(0)
-                .aria_label(tr::screenshot_card::settings::size())
+                .aria_label(tr::screenshot_card::settings::card_size())
                 .flex()
                 .items_center()
                 .w(px(180.))

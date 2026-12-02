@@ -4730,5 +4730,5 @@ save_button = "Bouton Enregistrer"
 save_button_description = "Maintenez ⌥ ou Alt en cliquant sur Enregistrer pour l’autre choix."
 save_to_export_location = "Enregistrer sur le bureau"
 seconds = { one = "{count} seconde", many = "{count} de secondes", other = "{count} secondes" }
-size = "Taille de la carte"
+card_size = "Taille de la carte"
 title = "Carte de capture"
