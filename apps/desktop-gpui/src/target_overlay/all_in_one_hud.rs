@@ -394,7 +394,7 @@ impl OverlayWindow {
                 .absolute()
                 .inset_0()
                 .opacity(opacity)
-                .child(self.hud_menu("aio-ratio-menu-closing", state))
+                .child(self.hud_menu("aio-ratio-menu-closing", state).passive())
                 .into_any_element(),
         )
     }

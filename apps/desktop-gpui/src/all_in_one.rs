@@ -830,7 +830,7 @@ mod tests {
         assert_eq!(menu_fade_opacity(MENU_FADE_HOLD), 1.);
         assert_eq!(menu_fade_opacity(MENU_FADE_HOLD + MENU_FADE), 0.);
         assert!(menu_fade_opacity(Duration::from_millis(250)) < 0.07);
-        let early = menu_fade_opacity(Duration::from_millis(83));
+        let early = menu_fade_opacity(MENU_FADE_HOLD + Duration::from_millis(33));
         assert!(early > 0.4 && early < 0.6);
     }
 

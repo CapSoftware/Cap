@@ -170,6 +170,8 @@ pub struct Menu {
     text: Hsla,
     on_select: Option<SelectHandler>,
     on_dismiss: Option<crate::ui::button::ClickHandler>,
+    /// Drawn without its click-catching backdrop, for a menu fading out.
+    passive: bool,
 }
 
 impl Menu {
@@ -209,6 +211,7 @@ impl Menu {
             text: theme.settings_text(),
             on_select: None,
             on_dismiss: None,
+            passive: false,
         }
     }
 
@@ -253,6 +256,11 @@ impl Menu {
 
     pub fn min_width(mut self, width: Pixels) -> Self {
         self.min_width = width;
+        self
+    }
+
+    pub fn passive(mut self) -> Self {
+        self.passive = true;
         self
     }
 
@@ -398,6 +406,7 @@ impl RenderOnce for Menu {
             text,
             on_select,
             on_dismiss,
+            passive,
         } = self;
 
         let prefix: SharedString = match &id {
@@ -537,18 +546,20 @@ impl RenderOnce for Menu {
             .top_0()
             .left_0()
             .size_full()
-            .child(
-                div()
-                    .id(SharedString::from(format!("{prefix}-backdrop")))
-                    .occlude()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .when_some(on_dismiss, |this, handler| {
-                        this.on_click(move |event, window, cx| handler(event, window, cx))
-                    }),
-            )
+            .when(!passive, |this| {
+                this.child(
+                    div()
+                        .id(SharedString::from(format!("{prefix}-backdrop")))
+                        .occlude()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .when_some(on_dismiss, |this, handler| {
+                            this.on_click(move |event, window, cx| handler(event, window, cx))
+                        }),
+                )
+            })
             .child(
                 gpui::anchored()
                     .position(origin)
