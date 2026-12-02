@@ -1304,6 +1304,24 @@ pub fn list_screenshots_limited(limit: usize) -> Vec<ScreenshotItem> {
         .collect()
 }
 
+/// Screenshots taken at or after `since_millis`, newest first. The scan stops
+/// at the first older bundle, so only recent bundles have their meta read.
+pub fn screenshots_since(since_millis: f64, limit: usize) -> Vec<ScreenshotItem> {
+    screenshot_items_in(&screenshots_dir())
+        .take_while(|item| item.sort_time_millis >= since_millis)
+        .take(limit)
+        .collect()
+}
+
+/// Recordings created at or after `since_millis`, newest first, the same
+/// early stop as [`screenshots_since`].
+pub fn recordings_since(since_millis: f64, limit: usize) -> Vec<RecordingItem> {
+    recording_items_in(&known_recordings_dirs())
+        .take_while(|item| item.sort_time_millis >= since_millis)
+        .take(limit)
+        .collect()
+}
+
 /// Delete the `.cap` bundle that owns `path` (the PNG or the directory).
 pub fn delete_screenshot(path: &Path) -> Result<(), String> {
     let bundle = if path.is_dir() {

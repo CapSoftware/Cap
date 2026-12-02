@@ -277,6 +277,12 @@ fn existing_model(cx: &App) -> Option<Entity<Overlay>> {
         .map(|global| global.0.clone())
 }
 
+/// A screenshot brought back from capture history.
+pub fn show_screenshot(png: PathBuf, cx: &mut App) {
+    let model = model(cx);
+    model.update(cx, |overlay, cx| overlay.add(png, MediaKind::Screenshot, cx));
+}
+
 pub fn show_studio_recording(project_dir: PathBuf, cx: &mut App) {
     let model = model(cx);
     model.update(cx, |overlay, cx| {

@@ -56,13 +56,15 @@ pub enum HotkeyAction {
     ToggleMeetingNotes,
     OpenMeetingNotes,
     NewNote,
+    OpenCaptureHistory,
 }
 
 pub const MEETING_TOGGLE_HOTKEY: &str = "toggleMeetingNotes";
 pub const MEETING_OPEN_HOTKEY: &str = "openMeetingNotes";
 pub const NEW_NOTE_HOTKEY: &str = "newNote";
+pub const CAPTURE_HISTORY_HOTKEY: &str = "openCaptureHistory";
 
-const ACTION_KEYS: [(&str, HotkeyAction); 19] = [
+const ACTION_KEYS: [(&str, HotkeyAction); 20] = [
     ("startRecording", HotkeyAction::StartRecording),
     ("startStudioRecording", HotkeyAction::StartStudioRecording),
     ("startInstantRecording", HotkeyAction::StartInstantRecording),
@@ -94,6 +96,7 @@ const ACTION_KEYS: [(&str, HotkeyAction); 19] = [
     (MEETING_TOGGLE_HOTKEY, HotkeyAction::ToggleMeetingNotes),
     (MEETING_OPEN_HOTKEY, HotkeyAction::OpenMeetingNotes),
     (NEW_NOTE_HOTKEY, HotkeyAction::NewNote),
+    (CAPTURE_HISTORY_HOTKEY, HotkeyAction::OpenCaptureHistory),
 ];
 
 impl HotkeyAction {
@@ -164,7 +167,8 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
         | HotkeyAction::ToggleDrawing
         | HotkeyAction::ToggleMeetingNotes
         | HotkeyAction::OpenMeetingNotes
-        | HotkeyAction::NewNote => ModePlan::Unrelated,
+        | HotkeyAction::NewNote
+        | HotkeyAction::OpenCaptureHistory => ModePlan::Unrelated,
     }
 }
 
@@ -1152,6 +1156,7 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
             crate::meetings_ui::documents::new_note(cx);
             cx.activate(true);
         }
+        HotkeyAction::OpenCaptureHistory => crate::capture_history::toggle(cx),
     }
 }
 
@@ -1560,7 +1565,8 @@ mod tests {
                     | HotkeyAction::ToggleDrawing
                     | HotkeyAction::ToggleMeetingNotes
                     | HotkeyAction::OpenMeetingNotes
-                    | HotkeyAction::NewNote => ModePlan::Unrelated,
+                    | HotkeyAction::NewNote
+                    | HotkeyAction::OpenCaptureHistory => ModePlan::Unrelated,
                 };
                 assert_eq!(
                     mode_plan(action, selected),

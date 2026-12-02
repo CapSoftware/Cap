@@ -20,6 +20,7 @@ mod camera_loading;
 mod camera_picture;
 mod camera_window;
 mod caption_export;
+mod capture_history;
 mod controls_window;
 mod crash_capture;
 mod deeplink;
