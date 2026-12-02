@@ -598,9 +598,12 @@ fn open_panel<V: 'static + Render>(
         .update(cx, |_, window, _| platform::native_window(window))
         .ok()
         .flatten();
+    let hidden = !shows_in_captures();
     #[cfg(not(target_os = "macos"))]
     {
-        if let Some(native) = &native {
+        if let Some(native) = &native
+            && hidden
+        {
             platform::set_window_capture_hidden(native, true);
         }
         crate::app_windows::remove_popup_window_chrome(native, cx);
@@ -608,7 +611,9 @@ fn open_panel<V: 'static + Render>(
     #[cfg(target_os = "macos")]
     cx.spawn(async move |_| {
         if let Some(native) = &native {
-            platform::set_window_capture_hidden(native, true);
+            if hidden {
+                platform::set_window_capture_hidden(native, true);
+            }
             platform::place_overlay_panel(
                 native,
                 frame.x,
@@ -621,6 +626,13 @@ fn open_panel<V: 'static + Render>(
     })
     .detach();
     Some(handle)
+}
+
+/// `CAP_GPUI_CAPTURE_HISTORY_VISIBLE=1` leaves the windows in screen
+/// captures, so a real-app run can film them. Debug builds only.
+fn shows_in_captures() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var("CAP_GPUI_CAPTURE_HISTORY_VISIBLE").is_ok_and(|value| value == "1")
 }
 
 pub fn open(cx: &mut App) {
