@@ -40,18 +40,16 @@ pub enum FileFormat {
     Png,
     Jpeg,
     WebP,
-    Heic,
 }
 
 impl FileFormat {
-    pub const ALL: [Self; 4] = [Self::Png, Self::Jpeg, Self::WebP, Self::Heic];
+    pub const ALL: [Self; 3] = [Self::Png, Self::Jpeg, Self::WebP];
 
     pub fn as_json(self) -> &'static str {
         match self {
             Self::Png => "png",
             Self::Jpeg => "jpeg",
             Self::WebP => "webp",
-            Self::Heic => "heic",
         }
     }
 
@@ -64,7 +62,6 @@ impl FileFormat {
             Self::Png => "png",
             Self::Jpeg => "jpg",
             Self::WebP => "webp",
-            Self::Heic => "heic",
         }
     }
 
@@ -73,21 +70,11 @@ impl FileFormat {
             Self::Png => "PNG",
             Self::Jpeg => "JPEG",
             Self::WebP => "WebP",
-            Self::Heic => "HEIC",
-        }
-    }
-
-    /// Whether this machine can write the format. HEIC needs the system
-    /// encoder, which only macOS has.
-    pub fn available(self) -> bool {
-        match self {
-            Self::Png | Self::Jpeg | Self::WebP => true,
-            Self::Heic => super::encode::heic_available(),
         }
     }
 
     pub fn has_quality(self) -> bool {
-        matches!(self, Self::Jpeg | Self::Heic)
+        matches!(self, Self::Jpeg)
     }
 
     pub fn keeps_alpha(self) -> bool {
@@ -134,32 +121,36 @@ impl ClipboardFormat {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShutterSound {
-    /// Cap's own capture cue, the sound every screenshot has always made.
-    Cap,
-    /// The system's screenshot sound (macOS).
-    System,
+    /// The system's own screenshot sound on macOS; Classic elsewhere.
+    SystemDefault,
+    /// Cap's capture cue, the sound every screenshot made before this setting.
+    Classic,
+    Pop,
+    Subtle,
+    EightBit,
 }
 
 impl ShutterSound {
+    pub const ALL: [Self; 5] = [
+        Self::SystemDefault,
+        Self::Classic,
+        Self::Pop,
+        Self::Subtle,
+        Self::EightBit,
+    ];
+
     pub fn as_json(self) -> &'static str {
         match self {
-            Self::Cap => "cap",
-            Self::System => "system",
+            Self::SystemDefault => "systemDefault",
+            Self::Classic => "classic",
+            Self::Pop => "pop",
+            Self::Subtle => "subtle",
+            Self::EightBit => "8bit",
         }
     }
 
     pub fn from_json(value: &str) -> Option<Self> {
-        Self::choices().into_iter().find(|s| s.as_json() == value)
-    }
-
-    /// What this platform can play. Only macOS ships a system screenshot
-    /// sound.
-    pub fn choices() -> Vec<Self> {
-        if cfg!(target_os = "macos") {
-            vec![Self::Cap, Self::System]
-        } else {
-            vec![Self::Cap]
-        }
+        Self::ALL.into_iter().find(|s| s.as_json() == value)
     }
 }
 
@@ -205,7 +196,7 @@ impl Default for OutputSettings {
             retina_suffix: false,
             clipboard_format: ClipboardFormat::FileAndImage,
             play_sounds: true,
-            shutter_sound: ShutterSound::Cap,
+            shutter_sound: ShutterSound::SystemDefault,
         }
     }
 }
@@ -238,7 +229,6 @@ impl OutputSettings {
                 .map(str::to_string),
             file_format: str_at(map, FILE_FORMAT)
                 .and_then(FileFormat::from_json)
-                .filter(|format| format.available())
                 .unwrap_or(defaults.file_format),
             jpeg_quality: u64_at(map, JPEG_QUALITY)
                 .map(|q| q.clamp(u64::from(MIN_JPEG_QUALITY), u64::from(MAX_JPEG_QUALITY)) as u8)
@@ -296,9 +286,9 @@ pub fn set(key: &str, value: Value) -> bool {
 }
 
 /// What the first launch with these settings writes. Someone updating from a
-/// version without them keeps the Copy they had, the image alone; a new
-/// install starts on the default. Nothing else needs moving: every other
-/// default is what the app already did.
+/// version without them keeps what they had: Copy puts the image alone on the
+/// clipboard and a capture plays the Classic sound. A new install starts on
+/// the defaults. Every other default is what the app already did.
 pub fn migration(section: &Map<String, Value>, existing_user: bool) -> Option<Map<String, Value>> {
     if section.get(MIGRATED).is_some() {
         return None;
@@ -309,6 +299,12 @@ pub fn migration(section: &Map<String, Value>, existing_user: bool) -> Option<Ma
         patch.insert(
             CLIPBOARD_FORMAT.into(),
             Value::from(ClipboardFormat::Image.as_json()),
+        );
+    }
+    if existing_user && !section.contains_key(SHUTTER_SOUND) {
+        patch.insert(
+            SHUTTER_SOUND.into(),
+            Value::from(ShutterSound::Classic.as_json()),
         );
     }
     Some(patch)
@@ -364,7 +360,7 @@ mod tests {
         assert!(!settings.add_border);
         assert_eq!(settings.background_preset, None);
         assert!(settings.play_sounds);
-        assert_eq!(settings.shutter_sound, ShutterSound::Cap);
+        assert_eq!(settings.shutter_sound, ShutterSound::SystemDefault);
         assert_eq!(settings.increment_next, 1);
         if ClipboardFormat::choosable() {
             assert_eq!(settings.clipboard_format, ClipboardFormat::FileAndImage);
@@ -390,6 +386,7 @@ mod tests {
             "askForName": true,
             "retinaSuffix": true,
             "playSounds": false,
+            "shutterSound": "8bit",
         })));
         assert_eq!(settings.export_dir(), PathBuf::from("/tmp/shots"));
         assert_eq!(settings.file_format, FileFormat::Jpeg);
@@ -405,6 +402,7 @@ mod tests {
         assert!(settings.ask_for_name);
         assert!(settings.retina_suffix);
         assert!(!settings.play_sounds);
+        assert_eq!(settings.shutter_sound, ShutterSound::EightBit);
     }
 
     #[test]
@@ -427,7 +425,7 @@ mod tests {
         assert_eq!(settings.background_preset, None);
         assert_eq!(settings.file_name_template, DEFAULT_TEMPLATE);
         assert_eq!(settings.increment_next, 10);
-        assert_eq!(settings.shutter_sound, ShutterSound::Cap);
+        assert_eq!(settings.shutter_sound, ShutterSound::SystemDefault);
         assert!(settings.play_sounds);
         assert_eq!(
             settings.clipboard_format,
@@ -436,12 +434,16 @@ mod tests {
     }
 
     #[test]
-    fn heic_reads_as_png_where_it_cannot_be_written() {
+    fn formats_round_trip_and_heic_is_not_offered() {
+        for format in FileFormat::ALL {
+            let settings =
+                OutputSettings::from_section(&map(json!({ "fileFormat": format.as_json() })));
+            assert_eq!(settings.file_format, format);
+        }
         let settings = OutputSettings::from_section(&map(json!({ "fileFormat": "heic" })));
-        if FileFormat::Heic.available() {
-            assert_eq!(settings.file_format, FileFormat::Heic);
-        } else {
-            assert_eq!(settings.file_format, FileFormat::Png);
+        assert_eq!(settings.file_format, FileFormat::Png);
+        for sound in ShutterSound::ALL {
+            assert_eq!(ShutterSound::from_json(sound.as_json()), Some(sound));
         }
     }
 
@@ -449,6 +451,7 @@ mod tests {
     fn existing_users_keep_image_only_copy() {
         let patch = migration(&Map::new(), true).unwrap();
         assert_eq!(patch.get(CLIPBOARD_FORMAT), Some(&json!("image")));
+        assert_eq!(patch.get(SHUTTER_SOUND), Some(&json!("classic")));
         assert_eq!(patch.get(MIGRATED), Some(&json!(1)));
         let mut section = Map::new();
         section.extend(patch);
@@ -465,11 +468,16 @@ mod tests {
     fn new_installs_get_the_default_copy() {
         let patch = migration(&Map::new(), false).unwrap();
         assert_eq!(patch.get(CLIPBOARD_FORMAT), None);
+        assert_eq!(patch.get(SHUTTER_SOUND), None);
         let mut section = Map::new();
         section.extend(patch);
         assert_eq!(
             OutputSettings::from_section(&section).clipboard_format,
             OutputSettings::default().clipboard_format
+        );
+        assert_eq!(
+            OutputSettings::from_section(&section).shutter_sound,
+            ShutterSound::SystemDefault
         );
     }
 

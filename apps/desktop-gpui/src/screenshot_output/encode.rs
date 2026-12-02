@@ -1,5 +1,5 @@
 //! Pixels to a saved file: the optional 1x scale, sRGB conversion and 1px
-//! border, then the encode in the chosen format. Pure CPU work; callers run
+//! border, then the encode in the chosen format (PNG, JPEG or WebP). Pure CPU work; callers run
 //! it off the main thread.
 
 use image::RgbaImage;
@@ -50,7 +50,7 @@ pub fn is_opaque(image: &RgbaImage) -> bool {
 pub fn encode(
     image: &RgbaImage,
     format: FileFormat,
-    quality: u8,
+    jpeg_quality: u8,
     tag_srgb: bool,
 ) -> Result<Vec<u8>, String> {
     let (width, height) = image.dimensions();
@@ -90,7 +90,7 @@ pub fn encode(
         }
         FileFormat::Jpeg => {
             let rgb = cap_gpui_kernels::codec::flatten_rgba_to_rgb_over_white(image.as_raw());
-            cap_gpui_kernels::codec::encode_jpeg_rgb(&rgb, width, height, quality)
+            cap_gpui_kernels::codec::encode_jpeg_rgb(&rgb, width, height, jpeg_quality)
                 .map_err(|error| error.to_string())
         }
         FileFormat::WebP => {
@@ -117,7 +117,6 @@ pub fn encode(
             .map_err(|error| error.to_string())?;
             Ok(bytes)
         }
-        FileFormat::Heic => encode_heic(image, quality),
     }
 }
 
@@ -191,34 +190,10 @@ pub fn convert_to_srgb(image: RgbaImage, display_id: Option<&str>) -> RgbaImage 
     }
 }
 
-pub fn heic_available() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *AVAILABLE.get_or_init(mac::heic_available)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        false
-    }
-}
-
-fn encode_heic(image: &RgbaImage, quality: u8) -> Result<Vec<u8>, String> {
-    #[cfg(target_os = "macos")]
-    {
-        mac::encode_heic(image, quality).ok_or_else(|| "The system HEIC encoder failed".to_string())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (image, quality);
-        Err("HEIC is not available on this system".into())
-    }
-}
-
 #[cfg(target_os = "macos")]
 #[allow(non_upper_case_globals)]
 mod mac {
-    use std::ffi::{c_char, c_void};
+    use std::ffi::c_void;
 
     use image::RgbaImage;
 
@@ -248,8 +223,6 @@ mod mac {
     const ALPHA_PREMULTIPLIED_LAST: u32 = 1;
     const ALPHA_LAST: u32 = 3;
     const ALPHA_NONE_SKIP_LAST: u32 = 5;
-    const UTF8: u32 = 0x0800_0100;
-    const NUMBER_DOUBLE: isize = 13;
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
@@ -288,43 +261,6 @@ mod mac {
         fn CGContextDrawImage(context: CFTypeRef, rect: CGRect, image: CFTypeRef);
     }
 
-    #[link(name = "ImageIO", kind = "framework")]
-    unsafe extern "C" {
-        fn CGImageDestinationCreateWithData(
-            data: CFTypeRef,
-            kind: CFTypeRef,
-            count: usize,
-            options: CFTypeRef,
-        ) -> CFTypeRef;
-        fn CGImageDestinationAddImage(destination: CFTypeRef, image: CFTypeRef, properties: CFTypeRef);
-        fn CGImageDestinationFinalize(destination: CFTypeRef) -> bool;
-        fn CGImageDestinationCopyTypeIdentifiers() -> CFTypeRef;
-        static kCGImageDestinationLossyCompressionQuality: CFTypeRef;
-    }
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    unsafe extern "C" {
-        fn CFRelease(cf: CFTypeRef);
-        fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> bool;
-        fn CFArrayGetCount(array: CFTypeRef) -> isize;
-        fn CFArrayGetValueAtIndex(array: CFTypeRef, index: isize) -> CFTypeRef;
-        fn CFStringCreateWithCString(alloc: CFTypeRef, text: *const c_char, encoding: u32) -> CFTypeRef;
-        fn CFDataCreateMutable(alloc: CFTypeRef, capacity: isize) -> CFTypeRef;
-        fn CFDataGetLength(data: CFTypeRef) -> isize;
-        fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
-        fn CFNumberCreate(alloc: CFTypeRef, kind: isize, value: *const c_void) -> CFTypeRef;
-        fn CFDictionaryCreate(
-            alloc: CFTypeRef,
-            keys: *const CFTypeRef,
-            values: *const CFTypeRef,
-            count: isize,
-            key_callbacks: *const c_void,
-            value_callbacks: *const c_void,
-        ) -> CFTypeRef;
-        static kCFTypeDictionaryKeyCallBacks: u8;
-        static kCFTypeDictionaryValueCallBacks: u8;
-    }
-
     /// Releases a CF object when dropped; null is allowed and ignored.
     struct Owned(CFTypeRef);
 
@@ -338,10 +274,6 @@ mod mac {
         fn drop(&mut self) {
             unsafe { CFRelease(self.0) };
         }
-    }
-
-    fn cf_string(text: &std::ffi::CStr) -> Option<Owned> {
-        Owned::new(unsafe { CFStringCreateWithCString(std::ptr::null(), text.as_ptr(), UTF8) })
     }
 
     /// A CGImage over `image`'s bytes. The bytes must outlive the image; every
@@ -428,62 +360,6 @@ mod mac {
             }
         }
     }
-
-    pub fn heic_available() -> bool {
-        unsafe {
-            let Some(types) = Owned::new(CGImageDestinationCopyTypeIdentifiers()) else {
-                return false;
-            };
-            let Some(heic) = cf_string(c"public.heic") else {
-                return false;
-            };
-            (0..CFArrayGetCount(types.0))
-                .any(|index| CFEqual(CFArrayGetValueAtIndex(types.0, index), heic.0))
-        }
-    }
-
-    pub fn encode_heic(image: &RgbaImage, quality: u8) -> Option<Vec<u8>> {
-        unsafe {
-            let srgb = Owned::new(CGColorSpaceCreateWithName(kCGColorSpaceSRGB))?;
-            let source = cg_image(image, srgb.0)?;
-            let data = Owned::new(CFDataCreateMutable(std::ptr::null(), 0))?;
-            let kind = cf_string(c"public.heic")?;
-            let destination = Owned::new(CGImageDestinationCreateWithData(
-                data.0,
-                kind.0,
-                1,
-                std::ptr::null(),
-            ))?;
-            let quality = f64::from(quality) / 100.;
-            let number = Owned::new(CFNumberCreate(
-                std::ptr::null(),
-                NUMBER_DOUBLE,
-                (&quality as *const f64).cast(),
-            ))?;
-            let keys = [kCGImageDestinationLossyCompressionQuality];
-            let values = [number.0];
-            let properties = Owned::new(CFDictionaryCreate(
-                std::ptr::null(),
-                keys.as_ptr(),
-                values.as_ptr(),
-                1,
-                (&raw const kCFTypeDictionaryKeyCallBacks).cast(),
-                (&raw const kCFTypeDictionaryValueCallBacks).cast(),
-            ))?;
-            CGImageDestinationAddImage(destination.0, source.0, properties.0);
-            if !CGImageDestinationFinalize(destination.0) {
-                return None;
-            }
-            drop(destination);
-            let length = CFDataGetLength(data.0);
-            let bytes = CFDataGetBytePtr(data.0);
-            if length <= 0 || bytes.is_null() {
-                return None;
-            }
-            Some(std::slice::from_raw_parts(bytes, length as usize).to_vec())
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -587,19 +463,6 @@ mod tests {
             let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
             assert_eq!(decoded, image);
         }
-    }
-
-    #[test]
-    fn heic_follows_platform_support() {
-        let image = checker(16, 16, 255);
-        let result = encode(&image, FileFormat::Heic, 80, false);
-        if heic_available() {
-            let bytes = result.unwrap();
-            assert_eq!(&bytes[4..8], b"ftyp");
-        } else {
-            assert!(result.is_err());
-        }
-        assert!(!(heic_available() && !cfg!(target_os = "macos")));
     }
 
     #[test]

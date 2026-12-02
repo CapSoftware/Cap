@@ -21,7 +21,10 @@ use crate::ui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OutputMenu {
+    FileFormat,
     BackgroundPreset,
+    Clipboard,
+    ShutterSound,
 }
 
 pub(crate) struct OutputPageState {
@@ -108,6 +111,27 @@ fn chip_body(label: SharedString, bg: Hsla, text: Hsla) -> gpui::Div {
         .text_color(text)
         .child(label)
 }
+
+/// The token grid's two columns.
+const TOKEN_COLUMNS: ([Token; 7], [Token; 6]) = (
+    [
+        Token::Year,
+        Token::Month,
+        Token::MonthName,
+        Token::Day,
+        Token::Weekday,
+        Token::WindowTitle,
+        Token::AppName,
+    ],
+    [
+        Token::Hour,
+        Token::Minutes,
+        Token::Seconds,
+        Token::AmPm,
+        Token::Random,
+        Token::Increment,
+    ],
+);
 
 pub(crate) fn token_label(token: Token) -> &'static str {
     match token {
@@ -248,7 +272,22 @@ impl SettingsWindow {
     }
 
     pub(super) fn output_menu_items(&self, menu: OutputMenu) -> Vec<ui::MenuItem> {
+        let settings = &self.output.settings;
         match menu {
+            OutputMenu::FileFormat => FileFormat::ALL
+                .iter()
+                .map(|format| ui::MenuItem::new(format.label(), *format == settings.file_format))
+                .collect(),
+            OutputMenu::Clipboard => ClipboardFormat::ALL
+                .iter()
+                .map(|format| {
+                    ui::MenuItem::new(clipboard_label(*format), *format == settings.clipboard_format)
+                })
+                .collect(),
+            OutputMenu::ShutterSound => ShutterSound::ALL
+                .iter()
+                .map(|sound| ui::MenuItem::new(shutter_label(*sound), *sound == settings.shutter_sound))
+                .collect(),
             OutputMenu::BackgroundPreset => {
                 let current = self.output.settings.background_preset.as_deref();
                 std::iter::once(ui::MenuItem::new(
@@ -265,6 +304,23 @@ impl SettingsWindow {
 
     pub(super) fn output_choose(&mut self, menu: OutputMenu, index: usize, cx: &mut Context<Self>) {
         match menu {
+            OutputMenu::FileFormat => {
+                if let Some(format) = FileFormat::ALL.get(index) {
+                    self.write_output(keys::FILE_FORMAT, Value::from(format.as_json()), cx);
+                }
+            }
+            OutputMenu::Clipboard => {
+                if let Some(format) = ClipboardFormat::ALL.get(index) {
+                    self.write_output(keys::CLIPBOARD_FORMAT, Value::from(format.as_json()), cx);
+                }
+            }
+            OutputMenu::ShutterSound => {
+                if let Some(sound) = ShutterSound::ALL.get(index) {
+                    self.write_output(keys::SHUTTER_SOUND, Value::from(sound.as_json()), cx);
+                    // Picking a sound plays it, the way the system sound picker does.
+                    crate::screenshot_output::shutter::play(*sound);
+                }
+            }
             OutputMenu::BackgroundPreset => {
                 let value = match index.checked_sub(1) {
                     None => Value::Null,
@@ -313,25 +369,12 @@ impl SettingsWindow {
 
     fn render_output_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = &self.output.settings;
-        let formats: Vec<FileFormat> = FileFormat::ALL
-            .into_iter()
-            .filter(|format| format.available())
-            .collect();
         let format_control = self
-            .segmented_raw(
+            .select(
                 "output-format",
-                formats
-                    .iter()
-                    .map(|format| {
-                        ui::SegmentOption::new(format.label(), *format == settings.file_format)
-                    })
-                    .collect(),
+                settings.file_format.label(),
+                MenuKind::ScreenshotOutput(OutputMenu::FileFormat),
                 cx,
-                move |this, index, cx| {
-                    if let Some(format) = formats.get(index) {
-                        this.write_output(keys::FILE_FORMAT, Value::from(format.as_json()), cx);
-                    }
-                },
             )
             .into_any_element();
 
@@ -541,41 +584,69 @@ impl SettingsWindow {
     fn render_file_name_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let settings = &self.output.settings;
-        let chip_bg = theme.settings_fill();
+        // Label and code chip per token, in two columns: the date first,
+        // then the time and the rest.
+        let chip_bg = Hsla {
+            a: 0.16,
+            ..Hsla::from(theme.blue_9)
+        };
         let chip_text = theme.settings_text();
-
+        let token_row = |token: Token, cx: &mut Context<Self>| {
+            let code: SharedString = token.code().into();
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.settings_muted())
+                        .child(token_label(token)),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("output-token-{}", token.code())))
+                        .cursor_grab()
+                        .child(
+                            chip_body(code.clone(), chip_bg, chip_text)
+                                .min_w(px(44.))
+                                .flex()
+                                .justify_center()
+                                .border_1()
+                                .border_color(gpui::transparent_black())
+                                .hover(|style| style.border_color(Hsla::from(theme.blue_9))),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.insert_token(token, window, cx);
+                        }))
+                        .on_drag(TokenDrag(token), move |_, _, _, cx| {
+                            cx.new(|_| TokenDragPreview {
+                                label: code.clone(),
+                                bg: Hsla::from(theme.blue_9),
+                                text: Hsla::from(gpui::white()),
+                            })
+                        }),
+                )
+        };
+        let column = |tokens: &[Token], cx: &mut Context<Self>| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .gap(px(8.))
+                .children(tokens.iter().map(|token| token_row(*token, cx)).collect::<Vec<_>>())
+        };
         let chips = div()
             .flex()
             .flex_row()
-            .flex_wrap()
-            .gap(px(6.))
-            .children(Token::ALL.into_iter().map(|token| {
-                let label: SharedString = token_label(token).into();
-                div()
-                    .id(SharedString::from(format!("output-token-{}", token.code())))
-                    .cursor_grab()
-                    .child(
-                        chip_body(label.clone(), chip_bg, chip_text)
-                            .border_1()
-                            .border_color(theme.settings_border())
-                            .hover(|style| style.border_color(Hsla::from(theme.blue_9))),
-                    )
-                    .tooltip(move |_, cx| {
-                        ui::Tooltip::new(&theme, token.code())
-                            .style(ui::TooltipStyle::Light)
-                            .view(cx)
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.insert_token(token, window, cx);
-                    }))
-                    .on_drag(TokenDrag(token), move |_, _, _, cx| {
-                        cx.new(|_| TokenDragPreview {
-                            label: label.clone(),
-                            bg: Hsla::from(theme.blue_9),
-                            text: Hsla::from(gpui::white()),
-                        })
-                    })
-            }));
+            .gap(px(32.))
+            .p(px(12.))
+            .rounded(px(8.))
+            .bg(theme.settings_fill())
+            .child(column(&TOKEN_COLUMNS.0, cx))
+            .child(column(&TOKEN_COLUMNS.1, cx));
 
         let field = div()
             .id("output-template-drop")
@@ -693,27 +764,12 @@ impl SettingsWindow {
     }
 
     fn render_clipboard_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = self.output.settings.clipboard_format;
         let control = self
-            .segmented_raw(
+            .select(
                 "output-clipboard",
-                ClipboardFormat::ALL
-                    .iter()
-                    .map(|format| {
-                        let label = match format {
-                            ClipboardFormat::FileAndImage => tr::screenshot_output::clipboard::file_and_image(),
-                            ClipboardFormat::Image => tr::screenshot_output::clipboard::image(),
-                            ClipboardFormat::File => tr::screenshot_output::clipboard::file(),
-                        };
-                        ui::SegmentOption::new(label, *format == current)
-                    })
-                    .collect(),
+                clipboard_label(self.output.settings.clipboard_format),
+                MenuKind::ScreenshotOutput(OutputMenu::Clipboard),
                 cx,
-                |this, index, cx| {
-                    if let Some(format) = ClipboardFormat::ALL.get(index) {
-                        this.write_output(keys::CLIPBOARD_FORMAT, Value::from(format.as_json()), cx);
-                    }
-                },
             )
             .into_any_element();
         self.section(
@@ -721,57 +777,61 @@ impl SettingsWindow {
             Some(tr::screenshot_output::clipboard::description()),
             None,
             vec![
-                self.rows(vec![self.setting_row(tr::screenshot_output::clipboard::label(), None, control)])
-                    .into_any_element(),
+                self.rows(vec![self.setting_row(
+                    tr::screenshot_output::clipboard::label(),
+                    None,
+                    control,
+                )])
+                .into_any_element(),
             ],
         )
     }
 
     fn render_sounds_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = &self.output.settings;
-        let mut rows = vec![self.output_toggle(
-            "output-play-sounds",
-            tr::screenshot_output::sounds::play(),
-            Some(tr::screenshot_output::sounds::play_description()),
-            keys::PLAY_SOUNDS,
-            settings.play_sounds,
-            cx,
-        )];
-        let choices = ShutterSound::choices();
-        if choices.len() > 1 && crate::screenshot_output::system_shutter_available() {
-            let current = settings.shutter_sound;
-            let control = self
-                .segmented_raw(
-                    "output-shutter",
-                    choices
-                        .iter()
-                        .map(|sound| {
-                            let label = match sound {
-                                ShutterSound::Cap => tr::screenshot_output::sounds::cap(),
-                                ShutterSound::System => tr::screenshot_output::sounds::system(),
-                            };
-                            ui::SegmentOption::new(label, *sound == current)
-                        })
-                        .collect(),
-                    cx,
-                    move |this, index, cx| {
-                        if let Some(sound) = choices.get(index) {
-                            this.write_output(keys::SHUTTER_SOUND, Value::from(sound.as_json()), cx);
-                            if this.output.settings.play_sounds {
-                                crate::screenshot_output::play_capture_sound();
-                            }
-                        }
-                    },
-                )
-                .into_any_element();
-            rows.push(self.setting_row(tr::screenshot_output::sounds::shutter(), None, control));
-        }
+        let shutter = self
+            .select(
+                "output-shutter",
+                shutter_label(settings.shutter_sound),
+                MenuKind::ScreenshotOutput(OutputMenu::ShutterSound),
+                cx,
+            )
+            .into_any_element();
+        let rows = vec![
+            self.output_toggle(
+                "output-play-sounds",
+                tr::screenshot_output::sounds::play(),
+                Some(tr::screenshot_output::sounds::play_description()),
+                keys::PLAY_SOUNDS,
+                settings.play_sounds,
+                cx,
+            ),
+            self.setting_row(tr::screenshot_output::sounds::shutter(), None, shutter),
+        ];
         self.section(
             tr::screenshot_output::sounds::title(),
             None,
             None,
             vec![self.rows(rows).into_any_element()],
         )
+    }
+}
+
+fn clipboard_label(format: ClipboardFormat) -> &'static str {
+    match format {
+        ClipboardFormat::FileAndImage => tr::screenshot_output::clipboard::file_and_image(),
+        ClipboardFormat::Image => tr::screenshot_output::clipboard::image(),
+        ClipboardFormat::File => tr::screenshot_output::clipboard::file(),
+    }
+}
+
+fn shutter_label(sound: ShutterSound) -> &'static str {
+    match sound {
+        ShutterSound::SystemDefault => tr::screenshot_output::sounds::system_default(),
+        ShutterSound::Classic => tr::screenshot_output::sounds::classic(),
+        ShutterSound::Pop => tr::screenshot_output::sounds::pop(),
+        ShutterSound::Subtle => tr::screenshot_output::sounds::subtle(),
+        ShutterSound::EightBit => tr::screenshot_output::sounds::eight_bit(),
     }
 }
 
@@ -795,6 +855,16 @@ mod tests {
         assert_eq!(quality_at(2.), MAX_JPEG_QUALITY);
         for quality in [MIN_JPEG_QUALITY, 50, 90, MAX_JPEG_QUALITY] {
             assert_eq!(quality_at(quality_fraction(quality)), quality);
+        }
+    }
+
+    #[test]
+    fn the_grid_shows_every_token_once() {
+        let mut shown: Vec<Token> = TOKEN_COLUMNS.0.iter().chain(&TOKEN_COLUMNS.1).copied().collect();
+        assert_eq!(shown.len(), Token::ALL.len());
+        shown.dedup();
+        for token in Token::ALL {
+            assert!(shown.contains(&token), "{token:?}");
         }
     }
 

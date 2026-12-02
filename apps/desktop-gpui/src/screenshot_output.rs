@@ -17,6 +17,7 @@ pub mod encode;
 pub mod naming;
 pub mod presets;
 pub mod settings;
+pub mod shutter;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -141,70 +142,8 @@ pub fn prepare_capture(bundle: &Path, info: &CaptureInfo, config: &mut ProjectCo
 /// notifications setting.
 pub fn play_capture_sound() {
     let settings = OutputSettings::load();
-    if !settings.play_sounds {
-        return;
-    }
-    match settings.shutter_sound {
-        ShutterSound::Cap => crate::app_sounds::AppSound::Notification.play(),
-        ShutterSound::System => {
-            #[cfg(target_os = "macos")]
-            if system_sound::play() {
-                return;
-            }
-            crate::app_sounds::AppSound::Notification.play();
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod system_sound {
-    use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, Bool};
-    use objc2::{class, msg_send};
-    use objc2_foundation::NSString;
-
-    const PATH: &str = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Screen Capture.aif";
-
-    pub fn available() -> bool {
-        std::path::Path::new(PATH).is_file()
-    }
-
-    /// Plays the system screenshot sound on its own thread. False when the
-    /// file is missing, so the caller can play Cap's instead.
-    pub fn play() -> bool {
-        if !available() {
-            return false;
-        }
-        std::thread::Builder::new()
-            .name("shutter-sound".into())
-            .spawn(|| unsafe {
-                let path = NSString::from_str(PATH);
-                let sound: *mut AnyObject = msg_send![class!(NSSound), alloc];
-                let sound: *mut AnyObject =
-                    msg_send![sound, initWithContentsOfFile: &*path, byReference: Bool::YES];
-                let Some(sound) = Retained::<AnyObject>::from_raw(sound) else {
-                    return;
-                };
-                let duration: f64 = msg_send![&*sound, duration];
-                let _: Bool = msg_send![&*sound, play];
-                std::thread::sleep(std::time::Duration::from_secs_f64(
-                    duration.clamp(0.1, 5.0) + 0.2,
-                ));
-                drop(sound);
-            })
-            .is_ok()
-    }
-}
-
-/// Whether this platform can play the system shutter sound.
-pub fn system_shutter_available() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        system_sound::available()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        false
+    if settings.play_sounds {
+        shutter::play(settings.shutter_sound);
     }
 }
 
