@@ -4668,7 +4668,7 @@ set_up = "Set up"
 shortcuts = "Keyboard shortcuts"
 
 [text_capture]
-capture_text = "Capture Text"
+capture_text = "Capture Text (OCR)"
 overlay_pill = "OCR"
 
 [text_capture.link]

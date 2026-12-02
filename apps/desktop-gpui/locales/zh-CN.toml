@@ -4666,7 +4666,7 @@ set_up = "设置"
 shortcuts = "键盘快捷键"
 
 [text_capture]
-capture_text = "提取文字"
+capture_text = "提取文字 (OCR)"
 overlay_pill = "OCR"
 
 [text_capture.link]

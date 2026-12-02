@@ -379,7 +379,7 @@ fn vision_reads_rendered_text_from_an_image_file() {
 fn english_strings_read_as_written() {
     use crate::i18n::tr::text_capture as t;
     for (actual, expected) in [
-        (t::capture_text(), "Capture Text"),
+        (t::capture_text(), "Capture Text (OCR)"),
         (t::overlay_pill(), "OCR"),
         (t::link::title(), "Do you want to open this link?"),
         (t::link::open(), "Open Link in Browser"),

@@ -4666,7 +4666,7 @@ set_up = "सेट करें"
 shortcuts = "कीबोर्ड शॉर्टकट"
 
 [text_capture]
-capture_text = "टेक्स्ट कैप्चर करें"
+capture_text = "टेक्स्ट कैप्चर करें (OCR)"
 overlay_pill = "OCR"
 
 [text_capture.link]

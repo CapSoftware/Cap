@@ -4666,7 +4666,7 @@ set_up = "設定"
 shortcuts = "キーボードショートカット"
 
 [text_capture]
-capture_text = "テキストを取り込む"
+capture_text = "テキストを取り込む (OCR)"
 overlay_pill = "OCR"
 
 [text_capture.link]
