@@ -143,10 +143,7 @@ impl OverlayWindow {
                 };
                 cx.defer(move |cx: &mut App| crate::screenshot::take_screenshot(target, cx));
             }
-            HudMode::Window => cx.defer(|cx: &mut App| {
-                all_in_one::end(cx);
-                app_windows::arm_screenshot_picker(TargetType::Window, cx);
-            }),
+            HudMode::Window => cx.defer(all_in_one::open_window_picker),
             HudMode::Scrolling | HudMode::Timer | HudMode::Text => {
                 let Some(hook) = all_in_one::hook(mode, cx) else {
                     return;

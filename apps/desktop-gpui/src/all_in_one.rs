@@ -577,6 +577,20 @@ pub fn escape(cx: &mut App) -> bool {
     handled
 }
 
+/// Measured on the reference: the HUD and dim go in one frame, and the window
+/// highlight lands about 216 ms later.
+pub const WINDOW_PICKER_DELAY: Duration = Duration::from_millis(160);
+
+pub fn open_window_picker(cx: &mut App) {
+    end(cx);
+    crate::app_windows::close_target_overlays(cx);
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(WINDOW_PICKER_DELAY).await;
+        cx.update(|cx| crate::app_windows::arm_screenshot_picker(TargetType::Window, cx));
+    })
+    .detach();
+}
+
 pub fn open(cx: &mut App) {
     if crate::session::RecordingSession::global(cx).read(cx).phase
         != crate::session::Phase::Idle
