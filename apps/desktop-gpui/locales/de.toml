@@ -4676,11 +4676,11 @@ self_timer_phrase = "einen Bereich zu wählen und nach dem Selbstauslöser aufzu
 self_timer_sentence = "Wählen Sie einen Bereich, er wird nach Ablauf des Selbstauslösers aufgenommen."
 
 [capture_overlay.crosshair]
-disabled = "Aus"
+disabled = "Deaktiviert"
 always = "Immer"
-hold_command = "⌘ halten"
-hold_windows = "Win halten"
-hold_super = "Super halten"
+hold_command = "Wenn ⌘ gedrückt ist"
+hold_windows = "Wenn Win gedrückt ist"
+hold_super = "Wenn Super gedrückt ist"
 
 [capture_overlay.timer]
 hint_title = "Selbstauslöser"
@@ -4696,6 +4696,8 @@ cursor_label = "Mauszeiger in Screenshots zeigen"
 cursor_description = "Nur Vollbild- und Selbstauslöser-Screenshots enthalten ihn."
 freeze_label = "Bildschirm bei Screenshots einfrieren"
 freeze_description = "Auf einem Standbild auswählen, um Hover-Zustände, Menüs oder Bewegung festzuhalten."
+coordinates_label = "Koordinaten zeigen"
+coordinates_description = "Zeigt die Position des Zeigers, bevor Sie mit der Auswahl beginnen."
 crosshair_label = "Fadenkreuz"
 crosshair_description = "Linien durch den Zeiger, während Sie einen Bereich wählen."
 magnifier_label = "Lupe zeigen"

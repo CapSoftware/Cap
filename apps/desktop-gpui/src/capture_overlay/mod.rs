@@ -36,11 +36,15 @@ const MAGNIFIER_KEY: &str = "showMagnifier";
 const FREEZE_KEY: &str = "freezeScreen";
 const TIMER_KEY: &str = "selfTimerSeconds";
 const CURSOR_KEY: &str = "showCursor";
+const COORDINATES_KEY: &str = "showCoordinates";
 const PREVIOUS_KEY: &str = "previousArea";
 
 pub const TIMER_MIN: u32 = 1;
 pub const TIMER_MAX: u32 = 99;
 pub const TIMER_DEFAULT: u32 = 5;
+/// The intervals the setting offers; any whole second from 1 to 99 is kept
+/// if one was saved some other way.
+pub const TIMER_CHOICES: [u32; 4] = [2, 5, 10, 15];
 
 /// Freezing grabs the display before the picker covers it, which needs a
 /// capture the overlay is not in yet: the same capture the picker's glass
@@ -65,7 +69,8 @@ pub enum CrosshairMode {
 }
 
 impl CrosshairMode {
-    pub const ALL: [Self; 3] = [Self::Disabled, Self::Always, Self::HoldPlatformKey];
+    /// In the order the setting lists them.
+    pub const ALL: [Self; 3] = [Self::Always, Self::HoldPlatformKey, Self::Disabled];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -113,6 +118,8 @@ pub struct CaptureSettings {
     pub freeze: bool,
     pub timer_seconds: u32,
     pub show_cursor: bool,
+    /// The pointer's coordinates beside it before a drag starts.
+    pub show_coordinates: bool,
 }
 
 impl Default for CaptureSettings {
@@ -123,6 +130,7 @@ impl Default for CaptureSettings {
             freeze: false,
             timer_seconds: TIMER_DEFAULT,
             show_cursor: false,
+            show_coordinates: false,
         }
     }
 }
@@ -149,6 +157,7 @@ impl CaptureSettings {
                 .map(|seconds| clamp_timer(seconds.min(u32::MAX as u64) as u32))
                 .unwrap_or(defaults.timer_seconds),
             show_cursor: flag(CURSOR_KEY).unwrap_or(defaults.show_cursor),
+            show_coordinates: flag(COORDINATES_KEY).unwrap_or(defaults.show_coordinates),
         }
     }
 
@@ -197,6 +206,10 @@ pub fn set_timer_seconds(seconds: u32) {
 
 pub fn set_show_cursor(enabled: bool) {
     write(CURSOR_KEY, enabled.into());
+}
+
+pub fn set_show_coordinates(enabled: bool) {
+    write(COORDINATES_KEY, enabled.into());
 }
 
 // -- Per-capture options ------------------------------------------------------
@@ -770,6 +783,20 @@ mod windows_pointer {
     }
 }
 
+/// How far a held-Space move shifts the selection for a pointer move of
+/// `delta`: all of it, short of pushing the selection off the display.
+pub fn space_move_delta(
+    rect: (f32, f32, f32, f32),
+    delta: (f32, f32),
+    display: (f32, f32),
+) -> (f32, f32) {
+    let (x, y, width, height) = rect;
+    (
+        delta.0.clamp(-x, (display.0 - x - width).max(-x)),
+        delta.1.clamp(-y, (display.1 - y - height).max(-y)),
+    )
+}
+
 // -- Geometry for the readout and the magnifier -------------------------------
 
 /// A number of points as the readout shows it: whole points, thousands
@@ -787,28 +814,45 @@ pub fn format_points(value: f32) -> String {
     out
 }
 
-/// The two lines beside the pointer: where it is before a drag, the
-/// selection's width and height during one.
-pub fn readout_lines(pointer: (f32, f32), drawn: Option<(f32, f32)>) -> (String, String) {
+/// What the pill beside the pointer reads: the selection's size while one
+/// is drawn, else the pointer's position when coordinates are on, else
+/// nothing.
+pub fn readout_label(
+    pointer: (f32, f32),
+    drawn: Option<(f32, f32)>,
+    show_coordinates: bool,
+) -> Option<String> {
     match drawn {
-        Some((width, height)) => (format_points(width), format_points(height)),
-        None => (format_points(pointer.0), format_points(pointer.1)),
+        Some((width, height)) => Some(format!(
+            "{} \u{00D7} {}",
+            format_points(width),
+            format_points(height)
+        )),
+        None => show_coordinates
+            .then(|| format!("{}, {}", format_points(pointer.0), format_points(pointer.1))),
     }
 }
 
-pub const READOUT_OFFSET: (f32, f32) = (12., 10.);
-pub const READOUT_SIZE: (f32, f32) = (52., 30.);
+pub const READOUT_OFFSET: (f32, f32) = (8., 10.);
+pub const READOUT_HEIGHT: f32 = 16.;
+const READOUT_PADDING: f32 = 5.;
+const READOUT_CHAR: f32 = 6.;
 
-/// Where the readout's top-left goes: below right of the pointer, flipped
-/// to the other side at the display's right or bottom edge.
-pub fn readout_origin(pointer: (f32, f32), display: (f32, f32)) -> (f32, f32) {
-    flip_beside(pointer, READOUT_OFFSET, READOUT_SIZE, display)
+/// The pill's width for `label`: a little generous, so it never clips.
+pub fn readout_width(label: &str) -> f32 {
+    READOUT_PADDING * 2. + label.chars().count() as f32 * READOUT_CHAR
+}
+
+/// Where the pill's top-left goes: below right of the pointer, flipped to
+/// the other side at the display's right or bottom edge.
+pub fn readout_origin(pointer: (f32, f32), width: f32, display: (f32, f32)) -> (f32, f32) {
+    flip_beside(pointer, READOUT_OFFSET, (width, READOUT_HEIGHT), display)
 }
 
 pub const LOUPE_CELLS: u32 = 13;
 pub const LOUPE_CELL: f32 = 10.;
 pub const LOUPE_SIZE: f32 = LOUPE_CELLS as f32 * LOUPE_CELL;
-pub const LOUPE_OFFSET: (f32, f32) = (16., 44.);
+pub const LOUPE_OFFSET: (f32, f32) = (8., 32.);
 
 /// Where the magnifier's top-left goes: below right of the pointer, under
 /// the readout, flipped at the display's edges.
@@ -920,26 +964,37 @@ pub fn crosshair(pointer: (f32, f32), display: (f32, f32)) -> impl IntoElement {
         )
 }
 
-/// The two-line readout beside the pointer: dark figures on a light halo so
-/// they read on any background.
-pub fn readout(pointer: (f32, f32), display: (f32, f32), lines: (String, String)) -> impl IntoElement {
-    let (x, y) = readout_origin(pointer, display);
+/// The small dark pill beside the pointer.
+pub fn readout(pointer: (f32, f32), display: (f32, f32), label: String) -> impl IntoElement {
+    let width = readout_width(&label);
+    let (x, y) = readout_origin(pointer, width, display);
     div()
         .absolute()
         .left(px(x))
         .top(px(y))
+        .h(px(READOUT_HEIGHT))
+        .px(px(READOUT_PADDING))
         .flex()
-        .flex_col()
-        .px(px(3.))
-        .py(px(1.))
-        .rounded(px(3.))
-        .bg(gpui::hsla(0., 0., 1., 0.72))
-        .text_size(px(11.))
-        .line_height(px(13.))
+        .items_center()
+        .rounded(px(4.))
+        .bg(gpui::hsla(0., 0., 0.22, 0.9))
+        .text_size(px(10.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(gpui::hsla(0., 0., 0.08, 1.))
-        .child(lines.0)
-        .child(lines.1)
+        .text_color(gpui::hsla(0., 0., 0.96, 1.))
+        .whitespace_nowrap()
+        .child(label)
+}
+
+/// A selection being drawn: a light wash over it and nothing around it, so
+/// the screen being captured stays as it is.
+pub fn drawn_selection(rect: (f32, f32, f32, f32)) -> impl IntoElement {
+    div()
+        .absolute()
+        .left(px(rect.0))
+        .top(px(rect.1))
+        .w(px(rect.2))
+        .h(px(rect.3))
+        .bg(gpui::hsla(0., 0., 0.82, 0.55))
 }
 
 /// The magnifier: `LOUPE_CELLS` square pixels of `image` around the pixel

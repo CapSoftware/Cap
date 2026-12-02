@@ -18,6 +18,7 @@ fn nothing_saved_means_every_capture_setting_is_off_and_the_timer_is_five_second
     assert_eq!(settings, CaptureSettings::default());
     assert_eq!(settings.crosshair, CrosshairMode::Disabled);
     assert!(!settings.magnifier && !settings.freeze && !settings.show_cursor);
+    assert!(!settings.show_coordinates);
     assert_eq!(settings.timer_seconds, 5);
     assert!(!settings.magnifier_enabled());
     assert!(!settings.freeze_enabled());
@@ -32,9 +33,11 @@ fn saved_capture_settings_read_back_and_bad_values_fall_back() {
         "freezeScreen": true,
         "selfTimerSeconds": 12,
         "showCursor": true,
+        "showCoordinates": true,
     })));
     assert_eq!(settings.crosshair, CrosshairMode::HoldPlatformKey);
     assert!(settings.magnifier && settings.freeze && settings.show_cursor);
+    assert!(settings.show_coordinates);
     assert_eq!(settings.timer_seconds, 12);
     assert_eq!(settings.magnifier_enabled(), MAGNIFIER_SUPPORTED);
     assert_eq!(settings.freeze_enabled(), FREEZE_SUPPORTED);
@@ -112,38 +115,61 @@ fn readout_numbers_group_thousands_with_a_narrow_space() {
 }
 
 #[test]
-fn the_readout_shows_the_pointer_then_the_selection_size() {
+fn the_pill_shows_the_size_while_drawing_and_coordinates_only_when_asked() {
     assert_eq!(
-        readout_lines((1044., 320.), None),
-        ("1\u{202F}044".to_string(), "320".to_string())
+        readout_label((1044., 320.), Some((255.2, 190.)), false),
+        Some("255 \u{00D7} 190".to_string())
     );
     assert_eq!(
-        readout_lines((1044., 320.), Some((91.2, 55.))),
-        ("91".to_string(), "55".to_string())
+        readout_label((1044., 320.), Some((1280., 720.)), true),
+        Some("1\u{202F}280 \u{00D7} 720".to_string())
+    );
+    assert_eq!(readout_label((1044., 320.), None, false), None);
+    assert_eq!(
+        readout_label((1044., 320.), None, true),
+        Some("1\u{202F}044, 320".to_string())
     );
 }
 
 #[test]
-fn the_readout_sits_below_right_and_flips_at_the_edges() {
+fn the_pill_sits_below_right_and_flips_at_the_edges() {
     let display = (1512., 982.);
-    assert_eq!(readout_origin((100., 100.), display), (112., 110.));
-    let (x, y) = readout_origin((1500., 970.), display);
-    assert_eq!(x, 1500. - READOUT_OFFSET.0 - READOUT_SIZE.0);
-    assert_eq!(y, 970. - READOUT_OFFSET.1 - READOUT_SIZE.1);
+    let width = readout_width("255 \u{00D7} 190");
+    assert!(width >= 9. * 5.);
+    assert_eq!(readout_origin((100., 100.), width, display), (108., 110.));
+    let (x, y) = readout_origin((1500., 975.), width, display);
+    assert_eq!(x, 1500. - READOUT_OFFSET.0 - width);
+    assert_eq!(y, 975. - READOUT_OFFSET.1 - READOUT_HEIGHT);
     // Never off the top-left either.
-    assert_eq!(readout_origin((0., 0.), (40., 30.)), (0., 0.));
+    assert_eq!(readout_origin((0., 0.), 60., (40., 20.)), (0., 0.));
 }
 
 #[test]
 fn the_magnifier_sits_below_right_and_flips_at_the_edges() {
     let display = (1512., 982.);
-    assert_eq!(loupe_origin((100., 100.), display), (116., 144.));
+    assert_eq!(loupe_origin((100., 100.), display), (108., 132.));
     let (x, y) = loupe_origin((1450., 900.), display);
     assert!(x + LOUPE_SIZE <= 1450.);
     assert!(y + LOUPE_SIZE <= 900.);
     let (x, y) = loupe_origin((1450., 100.), display);
     assert!(x + LOUPE_SIZE <= 1450.);
-    assert_eq!(y, 144.);
+    assert_eq!(y, 132.);
+}
+
+#[test]
+fn holding_space_moves_the_selection_but_never_off_the_display() {
+    let display = (1000., 800.);
+    assert_eq!(space_move_delta((100., 100., 200., 100.), (30., -20.), display), (30., -20.));
+    assert_eq!(
+        space_move_delta((100., 100., 200., 100.), (-500., -500.), display),
+        (-100., -100.)
+    );
+    assert_eq!(
+        space_move_delta((700., 600., 200., 100.), (500., 500.), display),
+        (100., 100.)
+    );
+    // A selection as big as the display cannot move.
+    assert_eq!(space_move_delta((0., 0., 1000., 800.), (10., 10.), display), (0., 0.));
 }
 
 #[test]
@@ -413,7 +439,10 @@ fn the_cursor_is_drawn_at_its_hotspot_at_capture_scale() {
 fn capture_strings_read_as_written_in_english() {
     assert_eq!(tr::capture_overlay::action::previous_area(), "Capture Previous Area");
     assert_eq!(tr::capture_overlay::action::self_timer(), "Self-Timer");
-    assert_eq!(tr::capture_overlay::crosshair::hold_command(), "Hold ⌘");
+    assert_eq!(
+        tr::capture_overlay::crosshair::hold_command(),
+        "When ⌘ is pressed"
+    );
     assert_eq!(tr::capture_overlay::settings::timer_value(5), "5 s");
     assert_eq!(
         tr::capture_overlay::settings::freeze_label(),

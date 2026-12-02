@@ -1587,6 +1587,9 @@ pub struct OverlayWindow {
     /// the screenshot picker's crosshair, readout and magnifier.
     pointer: Option<(f32, f32)>,
     pointer_modifiers: gpui::Modifiers,
+    /// Space held while drawing a screenshot area: the selection follows
+    /// the pointer from here instead of growing.
+    space_move: Option<(f32, f32)>,
     _main_subscription: Option<gpui::Subscription>,
 }
 
@@ -1769,6 +1772,7 @@ impl OverlayWindow {
             selection_hint_redraw: None,
             pointer: None,
             pointer_modifiers: gpui::Modifiers::default(),
+            space_move: None,
             _main_subscription: main_subscription,
         }
     }
@@ -2225,6 +2229,11 @@ impl Render for OverlayWindow {
             .id("overlay-root")
             .track_focus(&self.focus)
             .key_context("TargetSelectOverlay")
+            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _window, _cx| {
+                if event.keystroke.key == "space" {
+                    this.space_move = None;
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if let Some(menu) = &mut this.countdown_menu {
                     match menu.on_key(&event.keystroke.key) {
@@ -3933,8 +3942,15 @@ impl OverlayWindow {
         }
 
         // The occluder: four `bg-black/45` rectangles around the crop (one
-        // full-screen rectangle while nothing is drawn).
-        let dim: Hsla = gpui::hsla(0., 0., 0., 0.45);
+        // full-screen rectangle while nothing is drawn). The screenshot
+        // picker leaves the screen undimmed.
+        let shot = self.screenshot_aids(cx);
+        let drawing_shot = shot && matches!(self.drag, Some(AreaDrag::Draw { .. }));
+        let dim: Hsla = if shot {
+            gpui::transparent_black()
+        } else {
+            gpui::hsla(0., 0., 0., 0.45)
+        };
         root = match shown {
             None => root.child(div().absolute().inset_0().bg(dim)),
             Some(crop) => root
@@ -3977,11 +3993,21 @@ impl OverlayWindow {
         };
 
         if let Some(shown) = shown {
-            root = root.child(self.render_crop_region(shown, editable));
-            if interactive && self.drag.is_some() {
-                root = root.child(render_thirds(shown));
-                if !(self.screenshot_aids(cx) && matches!(self.drag, Some(AreaDrag::Draw { .. }))) {
-                    root = root.child(self.render_area_size(shown));
+            if drawing_shot {
+                // Drawn the way the screenshot picker draws it; its size is
+                // in the pill by the pointer.
+                root = root.child(crate::capture_overlay::drawn_selection((
+                    shown.x,
+                    shown.y,
+                    shown.width,
+                    shown.height,
+                )));
+            } else {
+                root = root.child(self.render_crop_region(shown, editable));
+                if interactive && self.drag.is_some() {
+                    root = root
+                        .child(render_thirds(shown))
+                        .child(self.render_area_size(shown));
                 }
             }
             if interactive && self.area_locked {
@@ -4725,6 +4751,12 @@ impl OverlayWindow {
         let key = keystroke.key.as_str();
         if self.screenshot_aids(cx) && crate::capture_overlay::countdown(cx).is_none() {
             let drawing = matches!(self.drag, Some(AreaDrag::Draw { .. }));
+            if key == "space" && drawing {
+                if self.space_move.is_none() {
+                    self.space_move = self.pointer;
+                }
+                return true;
+            }
             match crate::capture_overlay::picker_key(
                 key,
                 &keystroke.modifiers,
@@ -5491,9 +5523,30 @@ impl OverlayWindow {
         if self.recording_area {
             return;
         }
-        let Some(drag) = &self.drag else { return };
         let x = f32::from(position.x).clamp(0., self.display_size.0);
         let y = f32::from(position.y).clamp(0., self.display_size.1);
+        let drawing = matches!(self.drag, Some(AreaDrag::Draw { .. }));
+        if let (true, Some(last), Some(crop)) = (drawing, self.space_move, self.crop) {
+            let (dx, dy) = crate::capture_overlay::space_move_delta(
+                (crop.x, crop.y, crop.width, crop.height),
+                (x - last.0, y - last.1),
+                self.display_size,
+            );
+            if let Some(AreaDrag::Draw { anchor, .. }) = &mut self.drag {
+                anchor.0 += dx;
+                anchor.1 += dy;
+            }
+            self.crop = Some(AreaRect {
+                x: crop.x + dx,
+                y: crop.y + dy,
+                ..crop
+            });
+            self.space_move = Some((x, y));
+            self.snap_guides.clear();
+            cx.notify();
+            return;
+        }
+        let Some(drag) = &self.drag else { return };
 
         // ⌥ while drawing a screenshot area keeps it square.
         let square = self.pointer_modifiers.alt
@@ -5623,6 +5676,7 @@ impl OverlayWindow {
             return;
         }
         self.area_mouse_move(position, free, cx);
+        self.space_move = None;
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -5713,14 +5767,11 @@ impl OverlayWindow {
             Some(AreaDrag::Draw { .. }) => self.crop.map(|crop| (crop.width, crop.height)),
             _ => None,
         };
-        aids.push(
-            crate::capture_overlay::readout(
-                pointer,
-                display,
-                crate::capture_overlay::readout_lines(pointer, drawn),
-            )
-            .into_any_element(),
-        );
+        if let Some(label) =
+            crate::capture_overlay::readout_label(pointer, drawn, settings.show_coordinates)
+        {
+            aids.push(crate::capture_overlay::readout(pointer, display, label).into_any_element());
+        }
         if crosshair
             && settings.magnifier_enabled()
             && let Some(image) = self.frozen_frame(cx).or_else(|| self.backdrop.image())

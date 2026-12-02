@@ -4678,9 +4678,9 @@ self_timer_sentence = "क्षेत्र चुनें, सेल्फ़
 [capture_overlay.crosshair]
 disabled = "बंद"
 always = "हमेशा"
-hold_command = "⌘ दबाए रखें"
-hold_windows = "Win दबाए रखें"
-hold_super = "Super दबाए रखें"
+hold_command = "⌘ दबाने पर"
+hold_windows = "Win दबाने पर"
+hold_super = "Super दबाने पर"
 
 [capture_overlay.timer]
 hint_title = "सेल्फ़-टाइमर"
@@ -4696,6 +4696,8 @@ cursor_label = "स्क्रीनशॉट में कर्सर दि�
 cursor_description = "केवल फ़ुल-स्क्रीन और सेल्फ़-टाइमर स्क्रीनशॉट में शामिल होता है।"
 freeze_label = "स्क्रीनशॉट लेते समय स्क्रीन रोकें"
 freeze_description = "होवर, मेन्यू या चलती सामग्री पकड़ने के लिए स्थिर स्क्रीन पर चुनें।"
+coordinates_label = "निर्देशांक दिखाएँ"
+coordinates_description = "चुनना शुरू करने से पहले पॉइंटर की स्थिति दिखाता है।"
 crosshair_label = "क्रॉसहेयर"
 crosshair_description = "क्षेत्र चुनते समय पॉइंटर से गुजरती रेखाएँ।"
 magnifier_label = "मैग्निफ़ायर दिखाएँ"
