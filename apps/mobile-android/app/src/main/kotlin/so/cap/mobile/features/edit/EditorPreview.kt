@@ -11,10 +11,12 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
@@ -33,13 +35,23 @@ class EditorPreview(
     context: Context,
     client: OkHttpClient,
     private val url: String,
-    private val model: EditorModel,
-) {
-    private val factory = DefaultMediaSourceFactory(OkHttpDataSource.Factory(client))
+    private val listener: PreviewListener,
+    duration: Double,
+    private val cameraUrl: String? = null,
+    private val cameraOffset: Double = 0.0,
+) : PreviewPlayback {
+    private val factory =
+        DefaultMediaSourceFactory(
+            DefaultDataSource.Factory(context, OkHttpDataSource.Factory(client))
+        )
 
     val player: ExoPlayer = ExoPlayer.Builder(context).setMediaSourceFactory(factory).build()
 
     val sourcePlayer: ExoPlayer = ExoPlayer.Builder(context).setMediaSourceFactory(factory).build()
+
+    val cameraPlayer: ExoPlayer? = cameraUrl?.let {
+        ExoPlayer.Builder(context).setMediaSourceFactory(factory).build().apply { volume = 0f }
+    }
 
     var videoAspect by mutableFloatStateOf(9f / 16f)
         private set
@@ -51,7 +63,7 @@ class EditorPreview(
         Filmstrip(
             client,
             url,
-            model.state.duration,
+            duration,
             (THUMBNAIL_DP * context.resources.displayMetrics.density).roundToInt(),
             scope,
         )
@@ -65,22 +77,23 @@ class EditorPreview(
                     if (!playing) return
                     ticker = scope.launch {
                         while (isActive) {
-                            model.played(outputTime)
+                            listener.played(outputTime)
+                            followCamera()
                             delay(TICK_MILLIS)
                         }
                     }
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_ENDED) model.ended()
+                    if (playbackState == Player.STATE_ENDED) listener.ended()
                 }
 
                 override fun onRenderedFirstFrame() {
-                    model.previewShown()
+                    listener.previewShown()
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    model.previewFailed()
+                    listener.previewFailed()
                 }
 
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -100,60 +113,89 @@ class EditorPreview(
             shown.outputStarts.getOrElse(player.currentMediaItemIndex) { 0.0 } +
                 player.currentPosition / 1000.0
 
-    fun show(timeline: EditTimeline, output: Double) {
+    override fun show(timeline: EditTimeline, output: Double) {
         val (index, offset) = timeline.locate(output) ?: return
         shown = timeline
-        val items =
-            timeline.clips.map { clip ->
-                val end =
-                    if (clip.end >= timeline.sourceDuration) C.TIME_END_OF_SOURCE
-                    else millis(clip.end)
-                MediaItem.Builder()
-                    .setUri(url)
-                    .setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(millis(clip.start))
-                            .setEndPositionMs(end)
-                            .build()
-                    )
-                    .build()
-            }
         player.setSeekParameters(SeekParameters.EXACT)
-        player.setMediaItems(items, index, millis(offset))
+        player.setMediaItems(clipped(timeline, url, 0.0), index, millis(offset))
         player.prepare()
+        cameraPlayer?.let { camera ->
+            camera.setSeekParameters(SeekParameters.EXACT)
+            camera.setMediaItems(
+                clipped(timeline, cameraUrl ?: url, cameraOffset),
+                index,
+                millis(offset),
+            )
+            camera.prepare()
+        }
     }
 
-    fun seek(output: Double, exact: Boolean) {
+    private fun clipped(timeline: EditTimeline, uri: String, shift: Double): List<MediaItem> =
+        timeline.clips.map { clip ->
+            val end =
+                if (clip.end >= timeline.sourceDuration) C.TIME_END_OF_SOURCE
+                else millis(maxOf(0.0, clip.end - shift))
+            MediaItem.Builder()
+                .setUri(uri)
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(millis(maxOf(0.0, clip.start - shift)))
+                        .setEndPositionMs(end)
+                        .build()
+                )
+                .build()
+        }
+
+    override fun seek(output: Double, exact: Boolean) {
         val (index, offset) = shown.locate(output) ?: return
-        player.setSeekParameters(if (exact) SeekParameters.EXACT else SeekParameters.PREVIOUS_SYNC)
+        val parameters = if (exact) SeekParameters.EXACT else SeekParameters.PREVIOUS_SYNC
+        player.setSeekParameters(parameters)
         player.seekTo(index, millis(offset))
+        cameraPlayer?.let { camera ->
+            camera.setSeekParameters(parameters)
+            camera.seekTo(index, millis(offset))
+        }
     }
 
-    fun seekSource(time: Double, exact: Boolean) {
+    override fun seekSource(time: Double, exact: Boolean) {
         sourcePlayer.setSeekParameters(
             if (exact) SeekParameters.EXACT else SeekParameters.PREVIOUS_SYNC
         )
         sourcePlayer.seekTo(millis(time))
     }
 
-    fun play() {
+    override fun play() {
         player.play()
+        cameraPlayer?.play()
     }
 
-    fun pause() {
+    override fun pause() {
         player.pause()
+        cameraPlayer?.pause()
+    }
+
+    private fun followCamera() {
+        val camera = cameraPlayer ?: return
+        if (
+            camera.currentMediaItemIndex != player.currentMediaItemIndex ||
+                abs(camera.currentPosition - player.currentPosition) > CAMERA_DRIFT_MILLIS
+        ) {
+            camera.seekTo(player.currentMediaItemIndex, player.currentPosition)
+        }
     }
 
     fun release() {
         scope.cancel()
         player.release()
         sourcePlayer.release()
+        cameraPlayer?.release()
     }
 
     private fun millis(seconds: Double): Long = (seconds * 1000).roundToLong()
 
     private companion object {
         const val TICK_MILLIS = 33L
+        const val CAMERA_DRIFT_MILLIS = 120L
         const val THUMBNAIL_DP = 96
         const val MIN_ASPECT = 0.4f
         const val MAX_ASPECT = 2.4f

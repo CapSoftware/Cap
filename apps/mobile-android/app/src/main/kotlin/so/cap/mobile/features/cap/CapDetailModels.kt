@@ -127,7 +127,7 @@ class CapDetailModels(
         editors[id.rawValue] = entry
         scope.launch {
             val url = snapshotFlow { model.source }.filterNotNull().first()
-            val preview = EditorPreview(application, media, url, model)
+            val preview = EditorPreview(application, media, url, model, model.state.duration)
             entry.preview = preview
             model.preview = preview
         }

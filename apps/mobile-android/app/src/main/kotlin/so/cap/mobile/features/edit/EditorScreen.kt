@@ -259,11 +259,21 @@ private fun EditorContent(model: EditorModel, preview: EditorPreview?, onRestore
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     HistoryTools(model)
-                    EditorTimeline(model, preview, Modifier.weight(1f).padding(horizontal = 6.dp))
+                    EditorTimeline(
+                        model,
+                        preview?.filmstrip,
+                        preview?.videoAspect ?: (9f / 16f),
+                        Modifier.weight(1f).padding(horizontal = 6.dp),
+                    )
                     ClipTools(model, onRestore)
                 }
             } else {
-                EditorTimeline(model, preview, Modifier.padding(horizontal = 15.dp))
+                EditorTimeline(
+                    model,
+                    preview?.filmstrip,
+                    preview?.videoAspect ?: (9f / 16f),
+                    Modifier.padding(horizontal = 15.dp),
+                )
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = CapTheme.spacing),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),

@@ -27,7 +27,7 @@ class EditorModel(
     val state: CapEditState,
     private val api: CapApi,
     private val scope: CoroutineScope,
-) {
+) : TimelineEditing, PreviewListener {
     enum class Leaving {
         Now,
         AskFirst,
@@ -51,19 +51,19 @@ class EditorModel(
     var history by mutableStateOf(EditHistory(EditTimeline(state.duration)))
         private set
 
-    val timeline: EditTimeline
+    override val timeline: EditTimeline
         get() = history.timeline
 
-    var outputTime by mutableDoubleStateOf(0.0)
+    override var outputTime by mutableDoubleStateOf(0.0)
         private set
 
-    var isPlaying by mutableStateOf(false)
+    override var isPlaying by mutableStateOf(false)
         private set
 
-    var previewUnavailable by mutableStateOf(false)
+    override var previewUnavailable by mutableStateOf(false)
         private set
 
-    var selectedClip: Int? by mutableStateOf(null)
+    override var selectedClip: Int? by mutableStateOf(null)
 
     var isSaving by mutableStateOf(false)
         private set
@@ -76,7 +76,7 @@ class EditorModel(
     var isScrubbing by mutableStateOf(false)
         private set
 
-    var isTrimming by mutableStateOf(false)
+    override var isTrimming by mutableStateOf(false)
         private set
 
     var showsSource by mutableStateOf(false)
@@ -87,10 +87,10 @@ class EditorModel(
 
     private var settling: Job? = null
 
-    val displayedTimeline: EditTimeline
+    override val displayedTimeline: EditTimeline
         get() = trimPreview ?: timeline
 
-    val activeClip: Int?
+    override val activeClip: Int?
         get() {
             selectedClip
                 ?.takeIf { it in timeline.clips.indices }
@@ -100,7 +100,7 @@ class EditorModel(
             return if (timeline.clips.size == 1) 0 else null
         }
 
-    val playheadSource: Double
+    override val playheadSource: Double
         get() = displayedTimeline.sourceTime(outputTime)
 
     val canUndo: Boolean
@@ -166,27 +166,27 @@ class EditorModel(
         return SafeUrl.media(api.download(capId).url, api.environment)
     }
 
-    fun previewFailed() {
+    override fun previewFailed() {
         isPlaying = false
         previewUnavailable = true
     }
 
-    fun previewShown() {
+    override fun previewShown() {
         previewUnavailable = false
         if (!isTrimming) showsSource = false
     }
 
-    fun played(output: Double) {
+    override fun played(output: Double) {
         if (isScrubbing || isTrimming) return
         outputTime = output.coerceIn(0.0, timeline.outputDuration)
     }
 
-    fun ended() {
+    override fun ended() {
         isPlaying = false
         outputTime = timeline.outputDuration
     }
 
-    fun togglePlay() {
+    override fun togglePlay() {
         if (isPlaying) {
             preview?.pause()
             isPlaying = false
@@ -202,32 +202,32 @@ class EditorModel(
         preview?.seek(outputTime, exact = true)
     }
 
-    fun seekSource(time: Double) = seek(timeline.outputTime(time))
+    override fun seekSource(time: Double) = seek(timeline.outputTime(time))
 
-    fun select(index: Int?) {
+    override fun select(index: Int?) {
         selectedClip = if (selectedClip == index) null else index
     }
 
-    fun beginScrub() {
+    override fun beginScrub() {
         isScrubbing = true
         if (!isPlaying) return
         preview?.pause()
         isPlaying = false
     }
 
-    fun scrubSource(time: Double) {
+    override fun scrubSource(time: Double) {
         outputTime = timeline.outputTime(time).coerceIn(0.0, timeline.outputDuration)
         preview?.seek(outputTime, exact = false)
         settle { preview?.seek(outputTime, exact = true) }
     }
 
-    fun endScrub() {
+    override fun endScrub() {
         isScrubbing = false
         settling?.cancel()
         preview?.seek(outputTime, exact = true)
     }
 
-    fun beginTrim() {
+    override fun beginTrim() {
         if (isPlaying) {
             preview?.pause()
             isPlaying = false
@@ -238,7 +238,7 @@ class EditorModel(
         trimPreview = timeline
     }
 
-    fun trim(index: Int, edge: TrimEdge, source: Double) {
+    override fun trim(index: Int, edge: TrimEdge, source: Double) {
         val next =
             if (edge == TrimEdge.START) timeline.trimmingStart(index, source)
             else timeline.trimmingEnd(index, source)
@@ -249,7 +249,7 @@ class EditorModel(
         settle { preview?.seekSource(shown, exact = true) }
     }
 
-    fun endTrim(index: Int, edge: TrimEdge) {
+    override fun endTrim(index: Int, edge: TrimEdge) {
         settling?.cancel()
         isTrimming = false
         val next = trimPreview

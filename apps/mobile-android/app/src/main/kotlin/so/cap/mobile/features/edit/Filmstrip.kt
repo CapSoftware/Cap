@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -97,7 +98,8 @@ class Filmstrip(
         withContext(Dispatchers.IO) {
             val retriever = MediaMetadataRetriever()
             try {
-                retriever.setDataSource(HttpMediaSource(client, url))
+                if (url.startsWith("file:")) retriever.setDataSource(url.toUri().path)
+                else retriever.setDataSource(HttpMediaSource(client, url))
                 times.forEachIndexed { index, time ->
                     ensureActive()
                     val frame =
