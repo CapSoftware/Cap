@@ -31,12 +31,7 @@ import { GET } from "@/app/api/notifications/route";
 const createdAt = "2026-11-01 10:00:00";
 
 function rowsFor(query: string) {
-	if (query.includes("COUNT(*)"))
-		return [
-			["comment", 2],
-			["view", 1],
-			["anon_view", 3],
-		];
+	expect(query).toContain("left join");
 	return [
 		[
 			"notification-1",
@@ -68,24 +63,14 @@ function rowsFor(query: string) {
 beforeEach(() => mocks.query.mockReset());
 
 describe("GET /api/notifications", () => {
-	it("issues the list and count queries in one round trip", async () => {
-		const pending: Array<() => void> = [];
-		const bothIssued = Promise.withResolvers<void>();
-		mocks.query.mockImplementation(
-			(query: string) =>
-				new Promise((resolve) => {
-					pending.push(() => resolve({ rows: rowsFor(query) }));
-					if (pending.length === 2) bothIssued.resolve();
-				}),
-		);
+	it("builds the list and counts from the same joined rows", async () => {
+		mocks.query.mockImplementation(async (query: string) => ({
+			rows: rowsFor(query),
+		}));
+		const body = await (await GET()).json();
 
-		const response = GET();
-		await bothIssued.promise;
-		for (const release of pending.splice(0)) release();
-		const body = await (await response).json();
-
-		expect(mocks.query).toHaveBeenCalledTimes(2);
-		expect(body.count).toEqual({ view: 4, comment: 2, reply: 0, reaction: 0 });
+		expect(mocks.query).toHaveBeenCalledTimes(1);
+		expect(body.count).toEqual({ view: 1, comment: 1, reply: 0, reaction: 0 });
 		expect(body.notifications).toEqual([
 			expect.objectContaining({
 				id: "notification-1",
