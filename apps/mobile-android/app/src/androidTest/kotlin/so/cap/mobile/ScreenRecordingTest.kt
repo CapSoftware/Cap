@@ -33,6 +33,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.DeepLink
+import so.cap.mobile.app.LiveKind
+import so.cap.mobile.app.LivePhase
+import so.cap.mobile.app.LiveState
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 
@@ -130,6 +133,45 @@ class ScreenRecordingTest {
         runBlocking { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
 
         assertTrue(device.wait(Until.hasObject(By.pkg(app.packageName).depth(0)), WAIT_MILLIS))
+    }
+
+    @Test
+    fun tappingTheNotificationStopsTheRecordingWhileOtherCapNotificationsShow() {
+        val others = listOf("other-1", "other-2", "other-3")
+        for (tag in others) {
+            app.services.notifications.post(
+                tag,
+                app.services.notifications.upload(
+                    tag,
+                    LiveKind.Video,
+                    LiveState(LivePhase.Done),
+                    stale = false,
+                ),
+            )
+        }
+        try {
+            relay.createsRecordings = true
+            compose.onNode(hasContentDescription("Start recording")).performClick()
+            acceptCaptureConsent()
+            runBlocking {
+                ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+            }
+            device.pressHome()
+            device.openNotification()
+            val notification = device.wait(Until.findObject(By.text(RECORDING)), WAIT_MILLIS)
+            assertNotNull(notification)
+            notification.click()
+
+            assertNotNull(
+                runBlocking {
+                    withTimeoutOrNull(WAIT_MILLIS) {
+                        ScreenRecordingService.current.first { it == ScreenRecordingState.Idle }
+                    }
+                }
+            )
+        } finally {
+            others.forEach(app.services.notifications::cancel)
+        }
     }
 
     @Test

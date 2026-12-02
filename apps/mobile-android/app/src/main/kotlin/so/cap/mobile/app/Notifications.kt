@@ -58,6 +58,7 @@ class Notifications(private val context: Context) {
             )
             .setContentText(RecordingCopy.detail(stopping))
             .setOngoing(true)
+            .setGroup(RECORDING)
             .setShowWhen(true)
             .setWhen(startedAtMillis)
             .setUsesChronometer(true)
