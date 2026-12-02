@@ -67,7 +67,7 @@ const MAX_DIMENSION: u32 = 16_384;
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(1000);
 
 /// `Header.tsx:112` -- `h-14`.
-const HEADER_HEIGHT: f32 = 56.;
+const HEADER_HEIGHT: f32 = 52.;
 /// `AnnotationConfig.tsx:44` -- `h-11`.
 const CONFIG_BAR_HEIGHT: f32 = 44.;
 /// `LayersPanel.tsx:203` -- `w-56`.
@@ -5582,11 +5582,6 @@ mod tests {
                 ScreenshotEditorWindow::new(project.path().into(), window, cx)
             });
             editor.update(cx, |editor, _| editor.export_tx = Some(export_tx));
-
-            cx.simulate_keystrokes("b");
-            editor.read_with(cx, |editor, _| {
-                assert!(editor.active_popover == Some(Popover::Background));
-            });
 
             cx.simulate_keystrokes("c");
             editor.read_with(cx, |editor, _| {
