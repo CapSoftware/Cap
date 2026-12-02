@@ -120,9 +120,8 @@ pub fn begin_capture(cx: &mut App) -> Option<flume::Receiver<()>> {
 
 /// The screenshot from [`begin_capture`] is done, or failed.
 pub fn end_capture(cx: &mut App) {
-    if let Some(state) = cx.try_global_mut::<DesktopIcons>() {
-        state.captures_in_flight = state.captures_in_flight.saturating_sub(1);
-    }
+    let state = state(cx);
+    state.captures_in_flight = state.captures_in_flight.saturating_sub(1);
     release_if_done(cx);
 }
 
@@ -131,9 +130,7 @@ fn release_if_done(cx: &mut App) {
         .global::<crate::app_windows::AppWindows>()
         .overlays
         .is_empty();
-    let Some(state) = cx.try_global_mut::<DesktopIcons>() else {
-        return;
-    };
+    let state = state(cx);
     if state.for_capture && state.captures_in_flight == 0 && !picker_open {
         state.for_capture = false;
         apply(cx);
@@ -347,7 +344,7 @@ impl gpui::Render for IconCover {
     ) -> impl gpui::IntoElement {
         use gpui::{
             InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _,
-            Styled as _,
+            Styled as _, StyledImage as _,
         };
 
         gpui::div()
