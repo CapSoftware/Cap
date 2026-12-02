@@ -23,7 +23,6 @@ const WALLPAPERS: [&str; 4] = [
     "macOS/sequoia-dark",
 ];
 
-/// How many of the editor's gradients are offered.
 const GRADIENTS: usize = 6;
 
 impl BackgroundPreset {
@@ -57,8 +56,6 @@ impl BackgroundPreset {
         }
     }
 
-    /// The background this preset paints, or `None` when its wallpaper file
-    /// is missing from this install.
     pub fn source(self) -> Option<BackgroundSource> {
         match self {
             Self::Wallpaper(name) => Some(BackgroundSource::Wallpaper {

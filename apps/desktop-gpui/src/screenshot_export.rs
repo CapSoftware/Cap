@@ -344,8 +344,6 @@ pub fn encode_for_copy(out: &Composited, config: &ProjectConfiguration) -> Resul
     }
 }
 
-/// The pixels Copy puts on the clipboard, by the same rule as
-/// [`encode_for_copy`].
 pub fn for_copy(out: Composited, config: &ProjectConfiguration) -> Composited {
     if has_no_visible_background(&config.background.source) || pixels::is_opaque(&out.rgba) {
         out

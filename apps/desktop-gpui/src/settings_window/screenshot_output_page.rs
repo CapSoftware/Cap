@@ -45,6 +45,8 @@ struct NameSheet {
     remove_illegal: bool,
     use_utc: bool,
     start: u64,
+    start_changed: bool,
+    marked: Option<std::ops::Range<usize>>,
 }
 
 impl NameSheet {
@@ -54,16 +56,21 @@ impl NameSheet {
             remove_illegal: settings.remove_illegal,
             use_utc: settings.use_utc,
             start: settings.increment_start,
+            start_changed: false,
+            marked: None,
         }
     }
 
-    /// The settings the preview shows: the stored ones with the draft on top.
     fn preview_settings(&self, stored: &OutputSettings) -> OutputSettings {
         OutputSettings {
             file_name_template: self.edit.text.clone(),
             remove_illegal: self.remove_illegal,
             use_utc: self.use_utc,
-            increment_next: self.start,
+            increment_next: if self.start_changed {
+                self.start
+            } else {
+                stored.increment_next
+            },
             ..stored.clone()
         }
     }
@@ -82,8 +89,11 @@ impl OutputPageState {
                 return;
             }
             let text = input.read(cx).text().trim().to_string();
-            if let (Some(sheet), Ok(start)) = (this.output.sheet.as_mut(), text.parse::<u64>()) {
+            if let (Some(sheet), Ok(start)) = (this.output.sheet.as_mut(), text.parse::<u64>())
+                && start != sheet.start
+            {
                 sheet.start = start;
+                sheet.start_changed = true;
                 cx.notify();
             }
         })];
@@ -99,11 +109,9 @@ impl OutputPageState {
     }
 }
 
-/// What a chip carries while it is dragged onto the name field.
 #[derive(Clone)]
 struct TokenDrag {
     token: Token,
-    /// Set when the chip is dragged out of the field itself.
     from: Option<std::ops::Range<usize>>,
 }
 
@@ -119,8 +127,6 @@ impl Render for TokenDragPreview {
     }
 }
 
-/// A token chip: 15 pt tall, square-ish corners, 12 pt text, 16 pt side
-/// padding.
 fn chip_body(label: SharedString, bg: Hsla, text: Hsla) -> gpui::Div {
     div()
         .h(px(15.))
@@ -143,7 +149,6 @@ fn chip_fill(theme: &crate::theme::Theme) -> Hsla {
     }
 }
 
-/// The token grid's two columns.
 const TOKEN_COLUMNS: ([Token; 7], [Token; 6]) = (
     [
         Token::Year,
@@ -223,7 +228,7 @@ impl SettingsWindow {
             };
             keys::set(keys::REMOVE_ILLEGAL, Value::from(sheet.remove_illegal));
             keys::set(keys::USE_UTC, Value::from(sheet.use_utc));
-            if sheet.start != self.output.settings.increment_start {
+            if sheet.start_changed {
                 keys::set(keys::INCREMENT_START, Value::from(sheet.start));
                 keys::set(keys::INCREMENT_NEXT, Value::from(sheet.start));
             }
@@ -246,51 +251,50 @@ impl SettingsWindow {
             sheet.remove_illegal = defaults.remove_illegal;
             sheet.use_utc = defaults.use_utc;
             sheet.start = defaults.increment_start;
+            sheet.start_changed = true;
         });
         self.output.start_input.update(cx, |input, cx| {
             input.set_text(defaults.increment_start.to_string(), cx)
         });
     }
 
-    /// Keys in the name field: typing, the caret, Backspace and Delete over
-    /// whole tokens, paste, Return for OK and Escape for Cancel.
-    fn name_field_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+    /// The keys the field handles itself because they act on whole tokens.
+    /// Text, including composed text and dictation, comes in through the
+    /// input handler below instead.
+    fn name_field_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let keystroke = &event.keystroke;
         let command = keystroke.modifiers.platform || keystroke.modifiers.control;
+        let composing = self
+            .output
+            .sheet
+            .as_ref()
+            .is_some_and(|sheet| sheet.marked.is_some());
+        if composing {
+            return false;
+        }
         match keystroke.key.as_str() {
-            "enter" => return self.close_name_sheet(true, cx),
-            "escape" => return self.close_name_sheet(false, cx),
-            "backspace" => return self.sheet_edit(cx, |sheet| sheet.edit.backspace()),
-            "delete" => return self.sheet_edit(cx, |sheet| sheet.edit.delete_forward()),
-            "left" => return self.sheet_edit(cx, |sheet| sheet.edit.left()),
-            "right" => return self.sheet_edit(cx, |sheet| sheet.edit.right()),
-            "home" | "up" => return self.sheet_edit(cx, |sheet| sheet.edit.home()),
-            "end" | "down" => return self.sheet_edit(cx, |sheet| sheet.edit.end()),
+            "enter" => self.close_name_sheet(true, cx),
+            "escape" => self.close_name_sheet(false, cx),
+            "backspace" => self.sheet_edit(cx, |sheet| sheet.edit.backspace()),
+            "delete" => self.sheet_edit(cx, |sheet| sheet.edit.delete_forward()),
+            "left" => self.sheet_edit(cx, |sheet| sheet.edit.left()),
+            "right" => self.sheet_edit(cx, |sheet| sheet.edit.right()),
+            "home" | "up" => self.sheet_edit(cx, |sheet| sheet.edit.home()),
+            "end" | "down" => self.sheet_edit(cx, |sheet| sheet.edit.end()),
             "v" if command => {
                 let pasted = cx
                     .read_from_clipboard()
                     .and_then(|item| item.text())
-                    .map(|text| text.replace(['\n', '\r', '\t'], " "));
+                    .map(|text| single_line(&text));
                 if let Some(text) = pasted {
                     self.sheet_edit(cx, |sheet| sheet.edit.insert(&text));
                 }
-                return;
             }
-            _ => {}
+            _ => return false,
         }
-        if command {
-            return;
-        }
-        if let Some(typed) = keystroke.key_char.as_deref()
-            && !typed.chars().any(char::is_control)
-        {
-            let typed = typed.to_string();
-            self.sheet_edit(cx, |sheet| sheet.edit.insert(&typed));
-        }
+        true
     }
 
-    /// A chip dropped at `at` in the field: a new token from the grid, or a
-    /// token moved within the field.
     fn drop_token(&mut self, drag: &TokenDrag, at: usize, cx: &mut Context<Self>) {
         let drag = drag.clone();
         self.sheet_edit(cx, |sheet| match drag.from {
@@ -315,8 +319,6 @@ impl SettingsWindow {
         }
     }
 
-    /// What the page paints over the whole window: the quality slider's drag
-    /// layer while it is held, and the file name sheet while it is open.
     pub(super) fn render_output_overlays(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let mut overlays = Vec::new();
         if let Some(sheet) = self.output.sheet.as_ref() {
@@ -388,7 +390,6 @@ impl SettingsWindow {
             OutputMenu::ShutterSound => {
                 if let Some(sound) = ShutterSound::ALL.get(index) {
                     self.write_output(keys::SHUTTER_SOUND, Value::from(sound.as_json()), cx);
-                    // Picking a sound plays it, the way the system sound picker does.
                     crate::screenshot_output::shutter::play(*sound);
                 }
             }
@@ -405,7 +406,6 @@ impl SettingsWindow {
         }
     }
 
-    /// The sections above the library on the Screenshots page.
     pub(super) fn render_screenshot_output(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let mut sections = vec![
             self.render_output_section(cx).into_any_element(),
@@ -438,8 +438,6 @@ impl SettingsWindow {
         )
     }
 
-    /// Output: File format (and JPEG quality), then the three pixel options,
-    /// then Background preset, as three groups.
     fn render_output_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = &self.output.settings;
         let format_control = self
@@ -583,8 +581,6 @@ impl SettingsWindow {
         )
     }
 
-    /// Export: a folder icon and the folder's name, then Choose..., with the
-    /// help line under the row.
     fn render_export_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let settings = &self.output.settings;
@@ -679,8 +675,6 @@ impl SettingsWindow {
         )
     }
 
-    /// File name: Ask for name, File name format with Customize..., and the
-    /// @2x suffix.
     fn render_file_name_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = &self.output.settings;
         let customize = self
@@ -720,7 +714,6 @@ impl SettingsWindow {
         )
     }
 
-    /// The sheet behind Customize...: 574 pt wide, over a dimmed window.
     fn render_name_sheet(&self, sheet: &NameSheet, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = self.theme;
         let preview =
@@ -903,8 +896,6 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// The template as text with chips in it, a caret while focused, and
-    /// drop targets between every piece.
     fn render_name_field(&self, sheet: &NameSheet, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let focus = self.output.field_focus.clone();
@@ -932,8 +923,9 @@ impl SettingsWindow {
                             .id(SharedString::from(format!("output-field-token-{start}")))
                             .cursor_grab()
                             .child(chip_body(code.clone(), chip_fill(&theme), theme.settings_text()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
+                                window.focus(&this.output.field_focus, cx);
                                 this.sheet_edit(cx, |sheet| sheet.edit.set_caret(end));
                             }))
                             .on_drag(
@@ -968,8 +960,9 @@ impl SettingsWindow {
                             div()
                                 .id(SharedString::from(format!("output-field-char-{at}")))
                                 .child(glyph.to_string())
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
+                                    window.focus(&this.output.field_focus, cx);
                                     this.sheet_edit(cx, |sheet| sheet.edit.set_caret(after));
                                 }))
                                 .on_drop(cx.listener(move |this, drag: &TokenDrag, _, cx| {
@@ -1017,14 +1010,29 @@ impl SettingsWindow {
                 this.drop_token(drag, len, cx);
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                cx.stop_propagation();
-                this.name_field_key(event, cx);
+                if this.name_field_key(event, cx) {
+                    cx.stop_propagation();
+                }
             }))
+            .child({
+                let entity = cx.entity();
+                let focus = self.output.field_focus.clone();
+                gpui::canvas(
+                    |bounds, _, _| bounds,
+                    move |_, bounds, window, cx| {
+                        window.handle_input(
+                            &focus,
+                            gpui::ElementInputHandler::new(bounds, entity),
+                            cx,
+                        );
+                    },
+                )
+                .absolute()
+                .size_full()
+            })
             .children(children)
     }
 
-    /// Label and code chip per token in two columns, 35 pt apart, as in the
-    /// reference grid. Chips drag into the field or insert at the caret.
     fn render_token_grid(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let token_row = |token: Token, cx: &mut Context<Self>| {
@@ -1156,9 +1164,192 @@ fn shutter_label(sound: ShutterSound) -> &'static str {
     }
 }
 
+fn single_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+fn utf16_len(text: &str) -> usize {
+    text.chars().map(char::len_utf16).sum()
+}
+
+fn offset_to_utf16(text: &str, offset: usize) -> usize {
+    utf16_len(&text[..offset.min(text.len())])
+}
+
+fn offset_from_utf16(text: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    for (offset, c) in text.char_indices() {
+        if units >= utf16 {
+            return offset;
+        }
+        units += c.len_utf16();
+    }
+    text.len()
+}
+
+fn range_from_utf16(text: &str, range: &std::ops::Range<usize>) -> std::ops::Range<usize> {
+    offset_from_utf16(text, range.start)..offset_from_utf16(text, range.end)
+}
+
+impl NameSheet {
+    fn replace(&mut self, range: Option<std::ops::Range<usize>>, text: &str, mark: bool) {
+        let len = self.edit.text.len();
+        let range = range
+            .or_else(|| self.marked.clone())
+            .unwrap_or(self.edit.caret..self.edit.caret);
+        let start = range.start.min(len);
+        let end = range.end.clamp(start, len);
+        let text = single_line(text);
+        self.edit.text.replace_range(start..end, &text);
+        self.marked = (mark && !text.is_empty()).then(|| start..start + text.len());
+        self.edit.caret = start + text.len();
+        if !mark {
+            self.edit.set_caret(self.edit.caret);
+        }
+    }
+}
+
+impl gpui::EntityInputHandler for SettingsWindow {
+    fn text_for_range(
+        &mut self,
+        range_utf16: std::ops::Range<usize>,
+        actual_range: &mut Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = &self.output.sheet.as_ref()?.edit.text;
+        let range = range_from_utf16(text, &range_utf16);
+        actual_range.replace(offset_to_utf16(text, range.start)..offset_to_utf16(text, range.end));
+        Some(text[range].to_string())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<gpui::UTF16Selection> {
+        let edit = &self.output.sheet.as_ref()?.edit;
+        let caret = offset_to_utf16(&edit.text, edit.caret);
+        Some(gpui::UTF16Selection {
+            range: caret..caret,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        let sheet = self.output.sheet.as_ref()?;
+        let marked = sheet.marked.as_ref()?;
+        let text = &sheet.edit.text;
+        Some(offset_to_utf16(text, marked.start)..offset_to_utf16(text, marked.end))
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.sheet_edit(cx, |sheet| sheet.marked = None);
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sheet_edit(cx, |sheet| {
+            let range = range_utf16.map(|range| range_from_utf16(&sheet.edit.text, &range));
+            sheet.replace(range, new_text, false);
+        });
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        _new_selected_range_utf16: Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sheet_edit(cx, |sheet| {
+            let range = range_utf16.map(|range| range_from_utf16(&sheet.edit.text, &range));
+            sheet.replace(range, new_text, true);
+        });
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: std::ops::Range<usize>,
+        element_bounds: gpui::Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<gpui::Bounds<Pixels>> {
+        Some(element_bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        self.output.sheet.is_some()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preview_counts_from_the_next_number_until_the_start_changes() {
+        let stored = OutputSettings {
+            increment_start: 1,
+            increment_next: 7,
+            ..OutputSettings::default()
+        };
+        let mut sheet = NameSheet::from_settings(&stored);
+        assert_eq!(sheet.preview_settings(&stored).increment_next, 7);
+        sheet.start = 40;
+        sheet.start_changed = true;
+        assert_eq!(sheet.preview_settings(&stored).increment_next, 40);
+    }
+
+    #[test]
+    fn composed_text_replaces_its_marked_run() {
+        let mut sheet = NameSheet::from_settings(&OutputSettings {
+            file_name_template: "Cap ".into(),
+            ..OutputSettings::default()
+        });
+        sheet.replace(None, "´", true);
+        assert_eq!(sheet.edit.text, "Cap ´");
+        assert_eq!(sheet.marked, Some(4..6));
+        sheet.replace(None, "é", false);
+        assert_eq!(sheet.edit.text, "Cap é");
+        assert_eq!(sheet.marked, None);
+        assert_eq!(sheet.edit.caret, "Cap é".len());
+        sheet.replace(None, "%y", false);
+        assert_eq!(sheet.edit.text, "Cap é%y");
+        sheet.replace(Some(0..3), "Shot\n", false);
+        assert_eq!(sheet.edit.text, "Shot  é%y");
+    }
+
+    #[test]
+    fn utf16_offsets_round_trip() {
+        let text = "a😀é%y";
+        for offset in [0, 1, 5, 7, 9] {
+            assert_eq!(offset_from_utf16(text, offset_to_utf16(text, offset)), offset);
+        }
+        assert_eq!(offset_to_utf16(text, 5), 3);
+    }
 
     #[test]
     fn quality_slider_maps_both_ends() {

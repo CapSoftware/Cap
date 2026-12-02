@@ -10,7 +10,6 @@ use super::settings::FileFormat;
 /// and dark backgrounds alike.
 pub const BORDER_RGBA: [u8; 4] = [0, 0, 0, 38];
 
-/// Output size after "Scale Retina screenshots to 1x".
 pub fn scaled_size(width: u32, height: u32, scale: f64) -> (u32, u32) {
     if !(scale.is_finite() && scale > 1.0) {
         return (width, height);
@@ -34,8 +33,6 @@ pub fn scale_to_1x(image: RgbaImage, scale: f64) -> RgbaImage {
     )
 }
 
-/// A 1px frame around the whole image. The canvas grows by one pixel on each
-/// side, so nothing of the capture is covered.
 pub fn add_border(image: &RgbaImage) -> RgbaImage {
     let (width, height) = image.dimensions();
     let mut out = RgbaImage::from_pixel(width + 2, height + 2, image::Rgba(BORDER_RGBA));
@@ -266,7 +263,6 @@ mod mac {
         fn CFRelease(cf: CFTypeRef);
     }
 
-    /// Releases a CF object when dropped; null is allowed and ignored.
     struct Owned(CFTypeRef);
 
     impl Owned {

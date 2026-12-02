@@ -3,28 +3,57 @@
 
 use std::path::{Path, PathBuf};
 
-/// Where copied files live until the next copy replaces them.
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static LATEST_COPY: AtomicU64 = AtomicU64::new(0);
+
+/// Copies kept on disk, so a paste of a recent copy still finds its file.
+const KEEP_COPIES: u64 = 4;
+
+/// Starts a copy. Copies finish in completion order, not click order, so a
+/// copy may only reach the clipboard while it is still the newest.
+pub fn begin_copy() -> u64 {
+    LATEST_COPY.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+pub fn is_latest(copy: u64) -> bool {
+    LATEST_COPY.load(Ordering::SeqCst) == copy
+}
+
 pub fn clipboard_dir() -> PathBuf {
     std::env::temp_dir().join("Cap Clipboard")
 }
 
-/// Clears earlier copies, then writes `bytes` as `name` in [`clipboard_dir`].
-pub fn write_clipboard_file(name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    let dir = clipboard_dir();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|kind| kind.is_file()) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
+pub fn write_clipboard_file(copy: u64, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let root = clipboard_dir();
+    let dir = root.join(format!("{}-{copy}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let path = dir.join(name);
     std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+    remove_old_copies(&root, copy);
     Ok(path)
 }
 
-/// The file and the PNG image as one clipboard entry.
+fn remove_old_copies(root: &Path, copy: u64) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let pid = std::process::id().to_string();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let old = match name.split_once('-') {
+            Some((owner, number)) if owner == pid => number
+                .parse::<u64>()
+                .is_ok_and(|number| number + KEEP_COPIES <= copy),
+            // Left by an earlier run of the app.
+            _ => true,
+        };
+        if old && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 pub fn write_file_and_image(path: &Path, png: &[u8], cx: &gpui::App) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -130,12 +159,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clipboard_files_replace_the_previous_copy() {
-        let first = write_clipboard_file("test-first-copy.png", b"one").unwrap();
-        assert!(first.is_file());
-        let second = write_clipboard_file("test-second-copy.png", b"two").unwrap();
-        assert!(!first.exists());
+    fn each_copy_gets_its_own_file_and_old_ones_are_cleared() {
+        let base = 1_000_000;
+        let first = write_clipboard_file(base, "same.png", b"one").unwrap();
+        let second = write_clipboard_file(base + 1, "same.png", b"two").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
         assert_eq!(std::fs::read(&second).unwrap(), b"two");
-        let _ = std::fs::remove_file(second);
+        let later = write_clipboard_file(base + KEEP_COPIES + 1, "same.png", b"three").unwrap();
+        assert!(!first.exists());
+        assert!(!second.exists());
+        assert!(later.exists());
+        let _ = std::fs::remove_dir_all(later.parent().unwrap());
+    }
+
+    #[test]
+    fn only_the_newest_copy_may_write() {
+        let older = begin_copy();
+        let newer = begin_copy();
+        assert!(!is_latest(older));
+        assert!(is_latest(newer));
     }
 }

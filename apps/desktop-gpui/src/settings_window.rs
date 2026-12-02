@@ -2898,9 +2898,9 @@ impl SettingsWindow {
                 false,
                 cx,
                 {
-                    let png = png.clone();
+                    let bundle = bundle.clone();
                     move |_this, _window, cx| {
-                        let copied = crate::platform::copy_image_to_clipboard(png.clone(), cx);
+                        let copied = crate::screenshot_output::copy_bundle(bundle.clone(), cx);
                         cx.spawn(async move |_, _| {
                             if let Err(error) = copied.await {
                                 tracing::warn!("copying screenshot failed: {error}");

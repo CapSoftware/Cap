@@ -28,7 +28,6 @@ pub const RETINA_SUFFIX: &str = "retinaSuffix";
 pub const CLIPBOARD_FORMAT: &str = "clipboardFormat";
 pub const PLAY_SOUNDS: &str = "playSounds";
 pub const SHUTTER_SOUND: &str = "shutterSound";
-/// Set once the first launch with these settings has run [`migration`].
 pub const MIGRATED: &str = "migrated";
 
 pub const DEFAULT_JPEG_QUALITY: u8 = 90;
@@ -163,7 +162,6 @@ pub struct OutputSettings {
     pub convert_to_srgb: bool,
     pub scale_retina_to_1x: bool,
     pub add_border: bool,
-    /// A [`super::presets::BackgroundPreset`] id, `None` for no preset.
     pub background_preset: Option<String>,
     pub file_name_template: String,
     pub remove_illegal: bool,
@@ -224,8 +222,6 @@ impl OutputSettings {
         Self::from_section(&store::store_section(SECTION))
     }
 
-    /// Anything missing, mistyped or out of range reads as its default, and a
-    /// format this machine cannot write reads as PNG.
     pub fn from_section(map: &Map<String, Value>) -> Self {
         let defaults = Self::default();
         let increment_start = u64_at(map, INCREMENT_START).unwrap_or(defaults.increment_start);
@@ -272,7 +268,6 @@ impl OutputSettings {
         }
     }
 
-    /// The folder Save writes to: the chosen one, else the Desktop, else home.
     pub fn export_dir(&self) -> PathBuf {
         self.export_path
             .as_ref()
@@ -329,7 +324,6 @@ pub fn migrate() {
     });
 }
 
-/// Hands out the next `%i` number and stores the one after it.
 pub fn take_increment() -> u64 {
     let mut taken = 1;
     store::update_store_section(SECTION, |section| {

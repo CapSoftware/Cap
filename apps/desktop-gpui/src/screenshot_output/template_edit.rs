@@ -34,7 +34,6 @@ fn token_at(text: &str, at: usize) -> Option<Token> {
         .find(|token| token.code().chars().nth(1) == Some(next))
 }
 
-/// The template split into literal runs and tokens, by byte range.
 pub fn pieces(text: &str) -> Vec<Piece> {
     let mut out = Vec::new();
     let mut text_start = 0;
@@ -75,7 +74,6 @@ impl TemplateEdit {
         Self { text, caret }
     }
 
-    /// Every place the caret may stand, in order.
     pub fn stops(&self) -> Vec<usize> {
         let mut stops = vec![0];
         for piece in pieces(&self.text) {
@@ -97,7 +95,6 @@ impl TemplateEdit {
         stops
     }
 
-    /// The nearest stop at or before `at`.
     pub fn snap(&self, at: usize) -> usize {
         self.stops()
             .into_iter()

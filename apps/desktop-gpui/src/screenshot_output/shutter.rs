@@ -11,7 +11,6 @@ fn seconds(duration: f32) -> usize {
     (duration * SAMPLE_RATE as f32) as usize
 }
 
-/// A round, quick pop: a sine falling from 880 Hz to 220 Hz, gone in 90 ms.
 fn pop() -> Vec<f32> {
     let len = seconds(0.09);
     let mut phase = 0f32;
@@ -27,7 +26,6 @@ fn pop() -> Vec<f32> {
         .collect()
 }
 
-/// A soft, short tick: a damped 2.4 kHz tone over a breath of noise, quiet.
 fn subtle() -> Vec<f32> {
     let len = seconds(0.05);
     let mut seed = 0x1234_5678u32;
@@ -45,7 +43,6 @@ fn subtle() -> Vec<f32> {
         .collect()
 }
 
-/// Two square-wave notes a fifth apart (C6, then G6), like an old console.
 fn eight_bit() -> Vec<f32> {
     let note = |freq: f32, duration: f32| {
         let len = seconds(duration);
@@ -59,7 +56,6 @@ fn eight_bit() -> Vec<f32> {
     note(1046.5, 0.045).chain(note(1568.0, 0.07)).collect()
 }
 
-/// Samples for a synthesized sound; `None` for the sounds that play a file.
 pub fn samples(sound: ShutterSound) -> Option<Vec<f32>> {
     match sound {
         ShutterSound::Pop => Some(pop()),
@@ -69,7 +65,6 @@ pub fn samples(sound: ShutterSound) -> Option<Vec<f32>> {
     }
 }
 
-/// Plays one sound on its own thread, the way Cap's other cues play.
 pub fn play(sound: ShutterSound) {
     match sound {
         ShutterSound::Classic => crate::app_sounds::AppSound::Notification.play(),
@@ -112,10 +107,8 @@ mod system_sound {
     use objc2::{class, msg_send};
     use objc2_foundation::NSString;
 
-    /// The sound macOS itself plays for a screenshot.
     const PATH: &str = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Screen Capture.aif";
 
-    /// False when the file is missing, so the caller can play Classic.
     pub fn play() -> bool {
         if !std::path::Path::new(PATH).is_file() {
             return false;

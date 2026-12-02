@@ -2004,8 +2004,6 @@ impl ScreenshotEditorWindow {
                 Err(error) => Err(error),
             };
 
-            // Copy and Save follow the screenshot output settings: the
-            // clipboard format, and the export location, name and format.
             if matches!(
                 destination,
                 ExportDestination::Clipboard | ExportDestination::File

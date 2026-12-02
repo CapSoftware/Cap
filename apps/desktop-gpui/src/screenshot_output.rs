@@ -22,7 +22,7 @@ pub mod template_edit;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use cap_project::ProjectConfiguration;
 use cap_recording::sources::screen_capture::ScreenCaptureTarget;
@@ -40,10 +40,8 @@ pub const CAPTURE_INFO_FILE: &str = "capture.json";
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureInfo {
-    /// RFC 3339, with the local offset at capture time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captured_at: Option<String>,
-    /// Pixels per point of the captured display: 2 on a Retina screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,8 +53,6 @@ pub struct CaptureInfo {
 }
 
 impl CaptureInfo {
-    /// What the bundle recorded, or for one made before the sidecar existed
-    /// (or imported), the image's modification time and a 1x scale.
     pub fn load(bundle: &Path) -> Self {
         let mut info: Self = std::fs::read(bundle.join(CAPTURE_INFO_FILE))
             .ok()
@@ -85,9 +81,6 @@ impl CaptureInfo {
     }
 }
 
-/// The scale and window details for a capture of `target`, read right after
-/// the capture while the same windows are still on screen. Display and area
-/// captures take the window under the pointer.
 pub fn capture_info(target: &ScreenCaptureTarget) -> CaptureInfo {
     let display = target.display();
     let scale = display.as_ref().and_then(|display| {
@@ -108,18 +101,28 @@ pub fn capture_info(target: &ScreenCaptureTarget) -> CaptureInfo {
     }
 }
 
-static SKIP_PRESET: AtomicBool = AtomicBool::new(false);
+/// When Shift was last held at a capture action. The capture that follows
+/// within [`SKIP_PRESET_WINDOW`] skips the preset; an older press, such as a
+/// Shift release that only moved the selection, is ignored.
+static SKIP_PRESET: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+const SKIP_PRESET_WINDOW: Duration = Duration::from_secs(3);
 
-/// The next capture skips the Background preset (Shift held while capturing).
-/// Cleared by that capture.
 pub fn skip_background_preset_for_next_capture() {
-    SKIP_PRESET.store(true, Ordering::Release);
+    if let Ok(mut skip) = SKIP_PRESET.lock() {
+        *skip = Some(Instant::now());
+    }
 }
 
-/// Called while a new bundle is written, before its project config is saved:
-/// records the capture details and puts the Background preset on the config.
+fn take_skip_preset() -> bool {
+    SKIP_PRESET
+        .lock()
+        .ok()
+        .and_then(|mut skip| skip.take())
+        .is_some_and(|at| at.elapsed() <= SKIP_PRESET_WINDOW)
+}
+
 pub fn prepare_capture(bundle: &Path, info: &CaptureInfo, config: &mut ProjectConfiguration) {
-    let skip = SKIP_PRESET.swap(false, Ordering::AcqRel);
+    let skip = take_skip_preset();
     if !skip
         && let Some(preset) = OutputSettings::load()
             .background_preset
@@ -139,8 +142,6 @@ pub fn prepare_capture(bundle: &Path, info: &CaptureInfo, config: &mut ProjectCo
     }
 }
 
-/// The capture sound, when Play sounds is on. It no longer depends on the
-/// notifications setting.
 pub fn play_capture_sound() {
     let settings = OutputSettings::load();
     if settings.play_sounds {
@@ -152,7 +153,6 @@ pub fn play_capture_sound() {
 // Naming
 // ---------------------------------------------------------------------------
 
-/// The capture time in the zone the name is written in.
 pub fn name_time(info: &CaptureInfo, use_utc: bool) -> DateTime<FixedOffset> {
     let time = info.time();
     if use_utc {
@@ -162,7 +162,6 @@ pub fn name_time(info: &CaptureInfo, use_utc: bool) -> DateTime<FixedOffset> {
     }
 }
 
-/// `<stem><@2x>.<ext>` for a capture with these details.
 pub fn file_name(settings: &OutputSettings, info: &CaptureInfo, increment: u64, random: &str) -> String {
     let inputs = naming::NameInputs {
         time: name_time(info, settings.use_utc),
@@ -181,8 +180,6 @@ pub fn file_name(settings: &OutputSettings, info: &CaptureInfo, increment: u64, 
     format!("{stem}{suffix}.{}", settings.file_format.extension())
 }
 
-/// The name part alone, no suffix or extension: the file name sheet's
-/// Preview line.
 pub fn preview_stem(settings: &OutputSettings) -> String {
     let info = CaptureInfo {
         captured_at: Some(Local::now().fixed_offset().to_rfc3339()),
@@ -207,8 +204,6 @@ pub fn preview_stem(settings: &OutputSettings) -> String {
 // Pixels
 // ---------------------------------------------------------------------------
 
-/// The project config a new capture is written with: nothing on top of the
-/// image. A bundle still on it saves its `original.png` as it is.
 pub fn capture_config() -> ProjectConfiguration {
     let mut config = ProjectConfiguration::default();
     config.background.source = cap_project::BackgroundSource::Color {
@@ -219,8 +214,6 @@ pub fn capture_config() -> ProjectConfiguration {
     config
 }
 
-/// True when the bundle's look is exactly the capture's, so the pixels are
-/// the source image and need no render.
 pub fn is_unstyled(config: &ProjectConfiguration) -> bool {
     match (
         serde_json::to_value(config),
@@ -231,8 +224,6 @@ pub fn is_unstyled(config: &ProjectConfiguration) -> bool {
     }
 }
 
-/// The bundle's pixels as they look in the editor: the source image when
-/// nothing is styled, else one export render with annotations baked in.
 pub async fn bundle_pixels(bundle: PathBuf) -> Result<RgbaImage, String> {
     let config = ProjectConfiguration::load(&bundle).ok();
     if config.as_ref().is_none_or(is_unstyled) {
@@ -292,7 +283,6 @@ async fn render_bundle(bundle: PathBuf) -> Result<RgbaImage, String> {
         .ok_or_else(|| "The rendered screenshot has the wrong size".to_string())
 }
 
-/// Scale, colour and border, in that order, per the settings.
 pub fn finish_pixels(image: RgbaImage, settings: &OutputSettings, info: &CaptureInfo) -> RgbaImage {
     let mut image = image;
     if settings.scale_retina_to_1x {
@@ -307,7 +297,6 @@ pub fn finish_pixels(image: RgbaImage, settings: &OutputSettings, info: &Capture
     image
 }
 
-/// True when [`finish_pixels`] would leave this capture's pixels alone.
 pub fn leaves_pixels_alone(settings: &OutputSettings, info: &CaptureInfo) -> bool {
     !settings.add_border
         && !settings.convert_to_srgb
@@ -327,11 +316,8 @@ pub fn encode_file(image: &RgbaImage, settings: &OutputSettings) -> Result<Vec<u
 // Save
 // ---------------------------------------------------------------------------
 
-/// Where the pixels come from.
 pub enum Source {
-    /// A capture as it stands in the library.
     Bundle(PathBuf),
-    /// Pixels the caller rendered from `bundle`.
     Rendered {
         image: RgbaImage,
         bundle: Option<PathBuf>,
@@ -347,13 +333,10 @@ impl Source {
     }
 }
 
-/// Save a library capture to the export location. `Ok(None)` when the name
-/// prompt was dismissed.
 pub fn save_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
     save(Source::Bundle(bundle), cx)
 }
 
-/// Save rendered pixels (the editor's output) to the export location.
 pub fn save_image(
     image: RgbaImage,
     bundle: Option<PathBuf>,
@@ -384,26 +367,29 @@ fn save(source: Source, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
         };
         let name = file_name(&settings, &info, increment, &naming::random_characters());
 
-        let dest = if settings.ask_for_name {
+        let chosen = if settings.ask_for_name {
             let prompt = cx.update(|cx| cx.prompt_for_new_path(&dir, Some(&name)));
             match prompt.await {
-                Ok(Ok(Some(path))) => with_extension(path, settings.file_format),
+                Ok(Ok(Some(path))) => Some(with_extension(path, settings.file_format)),
                 Ok(Ok(None)) | Err(_) => return Ok(None),
                 Ok(Err(error)) => return Err(format!("{error:#}")),
             }
         } else {
-            let unique = cap_utils::ensure_unique_filename(&name, &dir)?;
-            dir.join(unique)
+            None
         };
 
         let encode_settings = settings.clone();
-        let target = dest.clone();
-        cx.background_executor()
+        let dest = cx
+            .background_executor()
             .spawn(async move {
                 let image = finish_pixels(image, &encode_settings, &info);
                 let bytes = encode_file(&image, &encode_settings)?;
-                std::fs::write(&target, bytes)
-                    .map_err(|error| format!("Could not write {}: {error}", target.display()))
+                match chosen {
+                    Some(path) => std::fs::write(&path, &bytes)
+                        .map(|()| path.clone())
+                        .map_err(|error| format!("Could not write {}: {error}", path.display())),
+                    None => write_new_file(&dir, &name, &bytes),
+                }
             })
             .await?;
         tracing::info!(path = %dest.display(), "screenshot saved");
@@ -411,8 +397,33 @@ fn save(source: Source, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
     })
 }
 
-/// Keeps a name the user typed, adding the format's extension when theirs
-/// is missing or different.
+/// Writes `bytes` under `name` in `dir`, or under the next free variant of
+/// it. The file is claimed with `create_new`, so two saves racing for the
+/// same name each get their own file instead of one replacing the other.
+pub fn write_new_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    use std::io::Write as _;
+
+    for _ in 0..50 {
+        let unique = cap_utils::ensure_unique_filename(name, dir)?;
+        let path = dir.join(unique);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                return file
+                    .write_all(bytes)
+                    .map(|()| path.clone())
+                    .map_err(|error| format!("Could not write {}: {error}", path.display()));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Could not write {}: {error}", path.display())),
+        }
+    }
+    Err(format!("No free file name for {name} in {}", dir.display()))
+}
+
 pub fn with_extension(path: PathBuf, format: FileFormat) -> PathBuf {
     let wanted = format.extension();
     let matches = path.extension().is_some_and(|ext| {
@@ -432,7 +443,6 @@ pub fn with_extension(path: PathBuf, format: FileFormat) -> PathBuf {
 // Copy
 // ---------------------------------------------------------------------------
 
-/// Copy a library capture per the Clipboard setting.
 pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
     let settings = OutputSettings::load();
     let info = CaptureInfo::load(&bundle);
@@ -457,7 +467,6 @@ pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
     })
 }
 
-/// Copy rendered pixels (the editor's output) per the Clipboard setting.
 pub fn copy_image(image: RgbaImage, bundle: Option<PathBuf>, cx: &mut App) -> Task<Result<(), String>> {
     let settings = OutputSettings::load();
     let info = bundle.as_deref().map(CaptureInfo::load).unwrap_or_default();
@@ -471,6 +480,7 @@ async fn copy_pixels(
     cx: &mut gpui::AsyncApp,
 ) -> Result<(), String> {
     let format = settings.clipboard_format;
+    let copy = clipboard::begin_copy();
     let name = file_name(&settings, &info, settings.increment_next, &naming::random_characters());
     let (png, file) = cx
         .background_executor()
@@ -487,7 +497,7 @@ async fn copy_pixels(
             };
             let file = if format.includes_file() {
                 let bytes = encode_file(&image, &settings)?;
-                Some(clipboard::write_clipboard_file(&name, &bytes)?)
+                Some(clipboard::write_clipboard_file(copy, &name, &bytes)?)
             } else {
                 None
             };
@@ -505,6 +515,9 @@ async fn copy_pixels(
         ),
         _ => None,
     };
+    if !clipboard::is_latest(copy) {
+        return Ok(());
+    }
     cx.update(|cx| match (png, file, image) {
         (_, None, Some(image)) => crate::platform::write_clipboard_image(image, cx),
         (Some(png), Some(file), _) => clipboard::write_file_and_image(&file, &png, cx),
@@ -513,7 +526,6 @@ async fn copy_pixels(
     })
 }
 
-/// First launch with these settings: see [`settings::migration`].
 pub fn migrate_settings() {
     settings::migrate();
 }
@@ -530,6 +542,27 @@ mod tests {
             window_title: Some("Inbox: Mail".into()),
             app_name: Some("Mail".into()),
         }
+    }
+
+    #[test]
+    fn shift_skips_only_the_capture_right_after_it() {
+        skip_background_preset_for_next_capture();
+        assert!(take_skip_preset());
+        assert!(!take_skip_preset(), "one capture per press");
+        if let Ok(mut skip) = SKIP_PRESET.lock() {
+            *skip = Instant::now().checked_sub(SKIP_PRESET_WINDOW + Duration::from_secs(1));
+        }
+        assert!(!take_skip_preset(), "a stale press is ignored");
+    }
+
+    #[test]
+    fn saves_racing_for_one_name_both_land() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = write_new_file(dir.path(), "Shot.png", b"one").unwrap();
+        let second = write_new_file(dir.path(), "Shot.png", b"two").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
     }
 
     #[test]

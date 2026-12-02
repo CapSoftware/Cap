@@ -12,7 +12,6 @@ pub const DEFAULT_TEMPLATE: &str = "Cap %y-%m-%d at %H.%M.%S";
 /// room under the 255-byte file name limit every supported file system has.
 const MAX_NAME_BYTES: usize = 200;
 
-/// Length of the `%r` run.
 pub const RANDOM_LEN: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +32,6 @@ pub enum Token {
 }
 
 impl Token {
-    /// Chip order in the editor: the date and time, then the rest.
     pub const ALL: [Self; 13] = [
         Self::Year,
         Self::Month,
@@ -75,10 +73,8 @@ impl Token {
     }
 }
 
-/// Everything a name can draw on besides the template itself.
 #[derive(Clone, Debug)]
 pub struct NameInputs<'a> {
-    /// Capture time, already in the zone the name is written in.
     pub time: DateTime<FixedOffset>,
     pub window_title: &'a str,
     pub app_name: &'a str,
@@ -99,8 +95,6 @@ pub fn uses_token(template: &str, token: Token) -> bool {
     false
 }
 
-/// The template with every code filled in. Not yet a valid file name: see
-/// [`file_stem`].
 pub fn expand(template: &str, inputs: &NameInputs<'_>) -> String {
     let twelve_hour = uses_token(template, Token::AmPm);
     let time = inputs.time;
@@ -151,21 +145,14 @@ pub fn expand(template: &str, inputs: &NameInputs<'_>) -> String {
     out
 }
 
-/// Characters no supported file system takes, or that break a path on one of
-/// them.
 fn is_illegal(c: char) -> bool {
     matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()
 }
 
-/// What can never be in a name, whatever the setting says.
 fn is_never_allowed(c: char) -> bool {
     c == '/' || c == '\\' || c == '\0' || c.is_control()
 }
 
-/// A file name stem from an expanded template. With `remove_illegal` every
-/// character a file system rejects is dropped; without it only path
-/// separators and control characters are, swapped for `-`. Either way the
-/// result is trimmed, length-capped and never empty.
 pub fn file_stem(expanded: &str, remove_illegal: bool) -> String {
     let mut name = String::with_capacity(expanded.len());
     for c in expanded.chars() {
@@ -233,8 +220,6 @@ fn is_reserved_windows_name(name: &str) -> bool {
             && base.as_bytes()[3].is_ascii_digit())
 }
 
-/// `@2x` for a capture taken at twice the screen's point size (or `@3x`),
-/// nothing at 1x or when the image was scaled back down.
 pub fn retina_suffix(scale: f64, add_suffix: bool, scaled_to_1x: bool) -> String {
     if !add_suffix || scaled_to_1x {
         return String::new();
@@ -247,7 +232,6 @@ pub fn retina_suffix(scale: f64, add_suffix: bool, scaled_to_1x: bool) -> String
     }
 }
 
-/// Six letters and digits for `%r`.
 pub fn random_characters() -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut bytes = [0u8; RANDOM_LEN];
