@@ -143,8 +143,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
             if (count < 0) break
             read += count
         }
-        requests += "$method $target"
         if (body.isNotEmpty()) bodies["$method $target"] = String(body)
+        requests += "$method $target"
         val reply = reply(method, target, headers, body)
         val length = if (reply.length >= 0) "Content-Length: ${reply.length}\r\n" else ""
         val head =
