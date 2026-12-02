@@ -898,6 +898,9 @@ const BAND_BG: u32 = 0x141414ff;
 /// The system accent, as the reference draws it.
 const BLUE: u32 = 0x0a84ffff;
 const BAND_RADIUS: f32 = 20.;
+/// Over the native material: the popover material alone reads a few levels
+/// lighter than the reference over the same page.
+const MATERIAL_TINT: u32 = 0x00000011;
 const PILL_TOP: f32 = 15.;
 const PILL_HEIGHT: f32 = 22.;
 const PILL_GAP: f32 = 15.;
@@ -2116,7 +2119,11 @@ impl Render for HistoryView {
             .size_full()
             .overflow_hidden()
             .rounded(px(BAND_RADIUS))
-            .when(!self.material, |band| band.bg(rgba(BAND_BG)))
+            .bg(rgba(if self.material {
+                MATERIAL_TINT
+            } else {
+                BAND_BG
+            }))
             .text_color(rgba(0xffffffff))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -2287,7 +2294,7 @@ mod mac {
     };
     use objc2_foundation::{MainThreadMarker, NSRect, NSString};
 
-    use super::Motion;
+    use super::{Motion, band_pose};
 
     /// `NSVisualEffectMaterial::Popover`: of every material, the closest to
     /// the reference over the same page (within a few levels at both
@@ -2363,9 +2370,10 @@ mod mac {
         let _: () = unsafe { msg_send![ns_window, setAlphaValue: alpha] };
     }
 
-    /// AppKit animates the window's frame and opacity together on the
-    /// display's clock, with the fitted curve as the timing function. Runs on
-    /// the main thread with no gpui borrow held: moving the window calls back
+    /// Moves the window and sets its opacity on the fitted curve, every few
+    /// milliseconds. The frame changes without a redisplay: a forced redraw
+    /// of the whole window on each step is what drops frames. Runs on the
+    /// main thread with no gpui borrow held: moving the window calls back
     /// into gpui.
     pub async fn animate(
         ns_window: &Retained<NSWindow>,
@@ -2384,9 +2392,6 @@ mod mac {
                     .timer(std::time::Duration::from_millis(4))
                     .await;
             }
-            if RUN.with(Cell::get) != run {
-                return;
-            }
         }
         let rest = if showing {
             let frame = ns_window.frame();
@@ -2395,36 +2400,25 @@ mod mac {
         } else {
             REST.with(Cell::get).unwrap_or_else(|| ns_window.frame())
         };
-        let mut raised = rest;
-        // AppKit's y grows upwards.
-        raised.origin.y += motion.distance;
-        let (end, end_alpha) = if showing {
-            ns_window.setFrame_display(raised, true);
-            set_alpha(ns_window, 0.);
-            (rest, 1.)
-        } else {
-            (raised, 0.)
-        };
-        let (x1, y1, x2, y2) = motion.curve;
-        let timing = objc2_quartz_core::CAMediaTimingFunction::functionWithControlPoints(
-            x1 as f32, y1 as f32, x2 as f32, y2 as f32,
-        );
-        unsafe {
-            let context_class = objc2::class!(NSAnimationContext);
-            let _: () = msg_send![context_class, beginGrouping];
-            let context: *mut AnyObject = msg_send![context_class, currentContext];
-            let _: () = msg_send![context, setDuration: motion.duration_ms / 1000.];
-            let _: () = msg_send![context, setTimingFunction: &*timing];
-            let animator: *mut AnyObject = msg_send![&**ns_window, animator];
-            let _: () = msg_send![animator, setFrame: end, display: objc2::runtime::Bool::YES];
-            let _: () = msg_send![animator, setAlphaValue: end_alpha];
-            let _: () = msg_send![context_class, endGrouping];
+        let started = Instant::now();
+        loop {
+            if RUN.with(Cell::get) != run {
+                return;
+            }
+            let elapsed = started.elapsed().as_secs_f64() * 1000.;
+            let (up, alpha) = band_pose(motion, showing, elapsed);
+            let mut frame = rest;
+            // AppKit's y grows upwards.
+            frame.origin.y += up;
+            ns_window.setFrame_display(frame, false);
+            set_alpha(ns_window, alpha);
+            if elapsed >= motion.duration_ms {
+                return;
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(2))
+                .await;
         }
-        cx.background_executor()
-            .timer(std::time::Duration::from_millis(
-                motion.duration_ms as u64 + 16,
-            ))
-            .await;
     }
 }
 
