@@ -6,7 +6,7 @@ const BUTTON_HEIGHT: f32 = 48.;
 const PILL_PADDING: f32 = 3.;
 const PILL_HEIGHT: f32 = BUTTON_HEIGHT + PILL_PADDING * 2.;
 const PILL_RADIUS: f32 = 16.;
-const PILL_GAP: f32 = 10.;
+const PILL_GAP: f32 = 12.;
 const DIVIDER_WIDTH: f32 = 2.;
 const MODE_BAR_WIDTH: f32 = BUTTON_WIDTH * 7. + DIVIDER_WIDTH * 2. + PILL_PADDING * 2.;
 const FIELD_WIDTH: f32 = 42.;
@@ -473,7 +473,7 @@ impl OverlayWindow {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(2.))
+                .pt(px(4.))
                 .rounded(px(10.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(ready, |button| {
@@ -496,7 +496,7 @@ impl OverlayWindow {
                     div()
                         .text_size(px(11.5))
                         .font_weight(FontWeight::NORMAL)
-                        .text_color(gpui::hsla(0., 0., 1., 0.68))
+                        .text_color(gpui::hsla(0., 0., 1., 0.65))
                         .whitespace_nowrap()
                         .child(mode_label(mode)),
                 );
