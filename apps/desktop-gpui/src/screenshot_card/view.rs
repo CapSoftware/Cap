@@ -94,6 +94,10 @@ pub struct CardView {
     /// Where the left button went down on a card, until it moves far enough
     /// to become a file drag or comes back up.
     press: Option<(u64, Point<Pixels>)>,
+    /// The card a two-finger swipe started on. The card slides away under
+    /// the pointer as it goes, so the rest of the gesture is followed from
+    /// the window, not the card.
+    swiping: Option<u64>,
     _observe: Subscription,
 }
 
@@ -106,6 +110,7 @@ impl CardView {
             model,
             theme,
             press: None,
+            swiping: None,
             _observe: observe,
         }
     }
@@ -556,12 +561,14 @@ impl CardView {
                 }
             }))
             .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
-                let ScrollDelta::Pixels(delta) = event.delta else {
+                if event.touch_phase != gpui::TouchPhase::Started
+                    || !matches!(event.delta, ScrollDelta::Pixels(_))
+                {
                     return;
-                };
-                let phase = event.touch_phase;
+                }
+                this.swiping = Some(id);
                 this.update_stack(cx, |stack, cx| {
-                    stack.swipe(id, phase, f32::from(delta.x), f32::from(delta.y), cx)
+                    stack.swipe(id, gpui::TouchPhase::Started, 0., 0., cx)
                 });
             }));
 
@@ -675,11 +682,29 @@ impl Render for CardView {
             })
             .collect();
         div()
+            .id("screenshot-card-stack")
             .size_full()
             .flex()
             .flex_col()
             .justify_end()
             .gap(px(layout::GAP))
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                let Some(id) = this.swiping else {
+                    return;
+                };
+                let phase = event.touch_phase;
+                if phase == gpui::TouchPhase::Started {
+                    return;
+                }
+                let (dx, dy) = match event.delta {
+                    ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
+                    ScrollDelta::Lines(_) => (0., 0.),
+                };
+                if matches!(phase, gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled) {
+                    this.swiping = None;
+                }
+                this.update_stack(cx, |stack, cx| stack.swipe(id, phase, dx, dy, cx));
+            }))
             .p(px(layout::PADDING))
             .font_family(crate::theme::UI_FONT)
             .locale_font()
