@@ -1,13 +1,6 @@
-//! The All-In-One HUD: a layer the Area overlay draws over its selection
-//! while an All-In-One session is open (`crate::all_in_one`). It takes the
-//! place of the area toolbar and the Start cluster; the selection itself
-//! (drawing, handles, snapping, nudging) is the overlay's own.
-
 use super::*;
 use crate::all_in_one::{self, HudKey, HudMode, RememberedArea, SizeEdit, SizeField};
 
-// The measured reference: 64 x 48 buttons, 42 x 24 size fields, the pair of
-// pills about 694 pt wide.
 const BUTTON_WIDTH: f32 = 64.;
 const BUTTON_HEIGHT: f32 = 48.;
 const PILL_PADDING: f32 = 6.;
@@ -21,12 +14,10 @@ const FIELD_HEIGHT: f32 = 24.;
 const SIZE_PILL_WIDTH: f32 = 228.;
 const HUD_WIDTH: f32 = MODE_BAR_WIDTH + PILL_GAP + SIZE_PILL_WIDTH;
 
-/// The HUD's own state on one display's overlay.
 #[derive(Default)]
 pub(super) struct Hud {
     edit: Option<SizeEdit>,
     ratio_menu: Option<crate::ui::MenuState>,
-    /// The selection before the fullscreen toggle grew it to the display.
     before_fullscreen: Option<AreaRect>,
 }
 
@@ -66,7 +57,6 @@ fn mode_label(mode: HudMode) -> &'static str {
     }
 }
 
-/// The hint names the mode and its keys on one line: "Capture Area (A)".
 fn mode_hint(mode: HudMode) -> String {
     tr::all_in_one::hint::with_key(mode_title(mode), mode.hint_keys())
 }
@@ -100,9 +90,6 @@ fn screen_owns(screen: &AreaScreen, saved: &RememberedArea) -> bool {
 }
 
 impl OverlayWindow {
-    /// A new overlay in an All-In-One session opens on last time's
-    /// selection (when it was on this display and the setting is on) at the
-    /// HUD's ratio, unlocked.
     pub(super) fn seed_all_in_one(&mut self, cx: &App) {
         if !all_in_one::active(cx) {
             return;
@@ -136,8 +123,6 @@ impl OverlayWindow {
         !mode.uses_hook() || all_in_one::hook(mode, cx).is_some()
     }
 
-    /// A mode button or key. Area, Scrolling, Timer and Text act on the
-    /// selection; Window and Record hand the selection to their pickers.
     fn hud_pick(&mut self, mode: HudMode, cx: &mut Context<Self>) {
         self.hud.ratio_menu = None;
         self.hud_commit_edit(cx);
@@ -199,9 +184,9 @@ impl OverlayWindow {
     }
 
     fn hud_start_edit(&mut self, field: SizeField, cx: &mut Context<Self>) {
-        let Some(crop) = self.crop else { return };
         self.hud.ratio_menu = None;
         self.hud_commit_edit(cx);
+        let Some(crop) = self.crop else { return };
         let current = match field {
             SizeField::Width => crop.width,
             SizeField::Height => crop.height,
@@ -264,8 +249,6 @@ impl OverlayWindow {
         }
     }
 
-    /// Keys while the HUD is up. False leaves the key to the picker, which
-    /// still nudges with the arrows and cancels with Escape.
     pub(super) fn all_in_one_key(
         &mut self,
         keystroke: &gpui::Keystroke,
@@ -301,7 +284,6 @@ impl OverlayWindow {
                     if let (Some(digit), None) = (chars.next(), chars.next()) {
                         edit.push(digit);
                     } else {
-                        // Arrows and the like keep the field open.
                         return true;
                     }
                 }
@@ -351,8 +333,6 @@ impl OverlayWindow {
         )
     }
 
-    /// Both pills, placed against the selection; nothing while the selection
-    /// is being drawn or dragged, so the pills never sit under the pointer.
     pub(super) fn render_all_in_one(
         &mut self,
         shown: Option<AreaRect>,
@@ -364,15 +344,22 @@ impl OverlayWindow {
             return None;
         }
         let work = self.controls_work_area.clamped(self.display_size);
-        let (x, y) = all_in_one::hud_position(shown, (HUD_WIDTH, PILL_HEIGHT), work);
+        let stacked = all_in_one::hud_stacks(work.width, HUD_WIDTH);
+        let size = if stacked {
+            (MODE_BAR_WIDTH, PILL_HEIGHT * 2. + PILL_GAP)
+        } else {
+            (HUD_WIDTH, PILL_HEIGHT)
+        };
+        let (x, y) = all_in_one::hud_position(shown, size, work);
         Some(
             div()
                 .absolute()
                 .left(px(x))
                 .top(px(y))
-                .w(px(HUD_WIDTH))
-                .h(px(PILL_HEIGHT))
+                .w(px(size.0))
+                .h(px(size.1))
                 .flex()
+                .when(stacked, |hud| hud.flex_col().items_center())
                 .gap(px(PILL_GAP))
                 .occlude()
                 .text_color(gpui::white())
@@ -413,7 +400,6 @@ impl OverlayWindow {
                 bar = bar.child(Self::hud_divider());
             }
             let enabled = self.hud_mode_enabled(mode, cx);
-            // Area captures the selection, so it waits for one.
             let ready = enabled && (mode != HudMode::Area || has_area);
             let id = mode_id(mode);
             let hint = if enabled {

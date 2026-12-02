@@ -1,13 +1,3 @@
-//! All-In-One capture: one shortcut opens the screenshot area picker with a
-//! floating mode bar (Area, Fullscreen, Window, Scrolling, Timer, Text,
-//! Record) and a size pill (W x H and an aspect ratio) next to the selection.
-//!
-//! The picker itself is the ordinary Area overlay; the HUD is a layer the
-//! overlay draws on top while an All-In-One session is open
-//! (`target_overlay/all_in_one_hud.rs`). This module holds what does not need
-//! the overlay: the session, the key map, the size and ratio math, the
-//! remembered selection and the hooks other capture modes plug into.
-
 use std::time::{Duration, Instant};
 
 use cap_recording::sources::screen_capture::ScreenCaptureTarget;
@@ -17,7 +7,6 @@ use serde_json::{Map, Value};
 use crate::main_window::{Mode, TargetType};
 use crate::target_overlay::{AreaRect, TargetSelect};
 
-/// The hotkey's store name. No default binding.
 pub const HOTKEY: &str = "allInOne";
 
 const STORE: &str = "gpui_all_in_one";
@@ -25,14 +14,8 @@ const REMEMBER_KEY: &str = "rememberLastSelection";
 const SELECTION_KEY: &str = "lastSelection";
 const RATIO_KEY: &str = "aspectRatio";
 
-/// The smallest side a typed size may take, in points.
 pub const MIN_SIDE: f32 = 1.;
-/// Typed sizes stop at five digits.
 const MAX_DIGITS: usize = 5;
-
-// ---------------------------------------------------------------------------
-// Modes and keys
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HudMode {
@@ -46,7 +29,6 @@ pub enum HudMode {
 }
 
 impl HudMode {
-    /// The mode bar, left to right. A divider sits before Text and Record.
     pub const BAR: [Self; 7] = [
         Self::Area,
         Self::Fullscreen,
@@ -57,7 +39,6 @@ impl HudMode {
         Self::Record,
     ];
 
-    /// The single key shown in the button's hint.
     pub fn key_label(self) -> &'static str {
         match self {
             Self::Area => "A",
@@ -70,7 +51,6 @@ impl HudMode {
         }
     }
 
-    /// The keys a hint names, which for Window is two.
     pub fn hint_keys(self) -> &'static str {
         match self {
             Self::Window => "Space/W",
@@ -82,25 +62,18 @@ impl HudMode {
         matches!(self, Self::Text | Self::Record)
     }
 
-    /// Modes another feature provides through [`register_hook`].
     pub fn uses_hook(self) -> bool {
         matches!(self, Self::Scrolling | Self::Timer | Self::Text)
     }
 }
 
-/// What a key press in the HUD asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HudKey {
     Mode(HudMode),
-    /// ⌘C (Ctrl+C off macOS): the selection to the clipboard.
     CopySelection,
-    /// Return: capture the selection.
     Capture,
 }
 
-/// The HUD's key map. `secondary` is ⌘ on macOS and Ctrl elsewhere; `other`
-/// is any other modifier held. Escape is left to the picker, which cancels a
-/// drag first and then closes.
 pub fn key_action(key: &str, secondary: bool, other: bool) -> Option<HudKey> {
     let key = key.to_ascii_lowercase();
     if secondary {
@@ -122,13 +95,6 @@ pub fn key_action(key: &str, secondary: bool, other: bool) -> Option<HudKey> {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Aspect ratios
-// ---------------------------------------------------------------------------
-
-/// The ratio menu, `None` first for a free selection, then the landscape
-/// ratios from square up, then the portrait ones. 1.85 : 1 and 2.35 : 1 are
-/// kept as hundredths.
 pub const RATIOS: [Option<(u32, u32)>; 14] = [
     None,
     Some((1, 1)),
@@ -146,8 +112,6 @@ pub const RATIOS: [Option<(u32, u32)>; 14] = [
     Some((9, 16)),
 ];
 
-/// A ratio as the menu writes it: `16 : 9`, `1.85 : 1`, and the 1 : 1, 5 : 4
-/// and 3 : 2 rows with their other name. `square` is the translated word.
 pub fn ratio_text((width, height): (u32, u32), square: &str) -> String {
     let side = |value: u32| {
         if height == 100 {
@@ -170,9 +134,6 @@ pub fn ratio_value((width, height): (u32, u32)) -> f32 {
     width as f32 / height.max(1) as f32
 }
 
-/// `rect` brought to `ratio` around its centre: the width stays unless the
-/// height would then leave the display, and the result is moved back onto
-/// the display.
 pub fn apply_ratio(rect: AreaRect, ratio: (u32, u32), display: (f32, f32)) -> AreaRect {
     let value = ratio_value(ratio);
     let (center_x, center_y) = (rect.x + rect.width / 2., rect.y + rect.height / 2.);
@@ -194,10 +155,6 @@ pub fn apply_ratio(rect: AreaRect, ratio: (u32, u32), display: (f32, f32)) -> Ar
     )
 }
 
-// ---------------------------------------------------------------------------
-// Size fields
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SizeField {
     Width,
@@ -213,7 +170,6 @@ impl SizeField {
     }
 }
 
-/// A size typed into a field: whole points between [`MIN_SIDE`] and `max`.
 pub fn clamp_side(value: f32, max: f32) -> f32 {
     if !value.is_finite() {
         return MIN_SIDE;
@@ -221,12 +177,10 @@ pub fn clamp_side(value: f32, max: f32) -> f32 {
     value.round().clamp(MIN_SIDE, max.max(MIN_SIDE))
 }
 
-/// The field being typed into, and what has been typed so far.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SizeEdit {
     pub field: SizeField,
     pub text: String,
-    /// The first digit replaces the shown value, as a selected field would.
     pub replace: bool,
 }
 
@@ -270,10 +224,6 @@ impl SizeEdit {
     }
 }
 
-/// `rect` with one side set to `value`. A locked ratio moves the other side
-/// with it; both sides stay on the display (a ratio shrinks both together),
-/// the top-left corner stays put when it can, and the area is moved back onto
-/// the display when it cannot.
 pub fn resize(
     rect: AreaRect,
     field: SizeField,
@@ -318,19 +268,9 @@ fn fit(rect: AreaRect, display: (f32, f32)) -> AreaRect {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Placement
-// ---------------------------------------------------------------------------
-
-/// Space between the selection and the HUD.
 pub const SELECTION_GAP: f32 = 30.;
-/// Space kept between the HUD and the edge of the work area.
 pub const EDGE_MARGIN: f32 = 14.;
 
-/// Where the HUD's top-left goes. 30 pt below the selection when there is room,
-/// above it when not, inside its bottom edge when neither fits; centred on
-/// the selection and kept inside the work area. With no selection it sits
-/// centred near the bottom of the work area.
 pub fn hud_position(selection: Option<AreaRect>, hud: (f32, f32), work: AreaRect) -> (f32, f32) {
     let left = work.x + EDGE_MARGIN;
     let right = (work.x + work.width - hud.0 - EDGE_MARGIN).max(left);
@@ -357,9 +297,10 @@ pub fn hud_position(selection: Option<AreaRect>, hud: (f32, f32), work: AreaRect
     (x, y)
 }
 
-/// The size pill's fullscreen toggle: a selection that is not the whole
-/// display grows to it, remembering where it was; the whole display goes
-/// back to that. Returns the new selection and what to remember.
+pub fn hud_stacks(work_width: f32, row_width: f32) -> bool {
+    work_width < row_width + EDGE_MARGIN * 2.
+}
+
 pub fn toggle_fullscreen(
     selection: Option<AreaRect>,
     before: Option<AreaRect>,
@@ -377,11 +318,6 @@ pub fn toggle_fullscreen(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Remembered selection and ratio
-// ---------------------------------------------------------------------------
-
-/// The last selection All-In-One acted on, and the display it was on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RememberedArea {
     pub screen_id: String,
@@ -472,13 +408,10 @@ fn write_ratio(section: &mut Map<String, Value>, ratio: Option<(u32, u32)>) -> b
     true
 }
 
-/// Settings > Shortcuts > All-In-One > "Remember last selection". On unless
-/// turned off.
 pub fn remember_last_selection() -> bool {
     remember_in(&crate::store::store_section(STORE))
 }
 
-/// Turning it off forgets the saved selection too.
 pub fn set_remember_last_selection(enabled: bool) {
     crate::store::update_store_section(STORE, |section| write_remember(section, enabled));
 }
@@ -499,14 +432,8 @@ pub fn store_ratio(ratio: Option<(u32, u32)>) {
     crate::store::update_store_section(STORE, |section| write_ratio(section, ratio));
 }
 
-// ---------------------------------------------------------------------------
-// Hooks for the modes other features provide
-// ---------------------------------------------------------------------------
-
-/// Starts a capture mode on `target`: the selected area when there is one,
-/// otherwise the display the HUD is on. The picker overlays are still up when
-/// it runs; the hook closes them the way its capture needs (taking a
-/// screenshot closes them itself).
+/// Runs with the picker overlays still up; the hook closes them the way its
+/// capture needs.
 pub type CaptureHook = fn(ScreenCaptureTarget, &mut App);
 
 #[derive(Default)]
@@ -518,8 +445,6 @@ struct Hooks {
 
 impl Global for Hooks {}
 
-/// Scrolling capture, the self-timer and text capture register their entry
-/// point here. Until one does, its button shows as not available yet.
 #[allow(dead_code)]
 pub fn register_hook(mode: HudMode, hook: CaptureHook, cx: &mut App) {
     let hooks = cx.default_global::<Hooks>();
@@ -541,10 +466,6 @@ pub fn hook(mode: HudMode, cx: &App) -> Option<CaptureHook> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The session
-// ---------------------------------------------------------------------------
-
 /// How long an opening session waits for the overlays before it lapses, so
 /// a picker that never opened cannot turn a later Screenshot Area into one.
 const OPENING_GRACE: Duration = Duration::from_secs(3);
@@ -556,7 +477,6 @@ enum Phase {
     Open,
 }
 
-/// Whether the picker is showing the HUD.
 struct Session {
     phase: Phase,
     _observer: Option<gpui::Subscription>,
@@ -564,9 +484,6 @@ struct Session {
 
 impl Global for Session {}
 
-/// Where the session goes when the picker changes: it opens once the picker
-/// shows a screenshot area, and ends when the picker closes or moves to
-/// anything else.
 fn next_phase(phase: Phase, area_screenshot: bool, now: Instant) -> Phase {
     match phase {
         Phase::Opening(_) if area_screenshot => Phase::Open,
@@ -581,7 +498,6 @@ fn picker_shows_area_screenshot(cx: &App) -> bool {
     select.mode == Some(TargetType::Area) && select.recording_mode == Mode::Screenshot
 }
 
-/// True while the picker's area overlays should draw the HUD.
 pub fn active(cx: &App) -> bool {
     cx.try_global::<Session>().is_some_and(|session| match session.phase {
         Phase::Open => true,
@@ -590,16 +506,12 @@ pub fn active(cx: &App) -> bool {
     })
 }
 
-/// End the session without touching the picker: a mode handed off to
-/// another picker or capture.
 pub fn end(cx: &mut App) {
     if cx.has_global::<Session>() {
         cx.global_mut::<Session>().phase = Phase::Closed;
     }
 }
 
-/// The All-In-One shortcut and tray item: open the screenshot area picker
-/// with the HUD. Pressed again while the HUD is up, it closes it.
 pub fn open(cx: &mut App) {
     if crate::session::RecordingSession::global(cx).read(cx).phase
         != crate::session::Phase::Idle
@@ -679,10 +591,8 @@ fn take_keyboard(cx: &mut App) {
     .detach();
 }
 
-/// ⌘C in the HUD: the selection goes to the clipboard and nowhere else, so
-/// it skips the library and the after-capture choice. The Wayland portal
-/// captures only through the screenshot flow's permission step, so there it
-/// does nothing.
+/// The Wayland portal captures only through the screenshot flow's permission
+/// step, so a copy-only capture is not offered there.
 pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
     #[cfg(target_os = "linux")]
     if cap_recording::screenshot::uses_wayland_portal() {
@@ -690,7 +600,12 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         return;
     }
     let settle = crate::app_windows::prepare_for_screenshot_capture(cx);
-    let path = std::env::temp_dir().join(format!("cap-all-in-one-{}.png", std::process::id()));
+    static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let copy = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "cap-all-in-one-{}-{copy}.png",
+        std::process::id()
+    ));
     let written = path.clone();
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
         if settle {
@@ -718,8 +633,6 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         }
         std::fs::remove_file(&path).ok();
         cx.update(|cx| {
-            // As a copy-only screenshot does: the main window comes back only
-            // if it was on screen before the picker hid it.
             let windows = cx.global_mut::<crate::app_windows::AppWindows>();
             let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
             let was_visible = std::mem::take(&mut windows.main_visible_before_picker);
@@ -820,6 +733,14 @@ mod tests {
     }
 
     #[test]
+    fn the_pills_stack_only_when_the_row_does_not_fit() {
+        assert!(!hud_stacks(1440., 716.));
+        assert!(!hud_stacks(744., 716.));
+        assert!(hud_stacks(743., 716.));
+        assert!(hud_stacks(720., 716.));
+    }
+
+    #[test]
     fn window_hints_name_both_keys() {
         assert_eq!(HudMode::Window.hint_keys(), "Space/W");
         assert_eq!(HudMode::Timer.hint_keys(), "T");
@@ -833,7 +754,6 @@ mod tests {
         assert_eq!(before, Some(area));
         let (back, before) = toggle_fullscreen(Some(full), before, DISPLAY);
         assert_eq!((back, before), (area, None));
-        // Already whole, with nothing to go back to: it stays whole.
         assert_eq!(toggle_fullscreen(Some(full), None, DISPLAY), (full, None));
         assert_eq!(toggle_fullscreen(None, None, DISPLAY), (full, None));
     }
@@ -909,7 +829,6 @@ mod tests {
             resize(area, SizeField::Height, 90., Some((16, 9)), DISPLAY),
             rect(0., 0., 160., 90.)
         );
-        // 2000 wide at 16:9 is too tall and too wide: both shrink together.
         let fitted = resize(area, SizeField::Width, 2000., Some((16, 9)), DISPLAY);
         assert_eq!(fitted.width, 1440.);
         assert_eq!(fitted.height, 810.);

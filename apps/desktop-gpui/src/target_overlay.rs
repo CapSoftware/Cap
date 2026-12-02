@@ -1585,7 +1585,6 @@ pub struct OverlayWindow {
     /// When the area hint first drew since it was last hidden.
     selection_hint_started: Option<Instant>,
     selection_hint_redraw: Option<gpui::Task<()>>,
-    /// The All-In-One HUD drawn over the area while that session is open.
     hud: all_in_one_hud::Hud,
     _main_subscription: Option<gpui::Subscription>,
 }
