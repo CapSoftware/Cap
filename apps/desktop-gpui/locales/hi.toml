@@ -4667,6 +4667,12 @@ shortcuts = "कीबोर्ड शॉर्टकट"
 
 [text_capture]
 capture_text = "टेक्स्ट कैप्चर करें"
+overlay_pill = "OCR"
+
+[text_capture.link]
+copy = "क्लिपबोर्ड पर कॉपी करें"
+open = "ब्राउज़र में लिंक खोलें"
+title = "क्या आप यह लिंक खोलना चाहते हैं?"
 
 [text_capture.settings]
 automatic_language = "भाषा अपने आप पहचानें"
@@ -4692,4 +4698,5 @@ without_line_breaks_sentence = "किसी क्षेत्र का टे
 [text_capture.toast]
 copied = "टेक्स्ट कॉपी हो गया"
 failed = "टेक्स्ट पढ़ा नहीं जा सका"
+link_copied = "लिंक कॉपी हो गया"
 no_text = "कोई टेक्स्ट नहीं मिला"

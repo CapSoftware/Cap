@@ -1,7 +1,7 @@
 //! Turning what the recogniser saw into the text Capture Text copies: lines in
 //! reading order, grouped into left-aligned paragraphs, with or without their
-//! line breaks; a lone link copied as a link; and a QR or barcode's payload in
-//! place of the text around it.
+//! line breaks; a lone link copied as a link; and, when the selection holds
+//! no text at all, a QR or barcode's payload.
 
 /// One line of recognised text. The box is normalised to the image, with
 /// its origin at the top-left (0..1 on both axes).
@@ -34,29 +34,17 @@ impl TextLine {
     }
 }
 
-/// A decoded QR code or barcode, with the same normalised box as [`TextLine`].
+/// A decoded QR code or barcode.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Code {
     pub payload: String,
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
 }
 
 impl Code {
-    pub fn new(payload: impl Into<String>, x: f32, y: f32, width: f32, height: f32) -> Self {
+    pub fn new(payload: impl Into<String>) -> Self {
         Self {
             payload: payload.into(),
-            x,
-            y,
-            width,
-            height,
         }
-    }
-
-    fn area(&self) -> f32 {
-        self.width.max(0.) * self.height.max(0.)
     }
 }
 
@@ -71,48 +59,59 @@ pub struct Recognized {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Clip {
     Text(String),
-    /// A link, copied so apps that take links paste it as one.
+    /// Recognised text that is one link, copied so apps that take links paste
+    /// it as one.
     Link(String),
+    /// A QR code's link: copied as a link, and offered to open.
+    CodeLink(String),
 }
 
 impl Clip {
     pub fn text(&self) -> &str {
         match self {
-            Self::Text(text) | Self::Link(text) => text,
+            Self::Text(text) | Self::Link(text) | Self::CodeLink(text) => text,
         }
+    }
+
+    pub fn is_link(&self) -> bool {
+        matches!(self, Self::Link(_) | Self::CodeLink(_))
     }
 }
 
-/// A code that fills at least this share of the selection is what the user
-/// meant to read, so its payload is copied instead of the text around it
-/// (a "Scan me" caption, say).
-const CODE_COVERAGE: f32 = 0.2;
-
 /// Decide what to copy. `None` when nothing readable was found.
+///
+/// Text wins: a QR code or barcode is read only when the selection holds no
+/// text, so a code with a caption copies the caption. A code's link is copied
+/// as a link whatever `detect_links` says, since a code states it outright.
 pub fn clip_for(found: &Recognized, keep_line_breaks: bool, detect_links: bool) -> Option<Clip> {
+    let text = format_lines(&found.lines, keep_line_breaks);
+    if !text.trim().is_empty() {
+        if detect_links && let Some(link) = single_link(&text) {
+            return Some(Clip::Link(link));
+        }
+        return Some(Clip::Text(text));
+    }
     let payloads: Vec<&str> = found
         .codes
         .iter()
         .map(|code| code.payload.trim())
         .filter(|payload| !payload.is_empty())
         .collect();
-    let text = format_lines(&found.lines, keep_line_breaks);
-    let code_area: f32 = found.codes.iter().map(Code::area).sum();
+    match payloads.as_slice() {
+        [] => None,
+        [payload] => Some(match single_link(payload) {
+            Some(link) if has_scheme(payload) => Clip::CodeLink(link),
+            _ => Clip::Text(payload.to_string()),
+        }),
+        many => Some(Clip::Text(many.join("\n"))),
+    }
+}
 
-    let combined = if !payloads.is_empty() && (text.is_empty() || code_area >= CODE_COVERAGE) {
-        payloads.join("\n")
-    } else if payloads.is_empty() {
-        text
-    } else {
-        format!("{text}\n\n{}", payloads.join("\n"))
-    };
-    if combined.trim().is_empty() {
-        return None;
-    }
-    if detect_links && let Some(link) = single_link(&combined) {
-        return Some(Clip::Link(link));
-    }
-    Some(Clip::Text(combined))
+/// A code's payload is a link only when it says so: `WIFI:` or a bare
+/// `name.tld` in a code is data, not something to open.
+fn has_scheme(payload: &str) -> bool {
+    let lower = payload.trim().to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
 }
 
 /// Lines in reading order, left-aligned, grouped into paragraphs separated by

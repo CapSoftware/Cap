@@ -58,7 +58,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            keep_line_breaks: true,
+            keep_line_breaks: false,
             detect_links: true,
             language: None,
         }
@@ -150,6 +150,14 @@ pub fn take_pending() -> Option<LineBreaks> {
     set_pending(None)
 }
 
+/// Whether the open picker is a text capture's, for its size pill.
+pub fn is_pending() -> bool {
+    match PENDING.lock() {
+        Ok(pending) => pending.is_some(),
+        Err(poisoned) => poisoned.into_inner().is_some(),
+    }
+}
+
 /// Grab the selection, recognise it off the main thread, and copy the result.
 pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut App) {
     let settle = app_windows::prepare_for_screenshot_capture(cx);
@@ -188,11 +196,19 @@ pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut Ap
 
 fn finished(result: anyhow::Result<Option<Clip>>, cx: &mut App) {
     crate::recordings_overlay::screenshot_captured(None, cx);
+    let mut offer_link = None;
     let outcome = match result {
         Ok(Some(clip)) => match write_clip(&clip, cx) {
             Ok(()) => {
                 sound::play();
-                toast::Outcome::Copied
+                if let Clip::CodeLink(link) = &clip {
+                    offer_link = Some(link.clone());
+                }
+                if clip.is_link() {
+                    toast::Outcome::LinkCopied
+                } else {
+                    toast::Outcome::Copied
+                }
             }
             Err(error) => {
                 tracing::error!("copying the recognised text failed: {error}");
@@ -215,6 +231,30 @@ fn finished(result: anyhow::Result<Option<Clip>>, cx: &mut App) {
     if hidden && was_visible && RecordingSession::global(cx).read(cx).phase == Phase::Idle {
         app_windows::show_main_window(cx);
     }
+
+    if let Some(link) = offer_link {
+        offer_to_open(link, cx);
+    }
+}
+
+/// A QR code's link is already on the clipboard; ask whether to open it too.
+/// The alert runs from a spawned task: its modal loop re-enters gpui, which
+/// must not happen with the App borrowed.
+fn offer_to_open(link: String, cx: &mut App) {
+    cx.activate(true);
+    cx.spawn(async move |cx| {
+        let open = crate::platform::confirm_dialog(
+            crate::i18n::tr::text_capture::link::title(),
+            &link,
+            crate::i18n::tr::text_capture::link::open(),
+            crate::i18n::tr::text_capture::link::copy(),
+            false,
+        );
+        if open {
+            cx.update(|cx| cx.open_url(&link));
+        }
+    })
+    .detach();
 }
 
 #[cfg(target_os = "macos")]
@@ -282,7 +322,7 @@ pub(crate) fn clip_from_file_with(path: &Path, settings: &Settings) -> Result<Op
 /// URL and its text, so link-aware apps paste a link.
 pub fn write_clip(clip: &Clip, cx: &mut App) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    if let Clip::Link(link) = clip {
+    if let Clip::Link(link) | Clip::CodeLink(link) = clip {
         return write_link(link);
     }
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(clip.text().to_string()));

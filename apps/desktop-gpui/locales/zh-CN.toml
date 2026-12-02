@@ -4667,6 +4667,12 @@ shortcuts = "键盘快捷键"
 
 [text_capture]
 capture_text = "提取文字"
+overlay_pill = "OCR"
+
+[text_capture.link]
+copy = "复制到剪贴板"
+open = "在浏览器中打开链接"
+title = "要打开此链接吗？"
 
 [text_capture.settings]
 automatic_language = "自动检测语言"
@@ -4692,4 +4698,5 @@ without_line_breaks_sentence = "将区域中的文字合并为段落后复制。
 [text_capture.toast]
 copied = "文字已复制"
 failed = "无法读取文字"
+link_copied = "链接已复制"
 no_text = "未检测到文字"

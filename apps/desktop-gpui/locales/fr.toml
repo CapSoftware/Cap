@@ -4667,6 +4667,12 @@ shortcuts = "Raccourcis clavier"
 
 [text_capture]
 capture_text = "Capturer le texte"
+overlay_pill = "OCR"
+
+[text_capture.link]
+copy = "Copier dans le presse-papiers"
+open = "Ouvrir le lien dans le navigateur"
+title = "Voulez-vous ouvrir ce lien ?"
 
 [text_capture.settings]
 automatic_language = "Détecter la langue automatiquement"
@@ -4690,6 +4696,7 @@ without_line_breaks_effect = "copier le texte d'une zone en paragraphes continus
 without_line_breaks_sentence = "Copier le texte d'une zone en paragraphes continus."
 
 [text_capture.toast]
-copied = "Texte copié"
+copied = "Le texte a été copié"
 failed = "Impossible de lire le texte"
+link_copied = "Le lien a été copié"
 no_text = "Aucun texte détecté"

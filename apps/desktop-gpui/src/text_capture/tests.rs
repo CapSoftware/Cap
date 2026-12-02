@@ -141,52 +141,60 @@ fn a_lone_link_is_copied_as_a_link_only_when_detect_links_is_on() {
 }
 
 #[test]
-fn a_qr_code_filling_the_selection_copies_its_payload() {
-    let found = Recognized {
-        lines: vec![line("Scan me", 40., 30.)],
-        codes: vec![Code::new("https://cap.so/s/abc", 0.1, 0.05, 0.8, 0.8)],
-    };
-    assert_eq!(
-        clip_for(&found, true, true),
-        Some(Clip::Link("https://cap.so/s/abc".into()))
-    );
-    assert_eq!(
-        clip_for(&found, true, false),
-        Some(Clip::Text("https://cap.so/s/abc".into()))
-    );
-}
-
-#[test]
-fn a_small_code_beside_text_is_added_after_the_text() {
-    let found = Recognized {
-        lines: paragraphs(),
-        codes: vec![Code::new("WIFI:S:cap;;", 0.8, 0.8, 0.1, 0.1)],
-    };
-    assert_eq!(
-        clip_for(&found, true, true),
-        Some(Clip::Text(format!(
-            "{}\n\nWIFI:S:cap;;",
-            format_lines(&paragraphs(), true)
-        )))
-    );
-}
-
-#[test]
-fn a_code_with_no_text_around_it_copies_its_payload() {
+fn a_qr_code_alone_copies_its_link_and_offers_to_open_it() {
     let found = Recognized {
         lines: Vec::new(),
-        codes: vec![Code::new("4006381333931", 0.4, 0.4, 0.05, 0.02)],
+        codes: vec![Code::new("https://cap.so/s/abc")],
+    };
+    let clip = clip_for(&found, false, true).unwrap();
+    assert_eq!(clip, Clip::CodeLink("https://cap.so/s/abc".into()));
+    assert!(clip.is_link());
+    // A code states its link outright, so the text setting does not apply.
+    assert_eq!(
+        clip_for(&found, false, false),
+        Some(Clip::CodeLink("https://cap.so/s/abc".into()))
+    );
+}
+
+#[test]
+fn text_in_the_selection_wins_over_a_code() {
+    let found = Recognized {
+        lines: vec![line("QR code", 40., 0.)],
+        codes: vec![Code::new("https://cap.so/s/abc")],
     };
     assert_eq!(
         clip_for(&found, false, true),
-        Some(Clip::Text("4006381333931".into()))
+        Some(Clip::Text("QR code".into()))
     );
 }
 
 #[test]
-fn settings_default_to_keeping_line_breaks_detecting_links_and_any_language() {
+fn a_code_that_is_not_a_link_copies_as_text() {
+    for payload in ["4006381333931", "WIFI:S:cap;T:WPA;P:secret;;", "cap.so"] {
+        let found = Recognized {
+            lines: Vec::new(),
+            codes: vec![Code::new(payload)],
+        };
+        assert_eq!(
+            clip_for(&found, false, true),
+            Some(Clip::Text(payload.into())),
+            "{payload}"
+        );
+    }
+    let two = Recognized {
+        lines: Vec::new(),
+        codes: vec![Code::new("one"), Code::new("https://two.com")],
+    };
+    assert_eq!(
+        clip_for(&two, false, true),
+        Some(Clip::Text("one\nhttps://two.com".into()))
+    );
+}
+
+#[test]
+fn settings_default_to_joined_lines_detected_links_and_any_language() {
     let defaults = Settings::default();
-    assert!(defaults.keep_line_breaks);
+    assert!(!defaults.keep_line_breaks);
     assert!(defaults.detect_links);
     assert_eq!(defaults.language, None);
     // Nothing stored yet: an update changes nothing for existing users.
@@ -196,7 +204,7 @@ fn settings_default_to_keeping_line_breaks_detecting_links_and_any_language() {
 #[test]
 fn settings_read_back_what_was_stored() {
     let stored = json!({
-        KEEP_LINE_BREAKS_KEY: false,
+        KEEP_LINE_BREAKS_KEY: true,
         DETECT_LINKS_KEY: false,
         LANGUAGE_KEY: "fr-FR",
     });
@@ -204,13 +212,13 @@ fn settings_read_back_what_was_stored() {
     assert_eq!(
         settings,
         Settings {
-            keep_line_breaks: false,
+            keep_line_breaks: true,
             detect_links: false,
             language: Some("fr-FR".into()),
         }
     );
     // Cleared, blank or a wrong type falls back to the default.
-    let cleared = json!({ LANGUAGE_KEY: null, KEEP_LINE_BREAKS_KEY: "no", DETECT_LINKS_KEY: 1 });
+    let cleared = json!({ LANGUAGE_KEY: null, KEEP_LINE_BREAKS_KEY: "yes", DETECT_LINKS_KEY: 1 });
     assert_eq!(
         Settings::from_map(cleared.as_object().unwrap()),
         Settings::default()
@@ -221,11 +229,11 @@ fn settings_read_back_what_was_stored() {
 
 #[test]
 fn the_line_break_shortcuts_override_the_setting() {
-    let off = Settings {
-        keep_line_breaks: false,
+    let off = Settings::default();
+    let on = Settings {
+        keep_line_breaks: true,
         ..Settings::default()
     };
-    let on = Settings::default();
     assert!(!LineBreaks::FromSettings.keep(&off));
     assert!(LineBreaks::FromSettings.keep(&on));
     assert!(LineBreaks::Keep.keep(&off));
@@ -236,7 +244,9 @@ fn the_line_break_shortcuts_override_the_setting() {
 fn a_pending_capture_is_handed_out_once_and_can_be_cancelled() {
     set_pending(None);
     set_pending(Some(LineBreaks::Remove));
+    assert!(is_pending());
     assert_eq!(take_pending(), Some(LineBreaks::Remove));
+    assert!(!is_pending());
     assert_eq!(take_pending(), None);
     set_pending(Some(LineBreaks::Keep));
     cancel_pending();
@@ -300,7 +310,10 @@ fn vision_reads_rendered_text_from_an_image_file() {
         .save(&path)
         .unwrap();
 
-    let settings = Settings::default();
+    let settings = Settings {
+        keep_line_breaks: true,
+        ..Settings::default()
+    };
     let clip = clip_from_file_with(&path, &settings).unwrap().unwrap();
     let copied = clip.text().to_lowercase();
     assert!(copied.contains("records your screen"), "{copied:?}");

@@ -76,11 +76,9 @@ pub fn recognize_file(path: &Path, language: Option<&str>) -> Result<Recognized,
         }
         if let Some(results) = codes.results() {
             for observation in results.iter() {
-                let Some(payload) = barcode_payload(&observation) else {
-                    continue;
-                };
-                let (x, y, width, height) = top_left(observation.bounding_box());
-                found.codes.push(Code::new(payload, x, y, width, height));
+                if let Some(payload) = barcode_payload(observation) {
+                    found.codes.push(Code::new(payload));
+                }
             }
         }
         Ok(found)

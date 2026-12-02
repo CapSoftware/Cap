@@ -4667,6 +4667,12 @@ shortcuts = "キーボードショートカット"
 
 [text_capture]
 capture_text = "テキストを取り込む"
+overlay_pill = "OCR"
+
+[text_capture.link]
+copy = "クリップボードにコピー"
+open = "ブラウザでリンクを開く"
+title = "このリンクを開きますか？"
 
 [text_capture.settings]
 automatic_language = "言語を自動で検出"
@@ -4692,4 +4698,5 @@ without_line_breaks_sentence = "範囲内のテキストを段落ごとにつな
 [text_capture.toast]
 copied = "テキストをコピーしました"
 failed = "テキストを読み取れませんでした"
+link_copied = "リンクをコピーしました"
 no_text = "テキストが見つかりませんでした"

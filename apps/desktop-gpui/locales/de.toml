@@ -4667,6 +4667,12 @@ shortcuts = "Tastenkürzel"
 
 [text_capture]
 capture_text = "Text erfassen"
+overlay_pill = "OCR"
+
+[text_capture.link]
+copy = "In die Zwischenablage kopieren"
+open = "Link im Browser öffnen"
+title = "Möchten Sie diesen Link öffnen?"
 
 [text_capture.settings]
 automatic_language = "Sprache automatisch erkennen"
@@ -4690,6 +4696,7 @@ without_line_breaks_effect = "den Text in einem Bereich als zusammenhängende Ab
 without_line_breaks_sentence = "Den Text in einem Bereich als zusammenhängende Absätze kopieren."
 
 [text_capture.toast]
-copied = "Text kopiert"
+copied = "Text wurde kopiert"
 failed = "Der Text konnte nicht gelesen werden"
+link_copied = "Link wurde kopiert"
 no_text = "Kein Text erkannt"
