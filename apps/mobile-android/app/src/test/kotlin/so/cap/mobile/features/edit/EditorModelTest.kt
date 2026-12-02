@@ -116,6 +116,22 @@ class EditorModelTest {
     }
 
     @Test
+    fun aPreviewThatCantPlayKeepsTheEditorOpen() = runBlocking {
+        val model = model()
+        model.load().join()
+
+        model.previewFailed()
+
+        assertEquals(EditorModel.Phase.Ready, model.phase)
+        assertTrue(model.previewUnavailable)
+        model.seek(20.0)
+        model.split()
+        assertEquals(2, model.timeline.clips.size)
+        model.previewShown()
+        assertFalse(model.previewUnavailable)
+    }
+
+    @Test
     fun splittingAtThePlayheadMakesTwoClipsAndCanBeUndone() {
         val model = model()
         model.seek(20.0)

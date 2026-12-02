@@ -62,6 +62,7 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
 import so.cap.mobile.designsystem.InkButton
+import so.cap.mobile.features.cap.StageNotice
 
 enum class EditorOutcome {
     Cancelled,
@@ -217,21 +218,28 @@ private fun EditorContent(model: EditorModel, preview: EditorPreview?, onRestore
             modifier = Modifier.fillMaxSize().padding(bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            Box(
-                Modifier.weight(1f).fillMaxWidth().clearAndSetSemantics {},
-                contentAlignment = Alignment.Center,
-            ) {
-                if (preview != null) {
-                    PlayerSurface(
-                        player = preview.player,
-                        modifier = Modifier.aspectRatio(preview.videoAspect),
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (model.previewUnavailable) {
+                    StageNotice(
+                        R.drawable.ic_play_disabled,
+                        stringResource(R.string.cap_playback_failed),
                     )
-                    if (model.showsSource) {
+                } else if (preview != null) {
+                    Box(
+                        Modifier.fillMaxSize().clearAndSetSemantics {},
+                        contentAlignment = Alignment.Center,
+                    ) {
                         PlayerSurface(
-                            player = preview.sourcePlayer,
+                            player = preview.player,
                             modifier = Modifier.aspectRatio(preview.videoAspect),
-                            surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
                         )
+                        if (model.showsSource) {
+                            PlayerSurface(
+                                player = preview.sourcePlayer,
+                                modifier = Modifier.aspectRatio(preview.videoAspect),
+                                surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+                            )
+                        }
                     }
                 }
             }

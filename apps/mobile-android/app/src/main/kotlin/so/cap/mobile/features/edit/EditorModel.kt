@@ -60,6 +60,9 @@ class EditorModel(
     var isPlaying by mutableStateOf(false)
         private set
 
+    var previewUnavailable by mutableStateOf(false)
+        private set
+
     var selectedClip: Int? by mutableStateOf(null)
 
     var isSaving by mutableStateOf(false)
@@ -162,10 +165,11 @@ class EditorModel(
 
     fun previewFailed() {
         isPlaying = false
-        phase = Phase.Failed(PREVIEW_FAILED)
+        previewUnavailable = true
     }
 
     fun previewShown() {
+        previewUnavailable = false
         if (!isTrimming) showsSource = false
     }
 
@@ -352,7 +356,6 @@ class EditorModel(
 
     companion object {
         const val OPEN_FAILED = "Cap couldn't open this video for editing. Try again."
-        const val PREVIEW_FAILED = "Cap couldn't load the preview for this edit. Try again."
         private const val END_SLACK = 0.05
         private const val FRAME = 1.0 / 30
         private val SETTLE_DELAY = 120.milliseconds

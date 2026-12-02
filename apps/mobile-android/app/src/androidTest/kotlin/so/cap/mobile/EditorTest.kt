@@ -205,6 +205,23 @@ class EditorTest {
     }
 
     @Test
+    fun aPreviewThatCantPlayStillSplitsAndDeletes() {
+        relay.refusesMedia = true
+        val editor = openEditor()
+        await { editor.previewUnavailable }
+        compose.onNode(hasText("This video can't play right now.")).assertIsDisplayed()
+
+        split(editor)
+        compose.onNode(secondClip).assertExists()
+        tapTimeline(0.1f)
+        await { editor.canDelete }
+        compose.onNode(hasContentDescription("Delete")).performClick()
+
+        compose.onNode(secondClip).assertDoesNotExist()
+        assertEquals(1, editor.timeline.clips.size)
+    }
+
+    @Test
     fun cancelWithChangesAsksToDiscardThem() {
         val editor = openEditor()
         split(editor)

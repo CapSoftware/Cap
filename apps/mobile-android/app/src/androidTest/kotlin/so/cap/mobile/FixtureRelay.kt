@@ -73,6 +73,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var editDuration: Double? = null
 
+    @Volatile var refusesMedia = false
+
     @Volatile
     var capTitles: List<String> = emptyList()
         private set
@@ -152,6 +154,9 @@ class FixtureRelay(private val fixture: String) : Closeable {
         if (refused != null && method == "PATCH" && target.endsWith("/sharing")) {
             refused.await()
             return Reply(500, "application/json", "{}".toByteArray())
+        }
+        if (refusesMedia && target.startsWith("/media/")) {
+            return Reply(500, "text/plain", ByteArray(0))
         }
         val edits = editDuration
         if (edits != null && target.matches(Regex("/api/mobile/caps/[^/]+/edit(/restore)?"))) {

@@ -29,6 +29,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -99,7 +100,12 @@ internal fun EditorTimeline(
                         Chrome,
                         RoundedCornerShape(topStart = CORNER.dp, bottomStart = CORNER.dp),
                     )
-                    .clickable(role = Role.Button, onClick = model::togglePlay)
+                    .alpha(if (model.previewUnavailable) 0.35f else 1f)
+                    .clickable(
+                        enabled = !model.previewUnavailable,
+                        role = Role.Button,
+                        onClick = model::togglePlay,
+                    )
                     .semantics { contentDescription = label },
             contentAlignment = Alignment.Center,
         ) {
