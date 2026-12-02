@@ -18,8 +18,15 @@ use cap_recording::sources::screen_capture::ScreenCaptureTarget;
 use gpui::App;
 
 use crate::app_windows;
+use crate::capture_overlay::{CaptureOptions, FrozenCrop};
 
 pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
+    take_screenshot_with(target, CaptureOptions::default(), cx);
+}
+
+/// [`take_screenshot`] with what this one capture adds: the keys held, a
+/// frozen frame to cut it from, the cursor.
+pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions, cx: &mut App) {
     if matches!(
         target,
         ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly
@@ -50,7 +57,7 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
             Ok(()) => {
                 WAYLAND_SCREENSHOTS_ALLOWED.store(true, std::sync::atomic::Ordering::Release);
                 tracing::info!("the desktop allows Cap's screenshots");
-                cx.update(|cx| capture(target, cx));
+                cx.update(|cx| capture(target, options, cx));
             }
             // The picker is still up, so the user can try again.
             Err(error) => tracing::error!("screenshot capture failed: {error:#}"),
@@ -58,7 +65,7 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
         .detach();
         return;
     }
-    capture(target, cx);
+    capture(target, options, cx);
 }
 
 /// Set once the screenshot portal has answered a request: the permission it
@@ -67,7 +74,7 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
 static WAYLAND_SCREENSHOTS_ALLOWED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-fn capture(target: ScreenCaptureTarget, cx: &mut App) {
+fn capture(target: ScreenCaptureTarget, options: CaptureOptions, cx: &mut App) {
     // A Wayland compositor keeps drawing a closed window while it animates it
     // away, and the animation can outlast the pause below (KWin's fade does
     // at slower animation speeds), which left the selection overlay in the
@@ -81,17 +88,28 @@ fn capture(target: ScreenCaptureTarget, cx: &mut App) {
     {
         cx.spawn(async move |cx| {
             emptied.await;
-            cx.update(|cx| capture_without_overlays(target, cx));
+            cx.update(|cx| capture_without_overlays(target, options, cx));
         })
         .detach();
         return;
     }
-    capture_without_overlays(target, cx);
+    capture_without_overlays(target, options, cx);
 }
 
-fn capture_without_overlays(target: ScreenCaptureTarget, cx: &mut App) {
+fn capture_without_overlays(target: ScreenCaptureTarget, options: CaptureOptions, cx: &mut App) {
     let settle = app_windows::prepare_for_screenshot_capture(cx);
     let automation_target = crate::automation::screenshot_target(&target);
+    if options.remember_area {
+        crate::capture_overlay::remember_previous_area(&target);
+    }
+    let settings = crate::capture_overlay::CaptureSettings::load();
+    let cursor = options
+        .draws_cursor(&target, &settings)
+        .then(crate::capture_overlay::cursor::snapshot)
+        .flatten()
+        .zip(crate::capture_overlay::cursor::target_frame(&target));
+    let frozen = options.frozen.clone();
+    let finish = options.clone();
 
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
         if settle {
@@ -100,7 +118,7 @@ fn capture_without_overlays(target: ScreenCaptureTarget, cx: &mut App) {
             // the compositor needs a beat to actually drop them from screen.
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        capture_and_write(target).await
+        capture_and_write(target, frozen, cursor).await
     });
 
     cx.spawn(async move |cx| {
@@ -123,7 +141,9 @@ fn capture_without_overlays(target: ScreenCaptureTarget, cx: &mut App) {
             }
             _ => (None, false),
         };
-        cx.update(|cx| app_windows::screenshot_finished(captured, editor_choice, rule_deletes, cx));
+        cx.update(|cx| {
+            app_windows::screenshot_finished(captured, editor_choice, rule_deletes, finish, cx)
+        });
     })
     .detach();
 }
@@ -131,10 +151,31 @@ fn capture_without_overlays(target: ScreenCaptureTarget, cx: &mut App) {
 /// Capture, then write the `.cap` bundle. Returns the PNG path, which is what
 /// the Tauri command returns (`NewScreenshotAdded.path` is the PNG, not the
 /// bundle).
-async fn capture_and_write(target: ScreenCaptureTarget) -> anyhow::Result<PathBuf> {
-    let image = cap_recording::screenshot::capture_screenshot(target.clone())
+async fn capture_and_write(
+    target: ScreenCaptureTarget,
+    frozen: Option<FrozenCrop>,
+    cursor: Option<(crate::capture_overlay::cursor::CursorShot, ((f64, f64), f64))>,
+) -> anyhow::Result<PathBuf> {
+    let image = match frozen {
+        // Cut from the still the picker showed: what was on screen when it
+        // opened, not what is there now.
+        Some(frozen) => tokio::task::spawn_blocking(move || {
+            crate::capture_overlay::crop_frozen(&frozen)
+        })
         .await
-        .context("capturing the screenshot")?;
+        .context("the frozen crop task died")?
+        .context("cutting the screenshot from the frozen screen")?,
+        None => cap_recording::screenshot::capture_screenshot(target.clone())
+            .await
+            .context("capturing the screenshot")?,
+    };
+    let image = match cursor {
+        Some((shot, (origin, points_wide))) if points_wide > 0. => {
+            let scale = image.width() as f64 / points_wide;
+            crate::capture_overlay::cursor::composite(image, &shot, origin, scale)
+        }
+        _ => image,
+    };
 
     crate::app_sounds::AppSound::Notification.play();
 
