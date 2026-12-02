@@ -875,6 +875,8 @@ impl MenuAction {
 /// One row of the pin's context menu. `None` is a separator.
 pub struct MenuRow {
     pub id: u32,
+    /// Read by the native menus, which Linux does not have.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     pub title: &'static str,
     pub checked: bool,
 }
