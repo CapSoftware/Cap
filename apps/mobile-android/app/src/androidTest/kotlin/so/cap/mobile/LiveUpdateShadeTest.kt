@@ -16,6 +16,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -115,8 +116,11 @@ class LiveUpdateShadeTest {
         assertEquals("Whiteboard", extras.getString(Notification.EXTRA_TITLE))
         assertEquals("Ready to share", extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         device.openNotification()
-        device.waitForIdle()
-        assertNotNull(device.findObject(By.text("Ready to share")))
+        assertNotNull(device.wait(Until.findObject(By.text("Ready to share")), SHADE_OPENS))
         assertNotNull(device.findObject(By.text("Whiteboard")))
+    }
+
+    private companion object {
+        const val SHADE_OPENS = 5_000L
     }
 }
