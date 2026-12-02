@@ -82,7 +82,7 @@ class StudioRecordingService : Service() {
         val audio: MicrophoneCapture?,
         val camera: CameraTrack?,
         val stops: ScreenRecordingStops,
-        val statusBar: Int,
+        val statusBar: AppStatusBar,
         val insets: MutableList<Pair<Long, ScreenInsets>>,
     )
 
@@ -224,7 +224,11 @@ class StudioRecordingService : Service() {
             else ScreenCapture.appAudio(started, writer::appendAudio)
         val camera = if (withCamera) startCamera(projects.cameraSegments(id)) else null
         val stops = ScreenRecordingStops(scope, ScreenRecordingStops.FREE_LIMIT, ::finish)
-        val statusBar = intent.getIntExtra(EXTRA_STATUS_BAR, 0)
+        val statusBar =
+            AppStatusBar(
+                intent.getIntExtra(EXTRA_STATUS_BAR, 0),
+                intent.getBooleanExtra(EXTRA_STATUS_BAR_TURNED, false),
+            )
         recording =
             Recording(
                 id,
@@ -505,6 +509,7 @@ class StudioRecordingService : Service() {
         private const val EXTRA_MICROPHONE = "microphone"
         private const val EXTRA_CAMERA = "camera"
         private const val EXTRA_STATUS_BAR = "status-bar"
+        private const val EXTRA_STATUS_BAR_TURNED = "status-bar-turned"
         private const val NOTIFICATION_ID = 5
         private const val SAVED_NOTIFICATION_ID = 6
         private const val FPS = 30
@@ -521,7 +526,7 @@ class StudioRecordingService : Service() {
             consent: Intent,
             camera: Boolean,
             microphone: Boolean,
-            statusBar: Int,
+            statusBar: AppStatusBar,
         ) {
             context.startForegroundService(
                 Intent(context, StudioRecordingService::class.java)
@@ -529,7 +534,8 @@ class StudioRecordingService : Service() {
                     .putExtra(EXTRA_CONSENT, consent)
                     .putExtra(EXTRA_CAMERA, camera)
                     .putExtra(EXTRA_MICROPHONE, microphone)
-                    .putExtra(EXTRA_STATUS_BAR, statusBar)
+                    .putExtra(EXTRA_STATUS_BAR, statusBar.height)
+                    .putExtra(EXTRA_STATUS_BAR_TURNED, statusBar.turned)
             )
         }
 

@@ -15,8 +15,10 @@ import so.cap.kit.ScreenInsets
 import so.cap.kit.StatusBars
 import so.cap.kit.StudioRect
 
+data class AppStatusBar(val height: Int, val turned: Boolean)
+
 object ScreenInsetsProbe {
-    fun measure(context: Context, fallbackStatusBar: Int): ScreenInsets? {
+    fun measure(context: Context, appStatusBar: AppStatusBar): ScreenInsets? {
         val display =
             context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
                 ?: return null
@@ -36,19 +38,24 @@ object ScreenInsetsProbe {
                 },
             )
         }
-        if (fallbackStatusBar <= 0) return null
+        if (appStatusBar.height <= 0) return null
         val mode = display.mode
-        val turned =
-            display.rotation == Surface.ROTATION_90 || display.rotation == Surface.ROTATION_270
+        val turned = isTurned(display.rotation)
         return ScreenInsets(
             if (turned) mode.physicalHeight else mode.physicalWidth,
             if (turned) mode.physicalWidth else mode.physicalHeight,
-            fallbackStatusBar,
+            fallbackHeight(appStatusBar.height, appStatusBar.turned, turned),
             display.cutout?.boundingRects.orEmpty().map {
                 InsetRect(it.left, it.top, it.right, it.bottom)
             },
         )
     }
+
+    fun isTurned(rotation: Int): Boolean =
+        rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+
+    fun fallbackHeight(height: Int, measuredTurned: Boolean, turned: Boolean): Int =
+        if (turned == measuredTurned) height else 0
 
     fun barColor(bitmap: Bitmap, bar: StudioRect): Rgb? {
         val left = bar.x.roundToInt().coerceIn(0, bitmap.width)
