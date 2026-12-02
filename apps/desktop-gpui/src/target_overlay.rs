@@ -4056,6 +4056,11 @@ impl OverlayWindow {
         if crop.is_none() && !interacting {
             root = root.child(self.render_selection_hint(hint_started, window, cx));
         }
+        // The reference draws nothing but the wash and the size while an
+        // area is being drawn.
+        if drawing_shot {
+            return root;
+        }
         root = root.child(self.render_area_toolbar(crop, valid, cx));
         if crop.is_some() {
             root.child(self.render_area_controls(shown, valid, cx))
