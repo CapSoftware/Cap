@@ -1295,9 +1295,12 @@ fn write_thumbnails(png: &Path, dir: &Path, stem: &str, width: u32) -> Result<Th
     })
 }
 
+/// The folder also holds the named copy a drag handed to another app, which
+/// may still be copying it after the card closes, so it goes a minute later.
 fn forget_thumbnails(card: &Card) {
     let dir = card.thumbnail_dir();
     std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(60));
         let _ = std::fs::remove_dir_all(dir);
     });
 }

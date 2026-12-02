@@ -4,7 +4,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     Bounds, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Styled, Window, div, px,
+    StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 
 use super::settings::{
