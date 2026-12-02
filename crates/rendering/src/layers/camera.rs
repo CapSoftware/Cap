@@ -583,7 +583,7 @@ impl CameraLayer {
         }
         let keyed_bind_group = |pass: &ChromaKeyPass| {
             self.pipeline
-                .bind_group(device, &self.uniforms_buffer, pass.output_view())
+                .bind_group(device, self.uniforms_buffer.buffer(), pass.output_view())
         };
         let (pass, bind_group) = self.chroma_key.get_or_insert_with(|| {
             let pass = ChromaKeyPass::new(device);
