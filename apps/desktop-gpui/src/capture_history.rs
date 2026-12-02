@@ -443,7 +443,10 @@ pub fn open(cx: &mut App) {
             window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
-        |window, cx| cx.new(|cx| HistoryView::new(window, cx)),
+        {
+            let display = display.id();
+            move |window, cx| cx.new(|cx| HistoryView::new(display, window, cx))
+        },
     );
     let handle = match handle {
         Ok(handle) => handle,
@@ -479,6 +482,7 @@ pub fn open(cx: &mut App) {
                 platform::kick_display_link(window);
                 window.activate_window();
                 window.focus(&view.focus, cx);
+                view.capture_backdrop(window, cx);
                 window.refresh();
             })
             .ok();
@@ -497,6 +501,10 @@ fn close_then(action: impl FnOnce(&mut App) + 'static, cx: &mut App) {
 // ---------------------------------------------------------------------------
 
 const BLUE: u32 = 0x0a84ffff;
+/// The band without a desktop capture to blur.
+const BAND_FILL: u32 = 0x161618e0;
+/// Darkens the blurred desktop so the cards read over any wallpaper.
+const BAND_TINT: u32 = 0x0c0c0e8c;
 const PILL_HEIGHT: f32 = 36.;
 const BAND_PAD: f32 = 30.;
 const PILL_GAP: f32 = 28.;
@@ -535,10 +543,13 @@ pub struct HistoryView {
     preview: bool,
     confirm_clear: bool,
     press: Option<Press>,
+    display: scap_targets::DisplayId,
+    /// The desktop under the band, which the band's glass blurs.
+    backdrop: crate::ui::glass::Backdrop,
 }
 
 impl HistoryView {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(display: scap_targets::DisplayId, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() && this.press.as_ref().is_none_or(|p| !p.dragged) {
@@ -575,7 +586,47 @@ impl HistoryView {
             preview: false,
             confirm_clear: false,
             press: None,
+            display,
+            backdrop: crate::ui::glass::Backdrop::new(rgba(BAND_FILL).into()),
         }
+    }
+
+    /// One capture of the desktop under the band, taken with the band left
+    /// out of it, for the glass to blur. Without one (Linux, or a refused
+    /// capture) the band keeps its plain fill.
+    fn capture_backdrop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::overlay_backdrop::enabled() {
+            return;
+        }
+        let native = crate::overlay_backdrop::native(window);
+        let display = self.display.clone();
+        let size = window.viewport_size();
+        cx.spawn(async move |this, cx| {
+            let image = crate::overlay_backdrop::capture(
+                native,
+                Vec::new(),
+                display,
+                |_: &mut gpui::AsyncApp| false,
+                cx,
+            )
+            .await;
+            this.update(cx, |view, cx| {
+                let image = image.filter(|image| {
+                    let pixels = image.size(0);
+                    crate::overlay_backdrop::fits(
+                        (pixels.width.0 as u32, pixels.height.0 as u32),
+                        (f32::from(size.width), f32::from(size.height)),
+                    )
+                });
+                view.backdrop.set_image(
+                    image,
+                    gpui::Bounds::new(gpui::point(px(0.), px(0.)), size),
+                );
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn apply_prefs(&mut self, cx: &mut Context<Self>) {
@@ -1131,14 +1182,19 @@ impl Render for HistoryView {
             .collect();
         let has_items = !shown.is_empty();
 
-        let band = div()
+        let band = if self.backdrop.has_image() {
+            crate::ui::glass::pane_over(crate::ui::glass::GlassKind::Regular, true, 0., &self.backdrop)
+                .child(div().absolute().inset_0().bg(rgba(BAND_TINT)))
+        } else {
+            div().bg(rgba(BAND_FILL))
+        };
+        let band = band
             .id("history-band")
             .absolute()
             .left_0()
             .top(px((height - band_h) / 2.))
             .w(px(width))
             .h(px(band_h))
-            .bg(rgba(0x161618db))
             .border_t_1()
             .border_b_1()
             .border_color(rgba(0xffffff29))
@@ -1223,6 +1279,7 @@ impl Render for HistoryView {
                 }),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.defer(close))
+            .child(self.backdrop.layer())
             .child(band)
             .children(self.render_preview(width, height))
     }
