@@ -110,7 +110,10 @@ class Filmstrip(
                     val image = frame.asImageBitmap()
                     withContext(Dispatchers.Main) { onFrame(index, image) }
                 }
-            } catch (_: IllegalArgumentException) {} catch (_: IllegalStateException) {} finally {
+            } catch (_: RuntimeException) {
+                // API 29 throws a bare RuntimeException from setDataSource when the video can't be
+                // read.
+            } finally {
                 retriever.release()
             }
         }
