@@ -984,6 +984,13 @@ const TEXT_CAPTURE_SHORTCUTS: [&str; 3] = [
     crate::hotkeys::CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY,
 ];
 
+/// Pins exist only where [`crate::pinned_screenshots::SUPPORTED`] holds.
+const PIN_SHORTCUTS: &[&str] = if crate::pinned_screenshots::SUPPORTED {
+    &crate::pinned_screenshots::HOTKEYS
+} else {
+    &[]
+};
+
 const SHORTCUT_SAVED_NOTICE: std::time::Duration = std::time::Duration::from_secs(6);
 
 fn page_shortcuts() -> impl Iterator<Item = &'static str> {
@@ -994,6 +1001,7 @@ fn page_shortcuts() -> impl Iterator<Item = &'static str> {
         .chain(WHILE_RECORDING_SHORTCUTS.iter())
         .chain(MEETING_SHORTCUTS.iter())
         .chain(TEXT_CAPTURE_SHORTCUTS.iter())
+        .chain(PIN_SHORTCUTS.iter())
         .copied()
         .chain(new_screenshot_shortcuts())
 }
@@ -1221,6 +1229,12 @@ fn shortcut_label(action: &str) -> &'static str {
         crate::hotkeys::CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY => {
             tr::text_capture::shortcuts::without_line_breaks()
         }
+        crate::pinned_screenshots::PIN_IMAGE_HOTKEY => tr::pinned_screenshots::shortcuts::pin_image(),
+        crate::pinned_screenshots::PIN_LAST_HOTKEY => tr::pinned_screenshots::shortcuts::pin_last(),
+        crate::pinned_screenshots::TOGGLE_PINS_HOTKEY => tr::pinned_screenshots::shortcuts::toggle(),
+        crate::pinned_screenshots::CLOSE_ALL_PINS_HOTKEY => {
+            tr::pinned_screenshots::shortcuts::close_all()
+        }
         other => crate::screenshot_entry::ShotAction::from_store_key(other).map_or_else(
             tr::settings::shortcuts::label::fallback,
             |action| action.settings_label(),
@@ -1404,6 +1418,22 @@ fn shortcut_effect(
         crate::hotkeys::CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY => ShortcutEffect {
             phrase: tr::text_capture::shortcuts::without_line_breaks_effect,
             sentence: tr::text_capture::shortcuts::without_line_breaks_sentence,
+        },
+        crate::pinned_screenshots::PIN_IMAGE_HOTKEY => ShortcutEffect {
+            phrase: tr::pinned_screenshots::shortcuts::pin_image_effect,
+            sentence: tr::pinned_screenshots::shortcuts::pin_image_sentence,
+        },
+        crate::pinned_screenshots::PIN_LAST_HOTKEY => ShortcutEffect {
+            phrase: tr::pinned_screenshots::shortcuts::pin_last_effect,
+            sentence: tr::pinned_screenshots::shortcuts::pin_last_sentence,
+        },
+        crate::pinned_screenshots::TOGGLE_PINS_HOTKEY => ShortcutEffect {
+            phrase: tr::pinned_screenshots::shortcuts::toggle_effect,
+            sentence: tr::pinned_screenshots::shortcuts::toggle_sentence,
+        },
+        crate::pinned_screenshots::CLOSE_ALL_PINS_HOTKEY => ShortcutEffect {
+            phrase: tr::pinned_screenshots::shortcuts::close_all_effect,
+            sentence: tr::pinned_screenshots::shortcuts::close_all_sentence,
         },
         other => {
             let (phrase, sentence) =
@@ -2109,6 +2139,18 @@ impl SettingsWindow {
                     None,
                     None,
                     vec![card("shortcuts-meetings", meeting, cx)],
+                )
+                .into_any_element(),
+            );
+        }
+        if !PIN_SHORTCUTS.is_empty() {
+            let pins = rows_for(PIN_SHORTCUTS, cx);
+            sections.push(
+                self.section(
+                    tr::pinned_screenshots::settings::title(),
+                    None,
+                    None,
+                    vec![card("shortcuts-pins", pins, cx)],
                 )
                 .into_any_element(),
             );
@@ -8872,9 +8914,13 @@ mod tests {
             .chain(WHILE_RECORDING_SHORTCUTS.iter())
             .chain(MEETING_SHORTCUTS.iter())
             .chain(TEXT_CAPTURE_SHORTCUTS.iter())
+            .chain(PIN_SHORTCUTS.iter())
             .copied()
             .collect();
-        assert_eq!(shown.len(), 21 + usize::from(crate::live_draw::SUPPORTED));
+        assert_eq!(
+            shown.len(),
+            21 + usize::from(crate::live_draw::SUPPORTED) + PIN_SHORTCUTS.len()
+        );
         let settings = store::GeneralSettings::default();
         for action in &shown {
             assert_eq!(shown.iter().filter(|other| *other == action).count(), 1);

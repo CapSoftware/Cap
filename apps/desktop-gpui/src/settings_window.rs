@@ -2757,6 +2757,7 @@ impl SettingsWindow {
             )
             .into_any_element(),
         );
+        sections.extend(crate::pinned_screenshots::settings::section(self, cx));
         sections
     }
 

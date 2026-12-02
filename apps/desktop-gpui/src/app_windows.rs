@@ -8151,6 +8151,9 @@ pub fn screenshot_finished(
     // With its own card on, a screenshot no longer joins the Studio stack.
     let studio_card = !rule_deletes && !card_settings.after.show_card;
     crate::recordings_overlay::screenshot_captured(studio_card.then_some(png.as_path()), cx);
+    if !rule_deletes {
+        crate::pinned_screenshots::remember_screenshot(&png, cx);
+    }
     crate::tray::refresh_previous(cx);
     if let Some(settings) = cx.global::<AppWindows>().settings {
         settings

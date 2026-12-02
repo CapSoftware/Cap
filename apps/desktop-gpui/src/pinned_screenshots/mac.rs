@@ -1,0 +1,326 @@
+//! AppKit pieces of a pin: its right-click menu and dragging the image out.
+
+use std::{
+    path::Path,
+    sync::{
+        OnceLock,
+        atomic::{AtomicIsize, Ordering},
+    },
+};
+
+use gpui::Window;
+use objc2::{
+    ClassType as _, class, msg_send,
+    runtime::{AnyClass, AnyObject, AnyProtocol, ClassBuilder, NSObject, Sel},
+    sel,
+};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+
+use super::MenuRow;
+
+/// The tag of the row picked from the open menu, `0` for none. One menu is
+/// open at a time: AppKit tracks it modally.
+static PICKED: AtomicIsize = AtomicIsize::new(0);
+
+/// `NSEventModifierFlagOption`.
+const OPTION_FLAG: usize = 1 << 19;
+/// `NSEventModifierFlagCommand`.
+const COMMAND_FLAG: usize = 1 << 20;
+const CONTROL_STATE_ON: isize = 1;
+const CONTROL_STATE_OFF: isize = 0;
+/// The drag image's longer side, in points.
+const DRAG_IMAGE_SIDE: f64 = 160.;
+
+/// Show `rows` as a native menu at the pointer and return the picked row's
+/// id. Blocks while the menu is open, so the caller holds no gpui borrow.
+pub fn show_menu(rows: &[MenuRow]) -> Option<u32> {
+    let target = menu_target()?;
+    PICKED.store(0, Ordering::SeqCst);
+    unsafe {
+        let menu: *mut AnyObject = msg_send![class!(NSMenu), alloc];
+        let empty = NSString::from_str("");
+        let menu: *mut AnyObject = msg_send![menu, initWithTitle: &*empty];
+        if menu.is_null() {
+            return None;
+        }
+        let _: () = msg_send![menu, setAutoenablesItems: false];
+        for row in rows {
+            let item: *mut AnyObject = match row {
+                MenuRow::Separator => msg_send![class!(NSMenuItem), separatorItem],
+                MenuRow::Header(title) => {
+                    let title = NSString::from_str(title);
+                    let item: *mut AnyObject = msg_send![class!(NSMenuItem), alloc];
+                    let item: *mut AnyObject = msg_send![
+                        item,
+                        initWithTitle: &*title,
+                        action: sel!(pick:),
+                        keyEquivalent: &*empty
+                    ];
+                    if item.is_null() {
+                        continue;
+                    }
+                    // No target and disabled (the menu does not auto-enable):
+                    // a label, never picked.
+                    let _: () = msg_send![item, setEnabled: false];
+                    let _: () = msg_send![menu, addItem: item];
+                    let _: () = msg_send![item, release];
+                    continue;
+                }
+                MenuRow::Item {
+                    id,
+                    title,
+                    checked,
+                    key,
+                } => {
+                    let title = NSString::from_str(title);
+                    let equivalent = NSString::from_str(key.map_or("", |key| key.key));
+                    let item: *mut AnyObject = msg_send![class!(NSMenuItem), alloc];
+                    let item: *mut AnyObject = msg_send![
+                        item,
+                        initWithTitle: &*title,
+                        action: sel!(pick:),
+                        keyEquivalent: &*equivalent
+                    ];
+                    if item.is_null() {
+                        continue;
+                    }
+                    let mask: usize = match key {
+                        Some(key) if key.command => COMMAND_FLAG,
+                        _ => 0,
+                    };
+                    let _: () = msg_send![item, setKeyEquivalentModifierMask: mask];
+                    let _: () = msg_send![item, setTarget: target];
+                    let _: () = msg_send![item, setTag: *id as isize];
+                    let _: () = msg_send![item, setEnabled: true];
+                    let state: isize = if *checked { CONTROL_STATE_ON } else { CONTROL_STATE_OFF };
+                    let _: () = msg_send![item, setState: state];
+                    let _: () = msg_send![menu, addItem: item];
+                    let _: () = msg_send![item, release];
+                    continue;
+                }
+            };
+            if !item.is_null() {
+                let _: () = msg_send![menu, addItem: item];
+            }
+        }
+        let location: NSPoint = msg_send![class!(NSEvent), mouseLocation];
+        let _: bool = msg_send![
+            menu,
+            popUpMenuPositioningItem: std::ptr::null_mut::<AnyObject>(),
+            atLocation: location,
+            inView: std::ptr::null_mut::<AnyObject>()
+        ];
+        let _: () = msg_send![menu, release];
+    }
+    let picked = PICKED.swap(0, Ordering::SeqCst);
+    (picked > 0).then_some(picked as u32)
+}
+
+/// Recompute the window's shadow from what it draws now, or drop it.
+pub fn refresh_shadow(window: &Window, shadow: bool) {
+    let Some(ns_window) = crate::platform::ns_window(window) else {
+        return;
+    };
+    unsafe {
+        let _: () = msg_send![&*ns_window, setHasShadow: shadow];
+        if shadow {
+            let _: () = msg_send![&*ns_window, invalidateShadow];
+        }
+    }
+}
+
+/// The pointer in gpui's global space: the primary display's top-left, y down.
+pub fn pointer() -> Option<(f32, f32)> {
+    let location: NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
+    let primary_height = scap_targets::Display::primary()
+        .logical_size()?
+        .height();
+    Some((location.x as f32, (primary_height - location.y) as f32))
+}
+
+/// The menu items' target: records the picked item's tag.
+fn menu_target() -> Option<*mut AnyObject> {
+    unsafe extern "C" fn pick(_receiver: *mut AnyObject, _selector: Sel, sender: *mut AnyObject) {
+        if sender.is_null() {
+            return;
+        }
+        let tag: isize = unsafe { msg_send![sender, tag] };
+        PICKED.store(tag, Ordering::SeqCst);
+    }
+
+    static TARGET: OnceLock<usize> = OnceLock::new();
+    let target = *TARGET.get_or_init(|| {
+        let class = match AnyClass::get(c"CapPinMenuTarget") {
+            Some(class) => class,
+            None => {
+                let Some(mut builder) = ClassBuilder::new(c"CapPinMenuTarget", NSObject::class())
+                else {
+                    return 0;
+                };
+                unsafe {
+                    builder.add_method(
+                        sel!(pick:),
+                        pick as unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject),
+                    );
+                }
+                builder.register()
+            }
+        };
+        let instance: *mut AnyObject = unsafe { msg_send![class, new] };
+        instance as usize
+    });
+    (target != 0).then_some(target as *mut AnyObject)
+}
+
+/// How a drag out of a pin ended.
+#[derive(Debug, Clone, Copy)]
+pub struct DragEnd {
+    /// Another app accepted the drop.
+    pub dropped: bool,
+    /// ⌥ was held when it ended: the pin stays.
+    pub option_held: bool,
+}
+
+fn drag_channel() -> &'static (flume::Sender<DragEnd>, flume::Receiver<DragEnd>) {
+    static CHANNEL: OnceLock<(flume::Sender<DragEnd>, flume::Receiver<DragEnd>)> = OnceLock::new();
+    CHANNEL.get_or_init(flume::unbounded)
+}
+
+/// Start an AppKit drag of the file at `path`, with the image itself as the
+/// drag image, from the mouse-down being handled now. Returns where the end
+/// of the drag is reported.
+pub fn begin_image_drag(window: &Window, path: &Path) -> Option<flume::Receiver<DragEnd>> {
+    let ns_window = crate::platform::ns_window(window)?;
+    let source = drag_source()?;
+    let (_, receiver) = drag_channel();
+    // A drag that never reported its end must not close the next one's pin.
+    while receiver.try_recv().is_ok() {}
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let event: *mut AnyObject = msg_send![app, currentEvent];
+        let view: *mut AnyObject = msg_send![&*ns_window, contentView];
+        if event.is_null() || view.is_null() {
+            return None;
+        }
+        let path_string = NSString::from_str(&path.to_string_lossy());
+        let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: &*path_string];
+        if url.is_null() {
+            return None;
+        }
+        let item: *mut AnyObject = msg_send![class!(NSDraggingItem), alloc];
+        let item: *mut AnyObject = msg_send![item, initWithPasteboardWriter: url];
+        if item.is_null() {
+            return None;
+        }
+        let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
+        let image: *mut AnyObject = msg_send![image, initWithContentsOfFile: &*path_string];
+        let (contents, width, height) = if image.is_null() {
+            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let icon: *mut AnyObject = msg_send![workspace, iconForFile: &*path_string];
+            let _: () = msg_send![icon, setSize: NSSize::new(64., 64.)];
+            (icon, 64., 64.)
+        } else {
+            let natural: NSSize = msg_send![image, size];
+            let longer = natural.width.max(natural.height).max(1.);
+            let scale = (DRAG_IMAGE_SIDE / longer).min(1.);
+            (image, natural.width * scale, natural.height * scale)
+        };
+        let location: NSPoint = msg_send![event, locationInWindow];
+        let point: NSPoint = msg_send![
+            view,
+            convertPoint: location,
+            fromView: std::ptr::null_mut::<AnyObject>()
+        ];
+        let frame = NSRect::new(
+            NSPoint::new(point.x - width / 2., point.y - height / 2.),
+            NSSize::new(width, height),
+        );
+        let _: () = msg_send![item, setDraggingFrame: frame, contents: contents];
+        if !image.is_null() {
+            let _: () = msg_send![image, release];
+        }
+        let items: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: item];
+        let _: () = msg_send![item, release];
+        let session: *mut AnyObject = msg_send![
+            view,
+            beginDraggingSessionWithItems: items,
+            event: event,
+            source: source
+        ];
+        if session.is_null() {
+            return None;
+        }
+        let _: () = msg_send![session, setAnimatesToStartingPositionsOnCancelOrFail: true];
+    }
+    Some(receiver.clone())
+}
+
+/// The `NSDraggingSource`: a copy out of the app, nothing inside it, and the
+/// end of each drag sent down [`drag_channel`].
+fn drag_source() -> Option<*mut AnyObject> {
+    unsafe extern "C" fn operation_mask(
+        _receiver: *mut AnyObject,
+        _selector: Sel,
+        _session: *mut AnyObject,
+        context: isize,
+    ) -> usize {
+        const OUTSIDE_APPLICATION: isize = 0;
+        // Copy only: offered link too, Finder drops an alias of the bundle's
+        // PNG instead of the image.
+        const COPY: usize = 1;
+        if context == OUTSIDE_APPLICATION { COPY } else { 0 }
+    }
+
+    unsafe extern "C" fn ended(
+        _receiver: *mut AnyObject,
+        _selector: Sel,
+        _session: *mut AnyObject,
+        _point: NSPoint,
+        operation: usize,
+    ) {
+        let flags: usize = unsafe { msg_send![class!(NSEvent), modifierFlags] };
+        let (sender, _) = drag_channel();
+        let _ = sender.send(DragEnd {
+            dropped: operation != 0,
+            option_held: flags & OPTION_FLAG != 0,
+        });
+    }
+
+    static SOURCE: OnceLock<usize> = OnceLock::new();
+    let source = *SOURCE.get_or_init(|| {
+        let class = match AnyClass::get(c"CapPinDragSource") {
+            Some(class) => class,
+            None => {
+                let Some(mut builder) = ClassBuilder::new(c"CapPinDragSource", NSObject::class())
+                else {
+                    return 0;
+                };
+                unsafe {
+                    builder.add_method(
+                        sel!(draggingSession:sourceOperationMaskForDraggingContext:),
+                        operation_mask
+                            as unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject, isize) -> usize,
+                    );
+                    builder.add_method(
+                        sel!(draggingSession:endedAtPoint:operation:),
+                        ended
+                            as unsafe extern "C" fn(
+                                *mut AnyObject,
+                                Sel,
+                                *mut AnyObject,
+                                NSPoint,
+                                usize,
+                            ),
+                    );
+                }
+                if let Some(protocol) = AnyProtocol::get(c"NSDraggingSource") {
+                    builder.add_protocol(protocol);
+                }
+                builder.register()
+            }
+        };
+        let instance: *mut AnyObject = unsafe { msg_send![class, new] };
+        instance as usize
+    });
+    (source != 0).then_some(source as *mut AnyObject)
+}

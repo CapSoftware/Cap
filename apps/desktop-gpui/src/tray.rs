@@ -95,6 +95,11 @@ pub enum TrayItem {
     Shot(crate::screenshot_entry::ShotAction),
     RestoreLastCapture,
     DesktopIcons,
+    PinImage,
+    PinLastScreenshot,
+    TogglePins,
+    UnlockPins,
+    CloseAllPins,
 }
 
 /// A global hotkey as the menu renders it: the NSMenuItem key equivalent on
@@ -260,6 +265,7 @@ fn row_symbol(item: &TrayItem) -> Option<&'static str> {
         TrayItem::OpenSettings => Some("gear"),
         TrayItem::Shot(action) => Some(screenshots::symbol(*action, false)),
         TrayItem::DesktopIcons => Some("eye.slash"),
+        TrayItem::PinImage | TrayItem::PinLastScreenshot => Some("pin"),
         _ => None,
     }
 }
@@ -716,6 +722,10 @@ fn hotkey_action(item: &TrayItem) -> Option<HotkeyAction> {
         TrayItem::Shot(action) => Some(HotkeyAction::for_shot(*action)),
         TrayItem::RestoreLastCapture => Some(HotkeyAction::RestoreLastCapture),
         TrayItem::DesktopIcons => Some(HotkeyAction::ToggleDesktopIcons),
+        TrayItem::PinImage => Some(HotkeyAction::PinImage),
+        TrayItem::PinLastScreenshot => Some(HotkeyAction::PinLastScreenshot),
+        TrayItem::TogglePins => Some(HotkeyAction::TogglePinsVisibility),
+        TrayItem::CloseAllPins => Some(HotkeyAction::CloseAllPins),
         _ => None,
     }
 }
@@ -755,6 +765,7 @@ fn current_menu_entries(cx: &App, mode: Mode, previous: &[PreviousItem]) -> Vec<
     meetings::remember_started(&meeting);
     meetings::insert(&mut entries, meetings::entries(&meeting));
     insert_desktop_icons(&mut entries, crate::desktop_icons::hidden_by_user(cx));
+    pins::insert(&mut entries, pins::entries(&pins::state(cx)));
     decorate_accelerators(&mut entries, cx);
     entries
 }
@@ -954,6 +965,11 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
             crate::meetings_ui::live::start_or_set_up(crate::meetings::StartSource::Event(id), cx)
         }
         TrayItem::Shot(action) => crate::screenshot_entry::run(action, cx),
+        TrayItem::PinImage => crate::pinned_screenshots::choose_and_pin(cx),
+        TrayItem::PinLastScreenshot => crate::pinned_screenshots::pin_last_screenshot(cx),
+        TrayItem::TogglePins => crate::pinned_screenshots::toggle_visibility(cx),
+        TrayItem::UnlockPins => crate::pinned_screenshots::unlock_all(cx),
+        TrayItem::CloseAllPins => crate::pinned_screenshots::close_all(cx),
     }
 }
 
@@ -1252,6 +1268,11 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "meeting_toggle" => TrayItem::MeetingToggle,
         "meeting_open" => TrayItem::MeetingOpenNotes,
         "meeting_new_note" => TrayItem::MeetingNewNote,
+        "pin_image" => TrayItem::PinImage,
+        "pin_last" => TrayItem::PinLastScreenshot,
+        "toggle_pins" => TrayItem::TogglePins,
+        "unlock_pins" => TrayItem::UnlockPins,
+        "close_pins" => TrayItem::CloseAllPins,
         _ => return None,
     })
 }
@@ -1262,6 +1283,7 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
 
 pub mod meetings;
 pub mod screenshots;
+mod pins;
 
 #[cfg(target_os = "macos")]
 pub use mac::*;

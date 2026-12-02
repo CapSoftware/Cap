@@ -5016,3 +5016,54 @@ without_line_breaks_sentence = "Copy the text in an area as joined paragraphs."
 
 [text_capture.toast]
 failed = "Couldn't read the text"
+
+[pinned_screenshots]
+drag_me = { text = "Drag me", context = "Handle on a pinned screenshot that drags the image into another app." }
+error_no_screenshot = "Take a screenshot first, then pin it."
+error_save = "Cap couldn't save this screenshot."
+error_title = "Couldn't pin the screenshot"
+error_unreadable = "Cap couldn't open this image."
+zoom_badge = { text = "{percent}%", context = "A pinned screenshot's zoom or opacity as a whole percentage, for example 100%." }
+tooltip_lock = "Lock: fades and lets clicks through when the pointer is over it"
+tooltip_unlock = "Unlock"
+
+[pinned_screenshots.menu]
+close = "Close"
+copy = "Copy"
+lock = "Lock"
+open_in_editor = "Open in Editor"
+save = "Save As..."
+border = "Border"
+opacity = "Opacity"
+rounded_corners = "Rounded Corners"
+shadow = "Shadow"
+zoom = "Zoom"
+
+[pinned_screenshots.settings]
+border = "Border"
+description = "How screenshots you pin to the screen look."
+rounded_corners = "Rounded corners"
+shadow = "Shadow"
+title = "Pinned screenshots"
+
+[pinned_screenshots.shortcuts]
+close_all = "Close all pins"
+close_all_effect = "close every pinned screenshot"
+close_all_sentence = "Close every pinned screenshot."
+pin_image = "Pin an image"
+pin_image_effect = "choose an image and pin it to the screen"
+pin_image_sentence = "Choose an image and pin it to the screen."
+pin_last = "Pin last screenshot"
+pin_last_effect = "pin your last screenshot to the screen"
+pin_last_sentence = "Pin your last screenshot to the screen."
+toggle = "Show or hide pins"
+toggle_effect = "show or hide your pinned screenshots"
+toggle_sentence = "Show or hide your pinned screenshots."
+
+[pinned_screenshots.tray]
+close_all = "Close All Pins"
+hide_pins = "Hide Pins"
+pin_image = "Pin to the Screen..."
+pin_last = "Pin Last Screenshot"
+show_pins = "Show Pins"
+unlock_pins = "Unlock Pins"

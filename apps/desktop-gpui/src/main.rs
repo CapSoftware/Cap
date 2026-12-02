@@ -102,6 +102,7 @@ mod picker_benchmark;
 mod picker_probe;
 #[cfg(debug_assertions)]
 mod picker_ui_benchmark;
+mod pinned_screenshots;
 mod platform;
 mod power;
 mod presets;
@@ -630,6 +631,8 @@ fn main() {
         window_shot::drive_from_env(cx);
         #[cfg(debug_assertions)]
         text_capture::demo::drive_from_env(cx);
+        // `CAP_GPUI_AUTO_PIN` / `CAP_GPUI_AUTO_PIN_STEPS`: pinned screenshots.
+        pinned_screenshots::drive_from_env(cx);
         // `CAP_GPUI_AUTO_CLOSE=settings|main:<secs>`: run the ⌘W body against
         // that window after a delay -- exercises the exact deferred close path
         // without synthetic keypresses (which race whatever the user has

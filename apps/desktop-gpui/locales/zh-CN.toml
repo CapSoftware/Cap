@@ -5014,3 +5014,54 @@ without_line_breaks_sentence = "将区域中的文字合并为段落后复制。
 
 [text_capture.toast]
 failed = "无法读取文字"
+
+[pinned_screenshots]
+drag_me = "拖动"
+error_no_screenshot = "请先截图，再将它固定。"
+error_save = "Cap 无法保存这张截图。"
+error_title = "无法固定截图"
+error_unreadable = "Cap 无法打开这张图片。"
+zoom_badge = "{percent}%"
+tooltip_lock = "锁定：指针移到上面时变淡，并让点击穿透"
+tooltip_unlock = "解锁"
+
+[pinned_screenshots.menu]
+close = "关闭"
+copy = "复制"
+lock = "锁定"
+open_in_editor = "在编辑器中打开"
+save = "另存为..."
+border = "边框"
+opacity = "不透明度"
+rounded_corners = "圆角"
+shadow = "阴影"
+zoom = "缩放"
+
+[pinned_screenshots.settings]
+border = "边框"
+description = "固定到屏幕上的截图的外观。"
+rounded_corners = "圆角"
+shadow = "阴影"
+title = "固定的截图"
+
+[pinned_screenshots.shortcuts]
+close_all = "关闭所有固定的截图"
+close_all_effect = "关闭所有固定的截图"
+close_all_sentence = "关闭所有固定的截图。"
+pin_image = "固定图片"
+pin_image_effect = "选择一张图片并固定到屏幕上"
+pin_image_sentence = "选择一张图片并固定到屏幕上。"
+pin_last = "固定上一张截图"
+pin_last_effect = "将你的上一张截图固定到屏幕上"
+pin_last_sentence = "将你的上一张截图固定到屏幕上。"
+toggle = "显示或隐藏固定的截图"
+toggle_effect = "显示或隐藏你固定的截图"
+toggle_sentence = "显示或隐藏你固定的截图。"
+
+[pinned_screenshots.tray]
+close_all = "关闭所有固定的截图"
+hide_pins = "隐藏固定的截图"
+pin_image = "固定到屏幕..."
+pin_last = "固定上一张截图"
+show_pins = "显示固定的截图"
+unlock_pins = "解锁固定的截图"

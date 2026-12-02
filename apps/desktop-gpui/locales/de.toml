@@ -5014,3 +5014,54 @@ without_line_breaks_sentence = "Den Text in einem Bereich als zusammenhängende 
 
 [text_capture.toast]
 failed = "Der Text konnte nicht gelesen werden"
+
+[pinned_screenshots]
+drag_me = "Zieh mich"
+error_no_screenshot = "Machen Sie zuerst einen Screenshot und heften Sie ihn dann an."
+error_save = "Cap konnte diesen Screenshot nicht sichern."
+error_title = "Screenshot konnte nicht angeheftet werden"
+error_unreadable = "Cap konnte dieses Bild nicht öffnen."
+zoom_badge = "{percent} %"
+tooltip_lock = "Sperren: blendet sich unter dem Zeiger aus und lässt Klicks durch"
+tooltip_unlock = "Entsperren"
+
+[pinned_screenshots.menu]
+close = "Schließen"
+copy = "Kopieren"
+lock = "Sperren"
+open_in_editor = "Im Editor öffnen"
+save = "Sichern unter..."
+border = "Rahmen"
+opacity = "Deckkraft"
+rounded_corners = "Abgerundete Ecken"
+shadow = "Schatten"
+zoom = "Zoom"
+
+[pinned_screenshots.settings]
+border = "Rahmen"
+description = "So sehen Screenshots aus, die Sie auf dem Bildschirm anheften."
+rounded_corners = "Abgerundete Ecken"
+shadow = "Schatten"
+title = "Angeheftete Screenshots"
+
+[pinned_screenshots.shortcuts]
+close_all = "Alle Angehefteten schließen"
+close_all_effect = "alle angehefteten Screenshots schließen"
+close_all_sentence = "Alle angehefteten Screenshots schließen."
+pin_image = "Bild anheften"
+pin_image_effect = "ein Bild auswählen und auf dem Bildschirm anheften"
+pin_image_sentence = "Ein Bild auswählen und auf dem Bildschirm anheften."
+pin_last = "Letzten Screenshot anheften"
+pin_last_effect = "Ihren letzten Screenshot auf dem Bildschirm anheften"
+pin_last_sentence = "Ihren letzten Screenshot auf dem Bildschirm anheften."
+toggle = "Angeheftete ein- oder ausblenden"
+toggle_effect = "Ihre angehefteten Screenshots ein- oder ausblenden"
+toggle_sentence = "Ihre angehefteten Screenshots ein- oder ausblenden."
+
+[pinned_screenshots.tray]
+close_all = "Alle Angehefteten schließen"
+hide_pins = "Angeheftete ausblenden"
+pin_image = "Auf dem Bildschirm anheften..."
+pin_last = "Letzten Screenshot anheften"
+show_pins = "Angeheftete einblenden"
+unlock_pins = "Angeheftete entsperren"

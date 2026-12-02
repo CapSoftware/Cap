@@ -66,6 +66,10 @@ pub enum HotkeyAction {
     CaptureText,
     CaptureTextWithLineBreaks,
     CaptureTextWithoutLineBreaks,
+    PinImage,
+    PinLastScreenshot,
+    TogglePinsVisibility,
+    CloseAllPins,
 }
 
 pub const MEETING_TOGGLE_HOTKEY: &str = "toggleMeetingNotes";
@@ -80,7 +84,7 @@ pub const CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY: &str = "captureTextWithoutLin
 pub const PREVIOUS_AREA_HOTKEY: &str = "screenshotPreviousArea";
 pub const SELF_TIMER_HOTKEY: &str = "screenshotSelfTimer";
 
-const ACTION_KEYS: [(&str, HotkeyAction); 26] = [
+const ACTION_KEYS: [(&str, HotkeyAction); 30] = [
     ("startRecording", HotkeyAction::StartRecording),
     ("startStudioRecording", HotkeyAction::StartStudioRecording),
     ("startInstantRecording", HotkeyAction::StartInstantRecording),
@@ -127,6 +131,22 @@ const ACTION_KEYS: [(&str, HotkeyAction); 26] = [
     (
         CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY,
         HotkeyAction::CaptureTextWithoutLineBreaks,
+    ),
+    (
+        crate::pinned_screenshots::PIN_IMAGE_HOTKEY,
+        HotkeyAction::PinImage,
+    ),
+    (
+        crate::pinned_screenshots::PIN_LAST_HOTKEY,
+        HotkeyAction::PinLastScreenshot,
+    ),
+    (
+        crate::pinned_screenshots::TOGGLE_PINS_HOTKEY,
+        HotkeyAction::TogglePinsVisibility,
+    ),
+    (
+        crate::pinned_screenshots::CLOSE_ALL_PINS_HOTKEY,
+        HotkeyAction::CloseAllPins,
     ),
 ];
 
@@ -217,7 +237,11 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
         | HotkeyAction::ToggleDesktopIcons
         | HotkeyAction::CaptureText
         | HotkeyAction::CaptureTextWithLineBreaks
-        | HotkeyAction::CaptureTextWithoutLineBreaks => ModePlan::Unrelated,
+        | HotkeyAction::CaptureTextWithoutLineBreaks
+        | HotkeyAction::PinImage
+        | HotkeyAction::PinLastScreenshot
+        | HotkeyAction::TogglePinsVisibility
+        | HotkeyAction::CloseAllPins => ModePlan::Unrelated,
     }
 }
 
@@ -1284,6 +1308,10 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
         HotkeyAction::CaptureTextWithoutLineBreaks => {
             crate::text_capture::start(crate::text_capture::LineBreaks::Remove, cx)
         }
+        HotkeyAction::PinImage => crate::pinned_screenshots::choose_and_pin(cx),
+        HotkeyAction::PinLastScreenshot => crate::pinned_screenshots::pin_last_screenshot(cx),
+        HotkeyAction::TogglePinsVisibility => crate::pinned_screenshots::toggle_visibility(cx),
+        HotkeyAction::CloseAllPins => crate::pinned_screenshots::close_all(cx),
     }
 }
 
@@ -1710,7 +1738,11 @@ mod tests {
                     | HotkeyAction::ToggleDesktopIcons
                     | HotkeyAction::CaptureText
                     | HotkeyAction::CaptureTextWithLineBreaks
-                    | HotkeyAction::CaptureTextWithoutLineBreaks => ModePlan::Unrelated,
+                    | HotkeyAction::CaptureTextWithoutLineBreaks
+                    | HotkeyAction::PinImage
+                    | HotkeyAction::PinLastScreenshot
+                    | HotkeyAction::TogglePinsVisibility
+                    | HotkeyAction::CloseAllPins => ModePlan::Unrelated,
                 };
                 assert_eq!(
                     mode_plan(action, selected),

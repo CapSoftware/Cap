@@ -5014,3 +5014,54 @@ without_line_breaks_sentence = "किसी क्षेत्र का टे
 
 [text_capture.toast]
 failed = "टेक्स्ट पढ़ा नहीं जा सका"
+
+[pinned_screenshots]
+drag_me = "मुझे खींचें"
+error_no_screenshot = "पहले एक स्क्रीनशॉट लें, फिर उसे पिन करें।"
+error_save = "Cap यह स्क्रीनशॉट सेव नहीं कर सका।"
+error_title = "स्क्रीनशॉट पिन नहीं हो सका"
+error_unreadable = "Cap यह इमेज नहीं खोल सका।"
+zoom_badge = "{percent}%"
+tooltip_lock = "लॉक करें: पॉइंटर ऊपर होने पर धुंधला होता है और क्लिक आर-पार जाने देता है"
+tooltip_unlock = "अनलॉक करें"
+
+[pinned_screenshots.menu]
+close = "बंद करें"
+copy = "कॉपी करें"
+lock = "लॉक करें"
+open_in_editor = "एडिटर में खोलें"
+save = "इस रूप में सेव करें..."
+border = "बॉर्डर"
+opacity = "अपारदर्शिता"
+rounded_corners = "गोल कोने"
+shadow = "छाया"
+zoom = "ज़ूम"
+
+[pinned_screenshots.settings]
+border = "बॉर्डर"
+description = "स्क्रीन पर पिन किए गए स्क्रीनशॉट कैसे दिखते हैं।"
+rounded_corners = "गोल कोने"
+shadow = "छाया"
+title = "पिन किए गए स्क्रीनशॉट"
+
+[pinned_screenshots.shortcuts]
+close_all = "सभी पिन बंद करें"
+close_all_effect = "सभी पिन किए गए स्क्रीनशॉट बंद करें"
+close_all_sentence = "सभी पिन किए गए स्क्रीनशॉट बंद करें।"
+pin_image = "इमेज पिन करें"
+pin_image_effect = "एक इमेज चुनकर उसे स्क्रीन पर पिन करें"
+pin_image_sentence = "एक इमेज चुनकर उसे स्क्रीन पर पिन करें।"
+pin_last = "आख़िरी स्क्रीनशॉट पिन करें"
+pin_last_effect = "अपना आख़िरी स्क्रीनशॉट स्क्रीन पर पिन करें"
+pin_last_sentence = "अपना आख़िरी स्क्रीनशॉट स्क्रीन पर पिन करें।"
+toggle = "पिन दिखाएँ या छिपाएँ"
+toggle_effect = "अपने पिन किए गए स्क्रीनशॉट दिखाएँ या छिपाएँ"
+toggle_sentence = "अपने पिन किए गए स्क्रीनशॉट दिखाएँ या छिपाएँ।"
+
+[pinned_screenshots.tray]
+close_all = "सभी पिन बंद करें"
+hide_pins = "पिन छिपाएँ"
+pin_image = "स्क्रीन पर पिन करें..."
+pin_last = "आख़िरी स्क्रीनशॉट पिन करें"
+show_pins = "पिन दिखाएँ"
+unlock_pins = "पिन अनलॉक करें"
