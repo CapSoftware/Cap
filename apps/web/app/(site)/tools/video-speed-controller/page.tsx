@@ -6,7 +6,7 @@ import { ogImageUrl } from "@/lib/og/url";
 import { createBreadcrumbSchema } from "@/utils/web-schema";
 
 const ogImage = ogImageUrl({
-	title: "Speed up or slow down videos — free, in your browser",
+	title: "Speed up or slow down videos free in your browser",
 	tag: "Tools",
 });
 
@@ -14,7 +14,7 @@ export const metadata: Metadata = {
 	title:
 		"Video Speed Controller Online – Speed Up or Slow Down Videos Free | Cap",
 	description:
-		"Free online video speed controller. Adjust playback from 0.25× to 3× without quality loss — processed locally in your browser for complete privacy. No uploads required.",
+		"Free online video speed controller. Adjust playback from 0.25× to 3×, processed locally in your browser for complete privacy. No uploads required.",
 	keywords: [
 		"video speed controller",
 		"speed up video online",
@@ -28,7 +28,7 @@ export const metadata: Metadata = {
 		title:
 			"Video Speed Controller Online – Speed Up or Slow Down Videos Free | Cap",
 		description:
-			"Adjust video playback speed from 0.25× to 3× directly in your browser. Free, private, no uploads — works with MP4, WebM, MOV, AVI and MKV.",
+			"Adjust video playback speed from 0.25× to 3× directly in your browser. Free, private, no uploads. Works with MP4, WebM, MOV, AVI and MKV.",
 		url: "https://cap.so/tools/video-speed-controller",
 		siteName: "Cap",
 		images: [
@@ -36,7 +36,7 @@ export const metadata: Metadata = {
 				url: ogImage,
 				width: 1200,
 				height: 630,
-				alt: "Speed up or slow down videos — free, in your browser",
+				alt: "Speed up or slow down videos free in your browser",
 			},
 		],
 		locale: "en_US",
