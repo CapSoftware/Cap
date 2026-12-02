@@ -16,6 +16,7 @@ import so.cap.kit.CapId
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
 import so.cap.mobile.services.ScreenRecordingService
+import so.cap.mobile.services.StudioRecordingService
 
 fun preparingTag(capId: String) = "preparing-$capId"
 
@@ -39,7 +40,12 @@ class Notifications(private val context: Context) {
         )
     }
 
-    fun recording(startedAtMillis: Long, withCamera: Boolean, stopping: Boolean): Notification =
+    fun recording(
+        startedAtMillis: Long,
+        withCamera: Boolean,
+        stopping: Boolean,
+        studio: Boolean = false,
+    ): Notification =
         builder(
                 RECORDING,
                 RecordingCopy.title(withCamera, stopping),
@@ -56,7 +62,7 @@ class Notifications(private val context: Context) {
             .setSmallIcon(
                 if (stopping) R.drawable.ic_hourglass else R.drawable.ic_radio_button_checked
             )
-            .setContentText(RecordingCopy.detail(stopping))
+            .setContentText(RecordingCopy.detail(stopping, studio))
             .setOngoing(true)
             .setGroup(RECORDING)
             .setShowWhen(true)
@@ -71,7 +77,8 @@ class Notifications(private val context: Context) {
                                     R.drawable.ic_radio_button_checked,
                                 ),
                                 "Stop",
-                                ScreenRecordingService.stopFromNotification(context),
+                                if (studio) StudioRecordingService.stopFromNotification(context)
+                                else ScreenRecordingService.stopFromNotification(context),
                             )
                             .build()
                     )
@@ -94,6 +101,21 @@ class Notifications(private val context: Context) {
             .setSmallIcon(R.drawable.ic_check_circle)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .build()
+
+    fun studioSaved(): Notification =
+        builder(RECORDING, context.getString(R.string.studio_recording_saved), null)
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    context,
+                    0,
+                    context.packageManager.getLaunchIntentForPackage(context.packageName),
+                    PendingIntent.FLAG_IMMUTABLE,
+                )
+            )
+            .setSmallIcon(R.drawable.ic_check_circle)
+            .setContentText(context.getString(R.string.studio_recording_saved_detail))
             .setAutoCancel(true)
             .build()
 

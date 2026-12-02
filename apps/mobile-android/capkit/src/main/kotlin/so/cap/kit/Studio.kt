@@ -95,6 +95,7 @@ data class StudioRecording(
     val screen: StudioTrack,
     val camera: StudioTrack? = null,
     val microphone: Boolean = false,
+    val cameraOffset: Double = 0.0,
 )
 
 @Serializable

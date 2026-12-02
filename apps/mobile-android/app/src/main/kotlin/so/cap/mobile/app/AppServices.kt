@@ -29,6 +29,7 @@ import so.cap.kit.UploadEngine
 import so.cap.mobile.R
 import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.ScreenRecordingService
+import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.UploadWorker
 
 class AppVersion(val name: String, val build: Long)
@@ -38,6 +39,7 @@ class AppServices(
     val environment: CapEnvironment,
     val imageCache: DiskCache,
     val playback: PlaybackPreferences,
+    val capture: CapturePreferences,
 ) {
     val version: AppVersion =
         context.packageManager.getPackageInfo(context.packageName, 0).let {
@@ -74,6 +76,12 @@ class AppServices(
     val notifications = Notifications(context)
 
     val uploadCenter = UploadCenter(this, context)
+
+    val studioProjects =
+        StudioProjects(
+            context.noBackupFilesDir.resolve("studio"),
+            context.cacheDir.resolve("exports"),
+        )
 
     val recordingUploads: RecordingUploads by lazy {
         val origin = environment.baseUrl.toHttpUrl()
@@ -118,11 +126,13 @@ class AppServices(
 
     suspend fun discardUnfinishedRecordings() {
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenRecordingService.discard(context) }
+        withTimeoutOrNull(DISCARD_TIMEOUT) { StudioRecordingService.discard(context) }
         withContext(Dispatchers.IO) { recordingUploads.discardUnfinished() }
     }
 
     suspend fun removeLocalData() {
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenRecordingService.discard(context) }
+        withTimeoutOrNull(DISCARD_TIMEOUT) { StudioRecordingService.discard(context) }
         cache.removeAll()
         workManager.cancelAllWorkByTag(UploadWorker.TAG)
         withContext(Dispatchers.IO) {
@@ -130,6 +140,7 @@ class AppServices(
                 pendingUploads.removeAll()
             } catch (_: IOException) {}
             recordingUploads.discardAll()
+            studioProjects.removeAll()
             images.memoryCache?.clear()
             imageCache.clear()
         }

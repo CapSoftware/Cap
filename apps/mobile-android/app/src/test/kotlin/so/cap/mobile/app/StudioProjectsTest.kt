@@ -1,0 +1,82 @@
+package so.cap.mobile.app
+
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import so.cap.kit.StudioProject
+import so.cap.kit.StudioRecording
+import so.cap.kit.StudioTrack
+import so.cap.kit.ZoomSegment
+
+class StudioProjectsTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private fun project(id: String, createdAt: Long) =
+        StudioProject(
+            id = id,
+            title = "Studio Recording",
+            createdAt = createdAt,
+            recording =
+                StudioRecording(
+                    duration = 12.0,
+                    screen = StudioTrack(1080, 2340),
+                    camera = StudioTrack(720, 1280),
+                    microphone = true,
+                    cameraOffset = 0.4,
+                ),
+        )
+
+    @Test
+    fun aSavedProjectLoadsBackWithEveryEdit() {
+        val projects = StudioProjects(folder.newFolder("studio"), folder.newFolder("exports"))
+        val id = projects.create()
+        val edited =
+            project(id, 1).addingZoom(3.0)!!.copy(zoomSegments = listOf(ZoomSegment(3.0, 5.0)))
+
+        projects.save(edited)
+
+        assertEquals(edited, projects.load(id))
+    }
+
+    @Test
+    fun projectsListNewestFirstAndSkipUnreadableFolders() {
+        val projects = StudioProjects(folder.newFolder("studio"), folder.newFolder("exports"))
+        val older = projects.create().also { projects.save(project(it, 1)) }
+        val newer = projects.create().also { projects.save(project(it, 2)) }
+        val broken = projects.create()
+        File(projects.directory(broken), "project.json").writeText("{")
+
+        assertEquals(listOf(newer, older), projects.all().map { it.id })
+        assertNull(projects.load(broken))
+    }
+
+    @Test
+    fun deletingAProjectRemovesItsTracks() {
+        val projects = StudioProjects(folder.newFolder("studio"), folder.newFolder("exports"))
+        val id = projects.create().also { projects.save(project(it, 1)) }
+        projects.screen(id).writeText("video")
+        val export = projects.export(project(id, 1)).apply { writeText("export") }
+
+        projects.delete(id)
+
+        assertFalse(projects.directory(id).exists())
+        assertFalse(export.exists())
+        assertNull(projects.load(id))
+    }
+
+    @Test
+    fun removingEverythingAlsoRemovesSharedExports() {
+        val projects = StudioProjects(folder.newFolder("studio"), folder.newFolder("exports"))
+        val id = projects.create().also { projects.save(project(it, 1)) }
+        val export = projects.export(project(id, 1)).apply { writeText("export") }
+
+        projects.removeAll()
+
+        assertFalse(export.exists())
+        assertEquals(emptyList<StudioProject>(), projects.all())
+    }
+}

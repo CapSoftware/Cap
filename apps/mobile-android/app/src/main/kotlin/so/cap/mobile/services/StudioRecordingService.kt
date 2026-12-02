@@ -1,0 +1,527 @@
+package so.cap.mobile.services
+
+import android.Manifest
+import android.app.Activity
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import java.io.File
+import java.io.IOException
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import so.cap.kit.StudioProject
+import so.cap.kit.StudioRecording
+import so.cap.kit.StudioTrack
+import so.cap.media.CameraCapture
+import so.cap.media.CaptureClock
+import so.cap.media.GlFrameRenderer
+import so.cap.media.MicrophoneCapture
+import so.cap.media.ScreenCapture
+import so.cap.media.ScreenSize
+import so.cap.media.SegmentTrack
+import so.cap.media.SegmentWriter
+import so.cap.media.SegmentWriterException
+import so.cap.media.TrackFiles
+import so.cap.media.VideoFormat
+import so.cap.mobile.CapApplication
+import so.cap.mobile.R
+import so.cap.mobile.app.StudioProjects
+
+sealed interface StudioRecordingState {
+    data object Idle : StudioRecordingState
+
+    data class Recording(val startedAt: Long) : StudioRecordingState
+
+    data object Saving : StudioRecordingState
+
+    data class Saved(val projectId: String) : StudioRecordingState
+}
+
+class StudioRecordingService : Service() {
+    private class CameraTrack(
+        val renderer: GlFrameRenderer,
+        val capture: CameraCapture,
+        val writer: SegmentWriter,
+    )
+
+    private class Recording(
+        val id: String,
+        val title: String,
+        val size: ScreenSize,
+        val microphone: Boolean,
+        val writer: SegmentWriter,
+        val capture: ScreenCapture,
+        val audio: MicrophoneCapture?,
+        val camera: CameraTrack?,
+        val stops: ScreenRecordingStops,
+    )
+
+    private val services
+        get() = (application as CapApplication).services
+
+    private val projects: StudioProjects
+        get() = services.studioProjects
+
+    private val main = Handler(Looper.getMainLooper())
+    private val scope = MainScope()
+    private var startedAt = 0L
+    private var projection: MediaProjection? = null
+    private var recording: Recording? = null
+
+    private val projectionStopped =
+        object : MediaProjection.Callback() {
+            override fun onStop() = stop(ScreenRecordingStop.SYSTEM)
+        }
+
+    private val screenOff =
+        object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) =
+                stop(ScreenRecordingStop.LOCKED)
+        }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START -> start(intent)
+            ACTION_STOP -> stop(ScreenRecordingStop.APP)
+            ACTION_STOP_FROM_NOTIFICATION -> stop(ScreenRecordingStop.NOTIFICATION)
+            ACTION_DISCARD -> discard()
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private fun granted(permission: String): Boolean =
+        checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun start(intent: Intent) {
+        if (projection != null) return
+        val consent = IntentCompat.getParcelableExtra(intent, EXTRA_CONSENT, Intent::class.java)
+        val microphone =
+            intent.getBooleanExtra(EXTRA_MICROPHONE, false) &&
+                granted(Manifest.permission.RECORD_AUDIO)
+        val withCamera =
+            intent.getBooleanExtra(EXTRA_CAMERA, false) && granted(Manifest.permission.CAMERA)
+        startedAt = System.currentTimeMillis()
+        var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (microphone) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (withCamera) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        }
+        startForeground(
+            NOTIFICATION_ID,
+            services.notifications.recording(
+                startedAt,
+                withCamera,
+                stopping = false,
+                studio = true,
+            ),
+            types,
+        )
+        val started =
+            consent?.let {
+                getSystemService(MediaProjectionManager::class.java)
+                    .getMediaProjection(Activity.RESULT_OK, it)
+            } ?: return fail()
+        started.registerCallback(projectionStopped, main)
+        projection = started
+        val id = projects.create()
+        val size = ScreenSize.of(this)
+        val screenSegments = projects.screenSegments(id).apply { mkdirs() }
+        val writer =
+            try {
+                SegmentWriter(
+                    screenSegments,
+                    VideoFormat(
+                        size.width,
+                        size.height,
+                        FPS,
+                        VideoFormat.screenBitrate(size.width, size.height),
+                    ),
+                    audio = true,
+                    onSegment = {},
+                    onFailure = { main.post { stop(ScreenRecordingStop.FAILED) } },
+                )
+            } catch (_: SegmentWriterException) {
+                projects.delete(id)
+                return fail()
+            }
+        val capture =
+            try {
+                ScreenCapture(
+                    started,
+                    size,
+                    resources.configuration.densityDpi,
+                    FPS,
+                    writer.inputSurface,
+                ) {
+                    main.post { stop(ScreenRecordingStop.FAILED) }
+                }
+            } catch (_: IllegalStateException) {
+                writer.cancel {
+                    main.post {
+                        projects.delete(id)
+                        fail()
+                    }
+                }
+                return
+            }
+        val audio =
+            if (microphone) MicrophoneCapture(writer::appendAudio)
+            else ScreenCapture.appAudio(started, writer::appendAudio)
+        val camera = if (withCamera) startCamera(projects.cameraSegments(id)) else null
+        val stops = ScreenRecordingStops(scope, ScreenRecordingStops.FREE_LIMIT, ::finish)
+        recording =
+            Recording(
+                id,
+                "Studio Recording " +
+                    LocalDateTime.now()
+                        .format(
+                            DateTimeFormatter.ofLocalizedDateTime(
+                                FormatStyle.MEDIUM,
+                                FormatStyle.SHORT,
+                            )
+                        ),
+                size,
+                microphone,
+                writer,
+                capture,
+                audio.takeIf { it.start() },
+                camera,
+                stops,
+            )
+        ContextCompat.registerReceiver(
+            this,
+            screenOff,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        state.value = StudioRecordingState.Recording(startedAt)
+        scope.launch {
+            val unlimited =
+                screenRecordingIsUnlimited(services.api) {
+                    services.recordingCoordinator.session?.plan
+                }
+            if (unlimited) stops.lift()
+        }
+    }
+
+    private fun startCamera(directory: File): CameraTrack? {
+        directory.mkdirs()
+        val renderer =
+            try {
+                GlFrameRenderer()
+            } catch (_: IllegalStateException) {
+                return null
+            }
+        renderer.setDisplayRotation(ContextCompat.getDisplayOrDefault(this).rotation * 90)
+        val writer =
+            try {
+                SegmentWriter(
+                    directory,
+                    VideoFormat(CAMERA_WIDTH, CAMERA_HEIGHT, FPS, VideoFormat.CAMERA_BITRATE),
+                    audio = false,
+                    onSegment = {},
+                    onFailure = {},
+                )
+            } catch (_: SegmentWriterException) {
+                renderer.release()
+                return null
+            }
+        val capture = CameraCapture(this, renderer) {}
+        capture.open(
+            if (hasFrontCamera()) CameraCapture.Facing.FRONT else CameraCapture.Facing.BACK
+        )
+        renderer.startEncoding(writer.inputSurface, CAMERA_WIDTH, CAMERA_HEIGHT) {}
+        return CameraTrack(renderer, capture, writer)
+    }
+
+    private fun hasFrontCamera(): Boolean {
+        val manager = getSystemService(CameraManager::class.java)
+        return try {
+            manager.cameraIdList.any {
+                manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) ==
+                    CameraCharacteristics.LENS_FACING_FRONT
+            }
+        } catch (_: CameraAccessException) {
+            false
+        }
+    }
+
+    private fun stop(reason: ScreenRecordingStop) {
+        val current = recording
+        if (current != null) {
+            current.stops.stop(reason)
+        } else if (state.value == StudioRecordingState.Idle) {
+            stopSelf()
+        }
+    }
+
+    private fun discard() {
+        val current = recording ?: return stop(ScreenRecordingStop.APP)
+        recording = null
+        current.stops.lift()
+        unregisterReceiver(screenOff)
+        current.audio?.stop()
+        current.camera?.let { camera ->
+            camera.capture.close()
+            camera.renderer.stopEncoding { camera.writer.cancel { camera.renderer.release() } }
+        }
+        current.capture.stop {
+            current.writer.cancel {
+                main.post {
+                    projects.delete(current.id)
+                    state.value = StudioRecordingState.Idle
+                    end()
+                }
+            }
+        }
+        releaseProjection()
+    }
+
+    private fun finish(reason: ScreenRecordingStop) {
+        val current = recording ?: return
+        recording = null
+        state.value = StudioRecordingState.Saving
+        unregisterReceiver(screenOff)
+        services.notifications.post(
+            NOTIFICATION_ID,
+            services.notifications.recording(
+                startedAt,
+                current.camera != null,
+                stopping = true,
+                studio = true,
+            ),
+        )
+        current.audio?.stop()
+        val stopUs = CaptureClock.nowUs()
+        current.capture.stop {
+            current.writer.finish(stopUs) { screen ->
+                main.post {
+                    val camera = current.camera
+                    if (camera == null) {
+                        conclude(current, reason, screen, null)
+                    } else {
+                        camera.capture.close()
+                        camera.renderer.stopEncoding {
+                            camera.writer.finish(stopUs) { result ->
+                                main.post {
+                                    camera.renderer.release()
+                                    conclude(current, reason, screen, result)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        releaseProjection()
+    }
+
+    private fun conclude(
+        current: Recording,
+        reason: ScreenRecordingStop,
+        screen: Result<Double>,
+        camera: Result<Double>?,
+    ) {
+        scope.launch {
+            val project = withContext(Dispatchers.IO) { assemble(current, screen, camera) }
+            if (project == null) {
+                withContext(Dispatchers.IO) { projects.delete(current.id) }
+                state.value = StudioRecordingState.Idle
+                if (
+                    reason != ScreenRecordingStop.APP && reason != ScreenRecordingStop.NOTIFICATION
+                ) {
+                    services.notifications.post(
+                        SAVED_NOTIFICATION_ID,
+                        services.notifications.recordingFailed(
+                            getString(R.string.studio_recording_failed)
+                        ),
+                    )
+                }
+            } else {
+                state.value = StudioRecordingState.Saved(project.id)
+                services.notifications.post(
+                    SAVED_NOTIFICATION_ID,
+                    services.notifications.studioSaved(),
+                )
+            }
+            end()
+        }
+    }
+
+    private fun assemble(
+        current: Recording,
+        screen: Result<Double>,
+        camera: Result<Double>?,
+    ): StudioProject? {
+        val duration = screen.getOrNull()?.takeIf { it >= MIN_DURATION } ?: return null
+        val directory = projects.directory(current.id)
+        val video = File(directory, "screen-video.mp4")
+        val audio = File(directory, "screen-audio.mp4")
+        val cameraVideo = File(directory, "camera-video.mp4")
+        return try {
+            val screenSegments = projects.screenSegments(current.id)
+            if (!TrackFiles.join(screenSegments, SegmentTrack.VIDEO, video)) return null
+            val hasAudio = TrackFiles.join(screenSegments, SegmentTrack.AUDIO, audio)
+            TrackFiles.mux(
+                listOfNotNull(video, audio.takeIf { hasAudio }),
+                projects.screen(current.id),
+            )
+            val hasCamera =
+                camera?.isSuccess == true &&
+                    TrackFiles.join(
+                        projects.cameraSegments(current.id),
+                        SegmentTrack.VIDEO,
+                        cameraVideo,
+                    )
+            if (hasCamera) TrackFiles.mux(listOf(cameraVideo), projects.camera(current.id))
+            val screenOrigin = current.writer.videoOriginUs
+            val cameraOrigin = current.camera?.writer?.videoOriginUs
+            val project =
+                StudioProject(
+                    id = current.id,
+                    title = current.title,
+                    createdAt = startedAt,
+                    recording =
+                        StudioRecording(
+                            duration = duration,
+                            screen = StudioTrack(current.size.width, current.size.height),
+                            camera = StudioTrack(CAMERA_WIDTH, CAMERA_HEIGHT).takeIf { hasCamera },
+                            microphone = current.microphone,
+                            cameraOffset =
+                                if (hasCamera && screenOrigin != null && cameraOrigin != null) {
+                                    (cameraOrigin - screenOrigin) / MICROS
+                                } else {
+                                    0.0
+                                },
+                        ),
+                )
+            projects.save(project)
+            project
+        } catch (_: IOException) {
+            null
+        } catch (_: IllegalStateException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        } finally {
+            listOf(video, audio, cameraVideo).forEach { it.delete() }
+            projects.screenSegments(current.id).deleteRecursively()
+            projects.cameraSegments(current.id).deleteRecursively()
+        }
+    }
+
+    private fun fail() {
+        services.notifications.post(
+            SAVED_NOTIFICATION_ID,
+            services.notifications.recordingFailed(getString(R.string.studio_recording_failed)),
+        )
+        state.value = StudioRecordingState.Idle
+        end()
+    }
+
+    private fun releaseProjection() {
+        projection?.let {
+            it.unregisterCallback(projectionStopped)
+            it.stop()
+        }
+        projection = null
+    }
+
+    private fun end() {
+        releaseProjection()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    companion object {
+        private const val ACTION_START = "so.cap.mobile.studio-recording.start"
+        private const val ACTION_STOP = "so.cap.mobile.studio-recording.stop"
+        private const val ACTION_STOP_FROM_NOTIFICATION =
+            "so.cap.mobile.studio-recording.stop-from-notification"
+        private const val ACTION_DISCARD = "so.cap.mobile.studio-recording.discard"
+        private const val EXTRA_CONSENT = "consent"
+        private const val EXTRA_MICROPHONE = "microphone"
+        private const val EXTRA_CAMERA = "camera"
+        private const val NOTIFICATION_ID = 5
+        private const val SAVED_NOTIFICATION_ID = 6
+        private const val FPS = 30
+        private const val CAMERA_WIDTH = 720
+        private const val CAMERA_HEIGHT = 1280
+        private const val MIN_DURATION = 0.5
+        private const val MICROS = 1_000_000.0
+
+        private val state = MutableStateFlow<StudioRecordingState>(StudioRecordingState.Idle)
+        val current: StateFlow<StudioRecordingState> = state.asStateFlow()
+
+        fun start(context: Context, consent: Intent, camera: Boolean, microphone: Boolean) {
+            context.startForegroundService(
+                Intent(context, StudioRecordingService::class.java)
+                    .setAction(ACTION_START)
+                    .putExtra(EXTRA_CONSENT, consent)
+                    .putExtra(EXTRA_CAMERA, camera)
+                    .putExtra(EXTRA_MICROPHONE, microphone)
+            )
+        }
+
+        fun stop(context: Context) {
+            if (state.value !is StudioRecordingState.Recording) return
+            context.startService(
+                Intent(context, StudioRecordingService::class.java).setAction(ACTION_STOP)
+            )
+        }
+
+        fun opened(projectId: String) {
+            state.compareAndSet(StudioRecordingState.Saved(projectId), StudioRecordingState.Idle)
+        }
+
+        suspend fun discard(context: Context) {
+            if (state.value !is StudioRecordingState.Recording) return
+            context.startService(
+                Intent(context, StudioRecordingService::class.java).setAction(ACTION_DISCARD)
+            )
+            state.first { it !is StudioRecordingState.Recording }
+        }
+
+        fun stopFromNotification(context: Context): PendingIntent =
+            PendingIntent.getService(
+                context,
+                0,
+                Intent(context, StudioRecordingService::class.java)
+                    .setAction(ACTION_STOP_FROM_NOTIFICATION),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+    }
+}
