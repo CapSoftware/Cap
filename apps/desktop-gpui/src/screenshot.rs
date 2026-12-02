@@ -110,16 +110,27 @@ fn capture_without_overlays(target: ScreenCaptureTarget, cx: &mut App) {
 
 pub(crate) fn save_captured(image: image::DynamicImage, target: ScreenCaptureTarget, cx: &mut App) {
     let automation_target = crate::automation::screenshot_target(&target);
+    let fits_editor =
+        image.width().max(image.height()) <= crate::scrolling_capture::EDITOR_MAX_SIDE;
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
         crate::app_sounds::AppSound::Notification.play();
         write_bundle(&target, image).await
     });
-    deliver(task, automation_target, cx);
+    deliver_sized(task, automation_target, fits_editor, cx);
 }
 
 fn deliver(
     task: gpui::Task<anyhow::Result<PathBuf>>,
     automation_target: Option<crate::automation::ScreenshotTarget>,
+    cx: &mut App,
+) {
+    deliver_sized(task, automation_target, true, cx);
+}
+
+fn deliver_sized(
+    task: gpui::Task<anyhow::Result<PathBuf>>,
+    automation_target: Option<crate::automation::ScreenshotTarget>,
+    fits_editor: bool,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
@@ -142,7 +153,22 @@ fn deliver(
             }
             _ => (None, false),
         };
-        cx.update(|cx| app_windows::screenshot_finished(captured, editor_choice, rule_deletes, cx));
+        cx.update(|cx| {
+            let opens_editor = editor_choice.unwrap_or_else(|| {
+                crate::store::GeneralSettings::load()
+                    .post_screenshot_behaviour
+                    .opens_editor()
+            });
+            if fits_editor || !opens_editor {
+                app_windows::screenshot_finished(captured, editor_choice, rule_deletes, cx);
+                return;
+            }
+            let png = captured.clone();
+            app_windows::screenshot_finished(captured, Some(false), rule_deletes, cx);
+            if let Some(png) = png {
+                crate::library::open_with_system(&png, cx);
+            }
+        });
     })
     .detach();
 }

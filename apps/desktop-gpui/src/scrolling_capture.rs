@@ -59,6 +59,10 @@ const PREVIEW_GAP_LEFT: f32 = 16.;
 const INDICATOR_SIZE: (f32, f32) = (24., 46.);
 const INDICATOR_GAP: f32 = 8.;
 const GUIDE_SIZE: (f32, f32) = (600., 450.);
+/// The screenshot editor renders through wgpu's default limits, whose
+/// largest texture side is 8192, so a longer capture opens in the system
+/// viewer instead of failing in the editor.
+pub(crate) const EDITOR_MAX_SIDE: u32 = 8192;
 
 static PICKER_ARMED: AtomicBool = AtomicBool::new(false);
 
@@ -360,6 +364,9 @@ struct Timings {
     stitch_ms: Vec<f32>,
     started: Option<Instant>,
     frames: usize,
+    moved: usize,
+    still: usize,
+    lost: usize,
 }
 
 impl Timings {
@@ -383,8 +390,17 @@ impl Timings {
         let grab = percentiles(&mut self.grab_ms);
         let stitch = percentiles(&mut self.stitch_ms);
         format!(
-            "frames={} seconds={seconds:.1} fps={fps:.1} grab_ms p50={:.2} p95={:.2} max={:.2} stitch_ms p50={:.2} p95={:.2} max={:.2}",
-            self.frames, grab.0, grab.1, grab.2, stitch.0, stitch.1, stitch.2
+            "frames={} moved={} still={} lost={} seconds={seconds:.1} fps={fps:.1} grab_ms p50={:.2} p95={:.2} max={:.2} stitch_ms p50={:.2} p95={:.2} max={:.2}",
+            self.frames,
+            self.moved,
+            self.still,
+            self.lost,
+            grab.0,
+            grab.1,
+            grab.2,
+            stitch.0,
+            stitch.1,
+            stitch.2
         )
     }
 }
@@ -433,6 +449,12 @@ fn run_capture(
         let step = stitcher.push(frame);
         let stitched = tick.elapsed().saturating_sub(grabbed);
         timings.frames += 1;
+        match step {
+            Step::Moved { .. } => timings.moved += 1,
+            Step::Still => timings.still += 1,
+            Step::Lost => timings.lost += 1,
+            Step::Started | Step::Full => {}
+        }
         timings.grab_ms.push(grabbed.as_secs_f32() * 1000.);
         timings.stitch_ms.push(stitched.as_secs_f32() * 1000.);
 

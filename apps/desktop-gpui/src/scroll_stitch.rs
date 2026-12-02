@@ -17,6 +17,11 @@ const PROFILE_SEARCH_SAMPLES: usize = 64;
 /// A moving part shorter than this is noise (a blinking caret), not a
 /// scroll.
 const MIN_MOVING_LINES: usize = 16;
+/// A near match must also hold line by line: repeated rows can average out
+/// to a low error at the wrong shift while a narrow strip of each line (a
+/// row number, an avatar) differs completely.
+const LINE_TOLERANCE: u32 = 8;
+const MIN_LINE_SHARE: f32 = 0.9;
 /// Fewest lines with detail (not one flat colour) a match must rest on.
 /// Blank lines match each other at any shift, so they prove nothing.
 const MIN_DETAILED_LINES: usize = 4;
@@ -252,6 +257,31 @@ impl Search<'_> {
         same as f32 / detailed as f32
     }
 
+    fn line_share(&self, shift: i32) -> f32 {
+        let mut detailed = 0usize;
+        let mut close = 0usize;
+        for i in self.overlap(shift) {
+            if !self.cur.detailed[i] {
+                continue;
+            }
+            detailed += 1;
+            let j = (i as i64 + shift as i64) as usize;
+            let worst = self.cur.profiles[i]
+                .iter()
+                .zip(&self.prev.profiles[j])
+                .map(|(a, b)| a.abs_diff(*b) as u32)
+                .max()
+                .unwrap_or(0);
+            if worst <= LINE_TOLERANCE {
+                close += 1;
+            }
+        }
+        if detailed < MIN_DETAILED_LINES {
+            return 0.;
+        }
+        close as f32 / detailed as f32
+    }
+
     fn detailed_lines(&self, shift: i32) -> usize {
         self.overlap(shift)
             .filter(|&i| self.cur.detailed[i])
@@ -360,6 +390,7 @@ impl Search<'_> {
             .filter(|(shift, _)| self.detailed_lines(*shift) >= MIN_DETAILED_LINES)
             .map(|&(shift, _)| (shift, self.profile_error(shift, 1)))
             .filter(|(_, error)| *error <= PROFILE_TOLERANCE)
+            .filter(|(shift, _)| self.line_share(*shift) >= MIN_LINE_SHARE)
             .min_by(|a, b| {
                 a.1.partial_cmp(&b.1)
                     .unwrap_or(Ordering::Equal)
@@ -1266,6 +1297,67 @@ mod tests {
             &sideways.finish().unwrap(),
             &transpose_rgb(&viewport.expected(0, *positions.iter().max().unwrap())),
         );
+    }
+
+    /// Identical rows told apart only by a narrow number strip, like the
+    /// proof page: a fling past the region must not snap to a wrong row.
+    #[test]
+    fn a_fling_over_repeated_rows_never_lands_on_the_wrong_row() {
+        let width = 400;
+        let lines: Vec<Vec<u8>> = (0..24 * 400)
+            .map(|y| {
+                let row = y / 24;
+                let within = y % 24;
+                let background = [[255, 255, 255], [243, 246, 251], [255, 248, 236]][row % 3];
+                let mut line = vec![255u8; width * 4];
+                for x in 0..width {
+                    let colour = if x < 48 {
+                        if (row >> (11 - x / 4)) & 1 == 1 {
+                            [0, 0, 0]
+                        } else {
+                            [255, 255, 255]
+                        }
+                    } else if within > 6 && within < 17 && (x / 5 + within) % 4 == 0 && x < 300 {
+                        [30, 30, 30]
+                    } else {
+                        background
+                    };
+                    line[x * 4..x * 4 + 3].copy_from_slice(&colour);
+                }
+                line
+            })
+            .collect();
+        let page = Page { width, lines };
+        let viewport = Viewport {
+            page: &page,
+            height: 600,
+            header: band(width, 30, [40, 40, 50], 40),
+            footer: Vec::new(),
+        };
+        let mut stitcher = Stitcher::new(Axis::Vertical, LIMIT);
+        let mut at = 0;
+        for _ in 0..20 {
+            stitcher.push(viewport.frame(at));
+            at += 60;
+        }
+        let placed = at - 60;
+        for fling in [2400, 1800, 1500, 1200, 900] {
+            assert_eq!(
+                stitcher.push(viewport.frame(placed + fling)),
+                Step::Lost,
+                "fling {fling}"
+            );
+        }
+        assert!(matches!(
+            stitcher.push(viewport.frame(placed + 300)),
+            Step::Moved { shift: 300, .. }
+        ));
+        let mut at = placed + 300;
+        for _ in 0..40 {
+            at += 60;
+            stitcher.push(viewport.frame(at));
+        }
+        assert_same(&stitcher.finish().unwrap(), &viewport.expected(0, at));
     }
 
     #[test]
