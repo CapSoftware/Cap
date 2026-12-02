@@ -1052,7 +1052,16 @@ impl HistoryView {
         let focus = cx.focus_handle();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() && this.press.as_ref().is_none_or(|p| !p.dragged) {
-                cx.defer(close);
+                // Only while this window is still the band: one hiding after a
+                // reopen must not close its replacement.
+                let this_window = window.window_handle();
+                cx.defer(move |cx| {
+                    if band_window(cx)
+                        .is_some_and(|band| gpui::AnyWindowHandle::from(band) == this_window)
+                    {
+                        close(cx);
+                    }
+                });
             }
         })
         .detach();
