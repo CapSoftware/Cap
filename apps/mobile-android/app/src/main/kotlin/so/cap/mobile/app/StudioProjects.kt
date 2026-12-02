@@ -32,22 +32,25 @@ class StudioProjects(private val root: File, private val exports: File) {
         return File(directory, "$name.mp4")
     }
 
-    fun load(id: String): StudioProject? =
-        try {
-            CapJson.json.decodeFromString<StudioProject>(File(directory(id), PROJECT).readText())
-        } catch (_: IOException) {
-            null
-        } catch (_: SerializationException) {
-            null
-        } catch (_: IllegalArgumentException) {
-            null
-        }
+    fun load(id: String): StudioProject? = read(File(directory(id), PROJECT))
 
-    fun save(project: StudioProject) {
-        val directory = directory(project.id)
-        val next = File(directory, "$PROJECT.next")
-        next.writeText(CapJson.json.encodeToString(project))
-        if (!next.renameTo(File(directory, PROJECT))) throw IOException("Couldn't save the project")
+    fun save(project: StudioProject) = write(project, PROJECT)
+
+    fun draft(id: String): StudioProject? = read(File(directory(id), DRAFT))
+
+    fun saveDraft(project: StudioProject) = write(project, DRAFT)
+
+    fun unfinished(): List<String> =
+        root
+            .listFiles()
+            .orEmpty()
+            .filter { File(it, DRAFT).isFile && !File(it, PROJECT).isFile }
+            .map { it.name }
+
+    fun finished(id: String) {
+        screenSegments(id).deleteRecursively()
+        cameraSegments(id).deleteRecursively()
+        File(directory(id), DRAFT).delete()
     }
 
     fun saver(
@@ -81,7 +84,26 @@ class StudioProjects(private val root: File, private val exports: File) {
         exports.deleteRecursively()
     }
 
+    private fun read(file: File): StudioProject? =
+        try {
+            CapJson.json.decodeFromString<StudioProject>(file.readText())
+        } catch (_: IOException) {
+            null
+        } catch (_: SerializationException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+
+    private fun write(project: StudioProject, name: String) {
+        val directory = directory(project.id)
+        val next = File(directory, "$name.next")
+        next.writeText(CapJson.json.encodeToString(project))
+        if (!next.renameTo(File(directory, name))) throw IOException("Couldn't save the project")
+    }
+
     private companion object {
         const val PROJECT = "project.json"
+        const val DRAFT = "recording.json"
     }
 }

@@ -31,8 +31,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -49,6 +51,7 @@ import so.cap.kit.ZoomSegment
 import so.cap.mobile.features.studio.ExportQuality
 import so.cap.mobile.features.studio.StudioExportResult
 import so.cap.mobile.features.studio.startStudioExport
+import so.cap.mobile.services.StudioAssembly
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
 
@@ -216,6 +219,37 @@ class StudioTest {
         assertTrue(finished is StudioExportResult.Failed)
         assertTrue(app.services.studioProjects.screen(recorded.id).isFile)
         assertNotNull(app.services.studioProjects.load(recorded.id))
+    }
+
+    @Test
+    fun aRecordingThatCannotBeSavedKeepsItsTracksUntilCapCanFinishIt() {
+        val projects = app.services.studioProjects
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        runBlocking {
+            StudioRecordingService.current.first { it is StudioRecordingState.Recording }
+        }
+        val id = checkNotNull(projects.directory("").listFiles()).single().name
+        compose.waitUntil(WAIT_MILLIS) {
+            projects.screenSegments(id).list().orEmpty().count { it.endsWith(".m4s") } >= 3
+        }
+        projects.screen(id).mkdirs()
+
+        compose.onNode(hasContentDescription("Stop recording")).performClick()
+        runBlocking { StudioRecordingService.current.first { it == StudioRecordingState.Idle } }
+
+        assertNull(projects.load(id))
+        assertTrue(projects.screenSegments(id).list().orEmpty().any { it.endsWith(".m4s") })
+        assertEquals(listOf(id), projects.unfinished())
+
+        projects.screen(id).delete()
+        val finished = StudioAssembly.finishUnfinished(projects)
+
+        assertEquals(id, finished?.id)
+        assertEquals(finished, projects.load(id))
+        assertTrue(projects.screen(id).isFile)
+        assertFalse(projects.screenSegments(id).exists())
+        assertEquals(emptyList<String>(), projects.unfinished())
     }
 
     private fun record(): StudioProject {

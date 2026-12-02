@@ -120,4 +120,23 @@ class StudioProjectsTest {
         assertEquals(1, failures)
         assertEquals(project(id, 2), projects.load(id))
     }
+
+    @Test
+    fun aRecordingWithADraftButNoProjectIsUnfinishedUntilItIsFinished() {
+        val projects = StudioProjects(folder.newFolder("studio"), folder.newFolder("exports"))
+        val unfinished = projects.create().also { projects.saveDraft(project(it, 1)) }
+        projects.screenSegments(unfinished).apply { mkdirs() }.resolve("video_0.m4s").writeText("v")
+        projects.create().also { projects.save(project(it, 2)) }
+        projects.create()
+
+        assertEquals(listOf(unfinished), projects.unfinished())
+        assertEquals(project(unfinished, 1), projects.draft(unfinished))
+
+        projects.save(project(unfinished, 1))
+        projects.finished(unfinished)
+
+        assertEquals(emptyList<String>(), projects.unfinished())
+        assertFalse(projects.screenSegments(unfinished).exists())
+        assertNull(projects.draft(unfinished))
+    }
 }

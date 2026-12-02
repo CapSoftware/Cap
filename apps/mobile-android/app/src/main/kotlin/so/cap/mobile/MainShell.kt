@@ -50,6 +50,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
 import so.cap.kit.CapEditState
@@ -88,6 +90,7 @@ import so.cap.mobile.features.settings.ProfileScreen
 import so.cap.mobile.features.settings.SettingsDestination
 import so.cap.mobile.features.settings.SettingsScreen
 import so.cap.mobile.features.studio.StudioRoute
+import so.cap.mobile.services.StudioAssembly
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
 
@@ -151,7 +154,13 @@ fun MainShell(
         StudioRecordingService.opened(saved.projectId)
         recorderOpen = false
         tab = AppTab.Caps
-        capsStack.add(Route.Studio(saved.projectId))
+        if (capsStack.lastOrNull() != Route.Studio(saved.projectId)) {
+            capsStack.add(Route.Studio(saved.projectId))
+        }
+    }
+    LaunchedEffect(studioProjects) {
+        withContext(Dispatchers.IO) { StudioAssembly.finishUnfinished(studioProjects) }
+            ?.let { StudioRecordingService.finished(it.id) }
     }
     val analyticsStack = rememberNavBackStack(Route.Analytics)
     val settingsStack = rememberNavBackStack(Route.Settings)

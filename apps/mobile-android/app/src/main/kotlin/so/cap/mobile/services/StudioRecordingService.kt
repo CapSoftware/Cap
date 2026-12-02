@@ -44,10 +44,8 @@ import so.cap.media.GlFrameRenderer
 import so.cap.media.MicrophoneCapture
 import so.cap.media.ScreenCapture
 import so.cap.media.ScreenSize
-import so.cap.media.SegmentTrack
 import so.cap.media.SegmentWriter
 import so.cap.media.SegmentWriterException
-import so.cap.media.TrackFiles
 import so.cap.media.VideoFormat
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
@@ -356,91 +354,81 @@ class StudioRecordingService : Service() {
         camera: Result<Double>?,
     ) {
         scope.launch {
-            val project = withContext(Dispatchers.IO) { assemble(current, screen, camera) }
-            if (project == null) {
-                withContext(Dispatchers.IO) { projects.delete(current.id) }
-                state.value = StudioRecordingState.Idle
-                if (
-                    reason != ScreenRecordingStop.APP && reason != ScreenRecordingStop.NOTIFICATION
-                ) {
+            val outcome =
+                withContext(Dispatchers.IO) {
+                    val draft =
+                        draft(current, screen, camera) ?: return@withContext StudioAssembled.Lost
+                    try {
+                        projects.saveDraft(draft)
+                    } catch (_: IOException) {
+                        return@withContext StudioAssembled.Unfinished
+                    }
+                    StudioAssembly.assemble(projects, draft.id)
+                }
+            when (outcome) {
+                is StudioAssembled.Saved -> {
+                    state.value = StudioRecordingState.Saved(outcome.project.id)
+                    services.notifications.post(
+                        SAVED_NOTIFICATION_ID,
+                        services.notifications.studioSaved(),
+                    )
+                }
+                StudioAssembled.Unfinished -> {
+                    state.value = StudioRecordingState.Idle
                     services.notifications.post(
                         SAVED_NOTIFICATION_ID,
                         services.notifications.recordingFailed(
-                            getString(R.string.studio_recording_failed)
+                            getString(R.string.studio_recording_unfinished)
                         ),
                     )
                 }
-            } else {
-                state.value = StudioRecordingState.Saved(project.id)
-                services.notifications.post(
-                    SAVED_NOTIFICATION_ID,
-                    services.notifications.studioSaved(),
-                )
+                StudioAssembled.Lost -> {
+                    withContext(Dispatchers.IO) { projects.delete(current.id) }
+                    state.value = StudioRecordingState.Idle
+                    if (
+                        reason != ScreenRecordingStop.APP &&
+                            reason != ScreenRecordingStop.NOTIFICATION
+                    ) {
+                        services.notifications.post(
+                            SAVED_NOTIFICATION_ID,
+                            services.notifications.recordingFailed(
+                                getString(R.string.studio_recording_failed)
+                            ),
+                        )
+                    }
+                }
             }
             end()
         }
     }
 
-    private fun assemble(
+    private fun draft(
         current: Recording,
         screen: Result<Double>,
         camera: Result<Double>?,
     ): StudioProject? {
         val duration = screen.getOrNull()?.takeIf { it >= MIN_DURATION } ?: return null
-        val directory = projects.directory(current.id)
-        val video = File(directory, "screen-video.mp4")
-        val audio = File(directory, "screen-audio.mp4")
-        val cameraVideo = File(directory, "camera-video.mp4")
-        return try {
-            val screenSegments = projects.screenSegments(current.id)
-            if (!TrackFiles.join(screenSegments, SegmentTrack.VIDEO, video)) return null
-            val hasAudio = TrackFiles.join(screenSegments, SegmentTrack.AUDIO, audio)
-            TrackFiles.mux(
-                listOfNotNull(video, audio.takeIf { hasAudio }),
-                projects.screen(current.id),
-            )
-            val hasCamera =
-                camera?.isSuccess == true &&
-                    TrackFiles.join(
-                        projects.cameraSegments(current.id),
-                        SegmentTrack.VIDEO,
-                        cameraVideo,
-                    )
-            if (hasCamera) TrackFiles.mux(listOf(cameraVideo), projects.camera(current.id))
-            val screenOrigin = current.writer.videoOriginUs
-            val cameraOrigin = current.camera?.writer?.videoOriginUs
-            val project =
-                StudioProject(
-                    id = current.id,
-                    title = current.title,
-                    createdAt = startedAt,
-                    recording =
-                        StudioRecording(
-                            duration = duration,
-                            screen = StudioTrack(current.size.width, current.size.height),
-                            camera = StudioTrack(CAMERA_WIDTH, CAMERA_HEIGHT).takeIf { hasCamera },
-                            microphone = current.microphone,
-                            cameraOffset =
-                                if (hasCamera && screenOrigin != null && cameraOrigin != null) {
-                                    (cameraOrigin - screenOrigin) / MICROS
-                                } else {
-                                    0.0
-                                },
-                        ),
-                )
-            projects.save(project)
-            project
-        } catch (_: IOException) {
-            null
-        } catch (_: IllegalStateException) {
-            null
-        } catch (_: IllegalArgumentException) {
-            null
-        } finally {
-            listOf(video, audio, cameraVideo).forEach { it.delete() }
-            projects.screenSegments(current.id).deleteRecursively()
-            projects.cameraSegments(current.id).deleteRecursively()
-        }
+        val hasCamera = camera?.isSuccess == true
+        val screenOrigin = current.writer.videoOriginUs
+        val cameraOrigin = current.camera?.writer?.videoOriginUs
+        return StudioProject(
+            id = current.id,
+            title = current.title,
+            createdAt = startedAt,
+            recording =
+                StudioRecording(
+                    duration = duration,
+                    screen = StudioTrack(current.size.width, current.size.height),
+                    camera = StudioTrack(CAMERA_WIDTH, CAMERA_HEIGHT).takeIf { hasCamera },
+                    microphone = current.microphone,
+                    cameraOffset =
+                        if (hasCamera && screenOrigin != null && cameraOrigin != null) {
+                            (cameraOrigin - screenOrigin) / MICROS
+                        } else {
+                            0.0
+                        },
+                ),
+        )
     }
 
     private fun fail() {
@@ -505,6 +493,10 @@ class StudioRecordingService : Service() {
 
         fun opened(projectId: String) {
             state.compareAndSet(StudioRecordingState.Saved(projectId), StudioRecordingState.Idle)
+        }
+
+        fun finished(projectId: String) {
+            state.compareAndSet(StudioRecordingState.Idle, StudioRecordingState.Saved(projectId))
         }
 
         suspend fun discard(context: Context) {
