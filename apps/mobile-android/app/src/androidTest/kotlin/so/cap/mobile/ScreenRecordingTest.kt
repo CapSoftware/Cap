@@ -3,6 +3,7 @@ package so.cap.mobile
 import android.Manifest
 import android.content.Intent
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
@@ -18,13 +19,16 @@ import androidx.test.uiautomator.Until
 import java.util.regex.Pattern
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.DeepLink
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 
@@ -75,7 +79,7 @@ class ScreenRecordingTest {
     }
 
     @Test
-    fun stoppingFromTheNotificationEndsTheRecordingAndOpensCap() {
+    fun stoppingFromTheNotificationEndsTheRecordingAndSaysItIsSaved() {
         relay.createsRecordings = true
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
@@ -89,8 +93,57 @@ class ScreenRecordingTest {
         stop.click()
         runBlocking { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
 
+        assertNotNull(device.wait(Until.findObject(By.text(SAVED)), WAIT_MILLIS))
+        device.pressHome()
+    }
+
+    @Test
+    fun tappingTheNotificationStopsTheRecordingAndOpensCap() {
+        relay.createsRecordings = true
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        runBlocking {
+            ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+        }
+        device.pressHome()
+        device.openNotification()
+        val notification = device.wait(Until.findObject(By.text(RECORDING)), WAIT_MILLIS)
+        assertNotNull(notification)
+        notification.click()
+        runBlocking { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
+
         assertTrue(device.wait(Until.hasObject(By.pkg(app.packageName).depth(0)), WAIT_MILLIS))
     }
+
+    @Test
+    fun theStopLinkFromAnotherAppDoesNotStopTheRecording() {
+        relay.createsRecordings = true
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        runBlocking {
+            ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+        }
+
+        shell(
+            "am start -W -a android.intent.action.VIEW -d ${DeepLink.STOP_SCREEN_RECORDING_URL} " +
+                "-n ${app.packageName}/${MainActivity::class.java.name}"
+        )
+        val stopped = runBlocking {
+            withTimeoutOrNull(WAIT_MILLIS) {
+                ScreenRecordingService.current.first { it !is ScreenRecordingState.Recording }
+            }
+        }
+
+        assertNull(stopped)
+    }
+
+    private fun shell(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(
+                InstrumentationRegistry.getInstrumentation()
+                    .uiAutomation
+                    .executeShellCommand(command)
+            )
+            .use { it.readBytes().decodeToString() }
 
     @Test
     fun aRecordingWhoseCapCannotBeCreatedStopsAndSaysWhy() {
@@ -120,6 +173,8 @@ class ScreenRecordingTest {
     private companion object {
         const val WAIT_MILLIS = 10_000L
         const val CHOICE_MILLIS = 3_000L
+        const val SAVED = "Your recording is saved"
+        const val RECORDING = "Recording your screen"
         const val NOT_FOUND = "This couldn't be found. It may have been deleted or moved."
         val STOP: Pattern = Pattern.compile("Stop", Pattern.CASE_INSENSITIVE)
         val SINGLE_APP: Pattern =

@@ -18,6 +18,7 @@ import so.cap.kit.RecordingUploads
 
 enum class ScreenRecordingStop {
     APP,
+    NOTIFICATION,
     SYSTEM,
     LOCKED,
     LIMIT,

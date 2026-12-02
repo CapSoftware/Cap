@@ -13,9 +13,9 @@ import android.os.Build
 import androidx.core.net.toUri
 import kotlin.time.Duration.Companion.minutes
 import so.cap.kit.CapId
-import so.cap.kit.DeepLink
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
+import so.cap.mobile.services.ScreenRecordingService
 
 class Notifications(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
@@ -41,7 +41,15 @@ class Notifications(private val context: Context) {
         builder(
                 RECORDING,
                 RecordingCopy.title(withCamera, stopping),
-                DeepLink.STOP_SCREEN_RECORDING_URL,
+                link = null,
+            )
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    context,
+                    0,
+                    Intent().setClassName(context, MainActivity.STOP_SCREEN_RECORDING),
+                    PendingIntent.FLAG_IMMUTABLE,
+                )
             )
             .setSmallIcon(
                 if (stopping) R.drawable.ic_hourglass else R.drawable.ic_radio_button_checked
@@ -60,7 +68,7 @@ class Notifications(private val context: Context) {
                                     R.drawable.ic_radio_button_checked,
                                 ),
                                 "Stop",
-                                open(DeepLink.STOP_SCREEN_RECORDING_URL),
+                                ScreenRecordingService.stopFromNotification(context),
                             )
                             .build()
                     )

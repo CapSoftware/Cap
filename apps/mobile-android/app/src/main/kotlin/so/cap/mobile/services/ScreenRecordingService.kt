@@ -2,6 +2,7 @@ package so.cap.mobile.services
 
 import android.Manifest
 import android.app.Activity
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -99,6 +100,7 @@ class ScreenRecordingService : Service() {
         when (intent?.action) {
             ACTION_START -> start(intent)
             ACTION_STOP -> stop(ScreenRecordingStop.APP)
+            ACTION_STOP_FROM_NOTIFICATION -> stop(ScreenRecordingStop.NOTIFICATION)
             ACTION_UPLOAD_FAILED -> uploadFailed(intent)
         }
         return START_NOT_STICKY
@@ -252,7 +254,9 @@ class ScreenRecordingService : Service() {
             } else if (kept) {
                 services.recordingCoordinator.screenRecordingStopped(job.id)
                 saved(uploads.job(job.id), reason)
-            } else if (reason == ScreenRecordingStop.APP) {
+            } else if (
+                reason == ScreenRecordingStop.APP || reason == ScreenRecordingStop.NOTIFICATION
+            ) {
                 services.recordingCoordinator.screenRecordingTooShort()
             }
             end()
@@ -296,6 +300,8 @@ class ScreenRecordingService : Service() {
     companion object {
         private const val ACTION_START = "so.cap.mobile.screen-recording.start"
         private const val ACTION_STOP = "so.cap.mobile.screen-recording.stop"
+        private const val ACTION_STOP_FROM_NOTIFICATION =
+            "so.cap.mobile.screen-recording.stop-from-notification"
         private const val EXTRA_CONSENT = "consent"
         private const val EXTRA_MICROPHONE = "microphone"
         private const val ACTION_UPLOAD_FAILED = "so.cap.mobile.screen-recording.upload-failed"
@@ -323,6 +329,15 @@ class ScreenRecordingService : Service() {
                 Intent(context, ScreenRecordingService::class.java).setAction(ACTION_STOP)
             )
         }
+
+        fun stopFromNotification(context: Context): PendingIntent =
+            PendingIntent.getService(
+                context,
+                0,
+                Intent(context, ScreenRecordingService::class.java)
+                    .setAction(ACTION_STOP_FROM_NOTIFICATION),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
 
         fun uploadFailed(context: Context, jobId: String, message: String) {
             if (state.value == ScreenRecordingState.Idle) return
