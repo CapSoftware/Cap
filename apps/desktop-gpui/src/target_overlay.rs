@@ -2983,6 +2983,7 @@ impl OverlayWindow {
             })
             .detach();
         }
+        crate::capture_overlay::cursors::set(crate::capture_overlay::cursors::PickerCursor::Camera);
         let listed = self.window_stack.as_ref().is_some_and(|stack| !stack.is_empty());
         let select = self.select.read(cx);
         let hovered = if listed {
@@ -2996,19 +2997,32 @@ impl OverlayWindow {
                 .cloned()
         };
         self.window_drawn.set(None);
-        let tint = match &hovered {
-            Some(active) => active
-                .bounds
-                .scaled(1. / self.capture_scale)
-                .intersected(self.display_size),
+        let scale = self.capture_scale;
+        let as_tuple = |window: &HoveredWindow| {
+            let b = window.bounds.scaled(1. / scale);
+            (b.x, b.y, b.width, b.height)
+        };
+        // Only what is visible of the window gets the tint: the windows in
+        // front of it keep their own look, as the reference draws it.
+        let stack = self.window_stack.clone().unwrap_or_default();
+        let tint: Vec<(f32, f32, f32, f32)> = match &hovered {
+            Some(active) => {
+                let front: Vec<_> = stack
+                    .iter()
+                    .take_while(|window| window.id != active.id)
+                    .map(as_tuple)
+                    .collect();
+                crate::capture_overlay::visible_parts(as_tuple(active), &front)
+            }
             // Over the desktop the whole display is what a click takes.
-            None if listed && self.pointer.is_some() => Some(AreaRect {
-                x: 0.,
-                y: 0.,
-                width: self.display_size.0,
-                height: self.display_size.1,
-            }),
-            None => None,
+            None if listed && self.pointer.is_some() => {
+                let all: Vec<_> = stack.iter().map(as_tuple).collect();
+                crate::capture_overlay::visible_parts(
+                    (0., 0., self.display_size.0, self.display_size.1),
+                    &all,
+                )
+            }
+            None => Vec::new(),
         };
         div()
             .id("window-variant")
@@ -3016,6 +3030,9 @@ impl OverlayWindow {
             .relative()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.pointer = Some((f32::from(event.position.x), f32::from(event.position.y)));
+                crate::capture_overlay::cursors::set(
+                    crate::capture_overlay::cursors::PickerCursor::Camera,
+                );
                 if this.update_window_hover() {
                     repaint(window, cx);
                 }
@@ -3042,13 +3059,13 @@ impl OverlayWindow {
                     None => {}
                 }
             }))
-            .children(tint.map(|bounds| {
+            .children(tint.into_iter().map(|(x, y, width, height)| {
                 div()
                     .absolute()
-                    .left(px(bounds.x))
-                    .top(px(bounds.y))
-                    .w(px(bounds.width))
-                    .h(px(bounds.height))
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(width))
+                    .h(px(height))
                     .bg(crate::capture_overlay::window_tint())
             }))
             .into_any_element()
@@ -4172,6 +4189,7 @@ impl OverlayWindow {
             return root;
         }
         if self.screenshot_aids(cx) {
+            self.show_picker_cursor(cx);
             root = root.children(self.render_capture_aids(window, cx));
         }
         if crop.is_none() && !interacting && !shot {
@@ -5966,6 +5984,21 @@ impl OverlayWindow {
             && select.mode == Some(TargetType::Area)
     }
 
+    /// The crosshair while picking, unless the pointer is on a selection
+    /// it can move or resize, where Cap's own cursors stay.
+    fn show_picker_cursor(&self, cx: &App) {
+        let on_selection = self.area_hover.is_some()
+            || matches!(
+                self.drag,
+                Some(AreaDrag::Move { .. } | AreaDrag::Resize { .. })
+            );
+        if self.screenshot_aids(cx) && !on_selection {
+            crate::capture_overlay::cursors::set(
+                crate::capture_overlay::cursors::PickerCursor::Crosshair,
+            );
+        }
+    }
+
     fn frozen_frame(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
         (self.select.read(cx).recording_mode == Mode::Screenshot)
             .then(|| crate::capture_overlay::frozen_frame(&self.display_id, cx))
@@ -5983,6 +6016,7 @@ impl OverlayWindow {
         let changed = self.pointer != Some(point) || self.pointer_modifiers != modifiers;
         self.pointer = Some(point);
         self.pointer_modifiers = modifiers;
+        self.show_picker_cursor(cx);
         let follows_pointer = self.capture_settings.show_coordinates
             || self.capture_settings.crosshair != crate::capture_overlay::CrosshairMode::Disabled;
         if changed && follows_pointer && self.drag.is_none() && self.screenshot_aids(cx) {

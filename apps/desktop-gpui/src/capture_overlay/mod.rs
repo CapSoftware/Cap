@@ -25,6 +25,7 @@ use crate::i18n::tr;
 use crate::main_window::{Mode, TargetType};
 
 pub mod cursor;
+pub mod cursors;
 #[cfg(debug_assertions)]
 pub mod demo;
 #[cfg(test)]
@@ -401,6 +402,7 @@ pub fn picker_closed(cx: &mut App) {
     if !cx.has_global::<CaptureState>() {
         return;
     }
+    cursors::release();
     let current = state(cx);
     current.frozen.clear();
     current.freeze_tried = false;
@@ -904,6 +906,40 @@ pub fn window_stack(display: &DisplayId) -> Vec<crate::target_overlay::HoveredWi
         let _ = display;
         Vec::new()
     }
+}
+
+/// `rect` less every rectangle in `cut`, as non-overlapping rectangles
+/// (x, y, width, height): the part of a window the windows in front of it
+/// leave visible, which is all the tint covers.
+pub fn visible_parts(
+    rect: (f32, f32, f32, f32),
+    cut: &[(f32, f32, f32, f32)],
+) -> Vec<(f32, f32, f32, f32)> {
+    let mut parts = vec![rect];
+    for &(cx, cy, cw, ch) in cut {
+        let mut next = Vec::with_capacity(parts.len() + 3);
+        for (x, y, w, h) in parts {
+            let (left, top, right, bottom) = (x.max(cx), y.max(cy), (x + w).min(cx + cw), (y + h).min(cy + ch));
+            if left >= right || top >= bottom {
+                next.push((x, y, w, h));
+                continue;
+            }
+            if top > y {
+                next.push((x, y, w, top - y));
+            }
+            if bottom < y + h {
+                next.push((x, bottom, w, y + h - bottom));
+            }
+            if left > x {
+                next.push((x, top, left - x, bottom - top));
+            }
+            if right < x + w {
+                next.push((right, top, x + w - right, bottom - top));
+            }
+        }
+        parts = next;
+    }
+    parts
 }
 
 /// The window picker's tint. One blend reproduces the reference's samples

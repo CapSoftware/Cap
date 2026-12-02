@@ -549,3 +549,20 @@ fn the_window_tint_matches_the_reference_samples() {
         }
     }
 }
+
+#[test]
+fn the_tint_covers_only_what_windows_in_front_leave_visible() {
+    let area = |parts: &[(f32, f32, f32, f32)]| parts.iter().map(|p| p.2 * p.3).sum::<f32>();
+    let whole = (0., 0., 100., 100.);
+    assert_eq!(visible_parts(whole, &[]), vec![whole]);
+    let parts = visible_parts(whole, &[(25., 25., 50., 50.)]);
+    assert_eq!(area(&parts), 10_000. - 2_500.);
+    // A window in front that runs off the edge, and one that misses.
+    let parts = visible_parts(whole, &[(80., -10., 50., 200.), (300., 300., 10., 10.)]);
+    assert_eq!(area(&parts), 8_000.);
+    // Fully covered.
+    assert!(visible_parts(whole, &[(-1., -1., 200., 200.)]).is_empty());
+    // No overlaps between the pieces.
+    let parts = visible_parts(whole, &[(10., 10., 20., 20.), (50., 0., 10., 100.)]);
+    assert_eq!(area(&parts), 10_000. - 400. - 1_000.);
+}
