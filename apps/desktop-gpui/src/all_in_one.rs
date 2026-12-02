@@ -566,6 +566,57 @@ pub fn open(cx: &mut App) {
     cx.global_mut::<Session>().phase = Phase::Opening(Instant::now());
     tracing::info!("All-In-One opened");
     crate::app_windows::arm_screenshot_picker(TargetType::Area, cx);
+    #[cfg(target_os = "macos")]
+    take_keyboard(cx);
+}
+
+/// The single keys need the keyboard as soon as the HUD shows. A macOS picker
+/// overlay is a non-activating panel that only becomes key when clicked, so
+/// the one on the cursor's display is made key once it is on screen. The app
+/// in front stays active. Windows and Linux already activate that overlay.
+#[cfg(target_os = "macos")]
+fn take_keyboard(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        for _ in 0..40 {
+            cx.background_executor()
+                .timer(Duration::from_millis(25))
+                .await;
+            let native = cx.update(|cx| {
+                if !active(cx) {
+                    return Err(());
+                }
+                let cursor = scap_targets::Display::get_containing_cursor().map(|d| d.id());
+                let overlays = &cx.global::<crate::app_windows::AppWindows>().overlays;
+                let handle = overlays
+                    .iter()
+                    .find(|(id, _)| Some(id) == cursor.as_ref())
+                    .or_else(|| overlays.first())
+                    .map(|(_, handle)| *handle);
+                Ok(handle.and_then(|handle| {
+                    handle
+                        .update(cx, |_, window, _| {
+                            crate::platform::window_is_visible(window)
+                                .then(|| crate::platform::native_window(window))
+                                .flatten()
+                        })
+                        .ok()
+                        .flatten()
+                }))
+            });
+            match native {
+                Err(()) => return,
+                Ok(Some(native)) => {
+                    // Outside any gpui borrow: ordering a window re-enters
+                    // gpui's window callbacks.
+                    crate::platform::show_native(&native);
+                    return;
+                }
+                Ok(None) => {}
+            }
+        }
+        tracing::warn!("All-In-One overlay never came on screen to take the keyboard");
+    })
+    .detach();
 }
 
 /// ⌘C in the HUD: the selection goes to the clipboard and nowhere else, so
