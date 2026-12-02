@@ -1064,6 +1064,7 @@ devices_not_ready = "Die Aufnahmegeräte sind nicht bereit. Öffnen Sie den Reko
 title = "Etwas ist schiefgelaufen"
 
 [main.header]
+editor = "Editor"
 help = "Hilfe & Tour"
 library = "Bibliothek"
 notes = "Notizen"
@@ -1185,8 +1186,11 @@ title = "Wenig Speicherplatz"
 
 [main.target]
 area = "Bereich"
+audio = "Audio"
 audio_only = "Nur Audio"
+camera = "Kamera"
 camera_only = "Nur Kamera"
+choose_camera = "Kamera wählen"
 choose_display = "Bildschirm wählen"
 choose_window = "Fenster wählen"
 display = "Bildschirm"
@@ -1195,7 +1199,7 @@ no_displays = "Keine Bildschirme gefunden"
 no_matching_displays = "Keine passenden Bildschirme"
 no_matching_windows = "Keine passenden Fenster"
 no_windows = "Keine Fenster gefunden"
-solo_title = "Nur Kamera oder Audio"
+notes = "Notizen"
 window = "Fenster"
 
 [recordings_overlay]

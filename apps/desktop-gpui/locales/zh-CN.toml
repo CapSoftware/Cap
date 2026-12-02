@@ -1064,6 +1064,7 @@ devices_not_ready = "录制设备尚未就绪。请打开录制器后重试。"
 title = "出了点问题"
 
 [main.header]
+editor = "编辑器"
 help = "帮助与导览"
 library = "资料库"
 notes = "笔记"
@@ -1185,8 +1186,11 @@ title = "存储空间不足"
 
 [main.target]
 area = "区域"
+audio = "音频"
 audio_only = "仅音频"
+camera = "摄像头"
 camera_only = "仅摄像头"
+choose_camera = "选择摄像头"
 choose_display = "选择屏幕"
 choose_window = "选择窗口"
 display = "屏幕"
@@ -1195,7 +1199,7 @@ no_displays = "未找到屏幕"
 no_matching_displays = "没有匹配的屏幕"
 no_matching_windows = "没有匹配的窗口"
 no_windows = "未找到窗口"
-solo_title = "仅摄像头或音频"
+notes = "笔记"
 window = "窗口"
 
 [recordings_overlay]

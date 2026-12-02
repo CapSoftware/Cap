@@ -1064,6 +1064,7 @@ devices_not_ready = "Les appareils d'enregistrement ne sont pas prêts. Ouvrez l
 title = "Un problème est survenu"
 
 [main.header]
+editor = "Éditeur"
 help = "Aide et visite guidée"
 library = "Bibliothèque"
 notes = "Notes"
@@ -1185,8 +1186,11 @@ title = "Espace de stockage faible"
 
 [main.target]
 area = "Zone"
+audio = "Audio"
 audio_only = "Audio seul"
+camera = "Caméra"
 camera_only = "Caméra seule"
+choose_camera = "Choisir une caméra"
 choose_display = "Choisir un écran"
 choose_window = "Choisir une fenêtre"
 display = "Écran"
@@ -1195,7 +1199,7 @@ no_displays = "Aucun écran trouvé"
 no_matching_displays = "Aucun écran correspondant"
 no_matching_windows = "Aucune fenêtre correspondante"
 no_windows = "Aucune fenêtre trouvée"
-solo_title = "Caméra ou audio seul"
+notes = "Notes"
 window = "Fenêtre"
 
 [recordings_overlay]

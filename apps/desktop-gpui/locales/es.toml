@@ -1064,6 +1064,7 @@ devices_not_ready = "Los dispositivos de grabación no están listos. Abre la gr
 title = "Algo salió mal"
 
 [main.header]
+editor = "Editor"
 help = "Ayuda y recorrido"
 library = "Biblioteca"
 notes = "Notas"
@@ -1185,8 +1186,11 @@ title = "Poco almacenamiento"
 
 [main.target]
 area = "Área"
+audio = "Audio"
 audio_only = "Solo audio"
+camera = "Cámara"
 camera_only = "Solo cámara"
+choose_camera = "Elegir una cámara"
 choose_display = "Elegir una pantalla"
 choose_window = "Elegir una ventana"
 display = "Pantalla"
@@ -1195,7 +1199,7 @@ no_displays = "No se encontraron pantallas"
 no_matching_displays = "No hay pantallas que coincidan"
 no_matching_windows = "No hay ventanas que coincidan"
 no_windows = "No se encontraron ventanas"
-solo_title = "Solo cámara o audio"
+notes = "Notas"
 window = "Ventana"
 
 [recordings_overlay]

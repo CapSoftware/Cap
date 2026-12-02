@@ -1064,6 +1064,7 @@ devices_not_ready = "रिकॉर्डिंग डिवाइस तैय
 title = "कुछ गड़बड़ हो गई"
 
 [main.header]
+editor = "एडिटर"
 help = "सहायता और टूर"
 library = "लाइब्रेरी"
 notes = "नोट्स"
@@ -1185,8 +1186,11 @@ title = "स्टोरेज कम है"
 
 [main.target]
 area = "क्षेत्र"
+audio = "ऑडियो"
 audio_only = "सिर्फ़ ऑडियो"
+camera = "कैमरा"
 camera_only = "सिर्फ़ कैमरा"
+choose_camera = "कैमरा चुनें"
 choose_display = "डिस्प्ले चुनें"
 choose_window = "विंडो चुनें"
 display = "डिस्प्ले"
@@ -1195,7 +1199,7 @@ no_displays = "कोई डिस्प्ले नहीं मिला"
 no_matching_displays = "कोई मिलता-जुलता डिस्प्ले नहीं"
 no_matching_windows = "कोई मिलती-जुलती विंडो नहीं"
 no_windows = "कोई विंडो नहीं मिली"
-solo_title = "सिर्फ़ कैमरा या ऑडियो"
+notes = "नोट्स"
 window = "विंडो"
 
 [recordings_overlay]

@@ -33,7 +33,6 @@ use crate::{
 };
 use gpui::{Entity, Task};
 
-
 /// How long the mode panel's doodles take to draw in. After this they render
 /// still, so an open panel stops asking for frames.
 const MODE_INFO_DRAW_DURATION: std::time::Duration = std::time::Duration::from_millis(1900);
@@ -48,6 +47,11 @@ const MODE_HOVER_CARD_OFFSET: f32 = 3. + 4. + 11. + 8.;
 
 /// `h-[42px]` in deviceRowStyles.ts.
 const DEVICE_ROW_HEIGHT: f32 = 42.;
+/// The chevron on the Display, Window and Camera tiles. Three tiles share a
+/// row, so it is narrower than a two-column tile's.
+const TILE_CHEVRON_WIDTH: f32 = 20.;
+/// Space each side of a tile's label.
+const TILE_LABEL_INSET: f32 = 2.;
 
 fn remembered_camera(id: &recording::DeviceOrModelID, cameras: &[CameraOption]) -> CameraOption {
     cameras
@@ -505,11 +509,7 @@ impl gpui::RenderOnce for ModeHoverCard {
             .bg(theme.gray_12)
             .text_color(theme.gray_1)
             .shadow_lg()
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .child(mode.hover_title()),
-            )
+            .child(div().text_size(px(12.)).child(mode.hover_title()))
             .child(
                 div()
                     .text_size(px(10.))
@@ -517,41 +517,38 @@ impl gpui::RenderOnce for ModeHoverCard {
                     .text_color(theme.gray_4)
                     .child(description),
             )
-            .when_some(
-                (mode != Mode::Screenshot).then_some(mode),
-                |this, mode| {
-                    this.child(
-                        div()
-                            .id("mode-quality-settings")
-                            .group("mode-quality-settings")
-                            .tab_index(0)
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .mx(px(-4.))
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(6.))
-                            .text_size(px(11.))
-                            .text_color(theme.gray_4)
-                            .hover(|style| style.bg(theme.gray_11).text_color(theme.gray_1))
-                            .child(
-                                svg()
-                                    .path("icons/settings.svg")
-                                    .size(px(12.))
-                                    .text_color(theme.gray_4)
-                                    .group_hover("mode-quality-settings", |style| {
-                                        style.text_color(theme.gray_1)
-                                    }),
-                            )
-                            .child(tr::main::mode::hover::quality_settings())
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                cx.defer(move |cx| app_windows::open_quality_settings(mode, cx));
-                            }),
-                    )
-                },
-            )
+            .when_some((mode != Mode::Screenshot).then_some(mode), |this, mode| {
+                this.child(
+                    div()
+                        .id("mode-quality-settings")
+                        .group("mode-quality-settings")
+                        .tab_index(0)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .mx(px(-4.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .text_size(px(11.))
+                        .text_color(theme.gray_4)
+                        .hover(|style| style.bg(theme.gray_11).text_color(theme.gray_1))
+                        .child(
+                            svg()
+                                .path("icons/settings.svg")
+                                .size(px(12.))
+                                .text_color(theme.gray_4)
+                                .group_hover("mode-quality-settings", |style| {
+                                    style.text_color(theme.gray_1)
+                                }),
+                        )
+                        .child(tr::main::mode::hover::quality_settings())
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            cx.defer(move |cx| app_windows::open_quality_settings(mode, cx));
+                        }),
+                )
+            })
     }
 }
 
@@ -562,6 +559,80 @@ pub enum TargetType {
     Area,
     CameraOnly,
     AudioOnly,
+}
+
+/// The six capture tiles in reading order. A tile's number key is its
+/// position: 1 Display through 6 Notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceTile {
+    Display,
+    Window,
+    Area,
+    Camera,
+    Audio,
+    Notes,
+}
+
+impl SourceTile {
+    const ALL: [Self; 6] = [
+        Self::Display,
+        Self::Window,
+        Self::Area,
+        Self::Camera,
+        Self::Audio,
+        Self::Notes,
+    ];
+
+    /// The capture source the tile arms. Notes opens a window instead.
+    fn target(self) -> Option<TargetType> {
+        match self {
+            Self::Display => Some(TargetType::Display),
+            Self::Window => Some(TargetType::Window),
+            Self::Area => Some(TargetType::Area),
+            Self::Camera => Some(TargetType::CameraOnly),
+            Self::Audio => Some(TargetType::AudioOnly),
+            Self::Notes => None,
+        }
+    }
+
+    fn number_label(self) -> &'static str {
+        match self {
+            Self::Display => "1",
+            Self::Window => "2",
+            Self::Area => "3",
+            Self::Camera => "4",
+            Self::Audio => "5",
+            Self::Notes => "6",
+        }
+    }
+
+    fn for_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|tile| tile.number_label() == key)
+    }
+}
+
+/// Whatever stops a bare number key from acting as a tile click.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct TileKeyBlockers {
+    text_focused: bool,
+    menu_open: bool,
+    prompt_open: bool,
+    recording: bool,
+}
+
+/// The tile a key press clicks, if any: an unmodified 1-6, first press
+/// only, with nothing on screen that owns the keyboard.
+fn tile_for_key(
+    keystroke: &gpui::Keystroke,
+    held: bool,
+    blockers: TileKeyBlockers,
+) -> Option<SourceTile> {
+    if held || keystroke.modifiers.modified() || blockers != TileKeyBlockers::default() {
+        return None;
+    }
+    SourceTile::for_key(&keystroke.key)
 }
 
 impl TargetType {
@@ -582,8 +653,8 @@ impl TargetType {
             Self::Display => tr::main::target::display(),
             Self::Window => tr::main::target::window(),
             Self::Area => tr::main::target::area(),
-            Self::CameraOnly => tr::main::target::camera_only(),
-            Self::AudioOnly => tr::main::target::audio_only(),
+            Self::CameraOnly => tr::main::target::camera(),
+            Self::AudioOnly => tr::main::target::audio(),
         }
     }
 
@@ -875,8 +946,6 @@ pub enum Panel {
     Device(DeviceMenu),
     /// Pick which display or which window to capture.
     Target(TargetType),
-    /// Record only the camera, or only audio.
-    Solo,
     /// What the three recording modes do.
     ModeInfo,
     /// The header recordings / screenshots library.
@@ -1151,9 +1220,10 @@ pub struct MainWindow {
     mode_hover_task: Option<Task<()>>,
     mode_hover_bounds: [Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>; 3],
     pub(crate) target: Option<TargetType>,
-    /// Which of Camera Only and Audio Only the shared tile offers: the last
-    /// one picked from its chevron.
-    solo_target: TargetType,
+    /// The camera list was opened from the Camera tile's chevron, so a
+    /// camera picked there also arms Camera, the way picking a display or a
+    /// window from theirs does.
+    arm_camera_on_pick: bool,
     pub(crate) devices: DeviceSnapshot,
     camera: Option<CameraOption>,
     camera_id: Option<recording::DeviceOrModelID>,
@@ -1523,7 +1593,7 @@ impl MainWindow {
             mode_hover_task: None,
             mode_hover_bounds: std::array::from_fn(|_| Rc::new(Cell::new(None))),
             target: None,
-            solo_target: TargetType::CameraOnly,
+            arm_camera_on_pick: false,
             devices: DeviceSnapshot::default(),
             camera: None,
             camera_id: None,
@@ -3559,8 +3629,14 @@ impl Render for MainWindow {
             .when_some(self.idle_error(cx), |this, error| {
                 this.child(self.render_idle_error(error, cx))
             })
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.dismiss_main(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                let blockers = this.tile_key_blockers(window, cx);
+                if let Some(tile) = tile_for_key(&event.keystroke, event.is_held, blockers) {
+                    this.activate_tile(tile, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -3962,7 +4038,10 @@ impl MainWindow {
                     .text_size(px(12.5))
                     .line_height(px(19.))
                     .text_color(theme.gray_11)
-                    .child(gpui::Text::new("sign-in-prompt-message".into(), message.into())),
+                    .child(gpui::Text::new(
+                        "sign-in-prompt-message".into(),
+                        message.into(),
+                    )),
             )
             .when_some(error, |this, error| {
                 this.child(
@@ -4387,8 +4466,23 @@ impl MainWindow {
                     .items_center()
                     .gap(px(4.))
                     .flex_shrink_0()
-                    .child(self.render_notes_button(cx))
+                    .child(self.render_header_link(
+                        "teleprompter",
+                        "icons/scan-text.svg",
+                        tr::main::header::teleprompter(),
+                        false,
+                        cx.listener(|_, _, _, cx| cx.defer(app_windows::open_teleprompter)),
+                    ))
                     .child(self.render_library_button(cx))
+                    .child(self.render_header_link(
+                        "editor",
+                        "icons/clapperboard.svg",
+                        tr::main::header::editor(),
+                        false,
+                        cx.listener(|_, _, _, cx| {
+                            cx.defer(crate::audio_project::open_blank_in_editor)
+                        }),
+                    ))
                     .child(icon_button("settings", "icons/settings.svg", 16.).on_click(
                         cx.listener(|_, _, _window, cx| {
                             cx.defer(|cx: &mut gpui::App| {
@@ -4407,14 +4501,21 @@ impl MainWindow {
         actions
     }
 
-    /// Notes, labelled like Library beside it. Opens the note being
-    /// recorded when there is one, else the notes home.
-    fn render_notes_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// A header action beside Library. `labelled` draws it like Library,
+    /// icon and word; otherwise it is an icon like Help and Settings, named
+    /// by its tooltip.
+    fn render_header_link(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        label: &'static str,
+        labelled: bool,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    ) -> impl IntoElement {
         let theme = self.theme;
-        let label = tr::main::header::notes();
         div()
-            .id("notes")
-            .group("notes")
+            .id(id)
+            .group(id)
             .when(cfg!(target_os = "windows"), |this| this.occlude())
             .tab_index(0)
             .when(self.keyboard_nav, ui::keyboard_nav::ring)
@@ -4423,26 +4524,37 @@ impl MainWindow {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(5.))
+            .justify_center()
             .h(px(20.))
-            .px(px(6.))
             .flex_shrink_0()
-            .rounded(px(6.))
-            .text_size(px(11.))
-            .line_height(px(14.))
             .text_color(theme.gray_11)
-            .hover(move |style| style.bg(theme.body_hover_fill(3)).text_color(theme.gray_12))
+            .map(|this| {
+                if labelled {
+                    this.gap(px(5.))
+                        .px(px(6.))
+                        .rounded(px(6.))
+                        .text_size(px(11.))
+                        .line_height(px(14.))
+                        .hover(move |style| {
+                            style.bg(theme.body_hover_fill(3)).text_color(theme.gray_12)
+                        })
+                } else {
+                    this.w(px(20.))
+                        .rounded_full()
+                        .hover(move |style| style.text_color(theme.gray_12))
+                        .tooltip(move |_, cx| ui::Tooltip::new(&theme, label).view(cx))
+                        .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+                }
+            })
             .child(
                 svg()
-                    .path("icons/notebook.svg")
-                    .size(px(13.))
+                    .path(icon)
+                    .size(px(if labelled { 13. } else { 16. }))
                     .text_color(theme.gray_11)
-                    .group_hover("notes", |style| style.text_color(theme.gray_12)),
+                    .group_hover(id, |style| style.text_color(theme.gray_12)),
             )
-            .child(label)
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.defer(|cx| crate::meetings_ui::documents::open(None, cx));
-            }))
+            .when(labelled, |this| this.child(label))
+            .on_click(on_click)
     }
 
     /// Recordings, screenshots and notes behind one labelled button, so the
@@ -4954,14 +5066,6 @@ impl MainWindow {
                 .child(tr::main::mode::info::title())
                 .into_any_element(),
             Panel::Library(kind) => self.render_library_header(kind, cx).into_any_element(),
-            Panel::Solo => div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.gray_11)
-                .child(tr::main::target::solo_title())
-                .into_any_element(),
             Panel::Device(_) if self.device_format_target.is_some() => div()
                 .flex_1()
                 .min_w_0()
@@ -5058,7 +5162,6 @@ impl MainWindow {
                                     self.render_target_grid(target, cx).into_any_element()
                                 }
                                 Panel::ModeInfo => self.render_mode_info(cx).into_any_element(),
-                                Panel::Solo => self.render_solo_choices(cx).into_any_element(),
                                 Panel::Library(kind) => {
                                     self.render_library_grid(kind, cx).into_any_element()
                                 }
@@ -5068,6 +5171,7 @@ impl MainWindow {
     }
 
     pub(crate) fn close_panel(&mut self, cx: &mut Context<Self>) {
+        self.arm_camera_on_pick = false;
         self.input_poll_task = None;
         self.input_poll_generation = self.input_poll_generation.wrapping_add(1);
         self.device_format_target = None;
@@ -5129,6 +5233,7 @@ impl MainWindow {
     }
 
     pub fn open_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        self.arm_camera_on_pick = false;
         self.input_poll_task = None;
         self.input_poll_generation = self.input_poll_generation.wrapping_add(1);
         self.clear_mode_hover();
@@ -6279,7 +6384,11 @@ impl MainWindow {
                                         }
                                         this.ensure_media_access(OSPermission::Camera, cx);
                                         this.set_camera_selection(Some(chosen.clone()), cx);
+                                        let arm = this.arm_camera_on_pick;
                                         this.close_panel(cx);
+                                        if arm {
+                                            this.arm_target(TargetType::CameraOnly, cx);
+                                        }
                                     }),
                                 )
                                 .flex_1()
@@ -7581,13 +7690,7 @@ impl MainWindow {
         self.mode_hover = ModeHoverState::default();
     }
 
-    fn update_mode_hover(
-        &mut self,
-        mode: Mode,
-        card: bool,
-        hovered: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn update_mode_hover(&mut self, mode: Mode, card: bool, hovered: bool, cx: &mut Context<Self>) {
         let previous = self.mode_hover.target();
         self.mode_hover.update(mode, card, hovered);
         let target = self.mode_hover.target();
@@ -7771,7 +7874,18 @@ impl MainWindow {
             )
     }
 
+    /// Six even tiles, three to a row: Display, Window, Area, then Camera,
+    /// Audio and Notes. Each carries its number key in a corner.
     fn render_targets(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let row = |tiles: [SourceTile; 3]| {
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(8.))
+                .items_stretch()
+                .w_full()
+                .children(tiles.map(|tile| self.render_source_tile(tile, cx)))
+        };
         div()
             .flex()
             .flex_col()
@@ -7786,38 +7900,64 @@ impl MainWindow {
                     .text_color(self.theme.gray_11)
                     .child(tr::main::target::heading()),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(8.))
-                    .items_stretch()
-                    .w_full()
-                    .child(self.render_split_target(TargetType::Display, cx))
-                    .child(self.render_split_target(TargetType::Window, cx)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(8.))
-                    .items_stretch()
-                    .w_full()
-                    .child(self.render_target_tile(TargetType::Area, cx))
-                    .child(self.render_split_target(self.shown_solo_target(), cx)),
-            )
+            .child(row([
+                SourceTile::Display,
+                SourceTile::Window,
+                SourceTile::Area,
+            ]))
+            .child(row([
+                SourceTile::Camera,
+                SourceTile::Audio,
+                SourceTile::Notes,
+            ]))
     }
 
-    /// Display and Window are split controls: the tile plus a 28px
-    /// (`w-7`) chevron button, sharing one rounded border.
-    fn render_split_target(&self, target: TargetType, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_source_tile(&self, tile: SourceTile, cx: &mut Context<Self>) -> gpui::AnyElement {
+        match tile.target() {
+            Some(target @ (TargetType::Display | TargetType::Window | TargetType::CameraOnly)) => {
+                self.render_split_target(target, tile, cx)
+                    .into_any_element()
+            }
+            Some(target) => self.render_target_tile(target, tile, cx).into_any_element(),
+            None => self.render_notes_tile(cx).into_any_element(),
+        }
+    }
+
+    /// The tile's number key, small and muted in its top-left corner, clear
+    /// of the chevron on the right.
+    fn render_tile_number(&self, tile: SourceTile, selected: bool) -> gpui::Div {
+        let theme = self.theme;
+        div()
+            .absolute()
+            .top(px(4.))
+            .left(px(7.))
+            .text_size(px(9.5))
+            .line_height(px(12.))
+            .text_color(if selected {
+                Theme::with_alpha(theme.blue_10, 0.7)
+            } else {
+                theme.gray_9.into()
+            })
+            .child(tile.number_label())
+    }
+
+    /// Display, Window and Camera are split controls: the tile plus a 20px
+    /// chevron button, sharing one rounded border.
+    fn render_split_target(
+        &self,
+        target: TargetType,
+        tile: SourceTile,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = self.theme;
         let selected = self.target == Some(target);
         let dropdown_id = SharedString::from(format!("{}-dropdown", target.label()));
 
         div()
+            .relative()
             .flex()
             .flex_1()
+            .min_w_0()
             .overflow_hidden()
             .rounded(px(10.))
             .map(|this| glass_button(this, theme, selected))
@@ -7830,10 +7970,10 @@ impl MainWindow {
                     .aria_label(match target {
                         TargetType::Display => "Choose a display",
                         TargetType::Window => "Choose a window",
-                        _ => "Camera or audio only",
+                        _ => "Choose a camera",
                     })
                     .flex()
-                    .w(px(28.))
+                    .w(px(TILE_CHEVRON_WIDTH))
                     .rounded_r(px(9.))
                     .flex_shrink_0()
                     .items_center()
@@ -7870,114 +8010,77 @@ impl MainWindow {
                             match target {
                                 TargetType::Display => tr::main::target::choose_display(),
                                 TargetType::Window => tr::main::target::choose_window(),
-                                _ => tr::main::target::solo_title(),
+                                _ => tr::main::target::choose_camera(),
                             },
                         )
                         .view(cx)
                     })
                     .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let panel = match target {
-                            TargetType::Display | TargetType::Window => Panel::Target(target),
-                            _ => Panel::Solo,
-                        };
-                        this.open_panel(panel, window, cx);
+                    .on_click(cx.listener(move |this, _, window, cx| match target {
+                        TargetType::Display | TargetType::Window => {
+                            this.open_panel(Panel::Target(target), window, cx);
+                        }
+                        _ => {
+                            this.open_panel(Panel::Device(DeviceMenu::Camera), window, cx);
+                            this.arm_camera_on_pick = true;
+                        }
                     })),
             )
+            .child(self.render_tile_number(tile, selected))
     }
 
-    /// Camera Only or Audio Only, whichever the shared tile shows: the one
-    /// armed, else the last one picked.
-    fn shown_solo_target(&self) -> TargetType {
-        match self.target {
-            Some(target @ (TargetType::CameraOnly | TargetType::AudioOnly)) => target,
-            _ => self.solo_target,
-        }
-    }
-
-    /// The chevron's choices: the camera alone, or audio alone, as the same
-    /// tiles the capture sources use.
-    fn render_solo_choices(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = self.theme;
-        div().flex().flex_row().gap(px(8.)).w_full().children(
-            [TargetType::CameraOnly, TargetType::AudioOnly]
-                .into_iter()
-                .map(|kind| {
-                    let selected = self.target == Some(kind);
-                    div()
-                        .id(SharedString::from(format!("solo-{}", kind.label())))
-                        .when(self.keyboard_nav, ui::keyboard_nav::stop)
-                        .role(gpui::Role::Button)
-                        .aria_label(kind.label())
-                        .aria_selected(selected)
-                        .flex()
-                        .flex_1()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6.))
-                        .h(px(96.))
-                        .rounded(px(10.))
-                        .map(|this| glass_button(this, theme, selected))
-                        .hover(move |style| style.bg(capture_hover_fill(theme, selected)))
-                        .active(move |style| style.bg(capture_press_fill(theme, selected)))
-                        .child(
-                            svg()
-                                .path(kind.icon())
-                                .size(px(22.))
-                                .text_color(if selected {
-                                    theme.blue_10
-                                } else {
-                                    theme.gray_10
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .text_color(if selected {
-                                    theme.blue_11
-                                } else {
-                                    theme.gray_12
-                                })
-                                .child(kind.display_label()),
-                        )
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            // Picking one arms it, the way clicking its tile
-                            // does.
-                            this.solo_target = kind;
-                            this.target = Some(kind);
-                            this.close_panel(cx);
-                            this.end_capture_mode(cx);
-                            this.sync_overlays(cx);
-                            cx.notify();
-                        }))
-                }),
-        )
-    }
-
-    /// Area is a plain tile with its own border.
-    fn render_target_tile(&self, target: TargetType, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let selected = self.target == Some(target);
-
-        div()
-            .flex()
-            .flex_1()
-            .overflow_hidden()
-            .rounded(px(10.))
-            .map(|this| glass_button(this, theme, selected))
-            .child(self.target_button_inner(target, false, cx))
-    }
-
-    fn target_button_inner(
+    /// Area and Audio are plain tiles with their own border.
+    fn render_target_tile(
         &self,
         target: TargetType,
-        split: bool,
+        tile: SourceTile,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
         let selected = self.target == Some(target);
+
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .rounded(px(10.))
+            .map(|this| glass_button(this, theme, selected))
+            .child(self.target_button_inner(target, false, cx))
+            .child(self.render_tile_number(tile, selected))
+    }
+
+    /// Notes looks like the capture tiles but opens the Notes window.
+    fn render_notes_tile(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let label = tr::main::target::notes();
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .rounded(px(10.))
+            .map(|this| glass_button(this, theme, false))
+            .child(
+                self.tile_body("notes-tile", "icons/notebook.svg", label, false, false)
+                    .aria_label(label)
+                    .on_click(cx.listener(|_, _, _, cx| Self::open_notes(cx))),
+            )
+            .child(self.render_tile_number(SourceTile::Notes, false))
+    }
+
+    /// The clickable face shared by every tile: icon over label.
+    fn tile_body(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        icon: &'static str,
+        label: &'static str,
+        selected: bool,
+        split: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
         let icon_color = if selected {
             theme.blue_10
         } else {
@@ -7988,101 +8091,114 @@ impl MainWindow {
         } else {
             theme.gray_12
         };
-
-        let icon = svg()
-            .path(target.icon())
-            .size(px(20.))
-            .flex_shrink_0()
-            .text_color(icon_color);
-
-        let base = div()
-            .id(SharedString::from(target.label()))
+        div()
+            .id(id)
             .when(self.keyboard_nav, ui::keyboard_nav::stop)
             .role(gpui::Role::Button)
-            .aria_label(target.label())
             .aria_selected(selected)
             .flex()
             .flex_1()
+            .min_w_0()
+            .flex_col()
+            .items_center()
+            .justify_end()
+            .gap(px(4.))
             .py(px(8.))
+            .px(px(TILE_LABEL_INSET))
             .when(split, |this| this.rounded_l(px(9.)))
             .when(!split, |this| this.rounded(px(9.)))
             .hover(move |style| style.bg(capture_hover_fill(theme, selected)))
             .active(move |style| style.bg(capture_press_fill(theme, selected)))
-            .on_click(cx.listener(move |this, _, _window, cx| {
-                // `toggleTargetMode`: clicking the armed tile again is a
-                // cancel, which takes the overlays down with it.
-                this.target = if this.target == Some(target) {
-                    None
-                } else {
-                    Some(target)
-                };
-                if matches!(target, TargetType::CameraOnly | TargetType::AudioOnly) {
-                    this.solo_target = target;
-                }
-                // The tile picks by hovering: a window chosen from its
-                // dropdown earlier would otherwise stay locked in, and the
-                // highlight would ignore the window under the pointer.
-                if target == TargetType::Window {
-                    this.selected_window = None;
-                }
-                this.end_capture_mode(cx);
-                this.sync_overlays(cx);
-                cx.notify();
-            }));
-
-        base.flex_col()
-            .items_center()
-            .justify_end()
-            .gap(px(4.))
-            // `pl-5` on the split controls when compact, to keep the icon
-            // optically centred against the chevron on the right.
-            .when(split, |this| this.pl(px(20.)))
-            .child(icon)
+            .child(
+                svg()
+                    .path(icon)
+                    .size(px(20.))
+                    .flex_shrink_0()
+                    .text_color(icon_color),
+            )
             .child(
                 div()
+                    .max_w_full()
+                    .truncate()
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(label_color)
-                    .child(target.display_label()),
+                    .child(label),
             )
     }
 
-    /// The teleprompter sits with the camera and microphone because that is
-    /// when you reach for it: setting up to talk to camera.
-    fn render_teleprompter_link(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let label = tr::main::header::teleprompter();
-        div()
-            .id("teleprompter")
-            .group("teleprompter")
-            .tab_index(0)
-            .when(self.keyboard_nav, ui::keyboard_nav::ring)
-            .role(gpui::Role::Button)
-            .aria_label(label)
-            .flex()
-            .flex_row()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(4.))
-            .mr(px(-4.))
-            .px(px(4.))
-            .h(px(18.))
-            .rounded(px(5.))
-            .text_size(px(10.))
-            .line_height(px(14.))
-            .text_color(theme.gray_11)
-            .hover(move |style| style.bg(glass_hover(theme)).text_color(theme.gray_12))
-            .child(
-                svg()
-                    .path("icons/scan-text.svg")
-                    .size(px(11.))
-                    .text_color(theme.gray_11)
-                    .group_hover("teleprompter", |style| style.text_color(theme.gray_12)),
-            )
-            .child(label)
-            .on_click(cx.listener(|_, _, _window, cx| {
-                cx.defer(app_windows::open_teleprompter);
-            }))
+    fn target_button_inner(
+        &self,
+        target: TargetType,
+        split: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let selected = self.target == Some(target);
+        self.tile_body(
+            SharedString::from(target.label()),
+            target.icon(),
+            target.display_label(),
+            selected,
+            split,
+        )
+        .aria_label(target.label())
+        .on_click(cx.listener(move |this, _, _window, cx| {
+            this.toggle_target(target, cx);
+        }))
+    }
+
+    /// A tile click. `toggleTargetMode`: clicking the armed tile again is a
+    /// cancel, which takes the overlays down with it.
+    fn toggle_target(&mut self, target: TargetType, cx: &mut Context<Self>) {
+        self.target = if self.target == Some(target) {
+            None
+        } else {
+            Some(target)
+        };
+        // The tile picks by hovering: a window chosen from its dropdown
+        // earlier would otherwise stay locked in, and the highlight would
+        // ignore the window under the pointer.
+        if target == TargetType::Window {
+            self.selected_window = None;
+        }
+        self.end_capture_mode(cx);
+        self.sync_overlays(cx);
+        cx.notify();
+    }
+
+    /// Arms `target` without the toggle, for a pick made from a tile's menu.
+    fn arm_target(&mut self, target: TargetType, cx: &mut Context<Self>) {
+        self.target = Some(target);
+        self.end_capture_mode(cx);
+        self.sync_overlays(cx);
+        cx.notify();
+    }
+
+    /// Opens the note being recorded when there is one, else the notes home.
+    fn open_notes(cx: &mut Context<Self>) {
+        cx.defer(|cx| crate::meetings_ui::documents::open(None, cx));
+    }
+
+    /// What clicking `tile` does, for its number key.
+    fn activate_tile(&mut self, tile: SourceTile, cx: &mut Context<Self>) {
+        match tile.target() {
+            Some(target) => self.toggle_target(target, cx),
+            None => Self::open_notes(cx),
+        }
+    }
+
+    /// Everything that turns the number keys off: typing in a field, a
+    /// picker, menu or prompt on screen, or a recording under way.
+    fn tile_key_blockers(&self, window: &Window, cx: &gpui::App) -> TileKeyBlockers {
+        TileKeyBlockers {
+            text_focused: self.search_input.read(cx).is_focused(window),
+            menu_open: self.panel.is_some() || self.mode_hover.visible.is_some(),
+            prompt_open: self.microphone_warning.is_some()
+                || self.sign_in_prompt.is_some()
+                || self.idle_error(cx).is_some()
+                || app_windows::clean_capture_pending(cx),
+            recording: self.session.read(cx).phase != Phase::Idle,
+        }
     }
 
     /// `BaseControls`: camera, microphone, system audio.
@@ -8099,6 +8215,9 @@ impl MainWindow {
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
+                    // The height the teleprompter link gave this row before it
+                    // moved to the header, so nothing below it shifts.
+                    .h(px(18.))
                     .px(px(4.))
                     .child(
                         div()
@@ -8108,8 +8227,7 @@ impl MainWindow {
                             .line_height(px(14.))
                             .text_color(self.theme.gray_11)
                             .child(tr::main::device::heading()),
-                    )
-                    .child(self.render_teleprompter_link(cx)),
+                    ),
             )
             .child(
                 div().flex().flex_col().child(
@@ -9077,5 +9195,83 @@ mod library_notes_tests {
         );
         assert!(LibraryKind::Notes.settings_page().is_none());
         assert!(LibraryKind::Recordings.settings_page().is_some());
+    }
+}
+
+#[cfg(test)]
+mod tile_key_tests {
+    use super::*;
+
+    fn press(key: &str) -> gpui::Keystroke {
+        gpui::Keystroke::parse(key).unwrap()
+    }
+
+    #[test]
+    fn number_keys_follow_the_tile_order() {
+        let tiles: Vec<_> = ["1", "2", "3", "4", "5", "6"]
+            .into_iter()
+            .map(|key| tile_for_key(&press(key), false, TileKeyBlockers::default()))
+            .collect();
+        assert_eq!(
+            tiles,
+            SourceTile::ALL.map(Some).to_vec(),
+            "1 Display, 2 Window, 3 Area, 4 Camera, 5 Audio, 6 Notes"
+        );
+        assert_eq!(SourceTile::Camera.target(), Some(TargetType::CameraOnly));
+        assert_eq!(SourceTile::Audio.target(), Some(TargetType::AudioOnly));
+        assert_eq!(SourceTile::Notes.target(), None);
+        for key in ["0", "7", "9", "a", "space"] {
+            assert_eq!(
+                tile_for_key(&press(key), false, TileKeyBlockers::default()),
+                None,
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn modified_or_repeated_presses_are_not_tile_clicks() {
+        for key in ["cmd-1", "ctrl-2", "alt-3", "shift-4", "fn-5", "secondary-6"] {
+            assert_eq!(
+                tile_for_key(&press(key), false, TileKeyBlockers::default()),
+                None,
+                "{key}"
+            );
+        }
+        assert_eq!(
+            tile_for_key(&press("1"), true, TileKeyBlockers::default()),
+            None
+        );
+    }
+
+    #[test]
+    fn a_focused_field_menu_prompt_or_recording_blocks_the_keys() {
+        let blocked = [
+            TileKeyBlockers {
+                text_focused: true,
+                ..Default::default()
+            },
+            TileKeyBlockers {
+                menu_open: true,
+                ..Default::default()
+            },
+            TileKeyBlockers {
+                prompt_open: true,
+                ..Default::default()
+            },
+            TileKeyBlockers {
+                recording: true,
+                ..Default::default()
+            },
+        ];
+        for blockers in blocked {
+            for tile in SourceTile::ALL {
+                assert_eq!(
+                    tile_for_key(&press(tile.number_label()), false, blockers),
+                    None,
+                    "{tile:?} with {blockers:?}"
+                );
+            }
+        }
     }
 }
