@@ -85,6 +85,8 @@ fn header_label(slot: usize) -> &'static str {
     }
 }
 const TILE_LABEL_INSET: f32 = 2.;
+/// A tile row: 8px padding each side, the 20px icon, 4px gap, 16px label.
+const TILE_ROW_HEIGHT: f32 = 56.;
 
 fn remembered_camera(id: &recording::DeviceOrModelID, cameras: &[CameraOption]) -> CameraOption {
     cameras
@@ -641,6 +643,49 @@ impl SourceTile {
             .into_iter()
             .find(|tile| tile.number_label() == key)
     }
+
+    /// Screenshots capture a display, a window or an area; camera-only and
+    /// audio-only have nothing to capture as an image.
+    fn in_screenshot_mode(self) -> bool {
+        matches!(self, Self::Display | Self::Window | Self::Area)
+    }
+
+    fn shown(self, screenshot: bool) -> bool {
+        !screenshot || self.in_screenshot_mode()
+    }
+}
+
+/// How long the tile grid takes to change between the full grid and the
+/// screenshot row.
+const TILE_MORPH: std::time::Duration = std::time::Duration::from_millis(180);
+
+/// 0 is the two-row grid, 1 the single screenshot row.
+#[derive(Clone, Copy)]
+struct TileMorph {
+    from: f32,
+    to: f32,
+    since: Option<std::time::Instant>,
+}
+
+impl TileMorph {
+    fn level(&self, now: std::time::Instant) -> (f32, bool) {
+        let Some(since) = self.since else {
+            return (self.to, false);
+        };
+        let t = (now.saturating_duration_since(since).as_secs_f32() / TILE_MORPH.as_secs_f32())
+            .clamp(0., 1.);
+        let eased = 1. - (1. - t).powi(3);
+        (self.from + (self.to - self.from) * eased, t < 1.)
+    }
+
+    fn aim(&mut self, to: f32, now: std::time::Instant, animate: bool) {
+        if self.to == to {
+            return;
+        }
+        self.from = if animate { self.level(now).0 } else { to };
+        self.to = to;
+        self.since = animate.then_some(now);
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -655,11 +700,12 @@ fn tile_for_key(
     keystroke: &gpui::Keystroke,
     held: bool,
     blockers: TileKeyBlockers,
+    screenshot: bool,
 ) -> Option<SourceTile> {
     if held || keystroke.modifiers.modified() || blockers != TileKeyBlockers::default() {
         return None;
     }
-    SourceTile::for_key(&keystroke.key)
+    SourceTile::for_key(&keystroke.key).filter(|tile| tile.shown(screenshot))
 }
 
 impl TargetType {
@@ -1251,6 +1297,12 @@ pub struct MainWindow {
     /// camera picked there also arms Camera, the way picking a display or a
     /// window from theirs does.
     arm_camera_on_pick: bool,
+    /// Camera or Audio, armed when screenshot mode hid it; armed again when
+    /// the grid comes back.
+    screenshot_hidden_target: Option<TargetType>,
+    tile_morph: TileMorph,
+    tile_morph_level: f32,
+    tile_morph_started: bool,
     pub(crate) devices: DeviceSnapshot,
     camera: Option<CameraOption>,
     camera_id: Option<recording::DeviceOrModelID>,
@@ -1635,6 +1687,14 @@ impl MainWindow {
             mode_hover_bounds: std::array::from_fn(|_| Rc::new(Cell::new(None))),
             target: None,
             arm_camera_on_pick: false,
+            screenshot_hidden_target: None,
+            tile_morph: TileMorph {
+                from: 0.,
+                to: 0.,
+                since: None,
+            },
+            tile_morph_level: 0.,
+            tile_morph_started: false,
             devices: DeviceSnapshot::default(),
             camera: None,
             camera_id: None,
@@ -2475,6 +2535,7 @@ impl MainWindow {
             return;
         }
         self.mode = mode;
+        self.fit_target_to_mode(cx);
         // Open overlays label their start button with the mode.
         select.update(cx, |select, cx| select.set_recording_mode(mode, cx));
         tracing::info!(
@@ -3609,6 +3670,7 @@ impl Render for MainWindow {
         }
         self.mode_info_focused = mode_info_focused;
         self.sync_header_label(window, cx);
+        self.sync_tile_morph(window, cx);
         let theme = self.theme;
         let meter_active = self.panel.is_none()
             && self.microphone.is_some()
@@ -3699,7 +3761,10 @@ impl Render for MainWindow {
                     return;
                 }
                 let blockers = this.tile_key_blockers(window, cx);
-                if let Some(tile) = tile_for_key(&event.keystroke, event.is_held, blockers) {
+                let screenshot = this.effective_mode(cx) == Mode::Screenshot;
+                if let Some(tile) =
+                    tile_for_key(&event.keystroke, event.is_held, blockers, screenshot)
+                {
                     this.activate_tile(tile, cx);
                     cx.stop_propagation();
                 }
@@ -8000,28 +8065,47 @@ impl MainWindow {
     }
 
     fn render_targets(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // The window keeps its height in screenshot mode: the one remaining
+        // row grows into the space the second row leaves, so the device rows
+        // below stay where they are.
+        let morph = self.tile_morph_level;
         div()
             .flex()
             .flex_col()
-            .gap(px(8.))
             .w_full()
             .flex_shrink_0()
             .child(
                 div()
                     .px(px(4.))
+                    .mb(px(8.))
                     .text_size(px(10.))
                     .line_height(px(14.))
                     .text_color(self.theme.gray_11)
                     .child(tr::main::target::heading()),
             )
-            .child(self.render_source_row(
-                [SourceTile::Display, SourceTile::Window, SourceTile::Area],
-                cx,
-            ))
-            .child(self.render_source_row(
-                [SourceTile::Camera, SourceTile::Audio, SourceTile::Notes],
-                cx,
-            ))
+            .child(
+                self.render_source_row(
+                    [SourceTile::Display, SourceTile::Window, SourceTile::Area],
+                    cx,
+                )
+                .h(px(TILE_ROW_HEIGHT + (TILE_ROW_HEIGHT + 8.) * morph)),
+            )
+            .when(morph < 1., |this| {
+                this.child(
+                    div()
+                        .mt(px(8. * (1. - morph)))
+                        .h(px(TILE_ROW_HEIGHT * (1. - morph)))
+                        .overflow_hidden()
+                        .opacity(1. - morph)
+                        .child(
+                            self.render_source_row(
+                                [SourceTile::Camera, SourceTile::Audio, SourceTile::Notes],
+                                cx,
+                            )
+                            .h(px(TILE_ROW_HEIGHT)),
+                        ),
+                )
+            })
     }
 
     fn render_source_row(&self, tiles: [SourceTile; 3], cx: &mut Context<Self>) -> gpui::Div {
@@ -8030,6 +8114,48 @@ impl MainWindow {
             row = row.child(self.render_source_tile(tile, cx));
         }
         row
+    }
+
+    /// Screenshot mode shows only the tiles a screenshot can capture. The
+    /// grid eases between the two layouts, or switches at once under reduced
+    /// motion.
+    fn sync_tile_morph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let want = if self.effective_mode(cx) == Mode::Screenshot {
+            1.
+        } else {
+            0.
+        };
+        let now = std::time::Instant::now();
+        let first = self.tile_morph.since.is_none()
+            && self.tile_morph_level == 0.
+            && want == 1.
+            && !self.tile_morph_started;
+        self.tile_morph_started = true;
+        let animate = !first && !cx.reduce_motion();
+        self.tile_morph.aim(want, now, animate);
+        let (level, animating) = self.tile_morph.level(now);
+        self.tile_morph_level = level;
+        if animating {
+            window.request_animation_frame();
+        }
+    }
+
+    /// Screenshot mode cannot use Camera or Audio: put either aside while it
+    /// is on, and arm it again when a recording mode comes back, unless
+    /// another tile was picked meanwhile.
+    fn fit_target_to_mode(&mut self, cx: &mut Context<Self>) {
+        if self.mode == Mode::Screenshot {
+            if let Some(target @ (TargetType::CameraOnly | TargetType::AudioOnly)) = self.target {
+                self.screenshot_hidden_target = Some(target);
+                self.target = None;
+                self.sync_overlays(cx);
+            }
+        } else if let Some(target) = self.screenshot_hidden_target.take()
+            && self.target.is_none()
+        {
+            self.target = Some(target);
+            self.sync_overlays(cx);
+        }
     }
 
     fn render_source_tile(&self, tile: SourceTile, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -8217,7 +8343,7 @@ impl MainWindow {
             .min_w_0()
             .flex_col()
             .items_center()
-            .justify_end()
+            .justify_center()
             .gap(px(4.))
             .py(px(8.))
             .px(px(TILE_LABEL_INSET))
@@ -8266,6 +8392,7 @@ impl MainWindow {
     /// A tile click. `toggleTargetMode`: clicking the armed tile again is a
     /// cancel, which takes the overlays down with it.
     fn toggle_target(&mut self, target: TargetType, cx: &mut Context<Self>) {
+        self.screenshot_hidden_target = None;
         self.target = if self.target == Some(target) {
             None
         } else {
@@ -9319,7 +9446,7 @@ mod tile_key_tests {
     fn number_keys_follow_the_tile_order() {
         let tiles: Vec<_> = ["1", "2", "3", "4", "5", "6"]
             .into_iter()
-            .map(|key| tile_for_key(&press(key), false, TileKeyBlockers::default()))
+            .map(|key| tile_for_key(&press(key), false, TileKeyBlockers::default(), false))
             .collect();
         assert_eq!(
             tiles,
@@ -9331,7 +9458,7 @@ mod tile_key_tests {
         assert_eq!(SourceTile::Notes.target(), None);
         for key in ["0", "7", "9", "a", "space"] {
             assert_eq!(
-                tile_for_key(&press(key), false, TileKeyBlockers::default()),
+                tile_for_key(&press(key), false, TileKeyBlockers::default(), false),
                 None,
                 "{key}"
             );
@@ -9342,15 +9469,63 @@ mod tile_key_tests {
     fn modified_or_repeated_presses_are_not_tile_clicks() {
         for key in ["cmd-1", "ctrl-2", "alt-3", "shift-4", "fn-5", "secondary-6"] {
             assert_eq!(
-                tile_for_key(&press(key), false, TileKeyBlockers::default()),
+                tile_for_key(&press(key), false, TileKeyBlockers::default(), false),
                 None,
                 "{key}"
             );
         }
         assert_eq!(
-            tile_for_key(&press("1"), true, TileKeyBlockers::default()),
+            tile_for_key(&press("1"), true, TileKeyBlockers::default(), false),
             None
         );
+    }
+
+    #[test]
+    fn screenshot_mode_keeps_display_window_and_area_on_their_numbers() {
+        let shown: Vec<_> = SourceTile::ALL
+            .into_iter()
+            .filter(|tile| tile.shown(true))
+            .collect();
+        assert_eq!(
+            shown,
+            [SourceTile::Display, SourceTile::Window, SourceTile::Area]
+        );
+        for (key, tile) in [
+            ("1", SourceTile::Display),
+            ("2", SourceTile::Window),
+            ("3", SourceTile::Area),
+        ] {
+            assert_eq!(
+                tile_for_key(&press(key), false, TileKeyBlockers::default(), true),
+                Some(tile)
+            );
+        }
+        for key in ["4", "5", "6"] {
+            assert_eq!(
+                tile_for_key(&press(key), false, TileKeyBlockers::default(), true),
+                None,
+                "{key} has no tile in screenshot mode"
+            );
+        }
+        assert!(SourceTile::ALL.into_iter().all(|tile| tile.shown(false)));
+    }
+
+    #[test]
+    fn the_tile_grid_eases_between_layouts_and_reverses_from_where_it_is() {
+        let start = std::time::Instant::now();
+        let mut morph = TileMorph {
+            from: 0.,
+            to: 0.,
+            since: None,
+        };
+        morph.aim(1., start, true);
+        let (mid, moving) = morph.level(start + TILE_MORPH / 2);
+        assert!(mid > 0. && mid < 1. && moving);
+        morph.aim(0., start + TILE_MORPH / 2, true);
+        assert!((morph.level(start + TILE_MORPH / 2).0 - mid).abs() < 1e-5);
+        assert_eq!(morph.level(start + TILE_MORPH * 3), (0., false));
+        morph.aim(1., start, false);
+        assert_eq!(morph.level(start), (1., false));
     }
 
     #[test]
@@ -9376,7 +9551,7 @@ mod tile_key_tests {
         for blockers in blocked {
             for tile in SourceTile::ALL {
                 assert_eq!(
-                    tile_for_key(&press(tile.number_label()), false, blockers),
+                    tile_for_key(&press(tile.number_label()), false, blockers, false),
                     None,
                     "{tile:?} with {blockers:?}"
                 );
