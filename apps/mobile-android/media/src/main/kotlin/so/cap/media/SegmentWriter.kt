@@ -58,6 +58,9 @@ class SegmentWriter(
     private var endUs = 0L
     private var completion: ((Result<Double>) -> Unit)? = null
 
+    val videoOriginUs: Long?
+        get() = videoTimeline.offsetUs
+
     private val failed: Boolean
         get() = failure != null
 
