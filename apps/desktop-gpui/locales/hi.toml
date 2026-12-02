@@ -4667,20 +4667,33 @@ shortcuts = "कीबोर्ड शॉर्टकट"
 
 [capture_history]
 all = "सभी"
-clear = "साफ़ करें"
-clear_confirm = "इतिहास से सब छिपाएँ? आपकी लाइब्रेरी में यह रहेगा।"
+clear_all = "सब साफ़ करें"
+clear_body = "आपके स्क्रीनशॉट और रिकॉर्डिंग आपकी लाइब्रेरी में रहेंगे।"
 clear_history = "इतिहास साफ़ करें..."
+clear_title = "कैप्चर इतिहास साफ़ करें?"
+copy = "कॉपी करें"
+days_ago = { one = "{count} दिन पहले", other = "{count} दिन पहले" }
 empty = "अभी यहाँ कुछ नहीं"
 empty_hint = "आपके स्क्रीनशॉट और रिकॉर्डिंग यहाँ दिखेंगे।"
+hours_ago = { one = "{count} घंटा पहले", other = "{count} घंटे पहले" }
+just_now = "अभी-अभी"
+keep_history = "इतिहास रखें"
+minutes_ago = { one = "{count} मिनट पहले", other = "{count} मिनट पहले" }
 off = "कैप्चर इतिहास बंद है"
-off_hint = "इसे सेटिंग्स में कैप्चर इतिहास के अंतर्गत चालू करें।"
+off_hint = "ऊपर दाईं ओर के मेनू से चुनें कि इतिहास कितने समय रहे।"
+open_editor = "एडिटर में खोलें..."
+pin = "स्क्रीन पर पिन करें"
+preview = "प्रीव्यू"
 recordings = "रिकॉर्डिंग"
+remove = "इतिहास से हटाएँ"
 restore = "वापस लाएँ"
 screenshots = "स्क्रीनशॉट"
-shortcut_label = "कैप्चर इतिहास खोलें"
 shortcut_effect = "अपने हाल के स्क्रीनशॉट और रिकॉर्डिंग खोलें"
+shortcut_label = "कैप्चर इतिहास खोलें"
 shortcut_sentence = "अपने हाल के स्क्रीनशॉट और रिकॉर्डिंग खोलें।"
+space_key = "स्पेस"
 tray_item = "कैप्चर इतिहास..."
+yesterday = "कल"
 
 [settings.capture_history]
 title = "कैप्चर इतिहास"

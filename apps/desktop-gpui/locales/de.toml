@@ -4667,20 +4667,33 @@ shortcuts = "Tastenkürzel"
 
 [capture_history]
 all = "Alle"
-clear = "Leeren"
-clear_confirm = "Alles aus dem Verlauf ausblenden? Ihre Mediathek behält es."
+clear_all = "Alle entfernen"
+clear_body = "Ihre Screenshots und Aufnahmen bleiben in Ihrer Mediathek."
 clear_history = "Verlauf leeren..."
+clear_title = "Aufnahmeverlauf leeren?"
+copy = "Kopieren"
+days_ago = { one = "vor {count} Tag", other = "vor {count} Tagen" }
 empty = "Noch nichts hier"
 empty_hint = "Ihre Screenshots und Aufnahmen erscheinen hier."
+hours_ago = { one = "vor {count} Stunde", other = "vor {count} Stunden" }
+just_now = "Gerade eben"
+keep_history = "Verlauf behalten"
+minutes_ago = { one = "vor {count} Minute", other = "vor {count} Minuten" }
 off = "Aufnahmeverlauf ist aus"
-off_hint = "Schalten Sie ihn in den Einstellungen unter Aufnahmeverlauf ein."
+off_hint = "Wählen Sie im Menü oben rechts, wie lange der Verlauf bleibt."
+open_editor = "Im Editor öffnen..."
+pin = "Auf dem Bildschirm anheften"
+preview = "Vorschau"
 recordings = "Aufnahmen"
+remove = "Aus dem Verlauf entfernen"
 restore = "Wiederherstellen"
 screenshots = "Screenshots"
-shortcut_label = "Aufnahmeverlauf öffnen"
 shortcut_effect = "Ihre letzten Screenshots und Aufnahmen zu öffnen"
+shortcut_label = "Aufnahmeverlauf öffnen"
 shortcut_sentence = "Ihre letzten Screenshots und Aufnahmen öffnen."
+space_key = "Leertaste"
 tray_item = "Aufnahmeverlauf..."
+yesterday = "Gestern"
 
 [settings.capture_history]
 title = "Aufnahmeverlauf"

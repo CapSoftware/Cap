@@ -4667,20 +4667,33 @@ shortcuts = "キーボードショートカット"
 
 [capture_history]
 all = "すべて"
-clear = "消去"
-clear_confirm = "履歴からすべて非表示にしますか？ライブラリには残ります。"
+clear_all = "すべて消去"
+clear_body = "スクリーンショットと録画はライブラリに残ります。"
 clear_history = "履歴を消去..."
+clear_title = "キャプチャ履歴を消去しますか？"
+copy = "コピー"
+days_ago = { other = "{count}日前" }
 empty = "まだ何もありません"
 empty_hint = "撮ったスクリーンショットと録画がここに表示されます。"
+hours_ago = { other = "{count}時間前" }
+just_now = "たった今"
+keep_history = "履歴の保持"
+minutes_ago = { other = "{count}分前" }
 off = "キャプチャ履歴はオフです"
-off_hint = "設定のキャプチャ履歴でオンにできます。"
+off_hint = "右上のメニューで保持期間を選べます。"
+open_editor = "エディタで開く..."
+pin = "画面に固定"
+preview = "プレビュー"
 recordings = "録画"
+remove = "履歴から削除"
 restore = "復元"
 screenshots = "スクリーンショット"
-shortcut_label = "キャプチャ履歴を開く"
 shortcut_effect = "最近のスクリーンショットと録画を開きます"
+shortcut_label = "キャプチャ履歴を開く"
 shortcut_sentence = "最近のスクリーンショットと録画を開きます。"
+space_key = "スペース"
 tray_item = "キャプチャ履歴..."
+yesterday = "昨日"
 
 [settings.capture_history]
 title = "キャプチャ履歴"

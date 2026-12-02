@@ -4667,20 +4667,33 @@ shortcuts = "Atajos de teclado"
 
 [capture_history]
 all = "Todo"
-clear = "Borrar"
-clear_confirm = "¿Ocultar todo del historial? Tu biblioteca lo conserva."
+clear_all = "Borrar todo"
+clear_body = "Tus capturas y grabaciones siguen en tu biblioteca."
 clear_history = "Borrar historial..."
+clear_title = "¿Borrar el historial de capturas?"
+copy = "Copiar"
+days_ago = { one = "hace {count} día", many = "hace {count} de días", other = "hace {count} días" }
 empty = "Aún no hay nada"
 empty_hint = "Tus capturas y grabaciones aparecen aquí."
+hours_ago = { one = "hace {count} hora", many = "hace {count} de horas", other = "hace {count} horas" }
+just_now = "Ahora mismo"
+keep_history = "Conservar historial"
+minutes_ago = { one = "hace {count} minuto", many = "hace {count} de minutos", other = "hace {count} minutos" }
 off = "El historial de capturas está desactivado"
-off_hint = "Actívalo en Ajustes, en Historial de capturas."
+off_hint = "Elige cuánto tiempo conservarlo en el menú de arriba a la derecha."
+open_editor = "Abrir en el editor..."
+pin = "Fijar en la pantalla"
+preview = "Vista previa"
 recordings = "Grabaciones"
+remove = "Quitar del historial"
 restore = "Restaurar"
 screenshots = "Capturas"
-shortcut_label = "Abrir historial de capturas"
 shortcut_effect = "abrir tus capturas y grabaciones recientes"
+shortcut_label = "Abrir historial de capturas"
 shortcut_sentence = "Abrir tus capturas y grabaciones recientes."
+space_key = "Espacio"
 tray_item = "Historial de capturas..."
+yesterday = "Ayer"
 
 [settings.capture_history]
 title = "Historial de capturas"

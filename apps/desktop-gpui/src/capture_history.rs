@@ -1,8 +1,8 @@
-//! Capture history: a band across the middle of the display with recent
+//! Capture history: a band along the top of the display with recent
 //! screenshots and recordings, newest first.
 //!
 //! The library is the source of truth. History is a view of it: "Keep
-//! history" only limits how far back the band looks, and removing an item or
+//! History" only limits how far back the band looks, and removing an item or
 //! clearing history hides it from the band. Neither touches the bundle on
 //! disk, so nothing in the library is ever deleted from here.
 
@@ -18,23 +18,21 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, FocusHandle, FontWeight, Global, Hsla,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point, Render, RenderImage,
-    SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _, Window, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, div, img, prelude::FluentBuilder as _, px, rgba, svg,
+    ScrollWheelEvent, SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _,
+    Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, img,
+    prelude::FluentBuilder as _, px, rgba, svg,
 };
 use serde_json::{Map, Value};
 
 use crate::{i18n::tr, library, platform, theme::LocaleFont as _};
 
-/// The store section that holds everything history keeps.
 pub const STORE_SECTION: &str = "captureHistory";
 const KEEP_KEY: &str = "keep";
 const CLEARED_AT_KEY: &str = "clearedAt";
 const HIDDEN_KEY: &str = "hidden";
 
-/// The band never lists more than this many items.
 pub const MAX_ITEMS: usize = 200;
 
-/// How far back the band looks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Keep {
     Never,
@@ -67,9 +65,7 @@ impl Keep {
     }
 
     pub fn from_json(value: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|keep| keep.as_json() == value)
+        Self::ALL.into_iter().find(|keep| keep.as_json() == value)
     }
 
     /// `None` when history is off.
@@ -94,7 +90,6 @@ impl Keep {
     }
 }
 
-/// The pills along the top of the band.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Filter {
     #[default]
@@ -133,7 +128,7 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryItem {
     pub kind: Kind,
-    /// The `.cap` bundle: what identifies the item and what remove hides.
+    /// What identifies the item, and what remove hides.
     pub bundle: PathBuf,
     /// The screenshot's PNG, or the recording's bundle.
     pub path: PathBuf,
@@ -145,7 +140,7 @@ impl HistoryItem {
     /// The file a drag out of the band hands to another app, when the item
     /// has one: the PNG, or an Instant recording's MP4. A Studio recording is
     /// a project, not a file another app can open.
-    pub fn drag_file(&self) -> Option<PathBuf> {
+    pub fn file(&self) -> Option<PathBuf> {
         match self.kind {
             Kind::Screenshot => Some(self.path.clone()),
             Kind::Instant => {
@@ -156,13 +151,11 @@ impl HistoryItem {
     }
 }
 
-/// What the store keeps for history.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Prefs {
     pub keep: Keep,
-    /// "Clear History..." hides everything created before this moment.
+    /// Clear History hides everything created before this moment.
     pub cleared_at: Option<f64>,
-    /// Bundles removed from history one at a time.
     pub hidden: Vec<PathBuf>,
 }
 
@@ -193,8 +186,7 @@ impl Prefs {
         Self::from_section(&crate::store::store_section(STORE_SECTION))
     }
 
-    /// The oldest creation time the band shows, or `None` when history is
-    /// off.
+    /// The oldest creation time the band shows, or `None` when history is off.
     pub fn since(&self, now_millis: f64) -> Option<f64> {
         let window = self.keep.window()?;
         let since = now_millis - window.as_secs_f64() * 1000.;
@@ -210,17 +202,23 @@ pub fn set_keep(keep: Keep) -> bool {
     crate::store::set_store_setting(STORE_SECTION, KEEP_KEY, Value::from(keep.as_json()))
 }
 
-fn write_hidden(hidden: &[PathBuf]) -> bool {
-    let paths = hidden
-        .iter()
-        .map(|path| Value::from(path.to_string_lossy().into_owned()))
-        .collect();
-    crate::store::set_store_setting(STORE_SECTION, HIDDEN_KEY, Value::Array(paths))
+/// Merges into what is saved rather than writing the view's list, so two
+/// removals saved out of order both stick.
+fn save_hidden(bundle: &Path, in_window: &[HistoryItem]) -> bool {
+    crate::store::update_store_section(STORE_SECTION, |section| {
+        let saved = Prefs::from_section(section).hidden;
+        let paths = hide(&saved, bundle, in_window)
+            .iter()
+            .map(|path| Value::from(path.to_string_lossy().into_owned()))
+            .collect();
+        section.insert(HIDDEN_KEY.to_string(), Value::Array(paths));
+        true
+    })
 }
 
 /// Clearing hides everything up to now, so the hidden list has nothing left
 /// to do.
-fn write_cleared(now_millis: f64) -> bool {
+fn save_cleared(now_millis: f64) -> bool {
     crate::store::update_store_section(STORE_SECTION, |section| {
         section.insert(CLEARED_AT_KEY.to_string(), Value::from(now_millis));
         section.insert(HIDDEN_KEY.to_string(), Value::Array(Vec::new()));
@@ -239,7 +237,6 @@ pub fn visible(mut items: Vec<HistoryItem>, prefs: &Prefs, now_millis: f64) -> V
     items
 }
 
-/// The positions in `items` the filter shows, in order.
 pub fn filtered(items: &[HistoryItem], filter: Filter) -> Vec<usize> {
     items
         .iter()
@@ -263,12 +260,57 @@ pub fn hide(hidden: &[PathBuf], bundle: &Path, in_window: &[HistoryItem]) -> Vec
     next
 }
 
-/// Arrow-key selection: one step, held at either end.
 pub fn step(selected: usize, len: usize, delta: isize) -> usize {
     if len == 0 {
         return 0;
     }
     selected.saturating_add_signed(delta).min(len - 1)
+}
+
+/// The first card shown after moving to `selected`: unchanged while the
+/// selection is in view, otherwise just far enough to bring it in.
+pub fn first_shown(first: usize, selected: usize, fits: usize) -> usize {
+    let fits = fits.max(1);
+    if selected < first {
+        selected
+    } else if selected >= first + fits {
+        selected + 1 - fits
+    } else {
+        first
+    }
+}
+
+/// How long ago, in the steps the caption under each card uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ago {
+    JustNow,
+    Minutes(usize),
+    Hours(usize),
+    Yesterday,
+    Days(usize),
+}
+
+pub fn ago(now_millis: f64, created_millis: f64) -> Ago {
+    let minutes = ((now_millis - created_millis).max(0.) / 60_000.) as usize;
+    match minutes {
+        0 => Ago::JustNow,
+        1..60 => Ago::Minutes(minutes),
+        60..1440 => Ago::Hours(minutes / 60),
+        1440..2880 => Ago::Yesterday,
+        _ => Ago::Days(minutes / 1440),
+    }
+}
+
+impl Ago {
+    fn label(self) -> String {
+        match self {
+            Self::JustNow => tr::capture_history::just_now().to_string(),
+            Self::Minutes(count) => tr::capture_history::minutes_ago(count),
+            Self::Hours(count) => tr::capture_history::hours_ago(count),
+            Self::Yesterday => tr::capture_history::yesterday().to_string(),
+            Self::Days(count) => tr::capture_history::days_ago(count),
+        }
+    }
 }
 
 fn now_millis() -> f64 {
@@ -279,13 +321,16 @@ fn now_millis() -> f64 {
         * 1000.
 }
 
-/// Everything in the library newer than the retention window allows, before
-/// the hidden list is applied. Runs off the main thread.
+/// Library items inside the retention window, before the hidden list is
+/// applied. Blocking: runs off the main thread.
 fn scan(prefs: &Prefs, now: f64) -> Vec<HistoryItem> {
     let Some(since) = prefs.since(now) else {
         return Vec::new();
     };
-    let screenshots = library::screenshots_since(since, MAX_ITEMS)
+    // Hidden items are dropped after the scan, so they must not use up the
+    // band's slots.
+    let limit = MAX_ITEMS + prefs.hidden.len();
+    let screenshots = library::screenshots_since(since, limit)
         .into_iter()
         .map(|item| HistoryItem {
             kind: Kind::Screenshot,
@@ -294,7 +339,7 @@ fn scan(prefs: &Prefs, now: f64) -> Vec<HistoryItem> {
             path: item.path,
             bundle: item.bundle,
         });
-    let recordings = library::recordings_since(since, MAX_ITEMS)
+    let recordings = library::recordings_since(since, limit)
         .into_iter()
         .filter(|item| item.status.is_complete())
         .map(|item| HistoryItem {
@@ -309,19 +354,23 @@ fn scan(prefs: &Prefs, now: f64) -> Vec<HistoryItem> {
         });
     let mut items: Vec<_> = screenshots.chain(recordings).collect();
     items.sort_by(|a, b| b.created_millis.total_cmp(&a.created_millis));
-    items.truncate(MAX_ITEMS);
+    items.truncate(limit);
     items
 }
 
 // ---------------------------------------------------------------------------
-// Restore
+// Hooks for the post-capture card and pinning
 // ---------------------------------------------------------------------------
 
-type RestoreHandler = Rc<dyn Fn(&HistoryItem, &mut App)>;
+type ItemHandler = Rc<dyn Fn(&HistoryItem, &mut App)>;
 
-struct RestoreHook(RestoreHandler);
+struct RestoreHook(ItemHandler);
 
 impl Global for RestoreHook {}
+
+struct PinHook(ItemHandler);
+
+impl Global for PinHook {}
 
 /// The post-capture card registers here so Restore hands it the item. Until
 /// one does, a screenshot or Studio recording comes back on the floating card
@@ -329,6 +378,16 @@ impl Global for RestoreHook {}
 #[allow(dead_code)]
 pub fn set_restore_handler(handler: impl Fn(&HistoryItem, &mut App) + 'static, cx: &mut App) {
     cx.set_global(RestoreHook(Rc::new(handler)));
+}
+
+/// Pin to the Screen shows in the item menu only once pinning registers here.
+#[allow(dead_code)]
+pub fn set_pin_handler(handler: impl Fn(&HistoryItem, &mut App) + 'static, cx: &mut App) {
+    cx.set_global(PinHook(Rc::new(handler)));
+}
+
+fn pin_handler(cx: &App) -> Option<ItemHandler> {
+    cx.try_global::<PinHook>().map(|hook| hook.0.clone())
 }
 
 pub fn restore(item: &HistoryItem, cx: &mut App) {
@@ -344,29 +403,48 @@ pub fn restore(item: &HistoryItem, cx: &mut App) {
     }
 }
 
-fn open_in_editor(item: &HistoryItem, cx: &mut App) {
-    crate::tray::open_previous_item(item.bundle.clone(), cx);
+fn copy(item: &HistoryItem, cx: &mut App) {
+    match item.kind {
+        Kind::Screenshot => {
+            let copied = platform::copy_image_to_clipboard(item.path.clone(), cx);
+            cx.spawn(async move |_| {
+                if let Err(error) = copied.await {
+                    tracing::error!("capture history: copying the screenshot failed: {error}");
+                }
+            })
+            .detach();
+        }
+        Kind::Instant | Kind::Studio => {
+            let Some(file) = item.file() else {
+                return;
+            };
+            if let Err(error) = platform::copy_file_to_clipboard(&file, cx) {
+                tracing::error!("capture history: copying the recording failed: {error}");
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
-// The window
+// Windows
 // ---------------------------------------------------------------------------
 
 #[derive(Default)]
-struct HistoryWindow(Option<WindowHandle<HistoryView>>);
+struct HistoryWindows {
+    band: Option<WindowHandle<HistoryView>>,
+    preview: Option<WindowHandle<PreviewView>>,
+}
 
-impl Global for HistoryWindow {}
+impl Global for HistoryWindows {}
 
-fn current(cx: &App) -> Option<WindowHandle<HistoryView>> {
-    cx.try_global::<HistoryWindow>().and_then(|global| global.0)
+fn band_window(cx: &App) -> Option<WindowHandle<HistoryView>> {
+    cx.try_global::<HistoryWindows>().and_then(|windows| windows.band)
 }
 
 pub fn is_open(cx: &App) -> bool {
-    current(cx).is_some()
+    band_window(cx).is_some()
 }
 
-/// The tray item and the shortcut: open the band, or close it when it is
-/// already up.
 pub fn toggle(cx: &mut App) {
     if is_open(cx) {
         close(cx);
@@ -376,10 +454,11 @@ pub fn toggle(cx: &mut App) {
 }
 
 pub fn close(cx: &mut App) {
-    if !cx.has_global::<HistoryWindow>() {
+    close_preview(cx);
+    if !cx.has_global::<HistoryWindows>() {
         return;
     }
-    let Some(handle) = cx.global_mut::<HistoryWindow>().0.take() else {
+    let Some(handle) = cx.global_mut::<HistoryWindows>().band.take() else {
         return;
     };
     handle
@@ -387,8 +466,165 @@ pub fn close(cx: &mut App) {
         .ok();
 }
 
+fn close_preview(cx: &mut App) {
+    if !cx.has_global::<HistoryWindows>() {
+        return;
+    }
+    let Some(handle) = cx.global_mut::<HistoryWindows>().preview.take() else {
+        return;
+    };
+    handle
+        .update(cx, |_, window, _| window.remove_window())
+        .ok();
+}
+
+/// A window rectangle in global logical points, top-left origin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+const BAND_INSET: f64 = 40.;
+const BAND_HEIGHT: f64 = 240.;
+const PREVIEW_SHARE: f64 = 0.8;
+
+/// Inset from the left, top and right of the display, a fixed height.
+pub fn band_frame(display: Frame) -> Frame {
+    Frame {
+        x: display.x + BAND_INSET,
+        y: display.y + BAND_INSET,
+        width: (display.width - BAND_INSET * 2.).max(320.),
+        height: BAND_HEIGHT,
+    }
+}
+
+/// The image at its own aspect, never enlarged, within most of the display,
+/// centred.
+pub fn preview_frame(display: Frame, image_width: f64, image_height: f64) -> Frame {
+    let max_width = display.width * PREVIEW_SHARE;
+    let max_height = display.height * PREVIEW_SHARE;
+    let scale = if image_width > 0. && image_height > 0. {
+        (max_width / image_width).min(max_height / image_height).min(1.)
+    } else {
+        1.
+    };
+    let (width, height) = if image_width > 0. && image_height > 0. {
+        (image_width * scale, image_height * scale)
+    } else {
+        (max_width, max_height)
+    };
+    Frame {
+        x: display.x + (display.width - width) / 2.,
+        y: display.y + (display.height - height) / 2.,
+        width,
+        height,
+    }
+}
+
+fn display_frame(display: &scap_targets::Display, cx: &App) -> Option<Frame> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        let bounds = display.raw_handle().logical_bounds()?;
+        Some(Frame {
+            x: bounds.position().x(),
+            y: bounds.position().y(),
+            width: bounds.size().width(),
+            height: bounds.size().height(),
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let bounds = crate::app_windows::display_work_area(Some(display), cx)?;
+        Some(Frame {
+            x: f64::from(f32::from(bounds.origin.x)),
+            y: f64::from(f32::from(bounds.origin.y)),
+            width: f64::from(f32::from(bounds.size.width)),
+            height: f64::from(f32::from(bounds.size.height)),
+        })
+    }
+}
+
+/// A borderless panel above other windows, left out of recordings and
+/// screenshots the way the teleprompter is, including a recording that
+/// started before it opened.
+fn open_panel<V: 'static + Render>(
+    display: &scap_targets::Display,
+    frame: Frame,
+    focus: bool,
+    build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
+    cx: &mut App,
+) -> Option<WindowHandle<V>> {
+    let origin = if cfg!(target_os = "macos") {
+        gpui::point(px(0.), px(0.))
+    } else {
+        gpui::point(px(frame.x as f32), px(frame.y as f32))
+    };
+    let bounds = gpui::Bounds {
+        origin,
+        size: gpui::size(px(frame.width as f32), px(frame.height as f32)),
+    };
+    let handle = cx.open_window(
+        WindowOptions {
+            #[cfg(target_os = "linux")]
+            app_id: Some(crate::app_windows::app_id().into()),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id: crate::app_windows::gpui_display_id(Some(display), cx),
+            titlebar: None,
+            kind: WindowKind::PopUp,
+            focus: focus && !cfg!(target_os = "macos"),
+            // macOS shows it once it is on its display.
+            show: !cfg!(target_os = "macos"),
+            is_resizable: false,
+            is_minimizable: false,
+            #[cfg(target_os = "macos")]
+            app_owns_titlebar_drag: true,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        },
+        |window, cx| cx.new(|cx| build(window, cx)),
+    );
+    let handle = match handle {
+        Ok(handle) => handle,
+        Err(error) => {
+            tracing::error!("capture history window failed to open: {error:#}");
+            return None;
+        }
+    };
+    let native = handle
+        .update(cx, |_, window, _| platform::native_window(window))
+        .ok()
+        .flatten();
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(native) = &native {
+            platform::set_window_capture_hidden(native, true);
+        }
+        crate::app_windows::remove_popup_window_chrome(native, cx);
+    }
+    #[cfg(target_os = "macos")]
+    cx.spawn(async move |_| {
+        if let Some(native) = &native {
+            platform::set_window_capture_hidden(native, true);
+            platform::place_overlay_panel(
+                native,
+                frame.x,
+                frame.y,
+                frame.width,
+                frame.height,
+                platform::target_overlay_level(),
+            );
+        }
+    })
+    .detach();
+    Some(handle)
+}
+
 pub fn open(cx: &mut App) {
-    if let Some(handle) = current(cx) {
+    if let Some(handle) = band_window(cx) {
         handle
             .update(cx, |view, window, cx| {
                 window.activate_window();
@@ -399,95 +635,51 @@ pub fn open(cx: &mut App) {
     }
     let display = scap_targets::Display::get_containing_cursor()
         .unwrap_or_else(scap_targets::Display::primary);
-
-    #[cfg(target_os = "macos")]
-    let (bounds, frame) = {
-        let Some(logical) = display.raw_handle().logical_bounds() else {
-            tracing::warn!("capture history: display has no bounds");
-            return;
-        };
-        let (x, y) = (logical.position().x(), logical.position().y());
-        let (width, height) = (logical.size().width(), logical.size().height());
-        (
-            gpui::Bounds {
-                origin: gpui::point(px(0.), px(0.)),
-                size: gpui::size(px(width as f32), px(height as f32)),
-            },
-            (x, y, width, height),
-        )
+    let Some(screen) = display_frame(&display, cx) else {
+        tracing::warn!("capture history: no display to open on");
+        return;
     };
-    #[cfg(not(target_os = "macos"))]
-    let bounds = {
-        let Some(bounds) = crate::app_windows::display_work_area(Some(&display), cx) else {
-            tracing::warn!("capture history: display has no work area");
-            return;
-        };
-        bounds
+    let Some(handle) = open_panel(
+        &display,
+        band_frame(screen),
+        true,
+        move |window, cx| HistoryView::new(display, window, cx),
+        cx,
+    ) else {
+        return;
     };
-
-    let handle = cx.open_window(
-        WindowOptions {
-            #[cfg(target_os = "linux")]
-            app_id: Some(crate::app_windows::app_id().into()),
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            display_id: crate::app_windows::gpui_display_id(Some(&display), cx),
-            titlebar: None,
-            kind: WindowKind::PopUp,
-            focus: !cfg!(target_os = "macos"),
-            // macOS shows it once it is on its display.
-            show: !cfg!(target_os = "macos"),
-            is_resizable: false,
-            is_minimizable: false,
-            #[cfg(target_os = "macos")]
-            app_owns_titlebar_drag: true,
-            window_background: gpui::WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        },
-        {
-            let display = display.id();
-            move |window, cx| cx.new(|cx| HistoryView::new(display, window, cx))
-        },
-    );
-    let handle = match handle {
-        Ok(handle) => handle,
-        Err(error) => {
-            tracing::error!("capture history window failed to open: {error:#}");
-            return;
-        }
-    };
-    cx.set_global(HistoryWindow(Some(handle)));
+    cx.default_global::<HistoryWindows>().band = Some(handle);
     tracing::info!("capture history opened");
-
-    let native = handle
-        .update(cx, |_, window, _| platform::native_window(window))
-        .ok()
-        .flatten();
-    #[cfg(not(target_os = "macos"))]
-    crate::app_windows::remove_popup_window_chrome(native, cx);
     cx.spawn(async move |cx| {
-        #[cfg(target_os = "macos")]
-        if let Some(native) = &native {
-            let (x, y, width, height) = frame;
-            platform::place_overlay_panel(
-                native,
-                x,
-                y,
-                width,
-                height,
-                platform::target_overlay_level(),
-            );
-        }
         handle
             .update(cx, |view, window, cx| {
                 platform::kick_display_link(window);
                 window.activate_window();
                 window.focus(&view.focus, cx);
-                view.capture_backdrop(window, cx);
                 window.refresh();
             })
             .ok();
     })
     .detach();
+}
+
+fn open_preview(display: &scap_targets::Display, image: Arc<RenderImage>, cx: &mut App) {
+    close_preview(cx);
+    let Some(screen) = display_frame(display, cx) else {
+        return;
+    };
+    let pixels = image.size(0);
+    let frame = preview_frame(screen, f64::from(pixels.width.0), f64::from(pixels.height.0));
+    let Some(handle) = open_panel(
+        display,
+        frame,
+        false,
+        move |_, _| PreviewView { image },
+        cx,
+    ) else {
+        return;
+    };
+    cx.default_global::<HistoryWindows>().preview = Some(handle);
 }
 
 /// Run `action` after the band is gone, so whatever it opens lands on top.
@@ -496,30 +688,98 @@ fn close_then(action: impl FnOnce(&mut App) + 'static, cx: &mut App) {
     cx.defer(action);
 }
 
+struct PreviewView {
+    image: Arc<RenderImage>,
+}
+
+impl Render for PreviewView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("capture-history-preview")
+            .size_full()
+            .child(
+                img(self.image.clone())
+                    .size_full()
+                    .rounded(px(10.))
+                    .object_fit(ObjectFit::Contain),
+            )
+            .children(crate::streaming_mode::veil(10., rgba(0x000000ff).into()))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.defer(close_preview))
+    }
+}
+
 // ---------------------------------------------------------------------------
-// The view
+// The band
 // ---------------------------------------------------------------------------
 
-const BLUE: u32 = 0x0a84ffff;
-/// The band without a desktop capture to blur.
-const BAND_FILL: u32 = 0x161618e0;
-/// Darkens the blurred desktop so the cards read over any wallpaper.
-const BAND_TINT: u32 = 0x0c0c0e8c;
-/// The desktop above and below the band.
-const DIM: u32 = 0x00000059;
-const PILL_HEIGHT: f32 = 36.;
-const BAND_PAD: f32 = 30.;
-const PILL_GAP: f32 = 28.;
-const OUTLINE: f32 = 4.;
-const CARD_RADIUS: f32 = 18.;
-const RESTORE_GAP: f32 = 14.;
-const SLIDE: Duration = Duration::from_millis(220);
-/// Cards decoded on either side of the selected one.
-const DECODE_AHEAD: usize = 6;
+const BAND_BG: u32 = 0x141414ff;
+const BLUE: u32 = 0x3478f6ff;
+const BAND_RADIUS: f32 = 22.;
+const PILL_TOP: f32 = 14.;
+const PILL_HEIGHT: f32 = 22.;
+const CARD_TOP: f32 = 58.;
+const CARD_W: f32 = 186.;
+const CARD_H: f32 = 130.;
+const CARD_RADIUS: f32 = 10.;
+const CARD_STEP: f32 = 255.;
+const SIDE_PAD: f32 = 52.;
+const OUTLINE: f32 = 3.;
+const OUTLINE_GAP: f32 = 2.;
+const CAPTION_TOP: f32 = CARD_TOP + CARD_H + 16.;
+const MENU_WIDTH: f32 = 230.;
+const MENU_ROW: f32 = 24.;
+const SLIDE: Duration = Duration::from_millis(200);
+/// Cards decoded on either side of what is in view.
+const DECODE_AHEAD: usize = 4;
 const DRAG_THRESHOLD: f32 = 5.;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Popup {
+    More,
+    Item { slot: usize, at: (f32, f32) },
+    ConfirmClear,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Action {
+    Keep(Keep),
+    ClearHistory,
+    OpenEditor,
+    Pin,
+    Preview,
+    Copy,
+    Restore,
+    Remove,
+}
+
+enum Row {
+    Header(&'static str),
+    Item {
+        label: &'static str,
+        shortcut: Option<&'static str>,
+        checked: bool,
+        enabled: bool,
+        action: Action,
+    },
+    Separator,
+}
+
+fn menu_height(rows: &[Row]) -> f32 {
+    rows.iter()
+        .map(|row| match row {
+            Row::Separator => 9.,
+            _ => MENU_ROW,
+        })
+        .sum::<f32>()
+        + 10.
+}
+
+const fn shortcut(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") { mac } else { other }
+}
+
 struct Press {
-    index: usize,
+    slot: usize,
     position: Point<Pixels>,
     dragged: bool,
 }
@@ -531,27 +791,27 @@ struct Slide {
 
 pub struct HistoryView {
     focus: FocusHandle,
+    display: scap_targets::Display,
     prefs: Prefs,
-    /// Everything inside the retention window, before removed items.
+    /// Before removed items are hidden, so the hidden list can be pruned.
     in_window: Vec<HistoryItem>,
     items: Vec<HistoryItem>,
     loaded: bool,
     filter: Filter,
-    /// Position in the filtered list.
     selected: usize,
+    /// The first card in view.
+    first: usize,
     slide: Option<Slide>,
     thumbs: HashMap<PathBuf, Arc<RenderImage>>,
     decoding: HashSet<PathBuf>,
     preview: bool,
-    confirm_clear: bool,
+    popup: Option<Popup>,
     press: Option<Press>,
-    display: scap_targets::DisplayId,
-    /// The desktop under the band, which the band's glass blurs.
-    backdrop: crate::ui::glass::Backdrop,
+    now: f64,
 }
 
 impl HistoryView {
-    fn new(display: scap_targets::DisplayId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(display: scap_targets::Display, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() && this.press.as_ref().is_none_or(|p| !p.dragged) {
@@ -559,72 +819,41 @@ impl HistoryView {
             }
         })
         .detach();
-        let prefs = Prefs::load();
-        let scan_prefs = prefs.clone();
-        cx.spawn(async move |this, cx| {
-            let items = cx
-                .background_executor()
-                .spawn(async move { scan(&scan_prefs, now_millis()) })
-                .await;
-            this.update(cx, |view, cx| {
-                view.loaded = true;
-                view.in_window = items;
-                view.apply_prefs(cx);
-            })
-            .ok();
-        })
-        .detach();
-        Self {
+        let mut view = Self {
             focus,
-            prefs,
+            display,
+            prefs: Prefs::load(),
             in_window: Vec::new(),
             items: Vec::new(),
             loaded: false,
             filter: Filter::All,
             selected: 0,
+            first: 0,
             slide: None,
             thumbs: HashMap::new(),
             decoding: HashSet::new(),
             preview: false,
-            confirm_clear: false,
+            popup: None,
             press: None,
-            display,
-            backdrop: crate::ui::glass::Backdrop::new(rgba(BAND_FILL).into()),
-        }
+            now: now_millis(),
+        };
+        view.rescan(cx);
+        view
     }
 
-    /// One capture of the desktop under the band, taken with the band left
-    /// out of it, for the glass to blur. Without one (Linux, or a refused
-    /// capture) the band keeps its plain fill.
-    fn capture_backdrop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !crate::overlay_backdrop::enabled() {
-            return;
-        }
-        let native = crate::overlay_backdrop::native(window);
-        let display = self.display.clone();
-        let size = window.viewport_size();
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        let prefs = self.prefs.clone();
         cx.spawn(async move |this, cx| {
-            let image = crate::overlay_backdrop::capture(
-                native,
-                Vec::new(),
-                display,
-                |_: &mut gpui::AsyncApp| false,
-                cx,
-            )
-            .await;
+            let now = now_millis();
+            let items = cx
+                .background_executor()
+                .spawn(async move { scan(&prefs, now) })
+                .await;
             this.update(cx, |view, cx| {
-                let image = image.filter(|image| {
-                    let pixels = image.size(0);
-                    crate::overlay_backdrop::fits(
-                        (pixels.width.0 as u32, pixels.height.0 as u32),
-                        (f32::from(size.width), f32::from(size.height)),
-                    )
-                });
-                view.backdrop.set_image(
-                    image,
-                    gpui::Bounds::new(gpui::point(px(0.), px(0.)), size),
-                );
-                cx.notify();
+                view.loaded = true;
+                view.now = now;
+                view.in_window = items;
+                view.apply_prefs(cx);
             })
             .ok();
         })
@@ -632,9 +861,10 @@ impl HistoryView {
     }
 
     fn apply_prefs(&mut self, cx: &mut Context<Self>) {
-        self.items = visible(self.in_window.clone(), &self.prefs, now_millis());
+        self.items = visible(self.in_window.clone(), &self.prefs, self.now);
         let len = self.shown().len();
         self.selected = self.selected.min(len.saturating_sub(1));
+        self.first = self.first.min(self.selected);
         cx.notify();
     }
 
@@ -642,16 +872,23 @@ impl HistoryView {
         filtered(&self.items, self.filter)
     }
 
-    fn selected_item(&self) -> Option<HistoryItem> {
-        let shown = self.shown();
-        shown
-            .get(self.selected)
+    fn item_at(&self, slot: usize) -> Option<HistoryItem> {
+        self.shown()
+            .get(slot)
             .and_then(|index| self.items.get(*index))
             .cloned()
     }
 
-    fn position(&self) -> f32 {
-        let target = self.selected as f32;
+    fn selected_item(&self) -> Option<HistoryItem> {
+        self.item_at(self.selected)
+    }
+
+    fn fits(&self, width: f32) -> usize {
+        (((width - SIDE_PAD * 2. + (CARD_STEP - CARD_W)) / CARD_STEP).floor() as usize).max(1)
+    }
+
+    fn scroll_position(&self) -> f32 {
+        let target = self.first as f32;
         match &self.slide {
             Some(slide) => {
                 let t = (slide.started.elapsed().as_secs_f32() / SLIDE.as_secs_f32()).min(1.);
@@ -662,16 +899,24 @@ impl HistoryView {
         }
     }
 
-    fn select(&mut self, selected: usize, cx: &mut Context<Self>) {
-        if selected == self.selected {
+    fn set_first(&mut self, first: usize) {
+        if first == self.first {
             return;
         }
-        let from = self.position();
-        self.selected = selected;
+        let from = self.scroll_position();
+        self.first = first;
         self.slide = (!crate::meetings_ui::documents::style::reduce_motion()).then(|| Slide {
             from,
             started: Instant::now(),
         });
+    }
+
+    fn select(&mut self, selected: usize, fits: usize, cx: &mut Context<Self>) {
+        self.selected = selected;
+        self.set_first(first_shown(self.first, selected, fits));
+        if self.preview {
+            self.show_preview(cx);
+        }
         cx.notify();
     }
 
@@ -681,36 +926,102 @@ impl HistoryView {
         }
         self.filter = filter;
         self.selected = 0;
+        self.first = 0;
         self.slide = None;
-        self.preview = false;
+        self.popup = None;
+        self.set_preview(false, cx);
         cx.notify();
     }
 
-    fn restore_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self.selected_item() else {
-            return;
-        };
-        cx.defer(move |cx| close_then(move |cx| restore(&item, cx), cx));
+    fn set_preview(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.preview = on;
+        if on {
+            self.show_preview(cx);
+        } else {
+            cx.defer(close_preview);
+        }
+        cx.notify();
     }
 
-    fn open_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self.selected_item() else {
-            return;
-        };
-        cx.defer(move |cx| close_then(move |cx| open_in_editor(&item, cx), cx));
+    fn show_preview(&mut self, cx: &mut Context<Self>) {
+        let image = self
+            .selected_item()
+            .and_then(|item| item.thumbnail)
+            .and_then(|path| self.thumbs.get(&path).cloned());
+        let display = self.display;
+        match image {
+            Some(image) => cx.defer(move |cx| open_preview(&display, image, cx)),
+            None => cx.defer(close_preview),
+        }
+    }
+
+    fn run(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.popup = None;
+        cx.notify();
+        let item = self.selected_item();
+        match action {
+            Action::Keep(keep) => {
+                self.prefs.keep = keep;
+                cx.background_executor()
+                    .spawn(async move {
+                        if !set_keep(keep) {
+                            tracing::error!("capture history: saving Keep History failed");
+                        }
+                    })
+                    .detach();
+                self.rescan(cx);
+            }
+            Action::ClearHistory => self.popup = Some(Popup::ConfirmClear),
+            Action::OpenEditor => {
+                if let Some(item) = item {
+                    cx.defer(move |cx| {
+                        close_then(move |cx| crate::tray::open_previous_item(item.bundle, cx), cx)
+                    });
+                }
+            }
+            Action::Pin => {
+                if let Some(item) = item {
+                    cx.defer(move |cx| {
+                        let Some(pin) = pin_handler(cx) else {
+                            return;
+                        };
+                        close_then(move |cx| pin(&item, cx), cx);
+                    });
+                }
+            }
+            Action::Preview => {
+                let on = !self.preview;
+                self.set_preview(on, cx);
+            }
+            Action::Copy => {
+                if let Some(item) = item {
+                    cx.defer(move |cx| copy(&item, cx));
+                }
+            }
+            Action::Restore => {
+                if let Some(item) = item {
+                    cx.defer(move |cx| close_then(move |cx| restore(&item, cx), cx));
+                }
+            }
+            Action::Remove => {
+                if let Some(item) = item {
+                    self.remove(item.bundle, cx);
+                }
+            }
+        }
     }
 
     fn remove(&mut self, bundle: PathBuf, cx: &mut Context<Self>) {
         self.prefs.hidden = hide(&self.prefs.hidden, &bundle, &self.in_window);
-        let hidden = self.prefs.hidden.clone();
+        let in_window = self.in_window.clone();
         cx.background_executor()
             .spawn(async move {
-                if !write_hidden(&hidden) {
+                if !save_hidden(&bundle, &in_window) {
                     tracing::error!("capture history: saving a removed item failed");
                 }
             })
             .detach();
-        self.preview = false;
+        self.set_preview(false, cx);
         self.apply_prefs(cx);
     }
 
@@ -718,11 +1029,11 @@ impl HistoryView {
         let now = now_millis();
         self.prefs.cleared_at = Some(now);
         self.prefs.hidden.clear();
-        self.confirm_clear = false;
-        self.preview = false;
+        self.popup = None;
+        self.set_preview(false, cx);
         cx.background_executor()
             .spawn(async move {
-                if !write_cleared(now) {
+                if !save_cleared(now) {
                     tracing::error!("capture history: saving Clear History failed");
                 }
             })
@@ -730,42 +1041,54 @@ impl HistoryView {
         self.apply_prefs(cx);
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let key = event.keystroke.key.as_str();
-        if self.press_key(key, event.keystroke.modifiers.shift, cx) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = &event.keystroke.modifiers;
+        let command = if cfg!(target_os = "macos") {
+            modifiers.platform
+        } else {
+            modifiers.control
+        };
+        let fits = self.fits(f32::from(window.viewport_size().width));
+        if self.press_key(&event.keystroke.key, command, modifiers.shift, fits, cx) {
             cx.stop_propagation();
         }
     }
 
-    /// Returns whether the band used the key.
-    fn press_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
-        let len = self.shown().len();
-        if self.preview {
-            if matches!(key, "space" | "escape") {
-                self.preview = false;
+    fn press_key(
+        &mut self,
+        key: &str,
+        command: bool,
+        shift: bool,
+        fits: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if key == "escape" {
+            if self.popup.is_some() {
+                self.popup = None;
                 cx.notify();
+            } else if self.preview {
+                self.set_preview(false, cx);
+            } else {
+                cx.defer(close);
             }
             return true;
         }
-        match key {
-            "left" => self.select(step(self.selected, len, -1), cx),
-            "right" => self.select(step(self.selected, len, 1), cx),
-            "space" if len > 0 => {
-                self.preview = true;
-                cx.notify();
+        if self.popup == Some(Popup::ConfirmClear) {
+            if key == "enter" {
+                self.clear(cx);
             }
-            "enter" => self.restore_selected(cx),
-            "escape" if self.confirm_clear => {
-                self.confirm_clear = false;
-                cx.notify();
-            }
-            "escape" => cx.defer(close),
-            "backspace" | "delete" => {
-                if let Some(item) = self.selected_item() {
-                    self.remove(item.bundle, cx);
-                }
-            }
-            "tab" => {
+            return true;
+        }
+        let len = self.shown().len();
+        match (key, command) {
+            ("left", false) => self.select(step(self.selected, len, -1), fits, cx),
+            ("right", false) => self.select(step(self.selected, len, 1), fits, cx),
+            ("space", false) if len > 0 => self.run(Action::Preview, cx),
+            ("enter", false) => self.run(Action::Restore, cx),
+            ("backspace" | "delete", _) => self.run(Action::Remove, cx),
+            ("e", true) => self.run(Action::OpenEditor, cx),
+            ("c", true) => self.run(Action::Copy, cx),
+            ("tab", false) => {
                 let index = Filter::ALL
                     .iter()
                     .position(|filter| *filter == self.filter)
@@ -782,13 +1105,30 @@ impl HistoryView {
         true
     }
 
-    fn decode_around(&mut self, shown: &[usize], cx: &mut Context<Self>) {
-        let start = self.selected.saturating_sub(DECODE_AHEAD);
-        let end = (self.selected + DECODE_AHEAD + 1).min(shown.len());
-        for index in &shown[start..end] {
-            let Some(path) = self.items[*index].thumbnail.clone() else {
-                continue;
-            };
+    fn decode_around(&mut self, shown: &[usize], window: &mut Window, cx: &mut Context<Self>) {
+        let fits = self.fits(f32::from(window.viewport_size().width));
+        let start = self.first.saturating_sub(DECODE_AHEAD);
+        let end = (self.first + fits + DECODE_AHEAD).min(shown.len());
+        let start = start.min(end);
+        let wanted: Vec<PathBuf> = shown[start..end]
+            .iter()
+            .filter_map(|index| self.items[*index].thumbnail.clone())
+            .collect();
+
+        let evicted: Vec<PathBuf> = self
+            .thumbs
+            .keys()
+            .filter(|path| !wanted.contains(path))
+            .cloned()
+            .collect();
+        for path in evicted {
+            // The preview window holds its own copy on its own atlas.
+            if let Some(image) = self.thumbs.remove(&path) {
+                let _ = window.drop_image(image);
+            }
+        }
+
+        for path in wanted {
             if self.thumbs.contains_key(&path) || !self.decoding.insert(path.clone()) {
                 continue;
             }
@@ -799,8 +1139,14 @@ impl HistoryView {
                     .spawn(async move { decode_thumbnail(&source) })
                     .await;
                 this.update(cx, |view, cx| {
+                    // A file that fails to decode stays marked, so it is not
+                    // retried every frame.
                     if let Some(image) = image {
+                        view.decoding.remove(&path);
                         view.thumbs.insert(path, image);
+                        if view.preview {
+                            view.show_preview(cx);
+                        }
                         cx.notify();
                     }
                 })
@@ -810,7 +1156,7 @@ impl HistoryView {
         }
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, _: &mut Context<Self>) {
         let Some(press) = self.press.as_mut() else {
             return;
         };
@@ -826,37 +1172,265 @@ impl HistoryView {
             return;
         }
         press.dragged = true;
-        let index = press.index;
-        let Some(file) = self
-            .shown()
-            .get(index)
-            .and_then(|index| self.items.get(*index))
-            .and_then(HistoryItem::drag_file)
-        else {
+        let slot = press.slot;
+        let Some(file) = self.item_at(slot).and_then(|item| item.file()) else {
             return;
         };
-        if !platform::begin_file_drag(window, &file) {
+        if platform::begin_file_drag(window, &file) {
+            tracing::info!(path = %file.display(), "capture history drag out");
+        }
+    }
+
+    fn on_scroll(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(px(20.));
+        let amount = -(f32::from(delta.x) + f32::from(delta.y));
+        let steps = (amount / CARD_STEP * 2.).round() as isize;
+        if steps == 0 {
             return;
         }
-        tracing::info!(path = %file.display(), "capture history drag out");
-        // The band covers the display, so it steps aside for the drag to
-        // reach the app beneath, and closes once the button is released.
-        if let Some(native) = platform::native_window(window) {
-            platform::set_window_alpha(&native, 0.);
-            platform::set_window_click_through(&native, true);
-        }
-        cx.spawn(async move |_, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(60))
-                    .await;
-                if !mouse_button_held() {
-                    break;
-                }
+        let fits = self.fits(f32::from(window.viewport_size().width));
+        let len = self.shown().len();
+        let last = len.saturating_sub(fits);
+        let first = self.first.saturating_add_signed(steps).min(last);
+        self.set_first(first);
+        cx.notify();
+    }
+
+    fn menu_rows(&self, popup: Popup, cx: &App) -> Vec<Row> {
+        match popup {
+            Popup::More => {
+                let mut rows = vec![Row::Header(tr::capture_history::keep_history())];
+                rows.extend(Keep::ALL.into_iter().map(|keep| Row::Item {
+                    label: keep.label(),
+                    shortcut: None,
+                    checked: keep == self.prefs.keep,
+                    enabled: true,
+                    action: Action::Keep(keep),
+                }));
+                rows.push(Row::Separator);
+                rows.push(Row::Item {
+                    label: tr::capture_history::clear_history(),
+                    shortcut: None,
+                    checked: false,
+                    enabled: !self.items.is_empty(),
+                    action: Action::ClearHistory,
+                });
+                rows
             }
-            cx.update(close);
-        })
-        .detach();
+            Popup::Item { slot, .. } => {
+                let item = self.item_at(slot);
+                let has_file = item.as_ref().is_some_and(|item| item.file().is_some());
+                let mut rows = vec![Row::Item {
+                    label: tr::capture_history::open_editor(),
+                    shortcut: Some(shortcut("⌘E", "Ctrl+E")),
+                    checked: false,
+                    enabled: true,
+                    action: Action::OpenEditor,
+                }];
+                if pin_handler(cx).is_some() {
+                    rows.push(Row::Item {
+                        label: tr::capture_history::pin(),
+                        shortcut: None,
+                        checked: false,
+                        enabled: item.as_ref().is_some_and(|item| item.kind == Kind::Screenshot),
+                        action: Action::Pin,
+                    });
+                }
+                rows.extend([
+                    Row::Item {
+                        label: tr::capture_history::preview(),
+                        shortcut: Some(tr::capture_history::space_key()),
+                        checked: false,
+                        enabled: true,
+                        action: Action::Preview,
+                    },
+                    Row::Separator,
+                    Row::Item {
+                        label: tr::capture_history::copy(),
+                        shortcut: Some(shortcut("⌘C", "Ctrl+C")),
+                        checked: false,
+                        enabled: has_file,
+                        action: Action::Copy,
+                    },
+                    Row::Item {
+                        label: tr::capture_history::restore(),
+                        shortcut: Some("↩"),
+                        checked: false,
+                        enabled: true,
+                        action: Action::Restore,
+                    },
+                    Row::Separator,
+                    Row::Item {
+                        label: tr::capture_history::remove(),
+                        shortcut: Some("⌫"),
+                        checked: false,
+                        enabled: true,
+                        action: Action::Remove,
+                    },
+                ]);
+                rows
+            }
+            Popup::ConfirmClear => Vec::new(),
+        }
+    }
+
+    fn render_menu(
+        &self,
+        popup: Popup,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rows = self.menu_rows(popup, cx);
+        let menu_h = menu_height(&rows);
+        let (left, top) = match popup {
+            Popup::More => (width - MENU_WIDTH - 24., 40.),
+            Popup::Item { at, .. } => (at.0, at.1),
+            Popup::ConfirmClear => (0., 0.),
+        };
+        let left = left.clamp(8., (width - MENU_WIDTH - 8.).max(8.));
+        let top = top.clamp(8., (height - menu_h - 8.).max(8.));
+        div()
+            .id("history-menu")
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(MENU_WIDTH))
+            .py(px(5.))
+            .px(px(5.))
+            .rounded(px(10.))
+            .bg(rgba(0x2a2a2cf5))
+            .border_1()
+            .border_color(rgba(0xffffff1f))
+            .shadow_lg()
+            .text_size(px(13.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .children(rows.into_iter().enumerate().map(|(index, row)| match row {
+                Row::Header(label) => div()
+                    .h(px(MENU_ROW))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .text_color(rgba(0xffffff66))
+                    .child(label)
+                    .into_any_element(),
+                Row::Separator => div()
+                    .my(px(4.))
+                    .mx(px(10.))
+                    .h(px(1.))
+                    .bg(rgba(0xffffff1f))
+                    .into_any_element(),
+                Row::Item {
+                    label,
+                    shortcut,
+                    checked,
+                    enabled,
+                    action,
+                } => div()
+                    .id(SharedString::from(format!("history-menu-{index}")))
+                    .h(px(MENU_ROW))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(px(5.))
+                    .text_color(if enabled {
+                        rgba(0xffffffeb)
+                    } else {
+                        rgba(0xffffff4d)
+                    })
+                    .when(enabled, |row| {
+                        row.cursor_pointer()
+                            .hover(|row| row.bg(rgba(BLUE)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.run(action, cx)))
+                    })
+                    .child(
+                        div()
+                            .w(px(12.))
+                            .when(checked, |mark| mark.child("✓")),
+                    )
+                    .child(div().flex_1().child(label))
+                    .children(shortcut.map(|keys| {
+                        div().text_color(rgba(0xffffff66)).child(keys)
+                    }))
+                    .into_any_element(),
+            }))
+            .into_any_element()
+    }
+
+    fn render_confirm(&self, width: f32, height: f32, cx: &mut Context<Self>) -> AnyElement {
+        let button = |id: &'static str, label: &'static str, danger: bool| {
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .bg(rgba(0xffffff1f))
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if danger {
+                    rgba(0xff6961ff)
+                } else {
+                    rgba(0xffffffeb)
+                })
+                .cursor_pointer()
+                .hover(|button| button.bg(rgba(0xffffff2e)))
+                .child(label)
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(px(BAND_RADIUS))
+            .bg(rgba(0x00000080))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .absolute()
+                    .left(px((width - 260.) / 2.))
+                    .top(px(((height - 214.) / 2.).max(4.)))
+                    .w(px(260.))
+                    .p(px(18.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .rounded(px(14.))
+                    .bg(rgba(0x2a2a2cff))
+                    .border_1()
+                    .border_color(rgba(0xffffff1f))
+                    .shadow_lg()
+                    .child(svg().path("icons/logo-mark.svg").size(px(48.)))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(tr::capture_history::clear_title()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgba(0xffffffb3))
+                            .child(tr::capture_history::clear_body()),
+                    )
+                    .child(
+                        div()
+                            .mt(px(6.))
+                            .flex()
+                            .flex_row()
+                            .gap(px(8.))
+                            .child(button("history-clear-cancel", tr::common::cancel(), false)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.popup = None;
+                                    cx.notify();
+                                })))
+                            .child(button("history-clear-all", tr::capture_history::clear_all(), true)
+                                .on_click(cx.listener(|this, _, _, cx| this.clear(cx)))),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_pills(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -870,100 +1444,33 @@ impl HistoryView {
                 div()
                     .id(SharedString::from(format!("history-filter-{filter:?}")))
                     .h(px(PILL_HEIGHT))
-                    .px(px(20.))
+                    .px(px(10.))
                     .flex()
                     .items_center()
-                    .rounded_full()
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .rounded(px(7.))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
                     .when(selected, |pill| pill.bg(rgba(BLUE)).text_color(rgba(0xffffffff)))
                     .when(!selected, |pill| {
-                        pill.bg(rgba(0xffffff1f))
-                            .text_color(rgba(0xffffffe6))
-                            .hover(|pill| pill.bg(rgba(0xffffff2e)))
+                        pill.bg(rgba(0x2a2a2aff))
+                            .text_color(rgba(0xffffffb8))
+                            .hover(|pill| pill.bg(rgba(0x363636ff)))
                     })
                     .child(filter.label())
                     .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx)))
             }))
     }
 
-    fn render_clear(&self, cx: &mut Context<Self>) -> AnyElement {
-        let quiet = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .h(px(28.))
-                .px(px(12.))
-                .flex()
-                .items_center()
-                .rounded_full()
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgba(0xffffffb3))
-                .cursor_pointer()
-                .hover(|button| button.bg(rgba(0xffffff1a)).text_color(rgba(0xffffffff)))
-                .child(label)
-        };
-        if self.confirm_clear {
-            return div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(rgba(0xffffffcc))
-                        .mr(px(4.))
-                        .child(tr::capture_history::clear_confirm()),
-                )
-                .child(
-                    quiet("history-clear-cancel", tr::common::cancel())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.confirm_clear = false;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .id("history-clear-confirm")
-                        .h(px(28.))
-                        .px(px(12.))
-                        .flex()
-                        .items_center()
-                        .rounded_full()
-                        .bg(rgba(0xff453aff))
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgba(0xffffffff))
-                        .cursor_pointer()
-                        .child(tr::capture_history::clear())
-                        .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
-                )
-                .into_any_element();
-        }
-        if self.items.is_empty() {
-            return div().into_any_element();
-        }
-        quiet("history-clear", tr::capture_history::clear_history())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.confirm_clear = true;
-                cx.notify();
-            }))
-            .into_any_element()
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn render_card(
         &self,
-        position: usize,
+        slot: usize,
         item: &HistoryItem,
-        selected: bool,
         x: f32,
-        card_w: f32,
-        card_h: f32,
+        fits: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let selected = slot == self.selected;
         let image = item
             .thumbnail
             .as_ref()
@@ -990,130 +1497,134 @@ impl HistoryView {
                         } else {
                             "icons/video.svg"
                         })
-                        .size(px(36.))
+                        .size(px(28.))
                         .text_color(rgba(0xffffff66)),
                 )
                 .into_any_element(),
         };
-        let group: SharedString = format!("history-card-{position}").into();
-        let bundle = item.bundle.clone();
-        div()
-            .id(SharedString::from(format!("history-card-{position}")))
-            .group(group.clone())
-            .absolute()
-            .left(px(x - OUTLINE))
-            .top_0()
-            .w(px(card_w + OUTLINE * 2.))
-            .h(px(card_h + OUTLINE * 2.))
-            .p(px(OUTLINE))
-            .rounded(px(CARD_RADIUS + OUTLINE))
-            .when(selected, |card| card.bg(rgba(BLUE)))
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .rounded(px(CARD_RADIUS))
-                    .bg(surface)
-                    .child(body)
-                    .children(crate::streaming_mode::veil(CARD_RADIUS, surface))
-                    .when(item.kind != Kind::Screenshot, |card| {
-                        card.child(
-                            div()
-                                .absolute()
-                                .left(px(12.))
-                                .bottom(px(12.))
-                                .size(px(30.))
-                                .rounded_full()
-                                .bg(rgba(0x000000a6))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    svg()
-                                        .path("icons/play.svg")
-                                        .size(px(14.))
-                                        .text_color(rgba(0xffffffff)),
-                                ),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("history-remove-{position}")))
-                            .absolute()
-                            .top(px(10.))
-                            .right(px(10.))
-                            .size(px(28.))
-                            .rounded_full()
-                            .bg(rgba(0x000000b3))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .opacity(0.)
-                            .group_hover(group, |button| button.opacity(1.))
-                            .hover(|button| button.bg(rgba(0x000000e6)))
-                            .child(
-                                svg()
-                                    .path("icons/x.svg")
-                                    .size(px(14.))
-                                    .text_color(rgba(0xffffffff)),
-                            )
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.remove(bundle.clone(), cx)
-                            })),
-                    ),
-            )
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.confirm_clear = false;
-                    this.select(position, cx);
-                    if event.click_count >= 2 {
-                        this.press = None;
-                        this.open_selected(cx);
-                        return;
-                    }
-                    this.press = Some(Press {
-                        index: position,
-                        position: event.position,
-                        dragged: false,
-                    });
-                }),
-            )
-            .into_any_element()
-    }
-
-    fn render_preview(&self, width: f32, height: f32) -> Option<AnyElement> {
-        if !self.preview {
-            return None;
-        }
-        let item = self.selected_item()?;
-        let image = item
-            .thumbnail
-            .as_ref()
-            .and_then(|path| self.thumbs.get(path))
-            .cloned()?;
-        Some(
+        let ring = OUTLINE + OUTLINE_GAP;
+        let caption = if selected {
             div()
-                .absolute()
-                .inset_0()
-                .bg(rgba(0x000000b3))
+                .id("history-restore")
+                .h(px(24.))
+                .px(px(10.))
                 .flex()
                 .items_center()
-                .justify_center()
+                .gap(px(5.))
+                .rounded(px(7.))
+                .bg(rgba(BLUE))
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgba(0xffffffff))
+                .cursor_pointer()
+                .hover(|button| button.bg(rgba(0x4a88f8ff)))
                 .child(
-                    img(image)
-                        .w(px(width * 0.82))
-                        .h(px(height * 0.82))
-                        .rounded(px(12.))
-                        .object_fit(ObjectFit::Contain),
+                    svg()
+                        .path("icons/corner-down-left.svg")
+                        .size(px(13.))
+                        .text_color(rgba(0xffffffff)),
                 )
-                .children(crate::streaming_mode::veil(12., rgba(0x000000ff).into()))
-                .into_any_element(),
-        )
+                .child(tr::capture_history::restore())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| this.run(Action::Restore, cx)))
+                .into_any_element()
+        } else {
+            div()
+                .text_size(px(13.))
+                .text_color(rgba(0xffffff8c))
+                .child(ago(self.now, item.created_millis).label())
+                .into_any_element()
+        };
+        div()
+            .absolute()
+            .left(px(x - ring))
+            .top(px(CARD_TOP - ring))
+            .w(px(CARD_W + ring * 2.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("history-card-{slot}")))
+                    .w(px(CARD_W + ring * 2.))
+                    .h(px(CARD_H + ring * 2.))
+                    .p(px(OUTLINE_GAP))
+                    .rounded(px(CARD_RADIUS + ring))
+                    .border(px(OUTLINE))
+                    .border_color(if selected {
+                        rgba(BLUE)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .relative()
+                            .size_full()
+                            .rounded(px(CARD_RADIUS))
+                            .bg(surface)
+                            .child(body)
+                            .children(crate::streaming_mode::veil(CARD_RADIUS, surface))
+                            .when(item.kind != Kind::Screenshot, |card| {
+                                card.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(8.))
+                                        .bottom(px(8.))
+                                        .size(px(22.))
+                                        .rounded_full()
+                                        .bg(rgba(0x000000a6))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            svg()
+                                                .path("icons/play.svg")
+                                                .size(px(10.))
+                                                .text_color(rgba(0xffffffff)),
+                                        ),
+                                )
+                            }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.popup = None;
+                            this.select(slot, fits, cx);
+                            if event.click_count >= 2 {
+                                this.press = None;
+                                this.run(Action::OpenEditor, cx);
+                                return;
+                            }
+                            this.press = Some(Press {
+                                slot,
+                                position: event.position,
+                                dragged: false,
+                            });
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.select(slot, fits, cx);
+                            this.popup = Some(Popup::Item {
+                                slot,
+                                at: (f32::from(event.position.x), f32::from(event.position.y)),
+                            });
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(CAPTION_TOP - CARD_TOP + ring - 6.))
+                    .w(px(CARD_W + ring * 2.))
+                    .flex()
+                    .justify_center()
+                    .child(caption),
+            )
+            .into_any_element()
     }
 
     fn render_empty(&self) -> AnyElement {
@@ -1123,25 +1634,29 @@ impl HistoryView {
             (tr::capture_history::empty(), tr::capture_history::empty_hint())
         };
         div()
-            .size_full()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(CARD_TOP))
+            .h(px(CARD_H + 40.))
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(6.))
+            .gap(px(4.))
             .when(self.loaded, |empty| {
                 empty
                     .child(
                         div()
-                            .text_size(px(17.))
+                            .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgba(0xffffffe6))
                             .child(title),
                     )
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .text_color(rgba(0xffffff99))
+                            .text_size(px(12.))
+                            .text_color(rgba(0xffffff8c))
                             .child(hint),
                     )
             })
@@ -1153,115 +1668,30 @@ impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
-        let band_h = (height * 0.5).clamp(300., 480.);
-        let band_top = (height - band_h) / 2.;
-        let pills_top = BAND_PAD;
-        let cards_top = pills_top + PILL_HEIGHT + PILL_GAP;
-        let card_h = (band_h - cards_top - OUTLINE * 2. - RESTORE_GAP - PILL_HEIGHT - BAND_PAD)
-            .max(120.);
-        let card_w = (card_h * 1.6).min(width * 0.6);
-        let gap = card_w * 0.12;
+        let fits = self.fits(width);
 
         let shown = self.shown();
-        self.decode_around(&shown, cx);
-        let position = self.position();
+        self.decode_around(&shown, window, cx);
+        let position = self.scroll_position();
         if self.slide.as_ref().is_some_and(|slide| slide.started.elapsed() < SLIDE) {
             window.request_animation_frame();
         } else {
             self.slide = None;
         }
 
-        let center = width / 2. - card_w / 2.;
         let cards: Vec<AnyElement> = shown
             .iter()
             .enumerate()
             .filter_map(|(slot, index)| {
-                let x = center + (slot as f32 - position) * (card_w + gap);
-                (x > -card_w - gap && x < width + gap).then(|| {
+                let x = SIDE_PAD + (slot as f32 - position) * CARD_STEP;
+                (x > -CARD_STEP && x < width + CARD_STEP).then(|| {
                     let item = self.items[*index].clone();
-                    self.render_card(slot, &item, slot == self.selected, x, card_w, card_h, cx)
+                    self.render_card(slot, &item, x, fits, cx)
                 })
             })
             .collect();
         let has_items = !shown.is_empty();
-
-        let band = if self.backdrop.has_image() {
-            crate::ui::glass::pane_over(crate::ui::glass::GlassKind::Regular, true, 0., &self.backdrop)
-                .child(div().absolute().inset_0().bg(rgba(BAND_TINT)))
-        } else {
-            div().bg(rgba(BAND_FILL))
-        };
-        let band = band
-            .id("history-band")
-            .absolute()
-            .left_0()
-            .top(px(band_top))
-            .w(px(width))
-            .h(px(band_h))
-            .border_t_1()
-            .border_b_1()
-            .border_color(rgba(0xffffff29))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(pills_top))
-                    .w(px(width))
-                    .child(self.render_pills(cx)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .right(px(24.))
-                    .top(px(pills_top + 4.))
-                    .child(self.render_clear(cx)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(cards_top))
-                    .w(px(width))
-                    .h(px(card_h + OUTLINE * 2.))
-                    .when(has_items, |row| row.children(cards))
-                    .when(!has_items, |row| row.child(self.render_empty())),
-            )
-            .when(has_items, |band| {
-                band.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(px(cards_top + card_h + OUTLINE * 2. + RESTORE_GAP))
-                        .w(px(width))
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .id("history-restore")
-                                .h(px(PILL_HEIGHT))
-                                .px(px(18.))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .rounded_full()
-                                .bg(rgba(BLUE))
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgba(0xffffffff))
-                                .cursor_pointer()
-                                .hover(|button| button.bg(rgba(0x3d9bffff)))
-                                .child(
-                                    svg()
-                                        .path("icons/corner-down-left.svg")
-                                        .size(px(16.))
-                                        .text_color(rgba(0xffffffff)),
-                                )
-                                .child(tr::capture_history::restore())
-                                .on_click(cx.listener(|this, _, _, cx| this.restore_selected(cx))),
-                        ),
-                )
-            });
+        let popup = self.popup;
 
         div()
             .id("capture-history")
@@ -1271,40 +1701,80 @@ impl Render for HistoryView {
             .locale_font()
             .relative()
             .size_full()
+            .overflow_hidden()
+            .rounded(px(BAND_RADIUS))
+            .bg(rgba(BAND_BG))
             .text_color(rgba(0xffffffff))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)))
+            .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_scroll_wheel(cx.listener(Self::on_scroll))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| {
                     this.press = None;
                 }),
             )
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.defer(close))
-            // Clipped to the band: a capture drawn in this window and dimmed
-            // here blends lighter than the live desktop the system dims, so
-            // outside the band it would show as a seam.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.popup.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .child(
                 div()
                     .absolute()
                     .left_0()
-                    .top(px(band_top))
+                    .top(px(PILL_TOP))
                     .w(px(width))
-                    .h(px(band_h))
-                    .overflow_hidden()
-                    .child(self.backdrop.layer()),
+                    .child(self.render_pills(cx)),
             )
-            .child(div().absolute().inset_0().bg(rgba(DIM)))
-            .child(band)
-            .children(self.render_preview(width, height))
+            .child(
+                div()
+                    .id("history-more")
+                    .absolute()
+                    .right(px(18.))
+                    .top(px(PILL_TOP))
+                    .w(px(30.))
+                    .h(px(PILL_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .hover(|button| button.bg(rgba(0xffffff1a)))
+                    .child(
+                        svg()
+                            .path("icons/more-horizontal.svg")
+                            .size(px(16.))
+                            .text_color(rgba(0xffffffb3)),
+                    )
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.popup = match this.popup {
+                            Some(Popup::More) => None,
+                            _ => Some(Popup::More),
+                        };
+                        cx.notify();
+                    })),
+            )
+            .when(has_items, |band| band.children(cards))
+            .when(!has_items, |band| band.child(self.render_empty()))
+            .when_some(popup, |band, popup| match popup {
+                Popup::ConfirmClear => band.child(self.render_confirm(width, height, cx)),
+                _ => band.child(self.render_menu(popup, width, height, cx)),
+            })
     }
 }
 
 /// `CAP_GPUI_AUTO_HISTORY=open,right,space,space,filter:screenshots,enter`:
 /// drive the band from the real-app harness, one step every
 /// `CAP_GPUI_AUTO_HISTORY_STEP_MS` (default 1200), since synthetic clicks do
-/// not reach unprivileged sessions. Keys are the names the band handles;
-/// `filter:<all|screenshots|recordings>`, `clear` and `wait` are extra.
+/// not reach unprivileged sessions. Keys are the names the band handles, with
+/// `cmd-` for the command modifier; `filter:<all|screenshots|recordings>`,
+/// `keep:<json>`, `more`, `menu` (the selected card's), `confirm`, `clear`
+/// and `wait` are extra.
 #[cfg(debug_assertions)]
 pub fn drive_from_env(cx: &mut App) {
     let Some(spec) = std::env::var("CAP_GPUI_AUTO_HISTORY")
@@ -1313,39 +1783,62 @@ pub fn drive_from_env(cx: &mut App) {
     else {
         return;
     };
-    let step = std::env::var("CAP_GPUI_AUTO_HISTORY_STEP_MS")
+    let step_ms = std::env::var("CAP_GPUI_AUTO_HISTORY_STEP_MS")
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(1200);
     let steps: Vec<String> = spec.split(',').map(|step| step.trim().to_string()).collect();
     cx.spawn(async move |cx| {
-        for step_name in steps {
+        for name in steps {
             cx.background_executor()
-                .timer(Duration::from_millis(step))
+                .timer(Duration::from_millis(step_ms))
                 .await;
-            tracing::info!(step = %step_name, "capture history auto step");
+            tracing::info!(step = %name, "capture history auto step");
             cx.update(|cx| {
-                match step_name.as_str() {
+                match name.as_str() {
                     "open" => return open(cx),
                     "close" => return close(cx),
                     "wait" => return,
                     _ => {}
                 }
-                let Some(handle) = current(cx) else {
-                    tracing::warn!(step = %step_name, "capture history is not open");
+                let Some(handle) = band_window(cx) else {
+                    tracing::warn!(step = %name, "capture history is not open");
                     return;
                 };
                 handle
-                    .update(cx, |view, _, cx| match step_name.as_str() {
-                        "clear" => view.clear(cx),
-                        name => match name.strip_prefix("filter:") {
-                            Some("all") => view.set_filter(Filter::All, cx),
-                            Some("screenshots") => view.set_filter(Filter::Screenshots, cx),
-                            Some("recordings") => view.set_filter(Filter::Recordings, cx),
-                            _ => {
-                                view.press_key(name, false, cx);
+                    .update(cx, |view, window, cx| {
+                        let fits = view.fits(f32::from(window.viewport_size().width));
+                        match name.as_str() {
+                            "more" => view.popup = Some(Popup::More),
+                            "menu" => {
+                                let slot = view.selected;
+                                let x = SIDE_PAD + (slot - view.first.min(slot)) as f32 * CARD_STEP;
+                                view.popup = Some(Popup::Item {
+                                    slot,
+                                    at: (x + CARD_W / 2., CARD_TOP + 30.),
+                                });
                             }
-                        },
+                            "confirm" => view.popup = Some(Popup::ConfirmClear),
+                            "clear" => view.clear(cx),
+                            other => {
+                                if let Some(filter) = other.strip_prefix("filter:") {
+                                    match filter {
+                                        "screenshots" => view.set_filter(Filter::Screenshots, cx),
+                                        "recordings" => view.set_filter(Filter::Recordings, cx),
+                                        _ => view.set_filter(Filter::All, cx),
+                                    }
+                                } else if let Some(keep) =
+                                    other.strip_prefix("keep:").and_then(Keep::from_json)
+                                {
+                                    view.run(Action::Keep(keep), cx);
+                                } else if let Some(key) = other.strip_prefix("cmd-") {
+                                    view.press_key(key, true, false, fits, cx);
+                                } else {
+                                    view.press_key(other, false, false, fits, cx);
+                                }
+                            }
+                        }
+                        cx.notify();
                     })
                     .ok();
             });
@@ -1354,7 +1847,6 @@ pub fn drive_from_env(cx: &mut App) {
     .detach();
 }
 
-/// A thumbnail sharp enough for the band's large cards and the preview.
 fn decode_thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
     let image = image::ImageReader::open(path)
         .ok()?
@@ -1368,18 +1860,6 @@ fn decode_thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
         image
     };
     Some(library::rgba_to_render_image(image.to_rgba8()))
-}
-
-#[cfg(target_os = "macos")]
-fn mouse_button_held() -> bool {
-    use objc2::{class, msg_send};
-    let buttons: usize = unsafe { msg_send![class!(NSEvent), pressedMouseButtons] };
-    buttons & 1 != 0
-}
-
-#[cfg(not(target_os = "macos"))]
-fn mouse_button_held() -> bool {
-    false
 }
 
 #[cfg(test)]
@@ -1462,7 +1942,10 @@ mod tests {
             keep: Keep::OneDay,
             ..Prefs::default()
         };
-        let edge = vec![item(Kind::Screenshot, "edge", 24.), item(Kind::Screenshot, "past", 24.001)];
+        let edge = vec![
+            item(Kind::Screenshot, "edge", 24.),
+            item(Kind::Screenshot, "past", 24.001),
+        ];
         assert_eq!(names(&visible(edge, &prefs, NOW)), ["edge"]);
     }
 
@@ -1533,12 +2016,84 @@ mod tests {
     }
 
     #[test]
+    fn hidden_items_do_not_use_up_the_cap() {
+        let many: Vec<_> = (0..MAX_ITEMS + 1)
+            .map(|index| item(Kind::Screenshot, &format!("s{index}"), index as f64 * 0.01))
+            .collect();
+        let hidden: Vec<PathBuf> = many[..MAX_ITEMS].iter().map(|item| item.bundle.clone()).collect();
+        let prefs = Prefs {
+            hidden,
+            ..Prefs::default()
+        };
+        assert_eq!(names(&visible(many, &prefs, NOW)), [format!("s{MAX_ITEMS}")]);
+    }
+
+    #[test]
     fn arrows_step_and_hold_at_the_ends() {
         assert_eq!(step(0, 3, -1), 0);
         assert_eq!(step(0, 3, 1), 1);
         assert_eq!(step(2, 3, 1), 2);
         assert_eq!(step(1, 3, -1), 0);
         assert_eq!(step(0, 0, 1), 0);
+    }
+
+    #[test]
+    fn the_row_scrolls_only_to_keep_the_selection_in_view() {
+        assert_eq!(first_shown(0, 3, 7), 0);
+        assert_eq!(first_shown(0, 7, 7), 1);
+        assert_eq!(first_shown(4, 12, 7), 6);
+        assert_eq!(first_shown(6, 5, 7), 5);
+        assert_eq!(first_shown(2, 2, 0), 2);
+    }
+
+    #[test]
+    fn captions_count_up_in_whole_steps() {
+        let minute = 60_000.;
+        assert_eq!(ago(NOW, NOW), Ago::JustNow);
+        assert_eq!(ago(NOW, NOW + 5. * minute), Ago::JustNow);
+        assert_eq!(ago(NOW, NOW - 59_000.), Ago::JustNow);
+        assert_eq!(ago(NOW, NOW - 7. * minute), Ago::Minutes(7));
+        assert_eq!(ago(NOW, NOW - 59. * minute), Ago::Minutes(59));
+        assert_eq!(ago(NOW, NOW - 60. * minute), Ago::Hours(1));
+        assert_eq!(ago(NOW, NOW - 23.9 * HOUR), Ago::Hours(23));
+        assert_eq!(ago(NOW, NOW - 30. * HOUR), Ago::Yesterday);
+        assert_eq!(ago(NOW, NOW - 72. * HOUR), Ago::Days(3));
+        assert_eq!(Ago::Minutes(7).label(), "7 minutes ago");
+        assert_eq!(Ago::Minutes(1).label(), "1 minute ago");
+        assert_eq!(Ago::Hours(2).label(), "2 hours ago");
+        assert_eq!(Ago::Days(3).label(), "3 days ago");
+    }
+
+    #[test]
+    fn the_band_sits_inset_along_the_top() {
+        let display = Frame {
+            x: 1920.,
+            y: 0.,
+            width: 1512.,
+            height: 982.,
+        };
+        assert_eq!(
+            band_frame(display),
+            Frame {
+                x: 1960.,
+                y: 40.,
+                width: 1432.,
+                height: 240.,
+            }
+        );
+    }
+
+    #[test]
+    fn the_preview_keeps_the_image_shape_and_centres_it() {
+        let display = Frame {
+            x: 0.,
+            y: 0.,
+            width: 1000.,
+            height: 1000.,
+        };
+        let frame = preview_frame(display, 2000., 1000.);
+        assert_eq!((frame.width, frame.height), (800., 400.));
+        assert_eq!((frame.x, frame.y), (100., 300.));
     }
 
     #[test]
@@ -1567,21 +2122,54 @@ mod tests {
     #[test]
     fn only_files_another_app_can_open_drag_out() {
         let shot = item(Kind::Screenshot, "shot", 1.);
-        assert_eq!(shot.drag_file(), Some(shot.path.clone()));
-        assert_eq!(item(Kind::Studio, "studio", 1.).drag_file(), None);
-        assert_eq!(item(Kind::Instant, "missing", 1.).drag_file(), None);
+        assert_eq!(shot.file(), Some(shot.path.clone()));
+        assert_eq!(item(Kind::Studio, "studio", 1.).file(), None);
+        assert_eq!(item(Kind::Instant, "missing", 1.).file(), None);
+    }
+
+    #[test]
+    fn removals_saved_out_of_order_both_stick() {
+        let path = std::env::temp_dir().join(format!(
+            "cap-history-store-{}.json",
+            crate::store::new_uuid_v4()
+        ));
+        std::fs::write(&path, "{}").unwrap();
+        crate::store::set_test_tauri_store_path(Some(path.clone()));
+        let in_window = sample();
+        let first = Path::new("/lib/shot-1h.cap");
+        let second = Path::new("/lib/studio-30h.cap");
+        // The view hid `first` then `second`; the saves land the other way round.
+        assert!(save_hidden(second, &in_window));
+        assert!(save_hidden(first, &in_window));
+        let saved = Prefs::load().hidden;
+        crate::store::set_test_tauri_store_path(None);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(saved.len(), 2);
+        assert!(saved.contains(&first.to_path_buf()));
+        assert!(saved.contains(&second.to_path_buf()));
     }
 
     #[test]
     fn english_strings_read_as_written() {
         let pairs: &[(&str, &str)] = &[
             (tr::capture_history::all(), "All"),
-            (tr::capture_history::clear(), "Clear"),
-            (
-                tr::capture_history::clear_confirm(),
-                "Hide everything from history? Your library keeps it.",
-            ),
+            (tr::capture_history::screenshots(), "Screenshots"),
+            (tr::capture_history::recordings(), "Recordings"),
+            (tr::capture_history::restore(), "Restore"),
+            (tr::capture_history::keep_history(), "Keep History"),
             (tr::capture_history::clear_history(), "Clear History..."),
+            (tr::capture_history::clear_title(), "Clear capture history?"),
+            (
+                tr::capture_history::clear_body(),
+                "Your screenshots and recordings stay in your library.",
+            ),
+            (tr::capture_history::clear_all(), "Clear All"),
+            (tr::capture_history::open_editor(), "Open in Editor..."),
+            (tr::capture_history::pin(), "Pin to the Screen"),
+            (tr::capture_history::preview(), "Preview"),
+            (tr::capture_history::space_key(), "Space"),
+            (tr::capture_history::copy(), "Copy"),
+            (tr::capture_history::remove(), "Remove from History"),
             (tr::capture_history::empty(), "Nothing here yet"),
             (
                 tr::capture_history::empty_hint(),
@@ -1590,11 +2178,11 @@ mod tests {
             (tr::capture_history::off(), "Capture history is off"),
             (
                 tr::capture_history::off_hint(),
-                "Turn it on in Settings, under Capture history.",
+                "Choose how long to keep history from the menu at the top right.",
             ),
-            (tr::capture_history::recordings(), "Recordings"),
-            (tr::capture_history::restore(), "Restore"),
-            (tr::capture_history::screenshots(), "Screenshots"),
+            (tr::capture_history::just_now(), "Just now"),
+            (tr::capture_history::yesterday(), "Yesterday"),
+            (tr::capture_history::tray_item(), "Capture History..."),
             (tr::capture_history::shortcut_label(), "Open capture history"),
             (
                 tr::capture_history::shortcut_effect(),
@@ -1604,7 +2192,6 @@ mod tests {
                 tr::capture_history::shortcut_sentence(),
                 "Open your recent screenshots and recordings.",
             ),
-            (tr::capture_history::tray_item(), "Capture History..."),
             (tr::settings::capture_history::title(), "Capture history"),
             (
                 tr::settings::capture_history::description(),
