@@ -109,6 +109,7 @@ data class StudioProject(
     val background: BackgroundConfiguration = BackgroundConfiguration(),
     val camera: CameraConfiguration = CameraConfiguration(),
     val zoomSegments: List<ZoomSegment> = emptyList(),
+    val captions: CaptionSettings = CaptionSettings(),
 ) {
     val timeline: EditTimeline
         get() = EditTimeline(recording.duration, clips)
