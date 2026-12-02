@@ -9,12 +9,17 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import so.cap.kit.EditRange
+import so.cap.kit.SpeechAnalysis
+import so.cap.kit.SpokenWord
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
+import so.cap.kit.Transcript
 import so.cap.kit.ZoomSegment
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -58,6 +63,46 @@ class StudioProjectsTest {
 
         assertEquals(listOf(newer, older), projects.all().map { it.id })
         assertNull(projects.load(broken))
+    }
+
+    @Test
+    fun aTranscriptIsSavedBesideItsProjectAndGoesWithIt() {
+        val projects = StudioProjects(folder.newFolder("studio"), folder.newFolder("exports"))
+        val id = projects.create().also { projects.save(project(it, 1)) }
+        val other = projects.create().also { projects.save(project(it, 2)) }
+        val analysis =
+            SpeechAnalysis(
+                silences = listOf(EditRange(1.0, 2.0)),
+                transcript =
+                    Transcript(
+                        "whisper.cpp",
+                        "tiny.en-q5_1",
+                        "en",
+                        listOf(SpokenWord("Hello", 0.1, 0.4, 0.9)),
+                    ),
+            )
+
+        projects.saveSpeech(id, analysis)
+        projects.saveSpeech(other, analysis)
+
+        assertEquals(analysis, projects.speech(id))
+        projects.delete(id)
+        assertNull(projects.speech(id))
+        projects.removeAll()
+        assertNull(projects.speech(other))
+        assertFalse(folder.root.resolve("studio").exists())
+    }
+
+    @Test
+    fun aTranscriptFinishingAfterItsProjectWasDeletedIsNotWritten() {
+        val projects = StudioProjects(folder.newFolder("studio"), folder.newFolder("exports"))
+        val id = projects.create().also { projects.save(project(it, 1)) }
+        projects.delete(id)
+
+        assertThrows(java.io.IOException::class.java) {
+            projects.saveSpeech(id, SpeechAnalysis(emptyList()))
+        }
+        assertFalse(projects.directory(id).exists())
     }
 
     @Test
