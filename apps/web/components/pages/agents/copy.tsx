@@ -207,7 +207,7 @@ export const Snippet = ({
 		)}
 	>
 		<div className="flex min-h-11 items-center gap-3 border-b border-[rgba(17,17,17,0.06)] py-1.5 pl-4 pr-1.5">
-			<span className="min-w-0 flex-1 truncate text-[13px] text-[rgba(17,17,17,0.6)]">
+			<span className="min-w-0 flex-1 text-[13px] leading-[1.35] text-[rgba(17,17,17,0.6)]">
 				{title}
 			</span>
 			{actions}
