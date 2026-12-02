@@ -395,6 +395,11 @@ impl Settings {
     }
 }
 
+/// The after-capture choice in `section`, if it has been written.
+pub fn after_capture_in(section: &Map<String, Value>) -> Option<AfterCapture> {
+    AfterCapture::parse(section)
+}
+
 fn first_choice(legacy: Option<PostScreenshotBehaviour>, existing_install: bool) -> AfterCapture {
     if existing_install {
         AfterCapture::from_legacy(legacy)
@@ -689,7 +694,16 @@ mod tests {
         migrate();
         let after = Settings::load().after;
         assert!(after.copy && after.open_editor && !after.show_card);
+        assert_eq!(
+            store::GeneralSettings::load().post_screenshot_behaviour,
+            PostScreenshotBehaviour::CopyAndOpenEditor
+        );
         assert!(set_after_capture(AfterCapture::NEW_INSTALL));
+        assert_eq!(
+            store::GeneralSettings::load().post_screenshot_behaviour,
+            PostScreenshotBehaviour::Save,
+            "the older field follows the new choice"
+        );
         migrate();
         assert_eq!(Settings::load().after, AfterCapture::NEW_INSTALL);
         assert!(apply(Change::Size(0)));
