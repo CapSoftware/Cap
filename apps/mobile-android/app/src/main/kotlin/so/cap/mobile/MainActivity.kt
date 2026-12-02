@@ -50,6 +50,7 @@ import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.Phase
 import so.cap.mobile.app.RecordingCoordinator
+import so.cap.mobile.app.ScreenshotProjects
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.StudioProjects
@@ -168,6 +169,7 @@ class MainActivity : ComponentActivity() {
                             services.recordingCoordinator,
                             services.version,
                             services.studioProjects,
+                            services.screenshotProjects,
                             services.media,
                             services.capture,
                             ::signInWith,
@@ -272,6 +274,7 @@ private fun Root(
     recordings: RecordingCoordinator,
     version: AppVersion,
     studioProjects: StudioProjects,
+    screenshotProjects: ScreenshotProjects,
     mediaClient: OkHttpClient,
     capture: CapturePreferences,
     onProvider: (String) -> Unit,
@@ -302,6 +305,7 @@ private fun Root(
                             signingOut = model.isSigningOut,
                             onSignOut = { model.signOut() },
                             studioProjects = studioProjects,
+                            screenshotProjects = screenshotProjects,
                             mediaClient = mediaClient,
                             capture = capture,
                         )

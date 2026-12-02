@@ -29,8 +29,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -64,6 +68,11 @@ enum class CaptureMode(
         R.drawable.ic_bolt,
     ),
     STUDIO(R.string.recorder_mode_studio, R.string.recorder_mode_studio_short, R.drawable.ic_movie),
+    SCREENSHOT(
+        R.string.recorder_mode_screenshot,
+        R.string.recorder_mode_screenshot_short,
+        R.drawable.ic_screenshot_frame,
+    ),
 }
 
 @Composable
@@ -279,5 +288,26 @@ fun ToggleChip(
             fontWeight = FontWeight.SemiBold,
             color = ink,
         )
+    }
+}
+
+@Composable
+fun DashedPhone(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Box(
+        modifier.size(width = 112.dp, height = 200.dp).drawBehind {
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.35f),
+                cornerRadius = CornerRadius(34.dp.toPx()),
+                style =
+                    Stroke(
+                        width = 2.dp.toPx(),
+                        pathEffect =
+                            PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 7.dp.toPx())),
+                    ),
+            )
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
     }
 }

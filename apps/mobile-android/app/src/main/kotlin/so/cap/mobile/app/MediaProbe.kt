@@ -183,7 +183,7 @@ class MediaProbe(private val resolver: ContentResolver, private val staging: Fil
         }
     }
 
-    private companion object {
+    companion object {
         const val SCREENSHOT_PIXEL_LIMIT = 4096
     }
 }

@@ -97,6 +97,10 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection|microphone|camera" />
         <service
+            android:name=".services.ScreenshotService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+        <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />

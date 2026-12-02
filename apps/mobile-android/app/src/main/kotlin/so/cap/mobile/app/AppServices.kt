@@ -83,6 +83,12 @@ class AppServices(
             context.cacheDir.resolve("exports"),
         )
 
+    val screenshotProjects =
+        ScreenshotProjects(
+            context.noBackupFilesDir.resolve("screenshots"),
+            context.cacheDir.resolve("exports/screenshots"),
+        )
+
     val recordingUploads: RecordingUploads by lazy {
         val origin = environment.baseUrl.toHttpUrl()
         RecordingUploads(
@@ -141,6 +147,7 @@ class AppServices(
             } catch (_: IOException) {}
             recordingUploads.discardAll()
             studioProjects.removeAll()
+            screenshotProjects.removeAll()
             images.memoryCache?.clear()
             imageCache.clear()
         }

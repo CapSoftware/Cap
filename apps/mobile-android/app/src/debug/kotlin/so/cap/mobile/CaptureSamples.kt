@@ -1,5 +1,9 @@
 package so.cap.mobile
 
+import android.graphics.Bitmap
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,13 +30,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.createBitmap
+import so.cap.kit.Annotation
+import so.cap.kit.AnnotationPoint
+import so.cap.kit.AnnotationType
+import so.cap.kit.MaskType
+import so.cap.kit.Rgb
+import so.cap.kit.ScreenshotProject
+import so.cap.kit.Screenshots
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.record.CaptureMode
 import so.cap.mobile.features.record.CaptureModeSwitch
 import so.cap.mobile.features.record.RecordButton
+import so.cap.mobile.features.record.ScreenshotDelay
+import so.cap.mobile.features.record.ScreenshotModePanel
+import so.cap.mobile.features.record.ShutterButton
 import so.cap.mobile.features.record.StudioModePanel
+import so.cap.mobile.features.screenshot.ScreenshotEditorModel
+import so.cap.mobile.features.screenshot.ScreenshotEditorScreen
+import so.cap.mobile.features.screenshot.ScreenshotImages
+import so.cap.mobile.features.screenshot.ScreenshotShareContent
 import so.cap.mobile.features.studio.ExportQuality
 import so.cap.mobile.features.studio.StudioExportContent
 
@@ -41,6 +61,7 @@ fun RecordModeSample(initial: CaptureMode) {
     var mode by remember { mutableStateOf(initial) }
     var camera by remember { mutableStateOf(true) }
     var microphone by remember { mutableStateOf(true) }
+    var delay by remember { mutableStateOf(ScreenshotDelay.THREE) }
     CapTheme(darkTheme = true) {
         Column(
             Modifier.fillMaxSize()
@@ -80,12 +101,163 @@ fun RecordModeSample(initial: CaptureMode) {
                             onToggleMicrophone = { microphone = !microphone },
                             cameraPreview = { SampleCamera(it) },
                         )
+                    CaptureMode.SCREENSHOT ->
+                        ScreenshotModePanel(delay, { delay = it }, onImport = {})
                     CaptureMode.INSTANT -> Unit
                 }
             }
             Box(Modifier.padding(bottom = 24.dp)) {
-                RecordButton(isRecording = false, isBusy = false, enabled = true) {}
+                if (mode == CaptureMode.SCREENSHOT) ShutterButton(isBusy = false, enabled = true) {}
+                else RecordButton(isRecording = false, isBusy = false, enabled = true) {}
             }
+        }
+    }
+}
+
+fun sampleScreenshotBitmap(): Bitmap {
+    val bitmap = createBitmap(1080, 2340)
+    val canvas = android.graphics.Canvas(bitmap)
+    canvas.drawColor(0xFFF7F7FA.toInt())
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    fun card(top: Float, height: Float) {
+        paint.color = 0xFFFFFFFF.toInt()
+        canvas.drawRoundRect(RectF(48f, top, 1032f, top + height), 36f, 36f, paint)
+    }
+    paint.color = 0xFF4785FF.toInt()
+    canvas.drawCircle(96f, 210f, 40f, paint)
+    paint.color = 0xFF000000.toInt()
+    paint.textSize = 60f
+    paint.typeface = Typeface.DEFAULT_BOLD
+    canvas.drawText("Launch plan", 160f, 230f, paint)
+    card(320f, 260f)
+    paint.textSize = 38f
+    paint.typeface = Typeface.DEFAULT
+    paint.color = 0xFF6C6C70.toInt()
+    canvas.drawText("Signed in as sam@example.com", 96f, 400f, paint)
+    paint.color = 0xFF000000.toInt()
+    paint.textSize = 72f
+    paint.typeface = Typeface.DEFAULT_BOLD
+    canvas.drawText("2,481 sign-ups", 96f, 510f, paint)
+    card(630f, 420f)
+    paint.color = 0xFF4785FF.toInt()
+    paint.strokeWidth = 10f
+    paint.style = Paint.Style.STROKE
+    val points = listOf(0.7f, 0.62f, 0.66f, 0.45f, 0.5f, 0.3f, 0.34f, 0.18f)
+    for (index in 1 until points.size) {
+        canvas.drawLine(
+            96f + 888f * (index - 1) / (points.size - 1),
+            660f + 360f * points[index - 1],
+            96f + 888f * index / (points.size - 1),
+            660f + 360f * points[index],
+            paint,
+        )
+    }
+    paint.style = Paint.Style.FILL
+    val accents = listOf(0xFFADC9FF.toInt(), 0xFFFFD60A.toInt(), 0xFFBF5AF2.toInt())
+    for (row in 0 until 7) {
+        val top = 1100f + row * 170f
+        card(top, 140f)
+        paint.color = accents[row % 3]
+        canvas.drawRoundRect(RectF(84f, top + 30f, 164f, top + 110f), 20f, 20f, paint)
+        paint.color = 0xFF1C1C1E.toInt()
+        canvas.drawRoundRect(RectF(200f, top + 40f, 520f + row * 40f, top + 64f), 12f, 12f, paint)
+        paint.color = 0xFFC6C6C8.toInt()
+        canvas.drawRoundRect(RectF(200f, top + 84f, 400f, top + 102f), 9f, 9f, paint)
+    }
+    return bitmap
+}
+
+fun sampleScreenshotProject(): ScreenshotProject =
+    ScreenshotProject(
+        id = "sample",
+        width = 1080,
+        height = 2340,
+        annotations =
+            listOf(
+                Annotation("a", AnnotationType.ARROW, 720.0, 1000.0, -200.0, -280.0),
+                Annotation("b", AnnotationType.RECTANGLE, 70.0, 640.0, 940.0, 400.0),
+                Annotation(
+                    "c",
+                    AnnotationType.MASK,
+                    380.0,
+                    360.0,
+                    560.0,
+                    60.0,
+                    maskType = MaskType.BLUR,
+                ),
+                Annotation(
+                    "d",
+                    AnnotationType.HIGHLIGHT,
+                    84.0,
+                    450.0,
+                    520.0,
+                    80.0,
+                    strokeColor = Screenshots.HIGHLIGHT_COLOR,
+                ),
+                Annotation(
+                    "e",
+                    AnnotationType.TEXT,
+                    520.0,
+                    1060.0,
+                    0.0,
+                    0.0,
+                    strokeColor = Rgb(0xFF, 0x3B, 0x30),
+                    strokeWidth = 12.0,
+                    text = "Up 18% this week",
+                ),
+                Annotation(
+                    "f",
+                    AnnotationType.DRAW,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    strokeColor = Rgb(0x34, 0xC7, 0x59),
+                    points =
+                        (0..20).map {
+                            AnnotationPoint(
+                                150.0 + it * 22,
+                                1270.0 + 18 * kotlin.math.sin(it / 2.0),
+                            )
+                        },
+                ),
+            ),
+    )
+
+@Composable
+fun ScreenshotEditorSample(tool: ScreenshotEditorModel.Tool) {
+    val images = remember { ScreenshotImages.of(sampleScreenshotBitmap()) }
+    val model =
+        remember(tool) {
+            ScreenshotEditorModel(sampleScreenshotProject(), {}).also {
+                it.choose(tool)
+                if (tool == ScreenshotEditorModel.Tool.SELECT)
+                    it.tap(AnnotationPoint(500.0, 840.0), 10.0)
+            }
+        }
+    ScreenshotEditorScreen(model, images, onClose = {}, onDone = {})
+}
+
+@Composable
+fun ScreenshotShareSample() {
+    val bitmap = remember { sampleScreenshotBitmap().asImageBitmap() }
+    CapTheme(darkTheme = true) {
+        Box(
+            Modifier.fillMaxSize().background(Color.Black),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            ScreenshotShareContent(
+                bitmap,
+                onCopy = {},
+                onShare = {},
+                onSave = {},
+                onUpload = {},
+                modifier =
+                    Modifier.clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .background(Color(0xFF1C1C1E))
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(top = 16.dp, bottom = 16.dp),
+            )
         }
     }
 }

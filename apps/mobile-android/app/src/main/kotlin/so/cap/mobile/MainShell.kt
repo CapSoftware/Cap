@@ -64,6 +64,7 @@ import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.RecordingCoordinator
+import so.cap.mobile.app.ScreenshotProjects
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.UploadCenter
@@ -86,6 +87,7 @@ import so.cap.mobile.features.home.isLargeWindow
 import so.cap.mobile.features.home.openCap
 import so.cap.mobile.features.home.openFromLibrary
 import so.cap.mobile.features.record.RecordScreen
+import so.cap.mobile.features.screenshot.ScreenshotRoute
 import so.cap.mobile.features.settings.DeleteAccountScreen
 import so.cap.mobile.features.settings.NotificationSettingsScreen
 import so.cap.mobile.features.settings.OrganizationScreen
@@ -93,6 +95,8 @@ import so.cap.mobile.features.settings.ProfileScreen
 import so.cap.mobile.features.settings.SettingsDestination
 import so.cap.mobile.features.settings.SettingsScreen
 import so.cap.mobile.features.studio.StudioRoute
+import so.cap.mobile.services.ScreenshotService
+import so.cap.mobile.services.ScreenshotState
 import so.cap.mobile.services.StudioAssembly
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
@@ -112,6 +116,8 @@ sealed interface Route : NavKey {
         Route
 
     @Serializable data class Studio(val id: String) : Route
+
+    @Serializable data class Screenshot(val id: String) : Route
 
     @Serializable data class Folder(val id: String, val name: String, val spaceId: String?) : Route
 
@@ -144,6 +150,7 @@ fun MainShell(
     signingOut: Boolean,
     onSignOut: () -> Unit,
     studioProjects: StudioProjects,
+    screenshotProjects: ScreenshotProjects,
     mediaClient: OkHttpClient,
     capture: CapturePreferences,
 ) {
@@ -159,6 +166,16 @@ fun MainShell(
         tab = AppTab.Caps
         if (capsStack.lastOrNull() != Route.Studio(saved.projectId)) {
             capsStack.add(Route.Studio(saved.projectId))
+        }
+    }
+    val screenshot by ScreenshotService.current.collectAsState()
+    LaunchedEffect(screenshot) {
+        val captured = screenshot as? ScreenshotState.Captured ?: return@LaunchedEffect
+        ScreenshotService.opened(captured.id)
+        recorderOpen = false
+        tab = AppTab.Caps
+        if (capsStack.lastOrNull() != Route.Screenshot(captured.id)) {
+            capsStack.add(Route.Screenshot(captured.id))
         }
     }
     val scope = rememberCoroutineScope()
@@ -395,6 +412,15 @@ fun MainShell(
                                 onClose = { backStack.remove(route) },
                             )
                         }
+                        entry<Route.Screenshot> { route ->
+                            ScreenshotRoute(
+                                id = route.id,
+                                projects = screenshotProjects,
+                                uploads = uploads,
+                                toasts = session.toasts,
+                                onClose = { backStack.remove(route) },
+                            )
+                        }
                         entry<Route.Edit> { route ->
                             val id = checkNotNull(CapId.parse(route.id))
                             val state =
@@ -511,11 +537,17 @@ fun MainShell(
                 folderId = recorderFolderId,
                 capture = capture,
                 studioProjects = studioProjects,
+                screenshotProjects = screenshotProjects,
                 onClose = leaveRecorder,
                 onOpenStudio = { id ->
                     recorderOpen = false
                     tab = AppTab.Caps
                     capsStack.add(Route.Studio(id))
+                },
+                onOpenScreenshot = { id ->
+                    recorderOpen = false
+                    tab = AppTab.Caps
+                    capsStack.add(Route.Screenshot(id))
                 },
                 onOpenCap = { id ->
                     leaveRecorder()

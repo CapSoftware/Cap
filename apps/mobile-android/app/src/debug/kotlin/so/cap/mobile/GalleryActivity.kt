@@ -79,6 +79,7 @@ import so.cap.mobile.designsystem.TonalButton
 import so.cap.mobile.designsystem.shimmering
 import so.cap.mobile.features.analytics.TrendCard
 import so.cap.mobile.features.record.CaptureMode
+import so.cap.mobile.features.screenshot.ScreenshotEditorModel
 import so.cap.mobile.features.studio.StudioEditorModel
 
 class GalleryActivity : ComponentActivity() {
@@ -157,8 +158,25 @@ enum class GallerySection(
     Skeletons("Skeleton", content = { SkeletonSamples() }),
     Charts("Trend chart", content = { ChartSamples() }),
     RecordStudio("Record, Studio mode", true, { RecordModeSample(CaptureMode.STUDIO) }),
+    RecordScreenshot("Record, Screenshot mode", true, { RecordModeSample(CaptureMode.SCREENSHOT) }),
     StudioExport("Studio export", true, { StudioExportSample(null) }),
     StudioExporting("Studio exporting", true, { StudioExportSample(0.62f) }),
+    ScreenshotEditor(
+        "Screenshot editor",
+        true,
+        { ScreenshotEditorSample(ScreenshotEditorModel.Tool.SELECT) },
+    ),
+    ScreenshotArrow(
+        "Screenshot editor, arrow",
+        true,
+        { ScreenshotEditorSample(ScreenshotEditorModel.Tool.ARROW) },
+    ),
+    ScreenshotStyle(
+        "Screenshot editor, style",
+        true,
+        { ScreenshotEditorSample(ScreenshotEditorModel.Tool.STYLE) },
+    ),
+    ScreenshotShare("Screenshot share", true, { ScreenshotShareSample() }),
     StudioClips("Studio editor, clips", true, { StudioEditorSample(StudioEditorModel.Tool.CLIPS) }),
     StudioBackground(
         "Studio editor, background",
