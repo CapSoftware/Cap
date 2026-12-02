@@ -4094,7 +4094,7 @@ impl OverlayWindow {
         if self.screenshot_aids(cx) {
             root = root.children(self.render_capture_aids(window, cx));
         }
-        if crop.is_none() && !interacting {
+        if crop.is_none() && !interacting && !shot {
             root = root.child(self.render_selection_hint(hint_started, window, cx));
         }
         // The reference draws nothing but the wash and the size while an

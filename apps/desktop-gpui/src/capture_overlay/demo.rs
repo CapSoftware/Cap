@@ -55,6 +55,7 @@ async fn listen(cx: &mut AsyncApp) {
         return;
     };
     let trigger = std::path::PathBuf::from(trigger);
+    cx.update(crate::app_windows::hide_main_window);
     loop {
         pause(cx, 4).await;
         let Ok(kind) = std::fs::read_to_string(&trigger) else {
