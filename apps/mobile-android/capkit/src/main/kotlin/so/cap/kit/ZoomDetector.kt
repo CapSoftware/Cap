@@ -237,7 +237,11 @@ class ZoomDetector {
             return Break(before.time, after.time)
         }
         val visible = (0 until limit).sumOf { rows[it] }
-        if (visible > width * limit * TRANSITION_SHARE) {
+        val spread =
+            visible > width * limit * PAGE_SHARE &&
+                box.bottom - box.top + 1 >= limit * PAGE_SPAN &&
+                box.right - box.left + 1 >= width * PAGE_SPAN
+        if (visible > width * limit * TRANSITION_SHARE || spread) {
             keyboardTop = null
             return Break(before.time, after.time, settling = true)
         }
@@ -396,11 +400,13 @@ class ZoomDetector {
         const val BAND_GAP = 0.06
         const val MIN_BAND = 0.2
         const val MAX_BAND = 0.35
-        const val BAND_COVERAGE = 0.9
+        const val BAND_COVERAGE = 0.8
         const val MIN_SCROLL = 0.15
         const val MIN_PROFILE_ERROR = 2.0
         const val SCROLL_RATIO = 0.3
         const val TRANSITION_SHARE = 0.4
+        const val PAGE_SPAN = 0.75
+        const val PAGE_SHARE = 0.08
         const val MERGE_GAP = 1.5
         const val NEAR = 0.05
         const val MAX_PLACES = 4

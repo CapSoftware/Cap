@@ -278,6 +278,89 @@ class ZoomDetectorTest {
     }
 
     @Test
+    fun theSuggestionStripOfAKeyboardWithGapsBetweenItsKeysSuggestsNoZoom() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 1.0)
+        for (column in 0 until 9) {
+            screen.fill(1 + column * 9, 106, 8, 6, 110)
+            for (row in 0 until 4) screen.fill(1 + column * 9, KEY_TOP + row * 20, 8, 16, 110)
+        }
+        detector.hold(screen, 1.0, 2.0)
+        var time = 2.0
+        repeat(8) { index ->
+            screen.fill(30 + index * 5, 107, 4, 4, 30)
+            detector.add(screen.frame(time))
+            time += STEP
+        }
+        detector.hold(screen, time, 7.0)
+
+        assertEquals(emptyList<ZoomSegment>(), detector.suggestions(7.0))
+    }
+
+    @Test
+    fun aPageRedrawnAcrossTheScreenSettlesBeforeAZoom() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 1.0)
+        for (y in
+            listOf(
+                20,
+                31,
+                41,
+                52,
+                62,
+                73,
+                83,
+                94,
+                104,
+                115,
+                125,
+                136,
+                146,
+                157,
+                167,
+                178,
+                188,
+            )) screen.fill(4, y, 82, 2, 120)
+        detector.hold(screen, 1.0, 1.2)
+        var time = 1.2
+        repeat(6) { index ->
+            screen.fill(12 + index * 6, 64, 4, 8, 30)
+            detector.add(screen.frame(time))
+            time += STEP
+        }
+        detector.hold(screen, time, 6.0)
+
+        assertEquals(emptyList<ZoomSegment>(), detector.suggestions(6.0))
+    }
+
+    @Test
+    fun resultsRedrawnThinlyAcrossTheScreenDoNotInterruptTyping() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 1.0)
+        var time = 1.0
+        repeat(10) { index ->
+            screen.fill(12 + index * 6, 63, 4, 8, 30)
+            if (index == 4) {
+                listOf(20, 31, 41, 52, 83, 94, 104, 115, 125, 136, 146, 157, 167, 178, 188)
+                    .forEachIndexed { line, y ->
+                        screen.fill(if (line % 2 == 0) 4 else 46, y, 40, 1, 120)
+                    }
+            }
+            detector.add(screen.frame(time))
+            time += STEP
+        }
+        detector.hold(screen, time, 7.0)
+
+        val suggestions = detector.suggestions(7.0)
+
+        assertEquals(1, suggestions.size)
+        assertTrue("${suggestions.single().end}", suggestions.single().end >= time)
+    }
+
+    @Test
     fun twoChangesAloneSuggestNoZoom() {
         val screen = Screen()
         val detector = ZoomDetector()
