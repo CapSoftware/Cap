@@ -222,6 +222,17 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-rs = "0.2.4"
+# Capture Text: Windows' on-device OCR (`src/text_capture/engine_windows.rs`).
+# The same `windows` the recording crates already build; these lines only add
+# the OCR, imaging and stream bindings to it.
+windows = { version = "0.60", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+] }
 raw-window-handle = "0.6"
 same-file = "1.0.6"
 scap-cpal = { path = "../../crates/scap-cpal" }

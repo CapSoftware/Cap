@@ -124,6 +124,7 @@ mod style_presets;
 mod target_overlay;
 mod target_thumbnails;
 mod teleprompter_window;
+mod text_capture;
 mod theme;
 mod transcript;
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
