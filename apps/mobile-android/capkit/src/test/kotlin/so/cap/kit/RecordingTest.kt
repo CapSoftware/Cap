@@ -940,12 +940,12 @@ class RecordingUploadTest {
             val uploads = world.uploads(process)
             uploads.begin(recording)
             uploads.events.first { it is RecordingUploadEvent.Created }
-            for (index in 0..1) write(uploads, recording.id, video(index))
+            write(uploads, recording.id, video(0))
             process.cancel()
 
             val relaunched = world.uploads(backgroundScope)
             assertEquals("cap_rec", relaunched.job(recording.id)?.capId)
-            assertEquals(emptyList<RecordedSegment>(), relaunched.job(recording.id)?.segments)
+            assertEquals(listOf(0), relaunched.job(recording.id)?.segments?.map { it.index })
             relaunched.resumeAll()
             assertNull(relaunched.job(recording.id))
             assertFalse(File(world.root, recording.id).exists())
@@ -954,6 +954,29 @@ class RecordingUploadTest {
                 world.api.requests.filter { it.method == "DELETE" }.map { it.path },
             )
             assertTrue(world.completed.isEmpty())
+        }
+    }
+
+    @Test
+    fun aSegmentFinishedJustBeforeACrashIsKept() = runTest {
+        world().use { world ->
+            val recording = recording(hasAudio = false)
+            val process = world.process(backgroundScope)
+            val uploads = world.uploads(process)
+            uploads.begin(recording)
+            uploads.events.first { it is RecordingUploadEvent.Created }
+            for (index in 0..1) write(uploads, recording.id, video(index))
+            process.cancel()
+
+            val relaunched = world.uploads(backgroundScope)
+            assertEquals(listOf(0, 1), relaunched.job(recording.id)?.segments?.map { it.index })
+            relaunched.resumeAll()
+            relaunched.events.first { it is RecordingUploadEvent.Completed }
+            val completion: RecordingCompletion =
+                CapJson.json.decodeFromJsonElement(world.completed.single())
+            assertEquals(2.0, completion.durationSeconds, 0.0)
+            assertEquals(listOf(1), completion.videoSegments.map { it.index })
+            assertTrue(world.api.requests.none { it.method == "DELETE" })
         }
     }
 

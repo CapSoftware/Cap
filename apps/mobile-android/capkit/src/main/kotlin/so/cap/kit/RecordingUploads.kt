@@ -84,7 +84,7 @@ class RecordingUploads(
             val others = job.segments.filter { it.subpath != segment.subpath }
             saved[jobId] = job.copy(segments = others + segment)
         }
-        schedulePersist(jobId)
+        persistNow(jobId)
         pump(jobId)
     }
 
