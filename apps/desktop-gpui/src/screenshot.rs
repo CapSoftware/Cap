@@ -136,7 +136,8 @@ async fn capture_and_write(target: ScreenCaptureTarget) -> anyhow::Result<PathBu
         .await
         .context("capturing the screenshot")?;
 
-    crate::app_sounds::AppSound::Notification.play();
+    crate::screenshot_output::play_capture_sound();
+    let capture_info = crate::screenshot_output::capture_info(&target);
 
     let base = crate::library::screenshots_dir();
     std::fs::create_dir_all(&base)
@@ -192,6 +193,7 @@ async fn capture_and_write(target: ScreenCaptureTarget) -> anyhow::Result<PathBu
         alpha: 0,
     };
     config.background.shadow = 0.0;
+    crate::screenshot_output::prepare_capture(&bundle, &capture_info, &mut config);
     config
         .write(&bundle)
         .map_err(|e| anyhow!("saving screenshot project config: {e}"))?;
