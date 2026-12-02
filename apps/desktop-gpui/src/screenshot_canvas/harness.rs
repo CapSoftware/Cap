@@ -91,7 +91,6 @@ impl ScreenshotEditorWindow {
         cx.spawn_in(window, async move |this, cx| {
             for step in steps {
                 cx.background_executor().timer(STEP_GAP).await;
-                // Wait out a reload before the next step.
                 for _ in 0..40 {
                     let busy = this
                         .update(cx, |this, _| this.canvas.reloading || this.canvas.output.busy)
@@ -196,7 +195,6 @@ impl ScreenshotEditorWindow {
 }
 
 impl super::crop_mode::CropMode {
-    /// Grow 20% right and 10% down with a white fill: the live example's drag.
     pub(crate) fn harness_expand(&mut self) {
         let rect = self.rect();
         let grown = IRect::new(

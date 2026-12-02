@@ -1,22 +1,14 @@
-//! The background tool's model: alignment, the ratio menu, swatches and the
-//! saved presets. It maps onto the project's own background config
-//! (`source`, `padding`, `rounding`, `shadow`, `display_position`,
-//! `aspect_ratio`); inset lives on `background.inset` and is applied to the
-//! source pixels by the canvas pipeline.
 
 use cap_project::{AspectRatio, BackgroundSource, ProjectConfiguration, XY};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Store section holding the presets (`{"presets": [...], "default": name}`).
 pub const PRESETS_SECTION: &str = "screenshot_background_presets";
 const PRESETS_KEY: &str = "presets";
 const DEFAULT_KEY: &str = "default";
 
-/// The inset slider's range, in source pixels.
 pub const MAX_INSET: u32 = 200;
 
-/// One cell of the 3 x 3 alignment grid. `col`/`row` are 0, 1 or 2.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Alignment {
     pub col: u8,
@@ -34,10 +26,6 @@ impl Alignment {
         f64::from(index.min(2)) / 2.
     }
 
-    /// The renderer's `display_position` for this cell. The display can only
-    /// move where the ratio left room beyond the padding: `content_offset` is
-    /// where the centred content sits in an `output` sized frame, and the
-    /// padding is the smaller of its two offsets (one axis is always flush).
     pub fn display_position(
         self,
         output: (f64, f64),
@@ -57,7 +45,6 @@ impl Alignment {
         ))
     }
 
-    /// Back from a stored position: which side of centre each axis sits on.
     pub fn from_position(position: Option<&XY<f64>>) -> Self {
         let Some(position) = position else {
             return Self::CENTER;
@@ -78,7 +65,6 @@ impl Alignment {
     }
 }
 
-/// The ratio popup: Auto, then what the renderer can draw.
 pub const RATIOS: [Option<AspectRatio>; 6] = [
     None,
     Some(AspectRatio::Square),
@@ -110,8 +96,6 @@ pub fn ratio_index(ratio: &Option<AspectRatio>) -> usize {
         .unwrap_or(0)
 }
 
-/// Plain colours: two rows of nine, the last cell of row one transparent and
-/// of row two the custom colour wheel (drawn by the panel).
 pub const PLAIN_COLORS: [[u8; 3]; 16] = [
     [0, 0, 0],
     [255, 255, 255],
@@ -121,7 +105,6 @@ pub const PLAIN_COLORS: [[u8; 3]; 16] = [
     [52, 199, 89],
     [10, 132, 255],
     [142, 68, 230],
-    // Row two: lighter tints.
     [99, 99, 102],
     [229, 229, 234],
     [255, 160, 152],
@@ -132,14 +115,10 @@ pub const PLAIN_COLORS: [[u8; 3]; 16] = [
     [204, 170, 245],
 ];
 
-/// The Blurred row: the screenshot itself behind the screenshot, at three
-/// blur strengths.
 pub const BLUR_LEVELS: [f64; 3] = [30., 60., 100.];
 
-/// How many gradients show before "Show more".
 pub const GRADIENTS_COLLAPSED: usize = 10;
 
-/// What a preset captures: the background and the style sliders.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundPreset {
@@ -174,9 +153,6 @@ impl BackgroundPreset {
         }
     }
 
-    /// Put the preset on `config`. Alignment needs the rendered layout, so
-    /// the caller re-derives `display_position` from [`Self::alignment`];
-    /// without a layout (a new capture) the content stays centred.
     pub fn apply(&self, config: &mut ProjectConfiguration) {
         let background = &mut config.background;
         background.source = self.source.clone();
@@ -190,7 +166,6 @@ impl BackgroundPreset {
     }
 }
 
-/// The saved presets and which one is the default.
 #[derive(Clone, Debug, Default)]
 pub struct Presets {
     pub presets: Vec<BackgroundPreset>,
@@ -241,7 +216,6 @@ impl Presets {
         self.presets.iter().find(|preset| preset.name == name)
     }
 
-    /// Add or replace by name.
     pub fn upsert(&mut self, preset: BackgroundPreset) {
         match self.presets.iter_mut().find(|p| p.name == preset.name) {
             Some(existing) => *existing = preset,
@@ -256,7 +230,6 @@ impl Presets {
         }
     }
 
-    /// "Preset 1", "Preset 2", ... -- the first free one.
     pub fn next_name(&self, base: &str) -> String {
         (1..)
             .map(|n| format!("{base} {n}"))
@@ -265,8 +238,6 @@ impl Presets {
     }
 }
 
-/// For the screenshot output settings: the saved presets' names, so its
-/// "Background preset" menu can offer them.
 #[allow(dead_code)]
 pub fn preset_names() -> Vec<String> {
     Presets::load()
@@ -276,8 +247,6 @@ pub fn preset_names() -> Vec<String> {
         .collect()
 }
 
-/// For the capture path: put the named preset on a new screenshot's config.
-/// Returns false when no preset has that name.
 #[allow(dead_code)]
 pub fn apply_named_preset(name: &str, config: &mut ProjectConfiguration) -> bool {
     match Presets::load().find(name) {
@@ -304,11 +273,8 @@ mod tests {
 
     #[test]
     fn alignment_moves_only_into_the_room_the_ratio_left() {
-        // A 1000x500 frame, padding 50 (the flush axis), content centred with
-        // 200 px either side horizontally: 150 px of slack.
         let left = Alignment { col: 0, row: 1 };
         let position = left.display_position((1000., 500.), (200., 50.)).unwrap();
-        // The content moves 150 left: centre goes from 0.5 to 0.35.
         assert!((position.x - 0.35).abs() < 1e-9, "{position:?}");
         assert!((position.y - 0.5).abs() < 1e-9);
         let bottom_right = Alignment { col: 2, row: 2 };
@@ -316,7 +282,6 @@ mod tests {
             .display_position((1000., 500.), (200., 50.))
             .unwrap();
         assert!((position.x - 0.65).abs() < 1e-9);
-        // No vertical slack, so no vertical move.
         assert!((position.y - 0.5).abs() < 1e-9);
         assert_eq!(Alignment::from_position(Some(&position)).col, 2);
     }

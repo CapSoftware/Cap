@@ -1,7 +1,3 @@
-//! Combining images: Add screenshot (take a new one, or choose a file), a
-//! file dropped on the editor, and moving the added image to any side. Each
-//! added image is copied into the bundle and placed in the canvas edit; the
-//! canvas grows to hold it.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -14,8 +10,7 @@ use crate::i18n::tr;
 use crate::screenshot_editor::ScreenshotEditorWindow;
 use crate::ui;
 
-/// How long a "Take Screenshot" waits for its capture.
-const PENDING_CAPTURE_TTL: Duration = Duration::from_secs(300);
+const PENDING_CAPTURE_TTL: Duration = Duration::from_secs(120);
 const IMAGE_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 
 pub fn add_menu_items() -> Vec<ui::MenuItem> {
@@ -47,7 +42,6 @@ fn side_label(side: Side) -> &'static str {
     }
 }
 
-/// The next free `layer-N.png` in the bundle.
 pub fn next_layer_name(bundle: &Path, taken: &[CanvasLayer]) -> String {
     (1..)
         .map(|n| format!("layer-{n}.png"))
@@ -55,7 +49,6 @@ pub fn next_layer_name(bundle: &Path, taken: &[CanvasLayer]) -> String {
         .unwrap_or_else(|| "layer.png".into())
 }
 
-/// Decode `source` and write it into the bundle as PNG. Returns its size.
 fn import_layer(source: &Path, dest: &Path) -> Result<(u32, u32), String> {
     let image = cap_gpui_kernels::codec::open_image(source)
         .map_err(|error| format!("Could not open the image: {error}"))?
@@ -68,7 +61,6 @@ fn import_layer(source: &Path, dest: &Path) -> Result<(u32, u32), String> {
     Ok((width, height))
 }
 
-/// A "Take Screenshot" in flight: the editor its capture belongs to.
 struct PendingCapture {
     bundle: PathBuf,
     started: Instant,
@@ -76,10 +68,18 @@ struct PendingCapture {
 
 impl Global for PendingCapture {}
 
-/// Called first thing when a capture finishes: if an editor asked for it,
-/// the image goes into that editor instead of becoming its own screenshot.
-pub fn claim_capture(png: &Path, cx: &mut App) -> bool {
+pub fn cancel_pending_capture(cx: &mut App) {
+    if cx.has_global::<PendingCapture>() {
+        cx.remove_global::<PendingCapture>();
+    }
+}
+
+pub fn claim_capture(png: Option<&Path>, cx: &mut App) -> bool {
     let Some(pending) = cx.try_global::<PendingCapture>() else {
+        return false;
+    };
+    let Some(png) = png else {
+        cx.remove_global::<PendingCapture>();
         return false;
     };
     let bundle = pending.bundle.clone();
@@ -145,7 +145,6 @@ impl ScreenshotEditorWindow {
         self.apply_canvas_edit(next, false, window, cx);
     }
 
-    /// Take a new area screenshot and add it to this one.
     pub(crate) fn add_image_from_capture(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.canvas.reloading {
             return;
@@ -182,7 +181,6 @@ impl ScreenshotEditorWindow {
         .detach();
     }
 
-    /// Files dropped on the editor: the first image becomes a new layer.
     pub(crate) fn add_dropped_files(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = paths.iter().find(|path| {
             path.extension()
@@ -194,8 +192,6 @@ impl ScreenshotEditorWindow {
         self.add_image_layer(path.clone(), None, window, cx);
     }
 
-    /// Copy `source` into the bundle and place it below everything else.
-    /// `remove_after` is a capture bundle made only to carry the image.
     pub(crate) fn add_image_layer(
         &mut self,
         source: PathBuf,
@@ -203,12 +199,13 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.canvas.reloading || self.canvas.crop.is_some() {
+        if self.canvas.reloading || self.canvas.importing || self.canvas.crop.is_some() {
             return;
         }
         let Some(info) = self.canvas.info.clone() else {
             return;
         };
+        self.canvas.importing = true;
         let bundle = self.bundle.clone();
         let name = next_layer_name(&bundle, &info.edit.layers);
         cx.spawn_in(window, async move |this, cx| {
@@ -217,7 +214,8 @@ impl ScreenshotEditorWindow {
                 .background_executor()
                 .spawn(async move {
                     let size = import_layer(&source, &dest);
-                    if let Some(capture) = remove_after
+                    if size.is_ok()
+                        && let Some(capture) = remove_after
                         && let Err(error) = crate::library::delete_screenshot(&capture)
                     {
                         tracing::warn!("removing the capture after combining failed: {error}");
@@ -226,6 +224,7 @@ impl ScreenshotEditorWindow {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
+                this.canvas.importing = false;
                 crate::app_windows::refresh_screenshot_surfaces(cx);
                 let size = match imported {
                     Ok(size) => size,

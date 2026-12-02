@@ -1,5 +1,3 @@
-//! "Automatically expand canvas": when an annotation is drawn past the
-//! image, grow the canvas so it fits. Off by default.
 
 use std::hash::{Hash, Hasher};
 
@@ -23,7 +21,6 @@ pub fn signature(list: &[Annotation]) -> u64 {
     hasher.finish()
 }
 
-/// The frame-space box every annotation covers, strokes included.
 pub fn annotations_bounds(list: &[Annotation]) -> Option<(f64, f64, f64, f64)> {
     let mut bounds: Option<(f64, f64, f64, f64)> = None;
     for annotation in list {
@@ -44,8 +41,6 @@ pub fn annotations_bounds(list: &[Annotation]) -> Option<(f64, f64, f64, f64)> {
     bounds
 }
 
-/// How far `bounds` reaches past `content` on each side (left, top, right,
-/// bottom), in frame pixels; zero where it stays inside.
 pub fn overflow(content: (f64, f64, f64, f64), bounds: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
     (
         (content.0 - bounds.0).max(0.),
@@ -55,7 +50,6 @@ pub fn overflow(content: (f64, f64, f64, f64), bounds: (f64, f64, f64, f64)) -> 
     )
 }
 
-/// Grow `rect` by an overflow given in source pixels.
 pub fn grown(rect: IRect, by: (u32, u32, u32, u32)) -> IRect {
     IRect::new(
         rect.x - i64::from(by.0),
@@ -66,8 +60,6 @@ pub fn grown(rect: IRect, by: (u32, u32, u32, u32)) -> IRect {
 }
 
 impl ScreenshotEditorWindow {
-    /// From the render tick: expand when the setting is on and the last
-    /// change left an annotation outside the image.
     pub(crate) fn auto_expand_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.canvas.settings.auto_expand_canvas
             || self.annotation_state.gesture_active()
@@ -83,7 +75,6 @@ impl ScreenshotEditorWindow {
         let (Some(info), Some(image_size)) = (self.canvas.info.clone(), self.image_size) else {
             return;
         };
-        // Only the plain case: the content rect is the crop, unscaled.
         if info.edit.resize.is_some() || info.edit.auto_balance || info.inset != 0 {
             return;
         }

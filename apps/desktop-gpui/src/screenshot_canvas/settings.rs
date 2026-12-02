@@ -1,5 +1,3 @@
-//! The screenshot editor's own settings: its store section and the
-//! "Screenshot editor" block on the Screenshots settings page.
 
 use gpui::{AnyElement, Context, IntoElement as _};
 use serde_json::{Map, Value};
@@ -17,16 +15,11 @@ const SNAP_TO_EDGES: &str = "snapToEdges";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EditorSettings {
-    /// Reopen the background tool if it was open when the last editor closed.
     pub remember_background_tool: bool,
-    /// The remembered state itself.
     pub background_tool_open: bool,
-    /// Grow the canvas so annotations drawn past the edge still fit.
     pub auto_expand_canvas: bool,
     pub always_on_top: bool,
-    /// Keep the Dock icon while an editor is open (macOS).
     pub show_dock_icon: bool,
-    /// Crop & Resize: snap the crop to the image's edges.
     pub snap_to_edges: bool,
 }
 
@@ -81,13 +74,11 @@ impl EditorSettings {
         });
     }
 
-    /// Whether a new editor opens with the background tool showing.
     pub fn opens_background_tool(&self) -> bool {
         self.remember_background_tool && self.background_tool_open
     }
 }
 
-/// Load, change and save off the UI thread.
 pub fn update(change: impl FnOnce(&mut EditorSettings) + Send + 'static, cx: &gpui::App) {
     cx.background_executor()
         .spawn(async move {
@@ -128,7 +119,6 @@ impl Field {
     }
 }
 
-/// The settings block, appended to the Screenshots page.
 pub fn section(view: &SettingsWindow, cx: &mut Context<SettingsWindow>) -> Option<AnyElement> {
     let current = EditorSettings::load();
     let row = |id: &'static str,

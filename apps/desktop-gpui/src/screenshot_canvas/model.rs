@@ -13,17 +13,11 @@ use std::path::{Path, PathBuf};
 use image::{Rgba, RgbaImage, imageops};
 use serde::{Deserialize, Serialize};
 
-/// The sidecar beside `original.png`.
 pub const SIDECAR_FILE: &str = "canvas-edit.json";
-/// The renderer's own ceiling for a source (`screenshot_editor::MAX_DIMENSION`).
 pub const MAX_CANVAS: u32 = 16_384;
 const SIDECAR_VERSION: u32 = 1;
 
-// ---------------------------------------------------------------------------
-// Geometry
-// ---------------------------------------------------------------------------
 
-/// An integer rect that may start left of or above the origin.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IRect {
     pub x: i64,
@@ -62,15 +56,11 @@ impl IRect {
         Self::new(x, y, (right - x) as u32, (bottom - y) as u32)
     }
 
-    /// Whether the rect reaches past `size` on any side.
     pub fn expands(&self, size: (u32, u32)) -> bool {
         self.x < 0 || self.y < 0 || self.right() > i64::from(size.0) || self.bottom() > i64::from(size.1)
     }
 }
 
-/// A 2D affine map, `p' = (a*x + c*y + tx, b*x + d*y + ty)`. Every canvas
-/// operation is one, so the editor can carry annotations across an edit and
-/// keep them on the same pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Affine {
     pub a: f64,
@@ -114,7 +104,6 @@ impl Affine {
         )
     }
 
-    /// `self` after `first`: `then(first, self)(p) = self(first(p))`.
     pub fn after(&self, first: &Self) -> Self {
         Self {
             a: self.a * first.a + self.c * first.b,
@@ -146,7 +135,6 @@ impl Affine {
     }
 }
 
-/// Size after `quarter_turns` clockwise turns.
 pub fn turned_size(size: (u32, u32), quarter_turns: u8) -> (u32, u32) {
     if quarter_turns % 2 == 1 {
         (size.1, size.0)
@@ -155,7 +143,6 @@ pub fn turned_size(size: (u32, u32), quarter_turns: u8) -> (u32, u32) {
     }
 }
 
-/// The map a turn then a flip applies to a `size` canvas (edge coordinates).
 pub fn orient_affine(size: (u32, u32), quarter_turns: u8, flip_h: bool, flip_v: bool) -> Affine {
     let (w, h) = (f64::from(size.0), f64::from(size.1));
     let turn = match quarter_turns % 4 {
@@ -206,12 +193,7 @@ pub fn orient_affine(size: (u32, u32), quarter_turns: u8, flip_h: bool, flip_v: 
     flip.after(&turn)
 }
 
-// ---------------------------------------------------------------------------
-// The sidecar
-// ---------------------------------------------------------------------------
 
-/// One added image, stored in the bundle as `file`, placed in the original
-/// image's own pixel space (the original sits at 0,0).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CanvasLayer {
@@ -220,13 +202,11 @@ pub struct CanvasLayer {
     pub y: i64,
 }
 
-/// What fills canvas the crop reaches past the image.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum CanvasFill {
     #[default]
     Transparent,
-    /// The image's own edge colour.
     Auto,
     White,
     Gray,
@@ -237,7 +217,6 @@ pub enum CanvasFill {
 }
 
 impl CanvasFill {
-    /// The fill menu's fixed rows, in order; Custom Color is the last row.
     pub const MENU: [CanvasFill; 5] = [
         CanvasFill::Transparent,
         CanvasFill::Auto,
@@ -257,7 +236,6 @@ impl CanvasFill {
         }
     }
 
-    /// A swatch colour for the menu; Auto has none until there is an image.
     pub fn swatch(self) -> Option<[u8; 4]> {
         match self {
             Self::Transparent | Self::Auto => None,
@@ -266,8 +244,6 @@ impl CanvasFill {
     }
 }
 
-/// `canvas-edit.json`. Every field defaults to "no change", and an all-default
-/// edit is never written, so a bundle without the file is the identity.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CanvasEdit {
@@ -276,17 +252,13 @@ pub struct CanvasEdit {
     pub quarter_turns: u8,
     pub flip_horizontal: bool,
     pub flip_vertical: bool,
-    /// In the turned and flipped canvas; may reach past it.
     pub crop: Option<IRect>,
     pub fill: CanvasFill,
-    /// The output size after the crop.
     pub resize: Option<(u32, u32)>,
-    /// The background tool's Auto-balance: even margins around the content.
     pub auto_balance: bool,
 }
 
 impl CanvasEdit {
-    /// No pixel changes (the fill only matters with a crop).
     pub fn is_identity(&self) -> bool {
         self.layers.is_empty()
             && self.quarter_turns % 4 == 0
@@ -297,8 +269,6 @@ impl CanvasEdit {
             && !self.auto_balance
     }
 
-    /// The geometry half: what Crop & Resize edits and Revert undoes. Layers
-    /// and auto-balance belong to other tools.
     pub fn without_geometry(&self) -> Self {
         Self {
             layers: self.layers.clone(),
@@ -353,7 +323,6 @@ impl CanvasEdit {
     }
 }
 
-/// A plain file name inside the bundle: no separators, no parent hops.
 pub fn is_bundle_file_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
@@ -362,26 +331,18 @@ pub fn is_bundle_file_name(name: &str) -> bool {
         && !name.starts_with('.')
 }
 
-// ---------------------------------------------------------------------------
-// The pipeline
-// ---------------------------------------------------------------------------
 
-/// Where every layer sits: the union of the original and the added images.
 pub fn composed_bounds(original: (u32, u32), layers: &[((u32, u32), i64, i64)]) -> IRect {
     layers.iter().fold(IRect::of_size(original), |bounds, (size, x, y)| {
         bounds.union(&IRect::new(*x, *y, size.0, size.1))
     })
 }
 
-/// The pipeline's result: the pixels, and the map from the original image's
-/// space to them.
 pub struct CanvasOutput {
     pub image: RgbaImage,
     pub transform: Affine,
 }
 
-/// The size and map of an edit without touching pixels, for everything but
-/// auto-balance (whose offset depends on the content).
 pub fn plan(original: (u32, u32), layers: &[((u32, u32), i64, i64)], edit: &CanvasEdit, inset: u32) -> ((u32, u32), Affine) {
     let bounds = composed_bounds(original, layers);
     let mut transform = Affine::translate(-bounds.x as f64, -bounds.y as f64);
@@ -415,8 +376,6 @@ pub fn plan(original: (u32, u32), layers: &[((u32, u32), i64, i64)], edit: &Canv
     (size, transform)
 }
 
-/// Run the whole edit. `layers` are the added images already decoded, in
-/// sidecar order with their positions.
 pub fn render(
     original: RgbaImage,
     layers: &[(RgbaImage, i64, i64)],
@@ -508,16 +467,12 @@ pub fn render(
     Ok(CanvasOutput { image, transform })
 }
 
-/// Cut `rect` out of `image`; whatever it reaches past the image is `fill`.
 pub fn crop_or_expand(image: &RgbaImage, rect: IRect, fill: Rgba<u8>) -> RgbaImage {
     let mut out = RgbaImage::from_pixel(rect.width.max(1), rect.height.max(1), fill);
     imageops::replace(&mut out, image, -rect.x, -rect.y);
     out
 }
 
-/// The colour that owns the image's border: the most common edge pixel,
-/// bucketed so JPEG-ish noise still votes together. Transparent for an empty
-/// image.
 pub fn edge_color(image: &RgbaImage) -> Rgba<u8> {
     let (w, h) = image.dimensions();
     if w == 0 || h == 0 {
@@ -557,7 +512,6 @@ fn differs(a: &Rgba<u8>, b: &Rgba<u8>) -> bool {
         .any(|(x, y)| x.abs_diff(*y) > 24)
 }
 
-/// The content's bounding box: every pixel that is not the edge colour.
 pub fn content_bounds(image: &RgbaImage, background: Rgba<u8>) -> Option<IRect> {
     let (w, h) = image.dimensions();
     let (mut left, mut top, mut right, mut bottom) = (w, h, 0u32, 0u32);
@@ -573,8 +527,6 @@ pub fn content_bounds(image: &RgbaImage, background: Rgba<u8>) -> Option<IRect> 
         .then(|| IRect::new(i64::from(left), i64::from(top), right - left, bottom - top))
 }
 
-/// Even margins: the content box grown by its smallest margin on every side.
-/// Returns the new image and where the old image's origin moved to.
 pub fn auto_balance(image: &RgbaImage) -> Option<(RgbaImage, (i64, i64))> {
     let background = edge_color(image);
     let content = content_bounds(image, background)?;
@@ -585,7 +537,6 @@ pub fn auto_balance(image: &RgbaImage) -> Option<(RgbaImage, (i64, i64))> {
     Some((crop_or_expand(image, rect, background), (-rect.x, -rect.y)))
 }
 
-/// The rect Auto-balance cuts: `content` plus its smallest margin all round.
 pub fn balanced_rect(size: (u32, u32), content: IRect) -> IRect {
     let margins = [
         content.x,
@@ -602,11 +553,7 @@ pub fn balanced_rect(size: (u32, u32), content: IRect) -> IRect {
     )
 }
 
-// ---------------------------------------------------------------------------
-// Crop maths
-// ---------------------------------------------------------------------------
 
-/// The ratio menu's rows (`Custom Ratio`, `Freeform`, then the fixed ones).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CropRatio {
     Freeform,
@@ -617,7 +564,6 @@ pub enum CropRatio {
 impl CropRatio {
     pub const PRESETS: [(u32, u32); 6] = [(1, 1), (5, 4), (7, 5), (4, 3), (3, 2), (16, 9)];
 
-    /// Width over height, or `None` for Freeform.
     pub fn value(self, original: (u32, u32)) -> Option<f64> {
         match self {
             Self::Freeform => None,
@@ -627,8 +573,6 @@ impl CropRatio {
     }
 }
 
-/// The largest rect of `ratio` that fits in `rect`, centred in it -- what
-/// picking a ratio does to the current crop.
 pub fn fit_ratio(rect: IRect, ratio: f64) -> IRect {
     if ratio <= 0. || !ratio.is_finite() {
         return rect;
@@ -649,7 +593,6 @@ pub fn fit_ratio(rect: IRect, ratio: f64) -> IRect {
     )
 }
 
-/// A crop handle: which edges it moves. Corners move two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Handle {
     pub left: bool,
@@ -683,7 +626,6 @@ impl Handle {
         (self.left || self.right) && (self.top || self.bottom)
     }
 
-    /// Where the handle sits on `rect`, as fractions (0, 0.5 or 1).
     pub fn anchor(self) -> (f64, f64) {
         let x = if self.left {
             0.
@@ -703,21 +645,22 @@ impl Handle {
     }
 }
 
-/// What a crop drag may do.
 #[derive(Clone, Copy, Debug)]
 pub struct DragRules {
-    /// Width over height to hold, if any.
     pub ratio: Option<f64>,
-    /// The image the crop snaps to, when snapping is on.
     pub snap_to: Option<(u32, u32)>,
-    /// Snap distance, in image pixels.
     pub snap_distance: f64,
-    /// How far past the image the crop may reach, per side, in pixels.
     pub max_expand: (u32, u32),
     pub image: (u32, u32),
 }
 
 const MIN_CROP: f64 = 8.;
+
+/// `clamp` that tolerates `lo > hi` (a crop already smaller than the minimum),
+/// where it keeps `hi`.
+fn bounded(value: f64, lo: f64, hi: f64) -> f64 {
+    value.max(lo).min(hi)
+}
 
 fn snap(value: f64, targets: &[f64], distance: f64) -> f64 {
     targets
@@ -728,9 +671,6 @@ fn snap(value: f64, targets: &[f64], distance: f64) -> f64 {
         .unwrap_or(value)
 }
 
-/// Move `handle` of `start` by `delta` image pixels. Dragging outward past
-/// the image expands the canvas (up to `max_expand`); a ratio holds by
-/// following the dominant axis; edges snap to the image's edges.
 pub fn drag_handle(start: IRect, handle: Handle, delta: (f64, f64), rules: DragRules) -> IRect {
     let (iw, ih) = (f64::from(rules.image.0), f64::from(rules.image.1));
     let min_x = -f64::from(rules.max_expand.0);
@@ -742,18 +682,20 @@ pub fn drag_handle(start: IRect, handle: Handle, delta: (f64, f64), rules: DragR
     let mut top = start.y as f64;
     let mut right = start.right() as f64;
     let mut bottom = start.bottom() as f64;
+    let min_w = MIN_CROP.min(f64::from(rules.image.0)).max(1.);
+    let min_h = MIN_CROP.min(f64::from(rules.image.1)).max(1.);
 
     if handle.left {
-        left = (left + delta.0).clamp(min_x, right - MIN_CROP);
+        left = bounded(left + delta.0, min_x, right - min_w);
     }
     if handle.right {
-        right = (right + delta.0).clamp(left + MIN_CROP, max_x);
+        right = bounded(right + delta.0, left + min_w, max_x).max(left + min_w);
     }
     if handle.top {
-        top = (top + delta.1).clamp(min_y, bottom - MIN_CROP);
+        top = bounded(top + delta.1, min_y, bottom - min_h);
     }
     if handle.bottom {
-        bottom = (bottom + delta.1).clamp(top + MIN_CROP, max_y);
+        bottom = bounded(bottom + delta.1, top + min_h, max_y).max(top + min_h);
     }
 
     if let Some((sw, sh)) = rules.snap_to {
@@ -778,9 +720,6 @@ pub fn drag_handle(start: IRect, handle: Handle, delta: (f64, f64), rules: DragR
         let height = bottom - top;
         let horizontal = handle.left || handle.right;
         let vertical = handle.top || handle.bottom;
-        // A corner keeps the smaller of the two boxes, so it never leaves the
-        // area the pointer allowed; an edge drives its own axis and grows the
-        // other one about the centre, as far as the area allows.
         let drive_width = if handle.is_corner() {
             (width / ratio) <= height
         } else {
@@ -845,7 +784,6 @@ pub fn drag_handle(start: IRect, handle: Handle, delta: (f64, f64), rules: DragR
     IRect::new(left.round() as i64, top.round() as i64, width, height)
 }
 
-/// Move the whole crop, kept inside the image plus its expansion margin.
 pub fn move_crop(start: IRect, delta: (f64, f64), rules: DragRules) -> IRect {
     let min_x = -i64::from(rules.max_expand.0);
     let min_y = -i64::from(rules.max_expand.1);
@@ -866,7 +804,6 @@ pub fn move_crop(start: IRect, delta: (f64, f64), rules: DragRules) -> IRect {
     )
 }
 
-/// Turning the canvas carries the crop with it.
 pub fn turn_rect(rect: IRect, canvas: (u32, u32), clockwise: bool) -> IRect {
     let (w, h) = (i64::from(canvas.0), i64::from(canvas.1));
     if clockwise {
@@ -876,7 +813,6 @@ pub fn turn_rect(rect: IRect, canvas: (u32, u32), clockwise: bool) -> IRect {
     }
 }
 
-/// Flipping the canvas mirrors the crop.
 pub fn flip_rect(rect: IRect, canvas: (u32, u32), horizontal: bool) -> IRect {
     if horizontal {
         IRect::new(i64::from(canvas.0) - rect.right(), rect.y, rect.width, rect.height)
@@ -885,7 +821,6 @@ pub fn flip_rect(rect: IRect, canvas: (u32, u32), horizontal: bool) -> IRect {
     }
 }
 
-/// Resize keeping the aspect: the other side from one typed side.
 pub fn locked_size(from: (u32, u32), width: Option<u32>, height: Option<u32>) -> (u32, u32) {
     let aspect = f64::from(from.0.max(1)) / f64::from(from.1.max(1));
     match (width, height) {
@@ -895,11 +830,7 @@ pub fn locked_size(from: (u32, u32), width: Option<u32>, height: Option<u32>) ->
     }
 }
 
-// ---------------------------------------------------------------------------
-// Combining images
-// ---------------------------------------------------------------------------
 
-/// Which side of the existing canvas an added image goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Top,
@@ -912,11 +843,8 @@ impl Side {
     pub const ALL: [Side; 4] = [Side::Top, Side::Bottom, Side::Left, Side::Right];
 }
 
-/// The gap between combined images, in pixels of the original.
 pub const COMBINE_GAP: i64 = 0;
 
-/// Where an image of `size` goes against `bounds` on `side`, centred along
-/// that side.
 pub fn place_beside(bounds: IRect, size: (u32, u32), side: Side) -> (i64, i64) {
     let (w, h) = (i64::from(size.0), i64::from(size.1));
     let centre_x = bounds.x + (i64::from(bounds.width) - w) / 2;
@@ -929,7 +857,6 @@ pub fn place_beside(bounds: IRect, size: (u32, u32), side: Side) -> (i64, i64) {
     }
 }
 
-/// Move the last added layer to `side` of everything else.
 pub fn move_last_layer(
     original: (u32, u32),
     layer_sizes: &[(u32, u32)],
@@ -1015,7 +942,6 @@ mod tests {
         std::fs::write(CanvasEdit::path(dir.path()), b"{not json").unwrap();
         assert!(CanvasEdit::load(dir.path()).is_identity());
 
-        // Saving the identity removes the file again.
         CanvasEdit::default().save(dir.path()).unwrap();
         assert!(!CanvasEdit::path(dir.path()).exists());
     }
@@ -1033,7 +959,6 @@ mod tests {
 
     #[test]
     fn dragging_a_handle_outward_expands_the_canvas_with_the_fill() {
-        // The live example: a 600 wide image dragged to 700.
         let image = solid(600, 300, [200, 0, 0, 255]);
         let rules = DragRules {
             ratio: None,
@@ -1086,7 +1011,6 @@ mod tests {
 
     #[test]
     fn rotate_and_flip_turn_the_pixels_and_the_map_agrees() {
-        // A 3x2 image with a marker at the top-left pixel.
         let mut image = solid(3, 2, [0, 0, 0, 255]);
         image.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
         for turns in 0..4u8 {
@@ -1099,7 +1023,6 @@ mod tests {
                 };
                 let out = render(image.clone(), &[], &edit, 0).unwrap();
                 assert_eq!(out.image.dimensions(), turned_size((3, 2), turns));
-                // The marker pixel's centre maps to the red pixel's centre.
                 let (x, y) = out.transform.apply((0.5, 0.5));
                 let pixel = out.image.get_pixel(x.floor() as u32, y.floor() as u32);
                 assert_eq!(pixel.0, [255, 0, 0, 255], "turns {turns} flip {flip_h} {flip_v}");
@@ -1148,11 +1071,8 @@ mod tests {
         assert_eq!(CropRatio::Freeform.value((600, 300)), None);
         assert_eq!(CropRatio::Original.value((600, 300)), Some(2.));
         assert_eq!(CropRatio::Fixed(16, 9).value((1, 1)), Some(16. / 9.));
-        // A square crop of a 600x300 image is centred, full height.
         assert_eq!(fit_ratio(IRect::of_size((600, 300)), 1.), IRect::new(150, 0, 300, 300));
-        // A wide ratio on a tall rect keeps the width.
         assert_eq!(fit_ratio(IRect::of_size((300, 600)), 3. / 2.), IRect::new(0, 200, 300, 200));
-        // The live menu's presets, in order.
         assert_eq!(
             CropRatio::PRESETS,
             [(1, 1), (5, 4), (7, 5), (4, 3), (3, 2), (16, 9)]
@@ -1206,6 +1126,26 @@ mod tests {
         assert_eq!(drag_handle(start, left, (-500., 0.), rules).x, -50);
         let moved = move_crop(IRect::new(0, 0, 50, 50), (1000., -1000.), rules);
         assert_eq!((moved.x, moved.y), (100, -50));
+    }
+
+    #[test]
+    fn a_tiny_image_can_be_cropped_without_panicking() {
+        let rules = DragRules {
+            ratio: Some(1.),
+            snap_to: Some((3, 2)),
+            snap_distance: 8.,
+            max_expand: (3, 2),
+            image: (3, 2),
+        };
+        let start = IRect::of_size((3, 2));
+        for handle in Handle::ALL {
+            for delta in [(-50., -50.), (50., 50.), (1., -1.)] {
+                let rect = drag_handle(start, handle, delta, rules);
+                assert!(rect.width >= 1 && rect.height >= 1, "{handle:?} {delta:?} {rect:?}");
+            }
+        }
+        let moved = move_crop(IRect::new(0, 0, 3, 2), (10., 10.), rules);
+        assert!(moved.width == 3);
     }
 
     #[test]
@@ -1272,7 +1212,6 @@ mod tests {
     #[test]
     fn inset_pads_with_the_edge_colour_and_auto_balance_evens_the_margins() {
         let mut image = solid(100, 60, [250, 250, 250, 255]);
-        // Content from x 10..50, y 20..40: margins 10, 20, 50, 20.
         for x in 10..50 {
             for y in 20..40 {
                 image.put_pixel(x, y, Rgba([0, 0, 0, 255]));
@@ -1288,7 +1227,6 @@ mod tests {
         let out = render(image.clone(), &[], &edit, 8).unwrap();
         assert_eq!(out.image.dimensions(), (60 + 16, 40 + 16));
         assert_eq!(out.image.get_pixel(0, 0).0, [250, 250, 250, 255]);
-        // The content's first pixel lands at margin 10 + inset 8.
         let (x, y) = out.transform.apply((10., 20.));
         assert!(close((x, y), (18., 18.)));
         assert_eq!(out.image.get_pixel(18, 18).0, [0, 0, 0, 255]);

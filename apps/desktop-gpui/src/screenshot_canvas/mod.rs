@@ -1,8 +1,3 @@
-//! The screenshot editor's canvas and output layer: Crop & Resize mode, the
-//! background tool panel, combining images, zoom, the bottom bar (Drag Me,
-//! Share, Pin, Copy, Upload), Save and Save as, and the editor window
-//! settings. Kept beside `screenshot_editor.rs` so that file only carries the
-//! hooks.
 
 mod apply;
 pub mod background;
@@ -25,7 +20,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
-use cap_project::ProjectConfiguration;
 use gpui::{Bounds, Context, Pixels, Window};
 
 use crate::screenshot_editor::ScreenshotEditorWindow;
@@ -34,12 +28,7 @@ use model::{Affine, CanvasEdit};
 
 pub(crate) type BoundsCell = Rc<Cell<Option<Bounds<Pixels>>>>;
 
-// ---------------------------------------------------------------------------
-// The source hook
-// ---------------------------------------------------------------------------
 
-/// What the last source load of a bundle did: the sizes it started from and
-/// where the original's pixels ended up.
 #[derive(Clone, Debug)]
 pub struct CanvasInfo {
     pub edit: CanvasEdit,
@@ -54,7 +43,6 @@ fn infos() -> &'static Mutex<HashMap<PathBuf, CanvasInfo>> {
     INFOS.get_or_init(Default::default)
 }
 
-/// The info [`apply_canvas`] recorded for `bundle`.
 pub fn canvas_info(bundle: &Path) -> Option<CanvasInfo> {
     infos()
         .lock()
@@ -63,16 +51,13 @@ pub fn canvas_info(bundle: &Path) -> Option<CanvasInfo> {
         .cloned()
 }
 
-/// Called by `screenshot_editor::load_source` on the decoded `original.png`:
-/// run the bundle's canvas edit and the background inset. A bundle with no
-/// `canvas-edit.json` and no inset gets its image back untouched.
 pub fn apply_canvas(
     bundle: &Path,
     image: image::DynamicImage,
-    config: &ProjectConfiguration,
+    inset: u32,
 ) -> Result<image::DynamicImage, String> {
     let mut edit = CanvasEdit::load(bundle);
-    let inset = config.background.inset.min(background::MAX_INSET);
+    let inset = inset.min(background::MAX_INSET);
     let original = (image.width(), image.height());
 
     if edit.is_identity() && inset == 0 {
@@ -89,8 +74,6 @@ pub fn apply_canvas(
         return Ok(image);
     }
 
-    // An added image that has gone missing is dropped rather than failing
-    // the whole screenshot.
     let mut layers = Vec::new();
     edit.layers.retain(|layer| {
         match cap_gpui_kernels::codec::open_image(&bundle.join(&layer.file)) {
@@ -126,11 +109,7 @@ fn record(bundle: &Path, info: CanvasInfo) {
         .insert(bundle.to_path_buf(), info);
 }
 
-// ---------------------------------------------------------------------------
-// Window state
-// ---------------------------------------------------------------------------
 
-/// The canvas layer's own menus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CanvasMenu {
     Zoom,
@@ -143,7 +122,6 @@ pub(crate) enum CanvasMenu {
     MoveImage,
 }
 
-/// Where the canvas layer's menus and popovers hang from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum CanvasAnchor {
     Zoom,
@@ -173,9 +151,7 @@ impl CanvasAnchor {
     ];
 }
 
-/// Everything the canvas layer keeps on the editor window.
 pub struct CanvasUi {
-    /// The edit and sizes behind the source the renderer has now.
     pub(crate) info: Option<CanvasInfo>,
     pub(crate) crop: Option<crop_mode::CropMode>,
     pub(crate) background_open: bool,
@@ -183,20 +159,16 @@ pub struct CanvasUi {
     pub(crate) panel: background_panel::PanelState,
     pub(crate) menu: Option<(CanvasMenu, ui::MenuState)>,
     pub(crate) anchors: HashMap<CanvasAnchor, BoundsCell>,
-    /// Space is down: a press on the preview pans instead of drawing.
     pub(crate) space_held: bool,
-    /// A source reload is running; canvas actions wait for it.
     pub(crate) reloading: bool,
+    pub(crate) importing: bool,
     pub(crate) reload_task: Option<gpui::Task<()>>,
-    /// Bumped by every renderer start; an older frame pump stops.
     pub(crate) renderer_generation: u64,
-    /// The annotation list the auto-expand check last saw.
     pub(crate) expand_checked: Option<u64>,
+    pub(crate) edit_states: Vec<(u64, CanvasEdit)>,
     pub(crate) output: output::OutputState,
     pub(crate) settings: settings::EditorSettings,
     pub(crate) presets: background::Presets,
-    /// The pinch of last-applied window settings, so a settings change only
-    /// touches what moved.
     pub(crate) applied_on_top: Option<bool>,
 }
 
@@ -207,7 +179,7 @@ impl CanvasUi {
             info: None,
             crop: None,
             background_open: settings.opens_background_tool(),
-            gradients_expanded: false,
+            gradients_expanded: true,
             panel: background_panel::PanelState::default(),
             menu: None,
             anchors: CanvasAnchor::ALL
@@ -216,9 +188,11 @@ impl CanvasUi {
                 .collect(),
             space_held: false,
             reloading: false,
+            importing: false,
             reload_task: None,
             renderer_generation: 0,
             expand_checked: None,
+            edit_states: Vec::new(),
             output: output::OutputState::default(),
             settings,
             presets: background::Presets::load(),
@@ -241,8 +215,6 @@ impl Default for CanvasUi {
     }
 }
 
-/// A trigger wrapped so its painted bounds land in `cell` -- what menus and
-/// popovers anchor against.
 pub(crate) fn anchored(cell: BoundsCell, child: impl gpui::IntoElement) -> gpui::AnyElement {
     use gpui::{IntoElement as _, ParentElement as _, Styled as _, canvas, div};
     div()
@@ -258,9 +230,10 @@ pub(crate) fn anchored(cell: BoundsCell, child: impl gpui::IntoElement) -> gpui:
 }
 
 impl ScreenshotEditorWindow {
-    /// `set_loaded`'s hook: pick up what the source load did.
     pub(crate) fn canvas_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.canvas.info = canvas_info(&self.bundle);
+        self.canvas.edit_states.clear();
+        self.remember_canvas_state();
         self.canvas.panel.alignment =
             background::Alignment::from_position(self.project.background.display_position.as_ref());
         self.canvas.panel.align_state = None;
@@ -271,8 +244,6 @@ impl ScreenshotEditorWindow {
         self.start_canvas_harness(window, cx);
     }
 
-    /// Keys the canvas layer owns. Runs before the editor's own handler;
-    /// true means handled.
     pub(crate) fn canvas_key_down(
         &mut self,
         event: &gpui::KeyDownEvent,
@@ -307,7 +278,10 @@ impl ScreenshotEditorWindow {
         }
 
         if self.canvas.crop.is_some() {
-            return self.crop_mode_key_down(key, modifiers, window, cx);
+            // Crop & Resize is modal: undo, delete or save underneath it would
+            // act on the committed image the user cannot see.
+            self.crop_mode_key_down(key, modifiers, window, cx);
+            return true;
         }
 
         if key == "space" && !command {
@@ -383,8 +357,6 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    /// The canvas edit leaves see-through areas (combined images, or a crop
-    /// expanded with a transparent fill).
     pub(crate) fn canvas_has_transparent_gaps(&self) -> bool {
         self.canvas.info.as_ref().is_some_and(|info| {
             let expanded = info.edit.fill == model::CanvasFill::Transparent
@@ -395,7 +367,6 @@ impl ScreenshotEditorWindow {
         })
     }
 
-    /// The preview's press hook: with Space held, a left press pans.
     pub(crate) fn canvas_wants_pan(&self, event: &gpui::MouseDownEvent) -> bool {
         self.canvas.space_held && event.button == gpui::MouseButton::Left
     }
@@ -413,7 +384,6 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    // -- Menus ------------------------------------------------------------------
 
     pub(crate) fn toggle_canvas_menu(
         &mut self,
@@ -432,7 +402,6 @@ impl ScreenshotEditorWindow {
         let state = match self.canvas.anchor_bounds(anchor) {
             Some(bounds) => {
                 let mut state = ui::MenuState::anchored(bounds, &items);
-                // Menus on the bottom bar open upward.
                 if matches!(menu, CanvasMenu::Zoom | CanvasMenu::MoveImage) {
                     let height = gpui::px(items.len() as f32 * 24. + 10.);
                     state.origin = gpui::point(bounds.origin.x, bounds.origin.y - height - gpui::px(4.));

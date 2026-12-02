@@ -136,6 +136,12 @@ pub(crate) fn bundle_image_path(bundle: &Path) -> Option<PathBuf> {
 /// Read `original.png` (or the first PNG in the bundle), the recording meta
 /// and the project config -- the disk half of `create_standalone_instance`.
 pub fn load_source(bundle: &Path) -> Result<LoadedSource, String> {
+    load_source_with_inset(bundle, None)
+}
+
+/// [`load_source`], with the background inset taken from the caller instead
+/// of the saved config (an inset edit reloads before its debounced save).
+pub fn load_source_with_inset(bundle: &Path, inset: Option<u32>) -> Result<LoadedSource, String> {
     let image_path = bundle_image_path(bundle)
         .ok_or_else(|| tr::screenshot_editor::error::no_image(bundle.display()))?;
 
@@ -153,9 +159,11 @@ pub fn load_source(bundle: &Path) -> Result<LoadedSource, String> {
         }
     };
     let config = ProjectConfiguration::load(bundle).unwrap_or_default();
-    // Crop & Resize, combined images and the background inset
-    // (`canvas-edit.json`); a bundle without them comes back untouched.
-    let image = crate::screenshot_canvas::apply_canvas(bundle, image, &config)?;
+    let image = crate::screenshot_canvas::apply_canvas(
+        bundle,
+        image,
+        inset.unwrap_or(config.background.inset),
+    )?;
     let (width, height) = (image.width(), image.height());
 
     Ok(LoadedSource {
@@ -990,8 +998,6 @@ pub struct ScreenshotEditorWindow {
     next_toast: u64,
     toast_tasks: HashMap<u64, gpui::Task<()>>,
     pub(crate) focus: gpui::FocusHandle,
-    /// Crop & Resize, the background tool, combining, zoom and output
-    /// ([`crate::screenshot_canvas`]).
     pub(crate) canvas: crate::screenshot_canvas::CanvasUi,
 }
 
@@ -1162,8 +1168,6 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    /// A canvas edit restarted the renderer on new pixels: take its channels
-    /// and the new source size, keep the project and history.
     fn renderer_restarted(
         &mut self,
         loaded: LoadedScreenshot,
@@ -1338,6 +1342,7 @@ impl ScreenshotEditorWindow {
         self.publish();
         self.schedule_save(window, cx);
         self.refresh_mask_overlays(window, cx);
+        self.canvas_history_applied(window, cx);
         cx.notify();
     }
 
@@ -1934,7 +1939,7 @@ impl ScreenshotEditorWindow {
     ) {
         // The image surface hands the press to the annotation layer first; a
         // press it does not want falls through to the pan, which is what
-        // `onBackgroundMouseDown` does over there. Space held pans instead.
+        // `onBackgroundMouseDown` does over there.
         if event.button == MouseButton::Left
             && !self.canvas_wants_pan(event)
             && self.annotation_mouse_down(event, window, cx)
@@ -2928,8 +2933,6 @@ impl ScreenshotEditorWindow {
             .child(self.render_annotation_tools(cx))
             .child(divider(&theme, 24.))
             .children(
-                // Background, padding, corners and shadow live in the
-                // background panel now (B).
                 [Popover::Border].map(|popover| {
                     let button = ui::EditorButton::plain(&theme, popover.id())
                         .left_icon(popover.icon())
@@ -3186,7 +3189,7 @@ impl ScreenshotEditorWindow {
 
     // -- Popovers ---------------------------------------------------------------
 
-    fn slider(
+    pub(crate) fn slider(
         &self,
         slider: StyleSlider,
         width: Option<Pixels>,
@@ -4575,8 +4578,6 @@ impl Render for ScreenshotEditorWindow {
             return root.child(self.render_skeleton(window));
         }
 
-        // Crop & Resize swaps the toolbar and the canvas; the background
-        // panel and the bottom bar belong to the canvas layer.
         let crop_mode = self.canvas.crop.is_some();
         root.on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
             this.add_dropped_files(paths.paths(), window, cx);
@@ -4940,7 +4941,6 @@ pub fn load_screenshot_project(
     .detach();
 }
 
-/// Start the render loop on `source` and pump its frames into the window.
 /// `restart` keeps the window's project and history (a canvas edit changed
 /// the pixels underneath); a newer start ends this one's frame pump.
 pub(crate) async fn run_renderer(

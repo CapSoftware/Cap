@@ -389,8 +389,6 @@ mod tests {
         include_str!("screenshot_annotations.rs"),
         // The crop overlay's own ratio glyph.
         include_str!("screenshot_crop.rs"),
-        // The screenshot editor's canvas layer: crop mode, background panel,
-        // bottom bar.
         include_str!("screenshot_canvas/crop_mode.rs"),
         include_str!("screenshot_canvas/background_panel.rs"),
         include_str!("screenshot_canvas/bottom_bar.rs"),

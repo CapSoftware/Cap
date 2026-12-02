@@ -4708,10 +4708,10 @@ crop = "Crop"
 custom_ratio = "Custom Ratio"
 fill = "Fill color"
 flip_horizontal = "Flip Horizontal"
-flip_vertical = "Flip Vertical"
 freeform = "Freeform"
 height = "Height"
-image_size = { text = "Image size: {width} × {height} px", context = "{width} and {height} are pixel sizes." }
+image_size = { text = "{width} × {height} px", context = "{width} and {height} are pixel sizes." }
+image_size_label = "Image size:"
 keeps_ratio = "Width and height keep the image's proportions."
 original_ratio = "Original Ratio"
 original_size = "Original"

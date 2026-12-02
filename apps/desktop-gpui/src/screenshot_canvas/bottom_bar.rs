@@ -1,6 +1,3 @@
-//! The bottom bar: zoom on the left, Drag Me in the middle, Share, Pin, Copy
-//! and Upload on the right. While cropping it carries Snap to edges and
-//! Revert to Original instead. Empty space drags the window.
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
@@ -16,10 +13,11 @@ use crate::ui;
 
 pub(crate) const BOTTOM_BAR_HEIGHT: f32 = 52.;
 
-/// The zoom menu's fixed percentages (actual pixels).
 pub const ZOOM_PRESETS: [f32; 4] = [0.5, 1., 2., 4.];
-/// How far one Zoom In / Zoom Out step goes.
 pub const ZOOM_STEP: f32 = 1.25;
+/// The highest fit-relative zoom the presets may ask for. A huge image fitted
+/// small on a 2x display needs more than the wheel's own limit to reach 400%.
+const MAX_PRESET_ZOOM: f32 = 64.;
 
 pub fn zoom_menu_items() -> Vec<ui::MenuItem> {
     let mut items = vec![
@@ -38,8 +36,6 @@ pub fn zoom_menu_items() -> Vec<ui::MenuItem> {
     items
 }
 
-/// The zoom that shows the frame at `actual` (1 = one image pixel per screen
-/// pixel), given the preview's fit scale and the display's scale factor.
 pub fn zoom_for_actual(actual: f32, fit_scale: f32, scale_factor: f32) -> f32 {
     if fit_scale <= 0. || scale_factor <= 0. {
         return 1.;
@@ -47,7 +43,6 @@ pub fn zoom_for_actual(actual: f32, fit_scale: f32, scale_factor: f32) -> f32 {
     actual / (fit_scale * scale_factor)
 }
 
-/// The percentage the zoom button shows.
 pub fn actual_percent(zoom: f32, fit_scale: f32, scale_factor: f32) -> i32 {
     (zoom * fit_scale * scale_factor * 100.).round() as i32
 }
@@ -59,7 +54,7 @@ impl ScreenshotEditorWindow {
         } else {
             self.zoom / ZOOM_STEP
         };
-        let next = Self::clamp_zoom(next);
+        let next = next.clamp(0.1, MAX_PRESET_ZOOM.max(self.zoom));
         let centre = self
             .preview_geometry()
             .map(|geometry| (geometry.size.0 / 2., geometry.size.1 / 2.))
@@ -77,7 +72,8 @@ impl ScreenshotEditorWindow {
         let Some(geometry) = self.preview_geometry() else {
             return;
         };
-        self.zoom = Self::clamp_zoom(zoom_for_actual(actual, geometry.fit_scale, window.scale_factor()));
+        self.zoom = zoom_for_actual(actual, geometry.fit_scale, window.scale_factor())
+            .clamp(0.1, MAX_PRESET_ZOOM);
         self.pan = (0., 0.);
         cx.notify();
     }
@@ -107,8 +103,10 @@ impl ScreenshotEditorWindow {
             ui::EditorButton::plain(&theme, "screenshot-canvas-zoom")
                 .label(format!("{percent}%"))
                 .right_icon("icons/chevron-down.svg")
-                .icon_size(px(14.))
-                .width(px(84.))
+                .right_icon_end(true)
+                .icon_size(px(12.))
+                .width(px(72.))
+                .height(px(28.))
                 .pressed(self.canvas.menu.as_ref().is_some_and(|(menu, _)| *menu == CanvasMenu::Zoom))
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
@@ -116,9 +114,10 @@ impl ScreenshotEditorWindow {
                 })),
         );
 
-        let (middle, right) = match self.render_crop_bottom(cx) {
-            Some((snap, revert)) => (Some(snap), revert.into_iter().collect::<Vec<_>>()),
+        let (left_extra, middle, right) = match self.render_crop_bottom(cx) {
+            Some((snap, revert)) => (Some(snap), None, revert.into_iter().collect::<Vec<_>>()),
             None => (
+                None,
                 cfg!(target_os = "macos").then(|| self.render_drag_me(cx)),
                 self.render_output_buttons(cx),
             ),
@@ -138,7 +137,6 @@ impl ScreenshotEditorWindow {
             .border_t_1()
             .border_color(theme.gray_3)
             .bg(if theme.is_dark() { theme.gray_2 } else { theme.gray_1 })
-            // Empty bar drags the window.
             .child(
                 div()
                     .id("screenshot-canvas-bottom-drag")
@@ -153,7 +151,14 @@ impl ScreenshotEditorWindow {
                         }
                     }),
             )
-            .child(div().flex().items_center().child(zoom_button))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(20.))
+                    .child(zoom_button)
+                    .children(left_extra),
+            )
             .child(
                 div()
                     .absolute()
@@ -166,24 +171,29 @@ impl ScreenshotEditorWindow {
                     .justify_center()
                     .children(middle.map(|middle| div().child(middle))),
             )
-            .child(div().flex().items_center().gap(px(4.)).children(right))
+            .child(div().flex().items_center().gap(px(7.)).children(right))
             .into_any_element()
     }
 
-    /// The grip pill: hover renders the file, press drags it out.
     fn render_drag_me(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let ready = self.drag_file_ready();
+        let grip = || {
+            gpui::svg()
+                .path("icons/grip-vertical.svg")
+                .size(px(12.))
+                .text_color(theme.gray_9)
+        };
         div()
             .id("screenshot-canvas-drag-me")
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.))
+            .justify_between()
+            .px(px(12.))
             .h(px(33.))
             .w(px(117.))
-            .justify_center()
-            .rounded(px(9.))
+            .rounded_full()
             .border_1()
             .border_color(theme.gray_5)
             .bg(theme.gray_3)
@@ -204,19 +214,15 @@ impl ScreenshotEditorWindow {
                     this.start_drag_out(window, cx);
                 }),
             )
-            .child(
-                gpui::svg()
-                    .path("icons/grip-vertical.svg")
-                    .size(px(14.))
-                    .text_color(theme.gray_10),
-            )
+            .child(grip())
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(if ready { theme.gray_12 } else { theme.gray_10 })
+                    .text_color(if ready { theme.gray_12 } else { theme.gray_11 })
                     .child(tr::screenshot_canvas::bottom::drag_me()),
             )
+            .child(grip())
             .into_any_element()
     }
 
@@ -233,6 +239,8 @@ impl ScreenshotEditorWindow {
             ui::EditorButton::plain(&theme, id)
                 .left_icon(icon)
                 .icon_size(px(16.))
+                .width(px(38.))
+                .height(px(28.))
                 .disabled(busy)
                 .tooltip(&theme, tooltip)
         };
@@ -310,8 +318,6 @@ impl ScreenshotEditorWindow {
         buttons
     }
 
-    /// The header's canvas buttons after Crop: Add screenshot and the
-    /// background tool.
     pub(crate) fn render_canvas_header_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = self.theme;
         let cell = self.canvas.anchor(CanvasAnchor::AddScreenshot);
@@ -347,7 +353,6 @@ impl ScreenshotEditorWindow {
         ]
     }
 
-    /// The header's right end: Save as (a format menu) and Done.
     pub(crate) fn render_save_buttons(&self, exporting: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = self.theme;
         let busy = exporting || self.canvas.output.busy;
@@ -377,8 +382,6 @@ impl ScreenshotEditorWindow {
         ]
     }
 
-    /// Everything the canvas layer paints over the window: the crop mode's
-    /// popover and drag layer, and the busy veil while a canvas edit loads.
     pub(crate) fn render_canvas_overlays(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut overlays = self.render_crop_overlays(cx);
         overlays.extend(self.render_inset_drag_layer(cx));
@@ -402,7 +405,6 @@ mod tests {
 
     #[test]
     fn zoom_presets_map_to_actual_pixels() {
-        // A frame fitted at half size on a 2x display is shown at 100%.
         assert_eq!(actual_percent(1., 0.5, 2.), 100);
         assert!((zoom_for_actual(2., 0.5, 2.) - 2.).abs() < 1e-6);
         assert!((zoom_for_actual(0.5, 0.25, 1.) - 2.).abs() < 1e-6);

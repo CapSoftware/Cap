@@ -1,5 +1,3 @@
-//! Getting the finished image out: Done (save and close), Save as with a
-//! format, Copy, Upload, Pin, Share, Drag Me, and the close prompt.
 
 use std::path::{Path, PathBuf};
 
@@ -10,12 +8,8 @@ use crate::i18n::tr;
 use crate::screenshot_editor::{ExportDestination, ExportRequest, ScreenshotEditorWindow};
 use crate::ui;
 
-/// Saves a finished image the way the screenshot output settings say
-/// (location, name, format). Returns where it went, or `None` if the user
-/// backed out.
 pub type SaveImageHook =
     fn(RgbaImage, Option<PathBuf>, &mut App) -> gpui::Task<Result<Option<PathBuf>, String>>;
-/// Pins an image file to the screen.
 pub type PinHook = fn(PathBuf, &mut App);
 
 #[derive(Default)]
@@ -26,15 +20,11 @@ struct OutputHooks {
 
 impl Global for OutputHooks {}
 
-/// Route Done and quick saves through the screenshot output settings.
-/// Registered at startup by the output settings module.
 #[allow(dead_code)]
 pub fn register_save_hook(hook: SaveImageHook, cx: &mut App) {
     cx.default_global::<OutputHooks>().save = Some(hook);
 }
 
-/// Turn on the bottom bar's Pin button. Registered at startup by the pin
-/// module.
 #[allow(dead_code)]
 pub fn register_pin_hook(hook: PinHook, cx: &mut App) {
     cx.default_global::<OutputHooks>().pin = Some(hook);
@@ -48,20 +38,16 @@ pub(crate) fn pin_hook(cx: &App) -> Option<PinHook> {
     cx.try_global::<OutputHooks>().and_then(|hooks| hooks.pin)
 }
 
-/// Window state for the output actions.
 #[derive(Default)]
 pub struct OutputState {
     pub(crate) prompt_open: bool,
     pub(crate) busy: bool,
-    /// A rendered copy for Drag Me, and the project revision it shows.
     pub(crate) drag_file: Option<(u64, PathBuf)>,
     pub(crate) drag_task: Option<gpui::Task<()>>,
 }
 
-/// Save as formats, in menu order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveFormat {
-    /// The editable bundle: annotations and styling stay live.
     Project,
     Jpeg,
     Png,
@@ -107,7 +93,12 @@ pub fn save_as_menu_items() -> Vec<ui::MenuItem> {
         .collect()
 }
 
-/// `name.ext` beside nothing else of that name in `dir`: `name 2.ext`, ...
+fn default_save_dir() -> PathBuf {
+    dirs::desktop_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
 pub fn unique_path(dir: &Path, name: &str, extension: &str) -> PathBuf {
     let first = dir.join(format!("{name}.{extension}"));
     if !first.exists() {
@@ -128,7 +119,6 @@ fn flatten_onto_white(image: &RgbaImage) -> image::RgbImage {
     })
 }
 
-/// Encode `image` as `format` (not Project) into `path`.
 pub fn write_image(image: &RgbaImage, format: SaveFormat, path: &Path) -> Result<(), String> {
     match format {
         SaveFormat::Png => {
@@ -181,8 +171,6 @@ fn write_heic(_image: &RgbaImage, _path: &Path) -> Result<(), String> {
     Err("HEIC is only available on macOS".into())
 }
 
-/// Copy the bundle directory to `dest` (a `.cap` folder), so it opens in the
-/// editor with every annotation still editable.
 pub fn copy_bundle(bundle: &Path, dest: &Path) -> Result<(), String> {
     if dest.starts_with(bundle) {
         return Err("Cannot save a project inside itself".into());
@@ -190,7 +178,26 @@ pub fn copy_bundle(bundle: &Path, dest: &Path) -> Result<(), String> {
     if dest.exists() {
         std::fs::remove_dir_all(dest).map_err(|error| error.to_string())?;
     }
-    copy_dir(bundle, dest).map_err(|error| error.to_string())
+    copy_dir(bundle, dest).map_err(|error| error.to_string())?;
+    relink_background(bundle, dest)
+}
+
+/// A background image inside the bundle (the Blurred tool's own screenshot)
+/// must point at the copy, or deleting the original breaks it.
+fn relink_background(bundle: &Path, dest: &Path) -> Result<(), String> {
+    let Ok(mut config) = cap_project::ProjectConfiguration::load(dest) else {
+        return Ok(());
+    };
+    let cap_project::BackgroundSource::Image { path: Some(path) } = &config.background.source else {
+        return Ok(());
+    };
+    let Ok(inner) = Path::new(path).strip_prefix(bundle) else {
+        return Ok(());
+    };
+    config.background.source = cap_project::BackgroundSource::Image {
+        path: Some(dest.join(inner).to_string_lossy().into_owned()),
+    };
+    config.write(dest).map_err(|error| error.to_string())
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -208,7 +215,6 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The system colour picker, where there is one (macOS). Off the UI thread.
 pub async fn pick_color(start: [u8; 3], executor: gpui::BackgroundExecutor) -> Option<[u8; 3]> {
     #[cfg(target_os = "macos")]
     {
@@ -238,7 +244,6 @@ pub async fn pick_color(start: [u8; 3], executor: gpui::BackgroundExecutor) -> O
     }
 }
 
-/// `"65535, 0, 32896"` (16-bit channels) to 8-bit RGB.
 pub fn parse_apple_color(text: &str) -> Option<[u8; 3]> {
     let values: Vec<u32> = text
         .trim()
@@ -260,8 +265,6 @@ impl ScreenshotEditorWindow {
             .to_string()
     }
 
-    /// Render the finished image (styled, annotations baked in) and hand it
-    /// to `then` on the UI thread.
     pub(crate) fn with_output_image(
         &mut self,
         window: &mut Window,
@@ -295,9 +298,7 @@ impl ScreenshotEditorWindow {
         .detach();
     }
 
-    // -- Done and Save as ---------------------------------------------------
 
-    /// Done / Cmd+S: save the way the output settings say, then close.
     pub(crate) fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.output_name();
         let bundle = self.bundle.clone();
@@ -333,7 +334,6 @@ impl ScreenshotEditorWindow {
         let Some(format) = SaveFormat::all().get(index).copied() else {
             return;
         };
-        // Option on the click (or the shortcut) skips the dialog.
         if window.modifiers().alt {
             self.save_as_quick(format, window, cx);
         } else {
@@ -341,12 +341,10 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    /// Save as `format` through the save panel.
     pub(crate) fn save_as(&mut self, format: SaveFormat, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.output_name();
         if format == SaveFormat::Project {
             let bundle = self.bundle.clone();
-            // Write the pending config first so the copy has every edit.
             self.pending_save().borrow_mut().flush();
             cx.spawn_in(window, async move |this, cx| {
                 let Some(dest) = crate::platform::save_file_panel_async(&format!("{name}.cap"), &["cap"], cx).await else {
@@ -384,10 +382,28 @@ impl ScreenshotEditorWindow {
         });
     }
 
-    /// Option held: save straight to the default place, no dialog.
     pub(crate) fn save_as_quick(&mut self, format: SaveFormat, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.output_name();
         let bundle = self.bundle.clone();
+        if format == SaveFormat::Project {
+            self.pending_save().borrow_mut().flush();
+            cx.spawn_in(window, async move |this, cx| {
+                let copied = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let dest = unique_path(&default_save_dir(), &name, SaveFormat::Project.extension());
+                        copy_bundle(&bundle, &dest)
+                    })
+                    .await;
+                this.update_in(cx, |this, window, cx| match copied {
+                    Ok(()) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
+                    Err(error) => this.toast_error(error, window, cx),
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
         let hook = save_hook(cx).filter(|_| format == SaveFormat::Png);
         self.with_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
@@ -397,12 +413,9 @@ impl ScreenshotEditorWindow {
                         Err(_) => return,
                     },
                     None => {
-                        let dir = dirs::desktop_dir()
-                            .or_else(dirs::home_dir)
-                            .unwrap_or_else(std::env::temp_dir);
+                        let dir = default_save_dir();
                         cx.background_executor()
                             .spawn(async move {
-                                let format = if format == SaveFormat::Project { SaveFormat::Png } else { format };
                                 let path = unique_path(&dir, &name, format.extension());
                                 write_image(&image, format, &path).map(|()| Some(path))
                             })
@@ -420,14 +433,11 @@ impl ScreenshotEditorWindow {
         });
     }
 
-    // -- Copy, Upload, Pin, Share -------------------------------------------
 
-    /// Shift+Cmd+C and the bottom bar's Copy: the existing clipboard export.
     pub(crate) fn copy_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.export_image(ExportDestination::Clipboard, window, cx);
     }
 
-    /// Cmd+U and the bottom bar's Upload: Cap's share link.
     pub(crate) fn upload_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.share_screenshot(window, cx);
     }
@@ -481,10 +491,7 @@ impl ScreenshotEditorWindow {
         });
     }
 
-    // -- Drag Me -----------------------------------------------------------
 
-    /// Hovering the handle renders the file a drag will carry, so the press
-    /// can start the drag at once.
     pub(crate) fn prepare_drag_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let revision = self.revision;
         if self
@@ -523,7 +530,6 @@ impl ScreenshotEditorWindow {
             .is_some_and(|(at, _)| *at == self.revision)
     }
 
-    /// The press on Drag Me: start an AppKit file drag of the rendered copy.
     pub(crate) fn start_drag_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ready = self
             .canvas
@@ -542,9 +548,7 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    // -- Closing -------------------------------------------------------------
 
-    /// Escape with nothing else to dismiss asks whether to save first.
     pub(crate) fn escape_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.active_popover.is_some()
             || self.menu.is_some()
@@ -588,7 +592,6 @@ impl ScreenshotEditorWindow {
     }
 }
 
-/// One export render plus the annotation composite, as straight RGBA.
 async fn render_output(
     export_tx: tokio::sync::mpsc::Sender<ExportRequest>,
     config: cap_project::ProjectConfiguration,
@@ -614,7 +617,6 @@ async fn render_output(
         .await
 }
 
-/// Ask where, then write. `Ok(false)` when the user cancelled.
 async fn save_with_panel(
     image: RgbaImage,
     format: SaveFormat,
@@ -633,8 +635,6 @@ async fn save_with_panel(
         .map(|()| true)
 }
 
-/// A PNG in the temp folder named after the screenshot, for drags, pins and
-/// shares that need a file.
 fn write_temp_png(image: &RgbaImage, name: &str, purpose: &str) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join("cap-screenshot-output").join(purpose);
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
@@ -674,7 +674,6 @@ mod tests {
             let read = image::open(&path).unwrap();
             assert_eq!((read.width(), read.height()), (8, 4), "{format:?}");
         }
-        // JPEG has no alpha: clear pixels land on white.
         let clear = RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 0]));
         let clear_path = dir.path().join("clear.jpg");
         write_image(&clear, SaveFormat::Jpeg, &clear_path).unwrap();
@@ -696,6 +695,27 @@ mod tests {
         assert_eq!(std::fs::read(dest.join("original.png")).unwrap(), b"png");
         assert!(dest.join("sub").join("x").exists());
         assert!(copy_bundle(&bundle, &bundle.join("inner.cap")).is_err());
+    }
+
+    #[test]
+    fn a_project_copy_points_its_blurred_background_at_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Shot.cap");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let mut config = cap_project::ProjectConfiguration::default();
+        config.background.source = cap_project::BackgroundSource::Image {
+            path: Some(bundle.join("original.png").to_string_lossy().into_owned()),
+        };
+        config.write(&bundle).unwrap();
+        let dest = dir.path().join("Copy.cap");
+        copy_bundle(&bundle, &dest).unwrap();
+        let copied = cap_project::ProjectConfiguration::load(&dest).unwrap();
+        match copied.background.source {
+            cap_project::BackgroundSource::Image { path: Some(path) } => {
+                assert_eq!(std::path::PathBuf::from(path), dest.join("original.png"));
+            }
+            _ => panic!("background changed kind"),
+        }
     }
 
     #[test]

@@ -2411,6 +2411,7 @@ fn keep_arranged_windows(cx: &mut App) {
 /// `new-main/index.tsx:2047-2058`). With `keepMainHiddenOnCancel` it only
 /// comes back if it was on screen when the picker opened.
 pub fn dismiss_target_overlays(cx: &mut App) {
+    crate::screenshot_canvas::combine::cancel_pending_capture(cx);
     restore_arranged_windows(cx);
     if RecordingSession::global(cx).read(cx).phase == Phase::Idle
         && RecordingSession::global(cx)
@@ -8094,10 +8095,7 @@ pub fn screenshot_finished(
     rule_deletes: bool,
     cx: &mut App,
 ) {
-    // A capture an open editor asked for (Add screenshot) goes into it.
-    if let Some(png) = captured.as_deref()
-        && crate::screenshot_canvas::combine::claim_capture(png, cx)
-    {
+    if crate::screenshot_canvas::combine::claim_capture(captured.as_deref(), cx) {
         return;
     }
     let Some(png) = captured else {

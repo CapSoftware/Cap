@@ -1,5 +1,3 @@
-//! The system share menu (AirDrop, Mail, Messages, ...) for a rendered file,
-//! shown from the bottom bar's Share button.
 
 use std::path::Path;
 
@@ -51,7 +49,6 @@ pub(super) fn show_share_picker(window: &Window, path: &Path, anchor: Option<Bou
         } else {
             NSRect::new(NSPoint::new(x, bounds.size.height - y - h), NSSize::new(w, h))
         };
-        // Open upward from the bottom bar.
         let edge = if flipped { MIN_Y_EDGE } else { MAX_Y_EDGE };
         let _: () = msg_send![picker, showRelativeToRect: rect, ofView: view, preferredEdge: edge];
         // AppKit holds the picker while its menu is up; the +1 from `alloc`

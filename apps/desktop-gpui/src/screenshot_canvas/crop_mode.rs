@@ -1,7 +1,3 @@
-//! Crop & Resize (K): the toolbar swaps to ratio, size, fill, rotate, flip
-//! and image size; the canvas shows the whole image dimmed outside the crop;
-//! dragging a handle past the image grows the canvas with the fill colour.
-//! Nothing is written until Crop.
 
 use std::sync::Arc;
 
@@ -26,8 +22,6 @@ const CANVAS_MARGIN: f32 = 56.;
 const HANDLE_HIT: f32 = 16.;
 const SNAP_SCREEN_DISTANCE: f64 = 8.;
 
-/// The ratio menu: Custom (types into W and H), Freeform, then Original and
-/// the presets.
 const RATIO_ROWS: usize = 3 + CropRatio::PRESETS.len();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,8 +32,6 @@ enum SizeField {
     ImageHeight,
 }
 
-/// A handle or move drag in flight. The view is frozen at the press so the
-/// canvas does not rescale under the pointer.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CropDrag {
     handle: Option<Handle>,
@@ -48,8 +40,6 @@ pub(crate) struct CropDrag {
     view: CropView,
 }
 
-/// Where the oriented image sits on screen: its top-left and pixels per
-/// image pixel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CropView {
     origin: (f32, f32),
@@ -65,7 +55,6 @@ impl CropView {
     }
 }
 
-/// Fit the union of the image and the crop into `area`.
 pub(crate) fn fit_view(area: Bounds<Pixels>, image: (u32, u32), rect: IRect) -> CropView {
     let union = IRect::of_size(image).union(&rect);
     let avail_w = (f32::from(area.size.width) - CANVAS_MARGIN * 2.).max(40.);
@@ -90,11 +79,8 @@ pub(crate) fn fit_view(area: Bounds<Pixels>, image: (u32, u32), rect: IRect) -> 
     }
 }
 
-/// The open mode. `None` on the window means closed.
 pub(crate) struct CropMode {
-    /// The original plus combined images, before turning.
     composed: Option<Arc<RgbaImage>>,
-    /// `composed` turned and flipped, as drawn.
     image: Option<Arc<RenderImage>>,
     image_task: Option<gpui::Task<()>>,
     composed_size: (u32, u32),
@@ -105,7 +91,6 @@ pub(crate) struct CropMode {
     ratio: CropRatio,
     fill: CanvasFill,
     resize: Option<(u32, u32)>,
-    /// The edit this mode started from.
     start: CanvasEdit,
     drag: Option<CropDrag>,
     area: super::BoundsCell,
@@ -175,7 +160,6 @@ fn compose_and_orient(
     Some(crate::library::rgba_to_render_image(out.image))
 }
 
-/// The original and the combined images, flattened, before any turn.
 fn load_composed(bundle: &std::path::Path, edit: &CanvasEdit) -> Option<RgbaImage> {
     let path = crate::screenshot_editor::bundle_image_path(bundle)?;
     let original = cap_gpui_kernels::codec::open_image(&path).ok()?.into_rgba8();
@@ -213,7 +197,6 @@ impl ScreenshotEditorWindow {
         );
         let composed_size = (composed_size.width, composed_size.height);
         let oriented = model::turned_size(composed_size, info.edit.quarter_turns);
-        // A crop from before Crop & Resize existed seeds the rect.
         let legacy = self.project.background.crop.as_ref().map(|crop| {
             IRect::new(
                 i64::from(crop.position.x),
@@ -335,8 +318,6 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    /// Back to the image as captured: no turn, flip, crop or resize. Combined
-    /// images stay.
     fn revert_crop_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mode) = self.canvas.crop.as_mut() else {
             return;
@@ -383,7 +364,6 @@ impl ScreenshotEditorWindow {
         }));
     }
 
-    /// For the probe harness: rotate left, or mirror.
     pub(crate) fn harness_crop_action(&mut self, rotate: bool, window: &mut Window, cx: &mut Context<Self>) {
         if rotate {
             self.rotate_crop(false, window, cx);
@@ -397,8 +377,6 @@ impl ScreenshotEditorWindow {
             return;
         };
         let canvas = mode.oriented_size();
-        // A turn of an already flipped canvas: the edit applies turns before
-        // flips, so turning the result by +1 is turning the source by -1.
         let flipped_once = mode.flip_horizontal != mode.flip_vertical;
         let step: u8 = if clockwise != flipped_once { 1 } else { 3 };
         mode.rect = model::turn_rect(mode.rect, canvas, clockwise);
@@ -454,7 +432,6 @@ impl ScreenshotEditorWindow {
         true
     }
 
-    // -- Menus --------------------------------------------------------------
 
     pub(crate) fn crop_ratio_menu_items(&self) -> Vec<ui::MenuItem> {
         let current = self.canvas.crop.as_ref().map(|mode| mode.ratio);
@@ -488,7 +465,6 @@ impl ScreenshotEditorWindow {
         };
         let ratio = match index {
             0 => {
-                // Custom: hold whatever the crop is now.
                 CropRatio::Fixed(mode.rect.width.max(1), mode.rect.height.max(1))
             }
             1 => CropRatio::Freeform,
@@ -531,7 +507,6 @@ impl ScreenshotEditorWindow {
             cx.notify();
             return;
         }
-        // Custom Color: the system colour panel where there is one.
         let start = self
             .canvas
             .crop
@@ -559,7 +534,6 @@ impl ScreenshotEditorWindow {
         .detach();
     }
 
-    // -- Size fields --------------------------------------------------------
 
     fn commit_size_field(&mut self, field: SizeField, cx: &mut Context<Self>) {
         let Some(mode) = self.canvas.crop.as_mut() else {
@@ -621,7 +595,6 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    /// Unfocused fields follow the crop, so typing is never overwritten.
     fn sync_size_fields(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(mode) = self.canvas.crop.as_ref() else {
             return;
@@ -646,7 +619,6 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    // -- Dragging -------------------------------------------------------------
 
     fn begin_crop_drag(
         &mut self,
@@ -685,7 +657,6 @@ impl ScreenshotEditorWindow {
             f64::from(f32::from(event.position.y - drag.start_pointer.y)) / scale,
         );
         let image = mode.oriented_size();
-        // Command flips snapping for this drag.
         let snapping = snap_default != (event.modifiers.platform || event.modifiers.control);
         let rules = DragRules {
             ratio: if event.modifiers.shift && mode.ratio == CropRatio::Freeform {
@@ -714,7 +685,6 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    // -- Rendering ----------------------------------------------------------
 
     pub(crate) fn render_crop_toolbar(
         &mut self,
@@ -743,17 +713,18 @@ impl ScreenshotEditorWindow {
                     SharedString::from(format!("screenshot-canvas-size-{kind:?}")),
                     input,
                 )
-                .width(px(64.))
-                .padding_x(px(8.))
-                .height(px(28.))
-                .radius(px(6.))
-                .text_size(px(13.))
-                .bg(Hsla::from(theme.gray_3))
+                .width(px(44.))
+                .padding_x(px(6.))
+                .height(px(22.))
+                .radius(px(5.))
+                .text_size(px(12.))
+                .bg(Hsla::from(theme.gray_4))
                 .border(Hsla::from(theme.gray_4))
                 .into_any_element(),
                 None => div().into_any_element(),
             }
         };
+        let separator = || div().w(px(1.)).h(px(18.)).mx(px(10.)).bg(theme.gray_5);
 
         let ratio_cell = self.canvas.anchor(CanvasAnchor::CropRatio);
         let fill_cell = self.canvas.anchor(CanvasAnchor::CropFill);
@@ -763,13 +734,29 @@ impl ScreenshotEditorWindow {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.))
+            .gap(px(10.))
+            .child(
+                ui::EditorButton::plain(&theme, "screenshot-canvas-crop-toggle")
+                    .left_icon("icons/crop.svg")
+                    .icon_size(px(16.))
+                    .width(px(36.))
+                    .height(px(28.))
+                    .pressed(true)
+                    .tooltip(&theme, tr::screenshot_canvas::header::crop_resize())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.cancel_crop_mode(window, cx);
+                    })),
+            )
             .child(super::anchored(
                 ratio_cell,
                 ui::EditorButton::plain(&theme, "screenshot-canvas-crop-ratio")
                     .label(ratio_label)
                     .right_icon("icons/chevron-down.svg")
-                    .icon_size(px(14.))
+                    .right_icon_end(true)
+                    .icon_size(px(12.))
+                    .width(px(114.))
+                    .height(px(26.))
                     .tooltip(&theme, tr::screenshot_canvas::crop::ratio())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -793,17 +780,22 @@ impl ScreenshotEditorWindow {
                         "icons/palette.svg"
                     })
                     .right_icon("icons/chevron-down.svg")
-                    .icon_size(px(14.))
+                    .icon_size(px(12.))
+                    .width(px(40.))
+                    .height(px(26.))
                     .tooltip(&theme, tr::screenshot_canvas::crop::fill())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.toggle_canvas_menu(CanvasMenu::CropFill, CanvasAnchor::CropFill, window, cx);
                     })),
             ))
+            .child(separator())
             .child(
                 ui::EditorButton::plain(&theme, "screenshot-canvas-rotate")
                     .left_icon("icons/rotate-ccw.svg")
                     .icon_size(px(16.))
+                    .width(px(36.))
+                    .height(px(26.))
                     .tooltip(&theme, tr::screenshot_canvas::crop::rotate())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -814,28 +806,28 @@ impl ScreenshotEditorWindow {
                 ui::EditorButton::plain(&theme, "screenshot-canvas-flip-h")
                     .left_icon("icons/flip-horizontal-2.svg")
                     .icon_size(px(16.))
+                    .width(px(36.))
+                    .height(px(26.))
                     .tooltip(&theme, tr::screenshot_canvas::crop::flip_horizontal())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.flip_crop(true, window, cx);
                     })),
             )
+            .child(separator())
             .child(
-                ui::EditorButton::plain(&theme, "screenshot-canvas-flip-v")
-                    .left_icon("icons/flip-vertical-2.svg")
-                    .icon_size(px(16.))
-                    .tooltip(&theme, tr::screenshot_canvas::crop::flip_vertical())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.flip_crop(false, window, cx);
-                    })),
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme.gray_11)
+                    .child(tr::screenshot_canvas::crop::image_size_label()),
             )
             .child(super::anchored(
                 size_cell,
                 ui::EditorButton::plain(&theme, "screenshot-canvas-image-size")
                     .label(tr::screenshot_canvas::crop::image_size(out_w, out_h))
                     .right_icon("icons/chevron-down.svg")
-                    .icon_size(px(14.))
+                    .icon_size(px(12.))
+                    .height(px(26.))
                     .pressed(mode.image_size_open)
                     .on_click(cx.listener(|this, _, _window, cx| {
                         cx.stop_propagation();
@@ -876,12 +868,12 @@ impl ScreenshotEditorWindow {
             .justify_between()
             .w_full()
             .h(px(TOOLBAR_HEIGHT))
-            .px(px(16.))
+            .px(px(12.))
             .flex_shrink_0()
             .border_b_1()
             .border_color(theme.gray_3)
             .bg(if theme.is_dark() { theme.gray_2 } else { theme.gray_1 })
-            .when(cfg!(target_os = "macos"), |bar| bar.pl(px(84.)))
+            .when(cfg!(target_os = "macos"), |bar| bar.pl(px(96.)))
             .child(left)
             .child(right)
             .into_any_element()
@@ -907,7 +899,7 @@ impl ScreenshotEditorWindow {
             .min_w_0()
             .size_full()
             .overflow_hidden()
-            .bg(gpui::rgb(0x1e2026))
+            .bg(gpui::rgb(0x111111))
             .child(
                 gpui::canvas(
                     move |bounds, _window, cx| {
@@ -937,7 +929,6 @@ impl ScreenshotEditorWindow {
         let (ix, iy) = local(view.to_screen(0., 0.));
         let (iw, ih) = (image_size.0 as f32 * view.scale, image_size.1 as f32 * view.scale);
 
-        // The fill under the crop (what an expanded area becomes).
         let fill = match mode.fill {
             CanvasFill::Transparent => None,
             CanvasFill::Auto => Some(Hsla::from(theme.gray_6)),
@@ -970,7 +961,6 @@ impl ScreenshotEditorWindow {
                     .h(px(ih)),
             );
         }
-        // Dim everything outside the crop.
         let dim = gpui::hsla(0., 0., 0., 0.55);
         let (aw, ah) = (f32::from(area.size.width), f32::from(area.size.height));
         for (x, y, w, h) in [
@@ -981,8 +971,16 @@ impl ScreenshotEditorWindow {
         ] {
             root = root.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).bg(dim));
         }
-        // The crop frame, its thirds and the move surface.
-        let line = gpui::hsla(0., 0., 1., 0.45);
+        root = root.child(
+            div()
+                .absolute()
+                .left(px(rx))
+                .top(px(ry))
+                .w(px(rw))
+                .h(px(rh))
+                .bg(gpui::hsla(0., 0., 0., 0.35)),
+        );
+        let line = gpui::hsla(0., 0., 1., 0.6);
         root = root.child(
             div()
                 .id("screenshot-canvas-crop-rect")
@@ -1028,13 +1026,7 @@ impl ScreenshotEditorWindow {
                 (true, false) => CursorStyle::ResizeLeftRight,
                 _ => CursorStyle::ResizeUpDown,
             };
-            let (gw, gh) = if handle.is_corner() {
-                (14., 14.)
-            } else if handle.left || handle.right {
-                (4., 22.)
-            } else {
-                (22., 4.)
-            };
+            let glyph = handle_glyph(handle);
             root = root.child(
                 div()
                     .id(SharedString::from(format!(
@@ -1046,9 +1038,6 @@ impl ScreenshotEditorWindow {
                     .top(px(hy - HANDLE_HIT))
                     .w(px(HANDLE_HIT * 2.))
                     .h(px(HANDLE_HIT * 2.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .cursor(cursor)
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1056,27 +1045,20 @@ impl ScreenshotEditorWindow {
                             this.begin_crop_drag(Some(handle), event, cx);
                         }),
                     )
-                    .child(
+                    .children(glyph.into_iter().map(|(x, y, w, h)| {
                         div()
-                            .w(px(gw))
-                            .h(px(gh))
-                            .rounded(px(2.))
+                            .absolute()
+                            .left(px(HANDLE_HIT + x))
+                            .top(px(HANDLE_HIT + y))
+                            .w(px(w))
+                            .h(px(h))
                             .bg(gpui::white())
-                            .shadow(vec![gpui::BoxShadow {
-                                color: Theme::with_alpha(gpui::rgb(0x000000), 0.4),
-                                offset: gpui::point(px(0.), px(1.)),
-                                blur_radius: px(3.),
-                                spread_radius: px(0.),
-                                inset: false,
-                            }]),
-                    ),
+                    })),
             );
         }
         root.into_any_element()
     }
 
-    /// The bottom bar's middle and right while cropping: Snap to edges and
-    /// Revert to Original.
     pub(crate) fn render_crop_bottom(&self, cx: &mut Context<Self>) -> Option<(AnyElement, Option<AnyElement>)> {
         let mode = self.canvas.crop.as_ref()?;
         let theme = self.theme;
@@ -1110,14 +1092,18 @@ impl ScreenshotEditorWindow {
             )
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.gray_11)
+                    .text_color(theme.gray_12)
                     .child(tr::screenshot_canvas::crop::snap_to_edges()),
             )
-            .tooltip(move |_window, cx| {
-                ui::Tooltip::new(&theme, tr::screenshot_canvas::crop::snap_hint()).view(cx)
-            })
+            .child(
+                div()
+                    .ml(px(2.))
+                    .text_size(px(11.))
+                    .text_color(theme.gray_10)
+                    .child(tr::screenshot_canvas::crop::snap_hint()),
+            )
             .into_any_element();
         let revert = (!mode.is_original()).then(|| {
             ui::EditorButton::plain(&theme, "screenshot-canvas-revert")
@@ -1131,7 +1117,6 @@ impl ScreenshotEditorWindow {
         Some((snap_toggle, revert))
     }
 
-    /// The image size popover and the drag layer, painted over the window.
     pub(crate) fn render_crop_overlays(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut overlays = Vec::new();
         let Some(mode) = self.canvas.crop.as_ref() else {
@@ -1256,6 +1241,30 @@ impl ScreenshotEditorWindow {
     }
 }
 
+const HANDLE_ARM: f32 = 15.;
+const HANDLE_THICK: f32 = 3.;
+const HANDLE_BAR: f32 = 16.;
+
+/// The white bars a handle draws, relative to the crop corner or edge midpoint
+/// it sits on: an L at corners, a short bar on edges.
+pub(crate) fn handle_glyph(handle: Handle) -> Vec<(f32, f32, f32, f32)> {
+    let half = HANDLE_THICK / 2.;
+    if handle.is_corner() {
+        let x = if handle.left { -half } else { half - HANDLE_ARM };
+        let y = if handle.top { -half } else { half - HANDLE_ARM };
+        let vertical_x = if handle.left { -half } else { half - HANDLE_THICK };
+        let horizontal_y = if handle.top { -half } else { half - HANDLE_THICK };
+        vec![
+            (x, horizontal_y, HANDLE_ARM, HANDLE_THICK),
+            (vertical_x, y, HANDLE_THICK, HANDLE_ARM),
+        ]
+    } else if handle.left || handle.right {
+        vec![(-half, -HANDLE_BAR / 2., HANDLE_THICK, HANDLE_BAR)]
+    } else {
+        vec![(-HANDLE_BAR / 2., -half, HANDLE_BAR, HANDLE_THICK)]
+    }
+}
+
 pub(crate) fn fill_label(fill: CanvasFill) -> &'static str {
     match fill {
         CanvasFill::Transparent => tr::screenshot_canvas::fill::transparent(),
@@ -1272,16 +1281,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn handles_draw_an_l_at_corners_and_a_bar_on_edges() {
+        let top_left = handle_glyph(Handle::new(true, true, false, false));
+        assert_eq!(top_left.len(), 2);
+        assert_eq!(top_left[0], (-1.5, -1.5, 15., 3.));
+        assert_eq!(top_left[1], (-1.5, -1.5, 3., 15.));
+        let bottom_right = handle_glyph(Handle::new(false, false, true, true));
+        assert_eq!(bottom_right[0], (-13.5, -1.5, 15., 3.));
+        assert_eq!(bottom_right[1], (-1.5, -13.5, 3., 15.));
+        assert_eq!(handle_glyph(Handle::new(false, true, false, false)), vec![(-8., -1.5, 16., 3.)]);
+    }
+
+    #[test]
     fn the_view_fits_the_image_and_an_expanded_crop() {
         let area = Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(1112.), px(612.)));
         let view = fit_view(area, (600, 300), IRect::of_size((600, 300)));
-        // 1000 x 500 available: the 600 x 300 image scales by 5/3.
         assert!((view.scale - 5. / 3.).abs() < 1e-4, "{view:?}");
         let (x, y) = view.to_screen(300., 150.);
         assert!((x - 556.).abs() < 0.01 && (y - 306.).abs() < 0.01);
 
-        // A crop reaching 100 px past the right edge shrinks the view so it
-        // still fits.
         let wide = fit_view(area, (600, 300), IRect::new(0, 0, 700, 300));
         assert!(wide.scale < view.scale);
     }

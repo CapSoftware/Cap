@@ -1,16 +1,12 @@
-//! Applying a canvas edit: write the sidecar, reload the source off the UI
-//! thread, carry every annotation to the same pixels, restart the renderer.
 
-use cap_project::{Annotation, AnnotationType};
+use cap_project::{Annotation, AnnotationType, ProjectConfiguration, XY};
+use cap_rendering::{ProjectUniforms, RenderOptions};
 use gpui::{Context, Window};
 
 use super::model::{Affine, CanvasEdit};
 use crate::screenshot_annotations as annotations;
 use crate::screenshot_editor::ScreenshotEditorWindow;
 
-/// Move `annotations` through `map` (source pixels to source pixels).
-/// Positions map corner by corner; arrows keep their direction, boxes are
-/// normalised, and freehand points are re-expressed against the new box.
 pub fn remap_annotations(list: &mut [Annotation], map: &Affine) {
     for annotation in list {
         let start = map.apply((annotation.x, annotation.y));
@@ -55,19 +51,52 @@ pub fn remap_annotations(list: &mut [Annotation], map: &Affine) {
     }
 }
 
-/// From the preview frame's pixels to the source's (or back): the content
-/// rect in the frame covers the cropped source.
 fn frame_to_source(transform: &annotations::ImageTransform, source: (f64, f64)) -> Affine {
     let sx = source.0 / transform.size.0.max(f64::EPSILON);
     let sy = source.1 / transform.size.1.max(f64::EPSILON);
     Affine::scale(sx, sy).after(&Affine::translate(-transform.offset.0, -transform.offset.1))
 }
 
+/// A project snapshot's fingerprint, so undo can find the canvas edit that
+/// went with it (canvas edits live outside `ProjectConfiguration`).
+pub fn state_key(project: &ProjectConfiguration) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(project)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
+pub fn frame_layout(
+    image_size: (u32, u32),
+    project: &ProjectConfiguration,
+) -> ((f32, f32), annotations::ImageTransform) {
+    let options = RenderOptions {
+        camera_size: None,
+        screen_size: XY::new(image_size.0, image_size.1),
+        preserve_screen_alpha: true,
+    };
+    let (base_w, base_h) = ProjectUniforms::get_base_size(&options, project);
+    let (frame_w, frame_h) =
+        ProjectUniforms::get_output_size(&options, project, XY::new(base_w, base_h));
+    let transform = annotations::calculate_image_transform(
+        (f64::from(frame_w), f64::from(frame_h)),
+        (f64::from(image_size.0), f64::from(image_size.1)),
+        project.background.padding,
+        project.background.crop.as_ref(),
+        project.aspect_ratio.as_ref(),
+    );
+    ((frame_w as f32, frame_h as f32), transform)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reload {
+    Edit { clear_project_crop: bool, before: u64 },
+    Restore,
+}
+
 impl ScreenshotEditorWindow {
-    /// Make `next` the bundle's canvas edit. Annotations follow their pixels.
-    /// A crop the project carries from before Crop & Resize existed is
-    /// cleared; with `fold_legacy_crop` it first becomes the edit's crop, so
-    /// tools other than Crop & Resize keep it.
     pub(crate) fn apply_canvas_edit(
         &mut self,
         mut next: CanvasEdit,
@@ -75,9 +104,6 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.canvas.reloading {
-            return;
-        }
         let Some(info) = self.canvas.info.clone() else {
             return;
         };
@@ -97,12 +123,72 @@ impl ScreenshotEditorWindow {
                 crop.size.y,
             ));
         }
-        if next == info.edit
-            && !clear_project_crop
-            && info.inset == self.project.background.inset.min(super::background::MAX_INSET)
-        {
+        if next == info.edit && !clear_project_crop {
             return;
         }
+        let before = state_key(&self.project);
+        self.reload_canvas(next, info.inset, Reload::Edit { clear_project_crop, before }, window, cx);
+    }
+
+    pub(crate) fn apply_canvas_inset(&mut self, inset: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(info) = self.canvas.info.clone() else {
+            return;
+        };
+        let inset = inset.min(super::background::MAX_INSET);
+        if inset == info.inset {
+            return;
+        }
+        let clear_project_crop = self.project.background.crop.is_some();
+        let before = state_key(&self.project);
+        self.reload_canvas(info.edit, inset, Reload::Edit { clear_project_crop, before }, window, cx);
+    }
+
+    pub(crate) fn canvas_history_applied(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(info) = self.canvas.info.clone() else {
+            return;
+        };
+        let key = state_key(&self.project);
+        let Some(edit) = self
+            .canvas
+            .edit_states
+            .iter()
+            .rev()
+            .find(|(state, _)| *state == key)
+            .map(|(_, edit)| edit.clone())
+        else {
+            return;
+        };
+        let inset = self.project.background.inset.min(super::background::MAX_INSET);
+        if edit == info.edit && inset == info.inset {
+            return;
+        }
+        // Frames still in flight from the old source would rescale the
+        // restored annotations.
+        self.canvas.renderer_generation += 1;
+        self.reload_canvas(edit, inset, Reload::Restore, window, cx);
+    }
+
+    pub(crate) fn remember_canvas_state(&mut self) {
+        if let Some(info) = &self.canvas.info {
+            let key = state_key(&self.project);
+            self.canvas.edit_states.push((key, info.edit.clone()));
+        }
+    }
+
+    fn reload_canvas(
+        &mut self,
+        next: CanvasEdit,
+        inset: u32,
+        mode: Reload,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.canvas.reloading {
+            return;
+        }
+        let Some(info) = self.canvas.info.clone() else {
+            return;
+        };
         self.canvas.reloading = true;
         cx.notify();
 
@@ -115,7 +201,7 @@ impl ScreenshotEditorWindow {
                     save_edit
                         .save(&bundle)
                         .map_err(|error| format!("Could not save the canvas edit: {error}"))?;
-                    let source = crate::screenshot_editor::load_source(&bundle)?;
+                    let source = crate::screenshot_editor::load_source_with_inset(&bundle, Some(inset))?;
                     let info = super::canvas_info(&bundle)
                         .ok_or_else(|| "The canvas edit did not load".to_string())?;
                     Ok::<_, String>((source, info))
@@ -125,12 +211,10 @@ impl ScreenshotEditorWindow {
                 this.canvas.reloading = false;
                 match loaded {
                     Ok((source, new_info)) => {
-                        this.canvas_source_reloaded(source, info, new_info, clear_project_crop, window, cx)
+                        this.canvas_source_reloaded(source, info, new_info, mode, window, cx)
                     }
                     Err(error) => {
                         tracing::error!("applying the canvas edit failed: {error}");
-                        // Put the old edit back on disk so the next open
-                        // matches what is on screen.
                         let _ = info.edit.save(&this.bundle);
                         this.toast_error(error, window, cx);
                     }
@@ -142,69 +226,75 @@ impl ScreenshotEditorWindow {
         self.canvas.reload_task = Some(task);
     }
 
-    /// The new source is decoded: move the annotations across, record one
-    /// history entry, and hand the renderer the new pixels.
     fn canvas_source_reloaded(
         &mut self,
         source: crate::screenshot_editor::LoadedSource,
         old: super::CanvasInfo,
         new: super::CanvasInfo,
-        clear_project_crop: bool,
+        mode: Reload,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let image_size = (source.width, source.height);
-        // Aligned content sits off-centre; take that offset out first, the
-        // alignment is put back on the new frame.
-        if let Some(position) = self.project.background.display_position.take() {
-            let delta = (
-                (position.x.clamp(0., 1.) - 0.5) * f64::from(self.frame_size.0),
-                (position.y.clamp(0., 1.) - 0.5) * f64::from(self.frame_size.1),
-            );
-            for annotation in &mut self.project.annotations {
-                annotation.x -= delta.0;
-                annotation.y -= delta.1;
+        if let Reload::Edit { clear_project_crop, before } = mode {
+            self.canvas.edit_states.push((before, old.edit.clone()));
+            if let Some(position) = self.project.background.display_position.take() {
+                let delta = (
+                    (position.x.clamp(0., 1.) - 0.5) * f64::from(self.frame_size.0),
+                    (position.y.clamp(0., 1.) - 0.5) * f64::from(self.frame_size.1),
+                );
+                for annotation in &mut self.project.annotations {
+                    annotation.x -= delta.0;
+                    annotation.y -= delta.1;
+                }
             }
+            let old_frame_to_original = self.image_size.and_then(|old_size| {
+                let old_size = (f64::from(old_size.0), f64::from(old_size.1));
+                let crop = self.project.background.crop.clone();
+                let crop_origin = crop
+                    .as_ref()
+                    .map_or((0., 0.), |crop| (f64::from(crop.position.x), f64::from(crop.position.y)));
+                let crop_size = crop
+                    .as_ref()
+                    .map_or(old_size, |crop| (f64::from(crop.size.x), f64::from(crop.size.y)));
+                let frame_transform = annotations::calculate_image_transform(
+                    (f64::from(self.frame_size.0), f64::from(self.frame_size.1)),
+                    old_size,
+                    self.project.background.padding,
+                    crop.as_ref(),
+                    self.project.aspect_ratio.as_ref(),
+                );
+                let to_old_source = Affine::translate(crop_origin.0, crop_origin.1)
+                    .after(&frame_to_source(&frame_transform, crop_size));
+                old.transform.inverse().map(|from_old| from_old.after(&to_old_source))
+            });
+            if clear_project_crop {
+                self.project.background.crop = None;
+            }
+            self.project.background.inset = new.inset;
+            let (frame, transform) = frame_layout(image_size, &self.project);
+            if let Some(to_original) = old_frame_to_original {
+                let source_to_frame = Affine::translate(transform.offset.0, transform.offset.1).after(
+                    &Affine::scale(
+                        transform.size.0 / f64::from(image_size.0.max(1)),
+                        transform.size.1 / f64::from(image_size.1.max(1)),
+                    ),
+                );
+                let map = source_to_frame.after(&new.transform).after(&to_original);
+                remap_annotations(&mut self.project.annotations, &map);
+            }
+            self.previous_transform = Some((frame, transform));
+            self.history.record(&self.project);
+            self.canvas.info = Some(new);
+            self.remember_canvas_state();
+        } else {
+            self.previous_transform = Some(frame_layout(image_size, &self.project));
+            self.canvas.panel.alignment = super::background::Alignment::from_position(
+                self.project.background.display_position.as_ref(),
+            );
+            self.canvas.info = Some(new);
         }
         self.canvas.panel.align_state = None;
-        if let Some(old_size) = self.image_size {
-            let old_size = (old_size.0 as f64, old_size.1 as f64);
-            let crop = self.project.background.crop.clone();
-            let crop_origin = crop
-                .as_ref()
-                .map_or((0., 0.), |crop| (f64::from(crop.position.x), f64::from(crop.position.y)));
-            let crop_size = crop
-                .as_ref()
-                .map_or(old_size, |crop| (f64::from(crop.size.x), f64::from(crop.size.y)));
-            let frame_transform = annotations::calculate_image_transform(
-                (f64::from(self.frame_size.0), f64::from(self.frame_size.1)),
-                old_size,
-                self.project.background.padding,
-                crop.as_ref(),
-                self.project.aspect_ratio.as_ref(),
-            );
-            // frame -> cropped old source -> full old source -> original.
-            let to_old_source = Affine::translate(crop_origin.0, crop_origin.1)
-                .after(&frame_to_source(&frame_transform, crop_size));
-            if let Some(from_old) = old.transform.inverse() {
-                let to_new = new.transform.after(&from_old).after(&to_old_source);
-                remap_annotations(&mut self.project.annotations, &to_new);
-            }
-        }
-        if clear_project_crop {
-            self.project.background.crop = None;
-        }
-        // The annotations are in new source pixels now; the first frame from
-        // the new renderer carries them into frame space.
-        self.previous_transform = Some((
-            (-10., -10.),
-            annotations::ImageTransform {
-                offset: (0., 0.),
-                size: (f64::from(image_size.0), f64::from(image_size.1)),
-            },
-        ));
-        self.history.record(&self.project);
-        self.canvas.info = Some(new);
         let Some(handle) = window.window_handle().downcast::<ScreenshotEditorWindow>() else {
             return;
         };
@@ -249,7 +339,6 @@ mod tests {
 
     #[test]
     fn a_quarter_turn_turns_boxes_and_keeps_arrows_pointing_the_same_way() {
-        // 90 degrees clockwise on a 100 x 50 canvas: (x, y) -> (50 - y, x).
         let turn = super::super::model::orient_affine((100, 50), 1, false, false);
         let mut list = vec![
             annotation(AnnotationType::Rectangle, 10., 5., 20., 10.),
@@ -259,7 +348,6 @@ mod tests {
         let rect = &list[0];
         assert_eq!((rect.x, rect.y, rect.width, rect.height), (35., 10., 10., 20.));
         let arrow = &list[1];
-        // A rightward arrow at the top-left now points down at the top-right.
         assert_eq!((arrow.x, arrow.y, arrow.width, arrow.height), (50., 0., 0., 10.));
     }
 
@@ -272,7 +360,6 @@ mod tests {
         remap_annotations(&mut list, &flip);
         let a = &list[0];
         assert_eq!((a.x, a.y, a.width, a.height), (70., 10., 20., 20.));
-        // The stroke went down-right; mirrored it goes down-left.
         assert_eq!(a.points.as_ref().unwrap(), &vec![[1., 0.], [0., 1.]]);
     }
 
