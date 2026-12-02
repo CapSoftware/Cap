@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	chmod,
+	lstat,
 	mkdir,
 	mkdtemp,
 	readdir,
@@ -26,6 +27,7 @@ import {
 	finalizeLinuxAppImage,
 	findConflictingLibraries,
 	isolateBundledLibva,
+	makeAppDirReadable,
 	preserveAppImageWorkingDirectory,
 	relativizeDirIcon,
 	removeWebviewRuntime,
@@ -816,6 +818,106 @@ test(".DirIcon is rewritten to a relative link inside the AppDir", async (t) => 
 	assert.equal(await readFile(path.join(appDir, ".DirIcon"), "utf8"), "icon");
 });
 
+async function treeModes(root, prefix = "") {
+	const modes = [];
+	for (const entry of await readdir(path.join(root, prefix), {
+		withFileTypes: true,
+	})) {
+		const name = path.join(prefix, entry.name);
+		if (entry.isSymbolicLink()) continue;
+		const mode = (await lstat(path.join(root, name))).mode & 0o7777;
+		if (entry.isDirectory()) {
+			modes.push([`${name}/`, mode], ...(await treeModes(root, name)));
+		} else {
+			modes.push([name, mode]);
+		}
+	}
+	return modes.sort(([a], [b]) => a.localeCompare(b));
+}
+
+async function restrictTree(root) {
+	for (const [name] of await treeModes(root)) {
+		const filename = path.join(root, name);
+		const mode = (await lstat(filename)).mode & 0o7777;
+		await chmod(filename, name.endsWith("/") || mode & 0o100 ? 0o700 : 0o600);
+	}
+	await chmod(root, 0o700);
+}
+
+test("an AppDir extracted with 0700 directories becomes packable like chmod -R a+rX", async (t) => {
+	const root = await mkdtemp(path.join(tmpdir(), "cap-appimage-modes-"));
+	t.after(async () => {
+		await chmod(root, 0o755);
+		await rm(root, { recursive: true, force: true });
+	});
+	const appDir = path.join(root, "squashfs-root");
+	const outside = path.join(root, "outside.so");
+	await writeFile(outside, "outside", { mode: 0o600 });
+	await mkdir(path.join(appDir, "usr/lib/Cap/assets/backgrounds/orange"), {
+		recursive: true,
+	});
+	await mkdir(path.join(appDir, "usr/bin"), { recursive: true });
+	await writeFile(path.join(appDir, "AppRun.cap-original"), "#!/bin/sh\n", {
+		mode: 0o770,
+	});
+	await writeFile(path.join(appDir, "usr/bin/Cap"), "binary", { mode: 0o700 });
+	await writeFile(path.join(appDir, "usr/lib/libssl.so.3"), "lib", {
+		mode: 0o600,
+	});
+	await writeFile(
+		path.join(appDir, "usr/lib/Cap/assets/backgrounds/orange/1.jpg"),
+		"jpg",
+		{
+			mode: 0o640,
+		},
+	);
+	await writeFile(path.join(appDir, "usr/bin/helper"), "setuid", {
+		mode: 0o700,
+	});
+	await chmod(path.join(appDir, "usr/bin/helper"), 0o4700);
+	await chmod(path.join(appDir, "AppRun.cap-original"), 0o770);
+	await symlink(outside, path.join(appDir, "usr/lib/outside.so"));
+	await symlink("missing", path.join(appDir, "usr/lib/dangling.so"));
+	for (const directory of [
+		"usr/lib/Cap/assets/backgrounds/orange",
+		"usr/lib/Cap/assets/backgrounds",
+		"usr/lib/Cap/assets",
+		"usr/lib/Cap",
+		"usr/lib",
+		"usr/bin",
+		"usr",
+		"",
+	]) {
+		await chmod(path.join(appDir, directory), 0o700);
+	}
+
+	await makeAppDirReadable(appDir);
+
+	assert.equal((await stat(appDir)).mode & 0o7777, 0o755);
+	assert.deepEqual(await treeModes(appDir), [
+		["AppRun.cap-original", 0o775],
+		["usr/", 0o755],
+		["usr/bin/", 0o755],
+		["usr/bin/Cap", 0o755],
+		["usr/bin/helper", 0o4755],
+		["usr/lib/", 0o755],
+		["usr/lib/Cap/", 0o755],
+		["usr/lib/Cap/assets/", 0o755],
+		["usr/lib/Cap/assets/backgrounds/", 0o755],
+		["usr/lib/Cap/assets/backgrounds/orange/", 0o755],
+		["usr/lib/Cap/assets/backgrounds/orange/1.jpg", 0o644],
+		["usr/lib/libssl.so.3", 0o644],
+	]);
+	assert.equal((await stat(outside)).mode & 0o7777, 0o600);
+	assert.equal(
+		await readlink(path.join(appDir, "usr/lib/dangling.so")),
+		"missing",
+	);
+
+	await makeAppDirReadable(appDir);
+	assert.equal((await stat(appDir)).mode & 0o7777, 0o755);
+});
+
 test("webview-free finalization hands the pruned AppDir to the output plugin", async (t) => {
 	const { image, plugin } = await fixture(t);
 	let extracted;
@@ -835,6 +937,7 @@ test("webview-free finalization hands the pruned AppDir to the output plugin", a
 				return { stdout: `${runtimeSize}` };
 			}
 			extracted = await webviewAppDir(options.cwd, "squashfs-root");
+			await restrictTree(path.join(options.cwd, "squashfs-root"));
 			return {};
 		}
 		if (command === "readelf" && args[1] === "--section-headers") {
@@ -843,6 +946,11 @@ test("webview-free finalization hands the pruned AppDir to the output plugin", a
 		if (command === "readelf") return extracted.run(command, args, options);
 		assert.equal(command, plugin);
 		const appDir = args[2];
+		for (const [name, mode] of await treeModes(appDir)) {
+			const required = name.endsWith("/") || mode & 0o100 ? 0o555 : 0o444;
+			assert.equal(mode & required, required, name);
+		}
+		assert.equal((await stat(appDir)).mode & 0o777, 0o755);
 		assert.deepEqual((await readdir(appDir)).sort(), [
 			"AppRun",
 			"AppRun.cap-original",
