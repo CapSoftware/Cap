@@ -79,6 +79,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var refusesMedia = false
 
+    @Volatile var createsRecordings = false
+
     @Volatile
     var capTitles: List<String> = emptyList()
         private set
@@ -161,6 +163,32 @@ class FixtureRelay(private val fixture: String) : Closeable {
         }
         if (refusesMedia && target.startsWith("/media/")) {
             return Reply(500, "text/plain", ByteArray(0))
+        }
+        if (createsRecordings && method == "POST" && target == "/api/mobile/recordings") {
+            val created = """{"id":"cap_rec","shareUrl":"https://cap.so/s/cap_rec"}"""
+            return Reply(200, "application/json", created.toByteArray())
+        }
+        if (createsRecordings && target.startsWith("/api/mobile/recordings/")) {
+            if (target.endsWith("/segments/targets")) {
+                val subpaths = JSONObject(String(body)).getJSONArray("subpaths")
+                val uploads = JSONObject()
+                for (index in 0 until subpaths.length()) {
+                    val subpath = subpaths.getString(index)
+                    uploads.put(
+                        subpath,
+                        JSONObject()
+                            .put("type", "put")
+                            .put("url", "$origin/storage/$subpath")
+                            .put("headers", JSONObject()),
+                    )
+                }
+                val targets = JSONObject().put("uploads", uploads).toString()
+                return Reply(200, "application/json", targets.toByteArray())
+            }
+            if (target.endsWith("/complete")) return success()
+        }
+        if (createsRecordings && method == "PUT" && target.startsWith("/storage/")) {
+            return Reply(200, "text/plain", ByteArray(0))
         }
         val edits = editDuration
         if (edits != null && target.matches(Regex("/api/mobile/caps/[^/]+/edit(/restore)?"))) {
