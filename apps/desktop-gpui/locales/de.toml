@@ -4700,7 +4700,7 @@ text_style = "Textstil"
 
 [screenshot_tools.counter]
 size_label = "Größe:"
-starting_number = "Startnummer"
+starting_number = "Startnummer:"
 
 [screenshot_tools.redact]
 black_out = "Schwärzen"

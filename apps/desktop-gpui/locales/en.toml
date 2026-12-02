@@ -4702,7 +4702,7 @@ text_style = "Text style"
 
 [screenshot_tools.counter]
 size_label = "Size:"
-starting_number = "Starting number"
+starting_number = "Starting number:"
 
 [screenshot_tools.redact]
 black_out = "Black Out"

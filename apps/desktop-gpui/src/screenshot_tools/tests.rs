@@ -233,18 +233,39 @@ fn every_arrow_style_paints_and_hits_along_its_own_line() {
             new_annotation(Tool::Arrow, &settings, (0., 0.), "a".into(), "").unwrap();
         arrow.width = 200.;
         let ops = shape_ops(&arrow);
-        assert!(!ops.is_empty(), "{style:?}");
-        let heads = ops.iter().filter(|op| matches!(op, Op::Fill { .. })).count();
-        assert_eq!(heads, if style == ArrowStyle::Double { 2 } else { 1 }, "{style:?}");
-        // Near the tip is always on the arrow; far off it never is.
-        let near = (196., 0.);
-        let hit = hit_styled(&arrow, near, 4.).unwrap_or(true);
-        assert!(hit, "{style:?}");
-        assert_eq!(hit_styled(&arrow, (100., 90.), 4.), match style {
-            ArrowStyle::Standard => None,
-            _ => Some(false),
-        });
+        let fills = ops.iter().filter(|op| matches!(op, Op::Fill { .. })).count();
+        let strokes = ops.iter().filter(|op| matches!(op, Op::Stroke { .. })).count();
+        // Straight styles are one filled outline; curved ones are the arc and
+        // an open chevron per head.
+        let expected = match style {
+            ArrowStyle::Standard | ArrowStyle::Fancy => (1, 0),
+            ArrowStyle::Curved => (0, 2),
+            ArrowStyle::Double => (0, 3),
+        };
+        assert_eq!((fills, strokes), expected, "{style:?}");
+        assert_eq!(hit_styled(&arrow, (196., 0.), 4.), Some(true), "{style:?}");
+        assert_eq!(hit_styled(&arrow, (100., 90.), 4.), Some(false), "{style:?}");
     }
+}
+
+#[test]
+fn the_standard_head_sweeps_back_past_its_base() {
+    let standard = arrow_polygon((0., 0.), (200., 0.), 7., true);
+    let fancy = arrow_polygon((0., 0.), (200., 0.), 7., false);
+    // Tail, neck, barb, tip, barb, neck, tail.
+    assert_eq!(standard.len(), 7);
+    assert_eq!(standard[3], (200., 0.));
+    // The barbs sit behind the neck: the head's base is concave.
+    assert!(standard[2].0 < standard[1].0);
+    // Measured proportions at a 7 pt stroke: about 40 pt long, 36 pt across.
+    assert!((200. - standard[2].0 - 39.9).abs() < 0.5);
+    assert!((standard[2].1 - standard[4].1 - 36.4).abs() < 0.5);
+    // Standard tapers to a point at the tail; fancy keeps the stroke width.
+    assert!(standard[0].1 - standard[6].1 < fancy[0].1 - fancy[6].1);
+    assert_eq!(fancy[0].1 - fancy[6].1, 7.);
+    let chevron = chevron((100., 0.), 0., 7.);
+    assert_eq!(chevron.len(), 3);
+    assert_eq!(chevron[1], Cmd::Line(100., 0.));
 }
 
 #[test]

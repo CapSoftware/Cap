@@ -15,7 +15,7 @@ use cap_project::{
 use serde_json::{Map, Value};
 
 use crate::screenshot_annotations::{
-    Rect, Tool, arrow_head_points, draw_points, normalized_rect, parse_css_rgba, smooth_path,
+    Rect, Tool, draw_points, normalized_rect, parse_css_rgba, smooth_path,
     PathSegment,
 };
 
@@ -1229,9 +1229,18 @@ pub fn quad_point(p0: (f64, f64), control: (f64, f64), p2: (f64, f64), t: f64) -
     )
 }
 
-/// The tapered "fancy" arrow as one polygon: a thin tail widening into the
-/// head.
-pub fn fancy_arrow_polygon(start: (f64, f64), end: (f64, f64), stroke: f64) -> Vec<(f64, f64)> {
+/// A straight arrow as one polygon: the shaft from the tail to a head whose
+/// barbs sweep back past its base. `tapered` (the standard style) widens
+/// the shaft from a point at the tail to the head; otherwise the shaft keeps
+/// the stroke's width (the fancy style). Proportions measured off the
+/// reference at a 7 pt stroke: a 40 pt head, 36 pt across, barbs 12 pt
+/// behind the base.
+pub fn arrow_polygon(
+    start: (f64, f64),
+    end: (f64, f64),
+    stroke: f64,
+    tapered: bool,
+) -> Vec<(f64, f64)> {
     let (dx, dy) = (end.0 - start.0, end.1 - start.1);
     let length = dx.hypot(dy);
     if length <= f64::EPSILON {
@@ -1240,22 +1249,48 @@ pub fn fancy_arrow_polygon(start: (f64, f64), end: (f64, f64), stroke: f64) -> V
     let (ux, uy) = (dx / length, dy / length);
     let (px, py) = (-uy, ux);
     let stroke = stroke.max(1.);
-    let head_length = (stroke * 4.5).max(16.).min(length * 0.6);
-    let head_half = (stroke * 2.6).max(9.);
-    let tail_half = (stroke * 0.15).max(0.5);
-    let neck_half = (stroke * 0.8).max(2.);
-    let base = (end.0 - ux * head_length, end.1 - uy * head_length);
-    let at = |point: (f64, f64), half: f64, side: f64| {
-        (point.0 + px * half * side, point.1 + py * half * side)
+    let head = (stroke * 5.7).max(18.).min(length * 0.7);
+    let half = (stroke * 2.6).max(8.);
+    let notch = head * 0.3;
+    let (tail_half, neck_half) = if tapered {
+        ((stroke * 0.2).max(0.75), (stroke * 0.65).max(2.))
+    } else {
+        ((stroke * 0.5).max(1.), (stroke * 0.5).max(1.))
     };
+    let along = |distance: f64| (end.0 - ux * distance, end.1 - uy * distance);
+    let at = |point: (f64, f64), offset: f64| (point.0 + px * offset, point.1 + py * offset);
+    let neck = along(head - notch);
+    let base = along(head);
     vec![
-        at(start, tail_half, 1.),
-        at(base, neck_half, 1.),
-        at(base, head_half, 1.),
+        at(start, tail_half),
+        at(neck, neck_half),
+        at(base, half),
         end,
-        at(base, head_half, -1.),
-        at(base, neck_half, -1.),
-        at(start, tail_half, -1.),
+        at(base, -half),
+        at(neck, -neck_half),
+        at(start, -tail_half),
+    ]
+}
+
+/// The tapered arrow -- [`arrow_polygon`] with the standard style's taper.
+pub fn fancy_arrow_polygon(start: (f64, f64), end: (f64, f64), stroke: f64) -> Vec<(f64, f64)> {
+    arrow_polygon(start, end, stroke, true)
+}
+
+/// An open chevron at `end`, pointing along `angle`: the curved styles'
+/// head.
+pub fn chevron(end: (f64, f64), angle: f64, stroke: f64) -> Vec<Cmd> {
+    let reach = (stroke * 3.2).max(12.);
+    let spread = 0.55_f64;
+    let wing = |turn: f64| {
+        let a = angle + std::f64::consts::PI + turn;
+        (end.0 + a.cos() * reach, end.1 + a.sin() * reach)
+    };
+    let (left, right) = (wing(spread), wing(-spread));
+    vec![
+        Cmd::Move(left.0, left.1),
+        Cmd::Line(end.0, end.1),
+        Cmd::Line(right.0, right.1),
     ]
 }
 
@@ -1275,24 +1310,8 @@ fn arrow_ops(annotation: &Annotation, color: Rgba) -> Vec<Op> {
     }
     let mut ops = Vec::new();
     match arrow_style_of(annotation) {
-        ArrowStyle::Standard => {
-            let angle = (end.1 - start.1).atan2(end.0 - start.0);
-            let head = arrow_head_points(end.0, end.1, angle, width);
-            if width > 0. {
-                ops.push(Op::Stroke {
-                    path: vec![Cmd::Move(start.0, start.1), Cmd::Line(head.base.0, head.base.1)],
-                    color,
-                    width,
-                    round: true,
-                });
-            }
-            ops.push(Op::Fill {
-                path: polygon_path(&head.points),
-                color,
-            });
-        }
-        ArrowStyle::Fancy => {
-            let polygon = fancy_arrow_polygon(start, end, width);
+        style @ (ArrowStyle::Standard | ArrowStyle::Fancy) => {
+            let polygon = arrow_polygon(start, end, width, style == ArrowStyle::Standard);
             if !polygon.is_empty() {
                 ops.push(Op::Fill {
                     path: polygon_path(&polygon),
@@ -1302,33 +1321,33 @@ fn arrow_ops(annotation: &Annotation, color: Rgba) -> Vec<Op> {
         }
         style @ (ArrowStyle::Curved | ArrowStyle::Double) => {
             let control = curve_control(start, end, bend_of(annotation));
-            let end_angle = (end.1 - control.1).atan2(end.0 - control.0);
-            let end_head = arrow_head_points(end.0, end.1, end_angle, width);
-            let mut shaft_start = start;
-            if style == ArrowStyle::Double {
-                let start_angle = (start.1 - control.1).atan2(start.0 - control.0);
-                let start_head = arrow_head_points(start.0, start.1, start_angle, width);
-                shaft_start = start_head.base;
-                ops.push(Op::Fill {
-                    path: polygon_path(&start_head.points),
-                    color,
-                });
-            }
             if width > 0. {
                 ops.push(Op::Stroke {
                     path: vec![
-                        Cmd::Move(shaft_start.0, shaft_start.1),
-                        Cmd::Quad(control.0, control.1, end_head.base.0, end_head.base.1),
+                        Cmd::Move(start.0, start.1),
+                        Cmd::Quad(control.0, control.1, end.0, end.1),
                     ],
                     color,
                     width,
                     round: true,
                 });
             }
-            ops.push(Op::Fill {
-                path: polygon_path(&end_head.points),
+            let end_angle = (end.1 - control.1).atan2(end.0 - control.0);
+            ops.push(Op::Stroke {
+                path: chevron(end, end_angle, width),
                 color,
+                width,
+                round: true,
             });
+            if style == ArrowStyle::Double {
+                let start_angle = (start.1 - control.1).atan2(start.0 - control.0);
+                ops.push(Op::Stroke {
+                    path: chevron(start, start_angle, width),
+                    color,
+                    width,
+                    round: true,
+                });
+            }
         }
     }
     ops
@@ -1366,9 +1385,9 @@ pub fn hit_styled(annotation: &Annotation, point: (f64, f64), tolerance: f64) ->
         return Some(distance_to_segment(point, start, end) <= tolerance);
     }
     match arrow_style_of(annotation) {
-        ArrowStyle::Standard => None,
-        ArrowStyle::Fancy => {
-            let polygon = fancy_arrow_polygon(start, end, annotation.stroke_width);
+        style @ (ArrowStyle::Standard | ArrowStyle::Fancy) => {
+            let polygon =
+                arrow_polygon(start, end, annotation.stroke_width, style == ArrowStyle::Standard);
             Some(
                 point_in_polygon(point, &polygon)
                     || distance_to_segment(point, start, end) <= tolerance,
