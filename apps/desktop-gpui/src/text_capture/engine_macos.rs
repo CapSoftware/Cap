@@ -1,17 +1,16 @@
-//! Apple Vision on the device: accurate text recognition with language
-//! correction, plus QR and barcode detection, in one pass over the image.
-
 use std::path::Path;
 
 use cidre::{cg, ns, vn};
 
 use super::format::{Code, Recognized, TextLine};
 
-/// Vision boxes are normalised with the origin at the bottom-left.
-fn top_left(rect: cg::Rect) -> (f32, f32, f32, f32) {
+/// Vision boxes are normalised with the origin at the bottom-left; lines are
+/// laid out in image pixels from the top-left.
+fn to_pixels(rect: cg::Rect, (image_width, image_height): (u32, u32)) -> (f32, f32, f32, f32) {
+    let (w, h) = (image_width as f32, image_height as f32);
     let (x, y) = (rect.origin.x as f32, rect.origin.y as f32);
     let (width, height) = (rect.size.width as f32, rect.size.height as f32);
-    (x, 1. - (y + height), width, height)
+    (x * w, (1. - (y + height)) * h, width * w, height * h)
 }
 
 fn text_request(language: Option<&str>) -> cidre::arc::R<vn::RecognizeTextRequest> {
@@ -47,6 +46,8 @@ fn set_automatically_detects_language(request: &vn::RecognizeTextRequest) {
 }
 
 pub fn recognize_file(path: &Path, language: Option<&str>) -> Result<Recognized, String> {
+    let size = image::image_dimensions(path)
+        .map_err(|error| format!("Could not read the image: {error}"))?;
     let path = path
         .to_str()
         .ok_or_else(|| "The image path is not valid Unicode".to_string())?;
@@ -68,7 +69,7 @@ pub fn recognize_file(path: &Path, language: Option<&str>) -> Result<Recognized,
                 let Ok(best) = candidates.get(0) else {
                     continue;
                 };
-                let (x, y, width, height) = top_left(observation.bounding_box());
+                let (x, y, width, height) = to_pixels(observation.bounding_box(), size);
                 found
                     .lines
                     .push(TextLine::new(best.string().to_string(), x, y, width, height));
@@ -85,7 +86,6 @@ pub fn recognize_file(path: &Path, language: Option<&str>) -> Result<Recognized,
     })
 }
 
-/// `payloadStringValue`, which the Vision bindings do not wrap.
 fn barcode_payload(observation: &vn::BarcodeObservation) -> Option<String> {
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
@@ -103,9 +103,6 @@ fn barcode_payload(observation: &vn::BarcodeObservation) -> Option<String> {
     }
 }
 
-/// The languages accurate recognition reads on this Mac, as Vision's codes
-/// (`en-US`, `zh-Hans`, ...). Empty before macOS 12, where only automatic
-/// recognition is offered.
 pub fn supported_languages() -> Vec<String> {
     if !objc2::available!(macos = 12.0) {
         return Vec::new();
@@ -123,7 +120,6 @@ pub fn supported_languages() -> Vec<String> {
     })
 }
 
-/// A language code's name in Cap's interface language.
 pub fn language_name(code: &str, ui_locale: &str) -> Option<String> {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;

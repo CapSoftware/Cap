@@ -1,7 +1,3 @@
-//! Windows' own on-device OCR (`Windows.Media.Ocr`), in the languages the
-//! user has installed. It reads text only; QR codes and barcodes are left to
-//! macOS.
-
 use std::path::Path;
 
 use windows::{
@@ -64,7 +60,6 @@ pub fn recognize(image: image::RgbaImage, language: Option<&str>) -> Result<Reco
             BitmapAlphaMode::Premultiplied,
         )?;
         let result = engine.RecognizeAsync(&bitmap)?.get()?;
-        let (w, h) = (width.max(1) as f32, height.max(1) as f32);
         let mut found = Recognized::default();
         for line in result.Lines()? {
             let text = line.Text()?.to_string_lossy();
@@ -79,20 +74,15 @@ pub fn recognize(image: image::RgbaImage, language: Option<&str>) -> Result<Reco
                 });
             }
             let (left, top, right, bottom) = bounds.unwrap_or_default();
-            found.lines.push(TextLine::new(
-                text,
-                left / w,
-                top / h,
-                (right - left) / w,
-                (bottom - top) / h,
-            ));
+            found
+                .lines
+                .push(TextLine::new(text, left, top, right - left, bottom - top));
         }
         Ok(found)
     };
     read().map_err(|error| format!("Text recognition failed: {error}"))
 }
 
-/// The installed recognition languages, as BCP-47 tags.
 pub fn supported_languages() -> Vec<String> {
     OcrEngine::AvailableRecognizerLanguages()
         .map(|languages| {
@@ -105,7 +95,6 @@ pub fn supported_languages() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The language's name as Windows shows it.
 pub fn language_name(code: &str, _ui_locale: &str) -> Option<String> {
     Language::CreateLanguage(&HSTRING::from(code))
         .and_then(|language| language.DisplayName())

@@ -4459,7 +4459,6 @@ impl OverlayWindow {
     fn render_area_size(&self, crop: AreaRect) -> impl IntoElement {
         const HEIGHT: f32 = 24.;
         const GAP: f32 = 8.;
-        // A text capture's picker names the mode instead of the size.
         let label = if crate::text_capture::is_pending() {
             tr::text_capture::overlay_pill().to_string()
         } else {

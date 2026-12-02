@@ -3,17 +3,15 @@ use serde_json::json;
 use super::format::{Code, Recognized, TextLine, format_lines, single_link};
 use super::*;
 
-/// A line at row `row` of a page set in 20-unit type with 30-unit leading,
-/// in a 1000 x 1000 image.
+/// A line at row `row` of a page set in 20 px type with 30 px leading.
 fn line(text: &str, x: f32, row: f32) -> TextLine {
-    TextLine::new(text, x / 1000., row * 30. / 1000., 0.5, 20. / 1000.)
+    TextLine::new(text, x, row * 30., 500., 20.)
 }
 
 fn paragraphs() -> Vec<TextLine> {
     vec![
         line("Cap records your screen and", 40., 0.),
         line("keeps every frame sharp.", 40., 1.),
-        // A blank line.
         line("Screenshots copy in one", 40., 3.),
         line("click.", 40., 4.),
     ]
@@ -56,10 +54,25 @@ fn indented_lines_are_left_aligned() {
 #[test]
 fn pieces_on_one_baseline_join_left_to_right() {
     let lines = vec![
-        TextLine::new("Total", 0.6, 0.1, 0.1, 0.02),
-        TextLine::new("Price", 0.1, 0.101, 0.1, 0.02),
+        TextLine::new("Total", 600., 100., 100., 20.),
+        TextLine::new("Price", 100., 101., 100., 20.),
     ];
     assert_eq!(format_lines(&lines, true), "Price Total");
+}
+
+/// The indent is judged against the text size in pixels, whatever the
+/// selection's shape: a narrow, tall capture once broke paragraphs on a few
+/// pixels of jitter, and a wide one missed real indents.
+#[test]
+fn an_indent_is_measured_against_the_text_size() {
+    for (shift, breaks) in [(8., false), (16., false), (40., true)] {
+        let lines = vec![line("first line", 40., 0.), line("second line", 40. + shift, 1.)];
+        assert_eq!(
+            format_lines(&lines, false).contains("\n\n"),
+            breaks,
+            "shift {shift}"
+        );
+    }
 }
 
 #[test]
@@ -80,7 +93,7 @@ fn cjk_lines_join_without_a_space() {
 #[test]
 fn a_heading_starts_its_own_paragraph() {
     let lines = vec![
-        TextLine::new("Release notes", 0.04, 0.0, 0.5, 0.04),
+        TextLine::new("Release notes", 40., 0., 500., 40.),
         line("Faster exports.", 40., 1.6),
         line("Sharper text.", 40., 2.6),
     ];
@@ -116,6 +129,15 @@ fn links_are_detected_only_when_the_text_is_one_link() {
         single_link("mailto:hello@cap.so"),
         Some("mailto:hello@cap.so".into())
     );
+    assert_eq!(
+        single_link("https://en.wikipedia.org/wiki/Mercury_(planet)"),
+        Some("https://en.wikipedia.org/wiki/Mercury_(planet)".into())
+    );
+    assert_eq!(
+        single_link("https://en.wikipedia.org/wiki/Mercury_(planet))."),
+        Some("https://en.wikipedia.org/wiki/Mercury_(planet)".into())
+    );
+    assert_eq!(single_link("cap.so)"), Some("https://cap.so".into()));
     assert_eq!(single_link("notes.txt"), None);
     assert_eq!(single_link("v1.2"), None);
     assert_eq!(single_link("visit cap.so today"), None);
@@ -149,11 +171,25 @@ fn a_qr_code_alone_copies_its_link_and_offers_to_open_it() {
     let clip = clip_for(&found, false, true).unwrap();
     assert_eq!(clip, Clip::CodeLink("https://cap.so/s/abc".into()));
     assert!(clip.is_link());
-    // A code states its link outright, so the text setting does not apply.
     assert_eq!(
         clip_for(&found, false, false),
         Some(Clip::CodeLink("https://cap.so/s/abc".into()))
     );
+}
+
+#[test]
+fn a_code_payload_is_copied_exactly_as_decoded() {
+    for payload in ["https://cap.so/a?b=c.", "https://cap.so/s/(abc)!"] {
+        let found = Recognized {
+            lines: Vec::new(),
+            codes: vec![Code::new(payload)],
+        };
+        assert_eq!(
+            clip_for(&found, false, true),
+            Some(Clip::CodeLink(payload.into())),
+            "{payload}"
+        );
+    }
 }
 
 #[test]
@@ -217,7 +253,6 @@ fn settings_read_back_what_was_stored() {
             language: Some("fr-FR".into()),
         }
     );
-    // Cleared, blank or a wrong type falls back to the default.
     let cleared = json!({ LANGUAGE_KEY: null, KEEP_LINE_BREAKS_KEY: "yes", DETECT_LINKS_KEY: 1 });
     assert_eq!(
         Settings::from_map(cleared.as_object().unwrap()),

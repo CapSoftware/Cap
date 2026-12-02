@@ -1,7 +1,3 @@
-//! Capture Text: pick an area with the screenshot area picker, read its text
-//! on the device, and put it on the clipboard. A QR code or barcode in the
-//! selection is decoded instead (macOS), and a lone link is copied as a link.
-//!
 //! The picker is the screenshot one. Arming it here leaves a pending request
 //! that `screenshot::take_screenshot` hands back to [`capture`] in place of a
 //! screenshot; dismissing or re-arming the picker drops it.
@@ -36,22 +32,17 @@ use crate::store;
 
 pub use format::{Clip, Recognized, clip_for};
 
-/// Where on-device text recognition exists: Vision on macOS, Windows' OCR on
-/// Windows. Linux has no engine to lean on, so every entry point hides.
 pub const SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
 
-/// The settings live in their own store section.
 pub const STORE_SECTION: &str = "text_recognition";
 pub const KEEP_LINE_BREAKS_KEY: &str = "keepLineBreaks";
 pub const DETECT_LINKS_KEY: &str = "detectLinks";
 pub const LANGUAGE_KEY: &str = "language";
 
-/// Settings › General › Text Recognition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub keep_line_breaks: bool,
     pub detect_links: bool,
-    /// `None` detects the language automatically.
     pub language: Option<String>,
 }
 
@@ -95,8 +86,6 @@ pub fn save(key: &str, value: Value) -> bool {
     store::set_store_setting(STORE_SECTION, key, value)
 }
 
-/// Which line-break rule a capture uses: the setting, or the one its own
-/// shortcut names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineBreaks {
     FromSettings,
@@ -123,7 +112,6 @@ fn set_pending(value: Option<LineBreaks>) -> Option<LineBreaks> {
     }
 }
 
-/// Opens the area picker for a text capture.
 pub fn start(line_breaks: LineBreaks, cx: &mut App) {
     if !SUPPORTED {
         return;
@@ -138,19 +126,16 @@ pub fn start(line_breaks: LineBreaks, cx: &mut App) {
     set_pending(Some(line_breaks));
 }
 
-/// The picker closed or was re-armed for something else.
 pub fn cancel_pending() {
     if set_pending(None).is_some() {
         tracing::info!("capture text cancelled");
     }
 }
 
-/// The text capture the picker's selection belongs to, if any.
 pub fn take_pending() -> Option<LineBreaks> {
     set_pending(None)
 }
 
-/// Whether the open picker is a text capture's, for its size pill.
 pub fn is_pending() -> bool {
     match PENDING.lock() {
         Ok(pending) => pending.is_some(),
@@ -158,15 +143,14 @@ pub fn is_pending() -> bool {
     }
 }
 
-/// Grab the selection, recognise it off the main thread, and copy the result.
 pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut App) {
     let settle = app_windows::prepare_for_screenshot_capture(cx);
     let settings = Settings::load();
     let keep_line_breaks = line_breaks.keep(&settings);
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
         if settle {
-            // The same beat a screenshot gives the closed overlays to leave
-            // the screen before the grab.
+            // The closed overlays need the same beat a screenshot gives them to
+            // leave the screen before the grab.
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
         let image = cap_recording::screenshot::capture_screenshot(target)
@@ -237,9 +221,8 @@ fn finished(result: anyhow::Result<Option<Clip>>, cx: &mut App) {
     }
 }
 
-/// A QR code's link is already on the clipboard; ask whether to open it too.
-/// The alert runs from a spawned task: its modal loop re-enters gpui, which
-/// must not happen with the App borrowed.
+/// Runs from a spawned task: the alert's modal loop re-enters gpui, which must
+/// not happen with the App borrowed.
 fn offer_to_open(link: String, cx: &mut App) {
     cx.activate(true);
     cx.spawn(async move |cx| {
@@ -294,8 +277,6 @@ fn unsupported() -> String {
     "Recognizing text is not available on this platform".to_string()
 }
 
-/// An image file's text, by the current settings. `None` when it has none.
-/// The automation action's path.
 pub fn clip_from_file(path: &Path) -> Result<Option<Clip>, String> {
     let settings = Settings::load();
     clip_from_file_with(path, &settings)
@@ -318,8 +299,6 @@ pub(crate) fn clip_from_file_with(path: &Path, settings: &Settings) -> Result<Op
     }
 }
 
-/// Puts the result on the clipboard: plain text, or on macOS a link as both a
-/// URL and its text, so link-aware apps paste a link.
 pub fn write_clip(clip: &Clip, cx: &mut App) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     if let Clip::Link(link) | Clip::CodeLink(link) = clip {
@@ -355,8 +334,6 @@ fn write_link(link: &str) -> Result<(), String> {
     })
 }
 
-/// The recognition languages this machine offers, as codes. Read once: the
-/// list only changes with an OS update.
 pub fn language_codes() -> &'static [String] {
     static CODES: OnceLock<Vec<String>> = OnceLock::new();
     CODES.get_or_init(|| {
@@ -373,7 +350,6 @@ pub fn language_codes() -> &'static [String] {
     })
 }
 
-/// A language code's name in Cap's interface language, or the code itself.
 pub fn language_name(code: &str) -> String {
     #[cfg(any(target_os = "macos", windows))]
     {

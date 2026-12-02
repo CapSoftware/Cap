@@ -1380,8 +1380,6 @@ async fn text_recognition_needs_an_image() {
     assert!(host.recognize_text_to_clipboard(&video).await.is_err());
 }
 
-/// A capture with nothing to read is not a failure: the action copies nothing
-/// and the rule carries on.
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn text_recognition_of_a_blank_capture_succeeds() {

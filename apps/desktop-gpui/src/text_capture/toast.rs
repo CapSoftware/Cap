@@ -1,7 +1,3 @@
-//! The small bubble that says what Capture Text did. It floats near the
-//! bottom of the display under the pointer, never takes focus or clicks, and
-//! goes away on its own.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -34,9 +30,7 @@ impl Outcome {
 
 const WIDTH: f32 = 400.;
 const HEIGHT: f32 = 72.;
-/// Room around the bubble for its shadow.
 const INSET: f32 = 16.;
-/// How far above the bottom of the work area the bubble sits.
 const BOTTOM_OFFSET: f32 = 96.;
 const SHOWN_FOR: Duration = Duration::from_millis(1600);
 
@@ -159,7 +153,6 @@ pub fn show(outcome: Outcome, cx: &mut App) {
         }
     };
     cx.set_global(ToastWindow { handle, generation });
-    // Out of the way: no clicks, and not in the next capture.
     if let Ok(Some(native)) = handle.update(cx, |_, window, _| platform::native_window(window)) {
         platform::set_window_click_through(&native, true);
         platform::set_window_capture_hidden(&native, true);

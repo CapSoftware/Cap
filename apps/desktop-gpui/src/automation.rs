@@ -1512,8 +1512,6 @@ async fn upload_screenshot(
     Ok((project, uploaded))
 }
 
-/// The text an automation's Recognize Text reads from the capture's image,
-/// by the Text Recognition settings. `None` when there is none to copy.
 async fn recognize_text(ctx: &TriggerContext) -> Result<Option<crate::text_capture::Clip>, String> {
     if !crate::text_capture::SUPPORTED {
         return Err("Recognizing text is not available on this platform".to_string());
@@ -1524,7 +1522,6 @@ async fn recognize_text(ctx: &TriggerContext) -> Result<Option<crate::text_captu
         .map_err(|error| format!("Text recognition stopped: {error}"))?
 }
 
-/// The screenshot, or an exported image. A video has no text to read here.
 fn text_image(ctx: &TriggerContext) -> Result<PathBuf, String> {
     let is_image = |path: &&PathBuf| {
         path.extension()

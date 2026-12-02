@@ -1,6 +1,5 @@
-//! The text-copied cue: Cap's action sound, played higher and lighter so it
-//! reads as its own sound next to the screenshot one. It follows the same
-//! sound setting as Cap's other notification sounds.
+//! Cap's action sound played higher and lighter, so text capture has its own
+//! cue without shipping another asset.
 
 use std::io::Cursor;
 

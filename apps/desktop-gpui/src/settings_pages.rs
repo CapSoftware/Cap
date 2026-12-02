@@ -947,7 +947,6 @@ const MEETING_SHORTCUTS: [&str; 3] = [
     crate::hotkeys::MEETING_OPEN_HOTKEY,
 ];
 
-/// Shown only where Cap can recognise text (`text_capture::SUPPORTED`).
 const TEXT_CAPTURE_SHORTCUTS: [&str; 3] = [
     crate::hotkeys::CAPTURE_TEXT_HOTKEY,
     crate::hotkeys::CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY,

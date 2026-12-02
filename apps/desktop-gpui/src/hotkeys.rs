@@ -966,7 +966,7 @@ fn registers_now(action: HotkeyAction, scopes: RecordingScopes) -> bool {
     match action {
         HotkeyAction::AddRecordingMarker => scopes.markers,
         HotkeyAction::ToggleDrawing => scopes.drawing,
-        // No engine to read text with: leave the combos to other apps.
+        // Unregistered where no engine exists, so the combos stay with other apps.
         HotkeyAction::CaptureText
         | HotkeyAction::CaptureTextWithLineBreaks
         | HotkeyAction::CaptureTextWithoutLineBreaks => crate::text_capture::SUPPORTED,
@@ -1425,8 +1425,6 @@ mod tests {
             drawing: true,
         };
         for (_, action) in ACTION_KEYS {
-            // Capture Text registers only where Cap can read text, recording
-            // or not.
             let available = crate::text_capture::SUPPORTED
                 || !matches!(
                     action,

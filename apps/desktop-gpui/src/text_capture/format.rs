@@ -1,10 +1,5 @@
-//! Turning what the recogniser saw into the text Capture Text copies: lines in
-//! reading order, grouped into left-aligned paragraphs, with or without their
-//! line breaks; a lone link copied as a link; and, when the selection holds
-//! no text at all, a QR or barcode's payload.
-
-/// One line of recognised text. The box is normalised to the image, with
-/// its origin at the top-left (0..1 on both axes).
+/// Boxes are in pixels of the captured image, origin at the top-left, so
+/// horizontal and vertical distances compare on one scale.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextLine {
     pub text: String,
@@ -34,7 +29,6 @@ impl TextLine {
     }
 }
 
-/// A decoded QR code or barcode.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Code {
     pub payload: String,
@@ -48,21 +42,16 @@ impl Code {
     }
 }
 
-/// Everything one recognition pass found.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recognized {
     pub lines: Vec<TextLine>,
     pub codes: Vec<Code>,
 }
 
-/// What goes on the clipboard.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Clip {
     Text(String),
-    /// Recognised text that is one link, copied so apps that take links paste
-    /// it as one.
     Link(String),
-    /// A QR code's link: copied as a link, and offered to open.
     CodeLink(String),
 }
 
@@ -78,11 +67,8 @@ impl Clip {
     }
 }
 
-/// Decide what to copy. `None` when nothing readable was found.
-///
-/// Text wins: a QR code or barcode is read only when the selection holds no
-/// text, so a code with a caption copies the caption. A code's link is copied
-/// as a link whatever `detect_links` says, since a code states it outright.
+/// Text wins over codes: a QR code with a caption copies the caption. A code's
+/// payload is copied as decoded, never trimmed of punctuation.
 pub fn clip_for(found: &Recognized, keep_line_breaks: bool, detect_links: bool) -> Option<Clip> {
     let text = format_lines(&found.lines, keep_line_breaks);
     if !text.trim().is_empty() {
@@ -99,24 +85,25 @@ pub fn clip_for(found: &Recognized, keep_line_breaks: bool, detect_links: bool) 
         .collect();
     match payloads.as_slice() {
         [] => None,
-        [payload] => Some(match single_link(payload) {
-            Some(link) if has_scheme(payload) => Clip::CodeLink(link),
-            _ => Clip::Text(payload.to_string()),
-        }),
+        [payload] if is_code_link(payload) => Some(Clip::CodeLink(payload.to_string())),
+        [payload] => Some(Clip::Text(payload.to_string())),
         many => Some(Clip::Text(many.join("\n"))),
     }
 }
 
-/// A code's payload is a link only when it says so: `WIFI:` or a bare
-/// `name.tld` in a code is data, not something to open.
-fn has_scheme(payload: &str) -> bool {
-    let lower = payload.trim().to_ascii_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://")
+/// Only an explicit http(s) URL in a code is offered to open: `WIFI:` payloads
+/// and bare `name.tld` strings are data.
+fn is_code_link(payload: &str) -> bool {
+    let lower = payload.to_ascii_lowercase();
+    let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    !payload.chars().any(char::is_whitespace) && valid_host(host_of(rest), true)
 }
 
-/// Lines in reading order, left-aligned, grouped into paragraphs separated by
-/// a blank line. Within a paragraph the lines stay on their own lines when
-/// `keep_line_breaks` is set, and are joined into one otherwise.
 pub fn format_lines(lines: &[TextLine], keep_line_breaks: bool) -> String {
     let rows = rows(lines);
     if rows.is_empty() {
@@ -152,8 +139,6 @@ pub fn format_lines(lines: &[TextLine], keep_line_breaks: bool) -> String {
         .join("\n\n")
 }
 
-/// One visual line: every recognised piece that shares its baseline, left to
-/// right.
 #[derive(Debug)]
 struct Row {
     text: String,
@@ -204,8 +189,6 @@ fn rows(lines: &[TextLine]) -> Vec<Row> {
         .collect()
 }
 
-/// The usual gap between lines of this text, which a paragraph break is
-/// measured against.
 fn median_gap(rows: &[Row]) -> f32 {
     let mut gaps: Vec<f32> = rows
         .windows(2)
@@ -218,9 +201,6 @@ fn median_gap(rows: &[Row]) -> f32 {
     gaps[gaps.len() / 2]
 }
 
-/// A paragraph starts at a blank line's worth of gap, at a gap clearly wider
-/// than the text's usual line gap, at a change of text size (a heading), or at
-/// a line that starts well right of the one above (an indent).
 fn starts_paragraph(previous: &Row, next: &Row, line_gap: f32) -> bool {
     let height = previous.height.min(next.height).max(f32::EPSILON);
     let gap = next.top - previous.bottom;
@@ -232,8 +212,6 @@ fn starts_paragraph(previous: &Row, next: &Row, line_gap: f32) -> bool {
         || indent > height * 1.5
 }
 
-/// Join a wrapped line onto the paragraph so far: a word hyphenated across the
-/// break is mended, CJK runs join without a space, everything else with one.
 fn join_line(mut joined: String, line: &str) -> String {
     if joined.is_empty() {
         joined.push_str(line);
@@ -256,31 +234,27 @@ fn join_line(mut joined: String, line: &str) -> String {
 }
 
 fn is_cjk(c: char) -> bool {
-    matches!(c as u32,
-        0x3000..=0x30FF   // CJK punctuation, Hiragana, Katakana
-        | 0x3400..=0x4DBF // CJK Extension A
-        | 0x4E00..=0x9FFF // CJK Unified Ideographs
-        | 0xAC00..=0xD7AF // Hangul syllables
-        | 0xF900..=0xFAFF // CJK Compatibility Ideographs
-        | 0xFF00..=0xFFEF // Full-width forms
+    matches!(
+        c as u32,
+        0x3000..=0x30FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFF00..=0xFFEF
     )
 }
 
-/// Top-level domains a bare `name.tld` is read as a link for. Anything with a
-/// scheme or a `www.` prefix is a link whatever its ending, but `notes.txt` or
-/// `v1.2` is not.
+/// A bare `name.tld` is a link only for these endings, so `notes.txt` and
+/// `v1.2` stay text. A scheme or `www.` makes any ending a link.
 const BARE_LINK_TLDS: &[&str] = &[
     "ai", "app", "au", "be", "biz", "ca", "ch", "cn", "co", "com", "de", "dev", "edu", "es", "eu",
     "fr", "gg", "gov", "in", "info", "io", "it", "jp", "kr", "link", "me", "net", "nl", "org",
     "page", "se", "sh", "site", "so", "tech", "to", "tv", "uk", "us", "xyz",
 ];
 
-/// The text as a link, when the whole of it is one. Bare domains get
-/// `https://`; trailing sentence punctuation is dropped.
 pub fn single_link(text: &str) -> Option<String> {
-    let trimmed = text
-        .trim()
-        .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '"', '\'']);
+    let trimmed = without_trailing_punctuation(text.trim());
     if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
         return None;
     }
@@ -298,6 +272,22 @@ pub fn single_link(text: &str) -> Option<String> {
         return valid_host(host_of(&lower), true).then(|| format!("https://{trimmed}"));
     }
     valid_host(host_of(&lower), false).then(|| format!("https://{trimmed}"))
+}
+
+/// Sentence punctuation after a link is not part of it, but a closing bracket
+/// that balances one inside the link is (`/wiki/Mercury_(planet)`).
+fn without_trailing_punctuation(text: &str) -> &str {
+    let mut end = text.len();
+    while let Some(last) = text[..end].chars().next_back() {
+        let unbalanced_close = last == ')'
+            && text[..end].matches(')').count() > text[..end].matches('(').count();
+        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'') || unbalanced_close {
+            end -= last.len_utf8();
+        } else {
+            break;
+        }
+    }
+    &text[..end]
 }
 
 fn host_of(rest: &str) -> &str {
@@ -326,7 +316,6 @@ fn valid_host(host: &str, any_tld: bool) -> bool {
     }
     let tld = labels[labels.len() - 1];
     if labels.iter().all(|label| label.chars().all(|c| c.is_ascii_digit())) {
-        // An IPv4 address.
         return any_tld && labels.len() == 4;
     }
     if !tld.chars().all(char::is_alphabetic) || tld.chars().count() < 2 {

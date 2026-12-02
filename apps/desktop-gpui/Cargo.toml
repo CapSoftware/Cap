@@ -222,9 +222,8 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-rs = "0.2.4"
-# Capture Text: Windows' on-device OCR (`src/text_capture/engine_windows.rs`).
-# The same `windows` the recording crates already build; these lines only add
-# the OCR, imaging and stream bindings to it.
+# Windows.Media.Ocr for Capture Text. The recording crates already build this
+# `windows`; only the OCR, imaging and stream features are new.
 windows = { version = "0.60", features = [
     "Foundation",
     "Foundation_Collections",

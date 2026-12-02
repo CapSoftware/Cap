@@ -1,6 +1,3 @@
-//! Settings › General › Text Recognition: the language, and whether line
-//! breaks and links are kept.
-
 use gpui::{Context, IntoElement as _};
 use serde_json::Value;
 
@@ -10,7 +7,6 @@ use crate::settings_window::{MenuKind, SettingsWindow};
 use crate::ui;
 
 impl SettingsWindow {
-    /// `None` where Cap cannot recognise text, so the section is not shown.
     pub(crate) fn render_text_recognition(
         &self,
         cx: &mut Context<Self>,
@@ -81,7 +77,6 @@ impl SettingsWindow {
         )
     }
 
-    /// Automatic first, then every language this machine reads.
     pub(crate) fn text_recognition_language_items(&self) -> Vec<ui::MenuItem> {
         let current = Settings::load().language;
         std::iter::once(ui::MenuItem::new(
