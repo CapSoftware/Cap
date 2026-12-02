@@ -23,6 +23,14 @@ class CommentEdits {
         created = created + (count to comment)
     }
 
+    var capEditedAt = 0
+        private set
+
+    fun recordCapEdit() {
+        count += 1
+        capEditedAt = count
+    }
+
     fun recordDeleted(id: String) {
         deleted = deleted + id
     }
