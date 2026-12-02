@@ -158,6 +158,12 @@ fun CapPlayerSurface(
             player.dismissed()
         }
     }
+    val view = LocalView.current
+    val playing = player.isPlaying
+    DisposableEffect(view, playing) {
+        view.keepScreenOn = playing
+        onDispose { view.keepScreenOn = false }
+    }
     val label = stringResource(R.string.player_label)
     Box(
         modifier
