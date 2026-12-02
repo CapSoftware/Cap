@@ -574,21 +574,14 @@ fn sample_horizontal_general(src_row: &[f32], dst_row: &mut [u8], axis: &AxisSam
     }
 }
 
-/// The redactions the screenshot editor's redaction tool adds on top of the
-/// original blur / pixelate pair [`mask_filter`] keeps byte for byte.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Redaction {
     #[default]
     Legacy,
-    /// Block averages with per-block noise, so the blocks cannot be solved
-    /// back into the pixels under them.
     NoisyPixelate,
-    /// The noisy pixelate, blurred so no block edge survives either.
     SecureBlur,
 }
 
-/// [`Redaction::NoisyPixelate`] and [`Redaction::SecureBlur`] over one region.
-/// `seed` keeps a mask's noise stable from one paint to the next.
 pub fn redact_filter(
     rgba: &[u8],
     frame_width: u32,
@@ -632,7 +625,6 @@ pub fn redact_filter(
     Some(pixelated)
 }
 
-/// How far a block's channels may be pushed from their average.
 pub const REDACT_NOISE: i32 = 28;
 
 fn splitmix64(mut value: u64) -> u64 {
@@ -642,7 +634,6 @@ fn splitmix64(mut value: u64) -> u64 {
     value ^ (value >> 31)
 }
 
-/// One block's noise for one channel, in `-REDACT_NOISE..=REDACT_NOISE`.
 pub fn redact_noise(seed: u64, block_x: u32, block_y: u32, channel: u32) -> i32 {
     let key = seed
         ^ (u64::from(block_x) << 40)

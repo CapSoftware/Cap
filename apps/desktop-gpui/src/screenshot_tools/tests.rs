@@ -13,8 +13,6 @@ fn counter(id: &str) -> Annotation {
     new_annotation(Tool::Counter, &settings(), (10., 10.), id.to_string(), "").unwrap()
 }
 
-// -- Keys ---------------------------------------------------------------------
-
 #[test]
 fn every_tool_answers_to_its_own_key() {
     let expected = [
@@ -85,7 +83,6 @@ fn plus_and_minus_step_through_the_sizes_and_stop_at_the_ends() {
     assert_eq!(step_size(&STROKE_WIDTHS, 13., true), 13.);
     assert_eq!(step_size(&STROKE_WIDTHS, 3., false), 3.);
     assert_eq!(step_size(&TEXT_SIZES, 30., true), 36.);
-    // A size between two entries steps from the nearest.
     assert_eq!(step_size(&STROKE_WIDTHS, 7.2, true), 9.);
 }
 
@@ -103,8 +100,6 @@ fn each_tool_shows_the_reference_controls() {
     assert!(controls(Tool::Highlighter).contains(&Opacity));
 }
 
-// -- Counters -------------------------------------------------------------------
-
 #[test]
 fn counter_labels_cover_every_style() {
     assert_eq!(counter_label(CounterStyle::Numbers, 1), "1");
@@ -116,7 +111,6 @@ fn counter_labels_cover_every_style() {
     assert_eq!(counter_label(CounterStyle::Roman, 4), "IV");
     assert_eq!(counter_label(CounterStyle::Roman, 9), "IX");
     assert_eq!(counter_label(CounterStyle::Roman, 1994), "MCMXCIV");
-    // Zero has no letter or numeral.
     assert_eq!(counter_label(CounterStyle::Roman, 0), "0");
     assert_eq!(counter_label(CounterStyle::UpperLetters, 0), "0");
 }
@@ -166,12 +160,8 @@ fn counters_and_spotlights_reorder_the_paint_but_a_legacy_list_does_not() {
         paint_layers(&list),
         vec![Layer::At(2), Layer::At(1), Layer::Spotlight, Layer::At(0)]
     );
-    // The counter is hit first, then the spotlight, the rectangle, and the
-    // highlighter last.
     assert_eq!(hit_order(&list), vec![0, 3, 1, 2]);
 }
-
-// -- Arrows ---------------------------------------------------------------------
 
 #[test]
 fn a_curve_control_sits_on_the_perpendicular_through_the_midpoint() {
@@ -235,8 +225,6 @@ fn every_arrow_style_paints_and_hits_along_its_own_line() {
         let ops = shape_ops(&arrow, 1.);
         let fills = ops.iter().filter(|op| matches!(op, Op::Fill { .. })).count();
         let strokes = ops.iter().filter(|op| matches!(op, Op::Stroke { .. })).count();
-        // Straight styles are one filled outline; curved ones are the arc and
-        // an open chevron per head.
         let expected = match style {
             ArrowStyle::Standard | ArrowStyle::Fancy => (1, 0),
             ArrowStyle::Curved => (0, 2),
@@ -252,15 +240,11 @@ fn every_arrow_style_paints_and_hits_along_its_own_line() {
 fn the_standard_head_sweeps_back_past_its_base() {
     let standard = arrow_polygon((0., 0.), (200., 0.), 7., true, 1.);
     let fancy = arrow_polygon((0., 0.), (200., 0.), 7., false, 1.);
-    // Tail, neck, barb, tip, barb, neck, tail.
     assert_eq!(standard.len(), 7);
     assert_eq!(standard[3], (200., 0.));
-    // The barbs sit behind the neck: the head's base is concave.
     assert!(standard[2].0 < standard[1].0);
-    // Measured proportions at a 7 pt stroke: about 40 pt long, 36 pt across.
     assert!((200. - standard[2].0 - 39.9).abs() < 0.5);
     assert!((standard[2].1 - standard[4].1 - 36.4).abs() < 0.5);
-    // Standard tapers to a point at the tail; fancy keeps the stroke width.
     assert!(standard[0].1 - standard[6].1 < fancy[0].1 - fancy[6].1);
     assert_eq!(fancy[0].1 - fancy[6].1, 7.);
     let chevron = chevron((100., 0.), 0., 7., 1.);
@@ -280,16 +264,12 @@ fn a_line_has_no_head() {
     assert_eq!(hit_styled(&line, (40., 10.), 2.), Some(false));
 }
 
-// -- Highlighter ----------------------------------------------------------------
-
-/// A white page with two black "words" on one line, rows 20..=31.
 fn page(x: i64, y: i64) -> Option<u8> {
     if !(0..200).contains(&x) || !(0..100).contains(&y) {
         return None;
     }
     let in_line = (20..=31).contains(&y);
     let in_word = (10..=40).contains(&x) || (50..=80).contains(&x);
-    // Letters are not solid: leave a gap column every 6 px.
     Some(if in_line && in_word && x % 6 != 0 { 0 } else { 255 })
 }
 
@@ -297,11 +277,9 @@ fn page(x: i64, y: i64) -> Option<u8> {
 fn a_highlight_snaps_to_the_line_and_the_words_it_touches() {
     let stroke = [[15., 27.], [40., 29.], [70., 26.]];
     let band = snap_highlight(&stroke, page).unwrap();
-    // The line is 12 rows tall; the pad is a fifth of that, rounded.
     let pad = 2.;
     assert_eq!(band.top, 20. - pad);
     assert_eq!(band.bottom, 32. + pad);
-    // The first word starts at 10 and the second ends at 80.
     assert_eq!(band.x0, 10. - pad + if 10 % 6 == 0 { 1. } else { 0. });
     assert_eq!(band.x1, 81. + pad);
 }
@@ -352,8 +330,6 @@ fn smoothing_keeps_the_ends_and_takes_out_the_tremor() {
     assert_eq!(smooth_stroke(&short), short.to_vec());
 }
 
-// -- Redaction ------------------------------------------------------------------
-
 #[test]
 fn each_redaction_style_maps_to_its_filter_and_a_safe_fallback() {
     use cap_gpui_kernels::screenshot::Redaction;
@@ -366,7 +342,6 @@ fn each_redaction_style_maps_to_its_filter_and_a_safe_fallback() {
     assert_eq!(kernel_redaction(&mask(RedactStyle::SecureBlur)), Some(Redaction::SecureBlur));
     assert_eq!(kernel_redaction(&mask(RedactStyle::SmoothBlur)), Some(Redaction::Legacy));
     assert_eq!(kernel_redaction(&mask(RedactStyle::BlackOut)), None);
-    // An old build sees a filter that still hides the content.
     assert_eq!(mask(RedactStyle::BlackOut).mask_type, Some(MaskType::Pixelate));
     assert_eq!(mask(RedactStyle::SmoothBlur).mask_type, Some(MaskType::Blur));
     assert!(mask(RedactStyle::SecureBlur).validate().is_ok());
@@ -381,7 +356,6 @@ fn each_redaction_style_maps_to_its_filter_and_a_safe_fallback() {
             color: ([0, 0, 0], 1.),
         }]
     );
-    // A mask saved before the styles keeps its original filter.
     assert_eq!(
         kernel_redaction(&legacy_mask()),
         Some(Redaction::Legacy)
@@ -389,8 +363,6 @@ fn each_redaction_style_maps_to_its_filter_and_a_safe_fallback() {
     assert_eq!(redact_seed("abc"), redact_seed("abc"));
     assert_ne!(redact_seed("abc"), redact_seed("abd"));
 }
-
-// -- Spotlight and shadows ------------------------------------------------------
 
 #[test]
 fn spotlights_share_one_dim_and_skip_empty_shapes() {
@@ -437,8 +409,6 @@ fn a_shadow_follows_the_setting_and_never_reaches_old_annotations() {
     let highlight = create(Tool::Highlighter, (0., 0.));
     assert!(shadow_ops(&highlight, &ops, 1.).is_empty());
 }
-
-// -- Sizes and colours ------------------------------------------------------------
 
 #[test]
 fn the_size_control_resizes_each_kind_its_own_way() {
@@ -491,8 +461,6 @@ fn favourites_are_unique_and_capped() {
     assert_eq!(normalize_hex("#abc"), None);
 }
 
-// -- Settings --------------------------------------------------------------------
-
 #[test]
 fn the_annotate_settings_default_to_the_reference() {
     let defaults = ToolSettings::from_map(&Map::new());
@@ -541,8 +509,6 @@ fn the_tool_options_round_trip_and_survive_junk() {
     assert!(read.draw_shadow);
 }
 
-// -- Saved data -----------------------------------------------------------------
-
 fn legacy_arrow(id: &str) -> Annotation {
     serde_json::from_value(json!({
         "id": id, "type": "arrow", "x": 1.0, "y": 2.0, "width": 30.0, "height": 40.0,
@@ -574,9 +540,7 @@ fn annotations_saved_before_the_new_tools_load_and_save_unchanged() {
     let list: Vec<Annotation> = serde_json::from_value(saved.clone()).unwrap();
     assert!(list.iter().all(|annotation| annotation.style.is_none()));
     assert!(list.iter().all(|annotation| annotation.validate().is_ok()));
-    // Re-saving writes exactly what was read: no new keys, nothing dropped.
     assert_eq!(serde_json::to_value(&list).unwrap(), saved);
-    // Nothing in the new paint path claims them.
     for annotation in &list {
         assert_eq!(tool_for_annotation(annotation).kind(), None);
         assert!(shadow_ops(annotation, &shape_ops(annotation, 1.), 1.).is_empty());
@@ -601,7 +565,6 @@ fn every_new_tool_saves_with_a_type_old_builds_read_and_round_trips() {
         annotation.width = annotation.width.max(40.);
         annotation.height = annotation.height.max(20.);
         let value = serde_json::to_value(&annotation).unwrap();
-        // The type is one of the six every shipped build knows.
         let kind = value["type"].as_str().unwrap();
         assert!(
             ["arrow", "circle", "rectangle", "text", "mask", "draw"].contains(&kind),
@@ -613,8 +576,6 @@ fn every_new_tool_saves_with_a_type_old_builds_read_and_round_trips() {
         assert_eq!(tool_for_annotation(&back), tool, "{tool:?}");
         assert!(back.validate().is_ok(), "{tool:?}");
 
-        // An old build's view of the same JSON: the style is simply an
-        // unknown field it ignores.
         let mut old = value.clone();
         old.as_object_mut().unwrap().remove("style");
         let old: Annotation = serde_json::from_value(old).unwrap();

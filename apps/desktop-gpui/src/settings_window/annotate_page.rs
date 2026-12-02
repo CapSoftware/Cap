@@ -1,6 +1,3 @@
-//! The Annotate section of the Screenshots page: how the screenshot
-//! editor's tools draw. Stored with the tools' remembered options.
-
 use gpui::{Context, IntoElement as _};
 use serde_json::Value;
 

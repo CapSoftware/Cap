@@ -111,8 +111,6 @@ fn export_bounds_at(scaled: &[Annotation], canvas: (u32, u32), unit: f64) -> Exp
             min_y = min_y.min(y);
             max_y = max_y.max(y + height);
         };
-        // The toolbar's tools: whatever their ops, shadow, text box or
-        // glyphs reach.
         if annotation.style.is_some() {
             let ops = tools::shape_ops(annotation, unit);
             let shadow = tools::shadow_ops(annotation, &ops, unit);
@@ -464,10 +462,7 @@ fn skia_stroke(width: f64, round: bool) -> tiny_skia::Stroke {
     }
 }
 
-/// Draw every non-mask annotation onto the straight-alpha canvas, in paint
 /// order -- rect, ellipse, arrow, freehand with tiny-skia, text with
-/// cosmic-text, each under its own `globalAlpha`. A list without the
-/// toolbar's newer tools paints in plain list order, as it always has.
 fn draw_annotations_onto(canvas: &mut [u8], width: u32, height: u32, scaled: &[Annotation]) {
     draw_annotations_at(canvas, width, height, scaled, 1.);
 }
@@ -543,7 +538,6 @@ fn skia_path(cmds: &[tools::Cmd]) -> Option<tiny_skia::Path> {
     builder.finish()
 }
 
-/// One op. Fills are even-odd, the rule the preview's tessellator uses.
 fn draw_op(pixmap: &mut tiny_skia::PixmapMut<'_>, op: &tools::Op) {
     let transform = tiny_skia::Transform::identity();
     match op {
@@ -582,9 +576,8 @@ fn draw_op(pixmap: &mut tiny_skia::PixmapMut<'_>, op: &tools::Op) {
     }
 }
 
-/// Overlapping spotlights reveal the union of their holes: the dim is drawn
-/// once on its own layer and every hole is cleared from it, which a single
-/// even-odd path cannot do.
+// One even-odd path dims the overlap of two holes again; clearing each hole
+// from a separate layer reveals their union.
 pub(crate) fn spotlight_layer(
     annotations: &[Annotation],
     width: u32,
@@ -666,7 +659,6 @@ fn draw_styled(
     }
 }
 
-/// A styled text's box and its shadow, as ops.
 fn styled_text_box_ops(annotation: &Annotation, unit: f64) -> Vec<tools::Op> {
     let Some(text) = annotation.text.as_deref() else {
         return Vec::new();
@@ -700,8 +692,6 @@ fn styled_text_box_ops(annotation: &Annotation, unit: f64) -> Vec<tools::Op> {
     ops
 }
 
-/// A styled text's glyph pixels -- the shadow, the outline ring and the run
-/// itself, in paint order -- and the rect of its box when the style has one.
 fn styled_text(
     annotation: &Annotation,
     unit: f64,
@@ -1032,7 +1022,6 @@ fn run_buffer(
     buffer
 }
 
-/// A run's advance width, in the same units as `size`.
 fn measure_run(text: &str, family: &str, bold: bool, size: f32) -> f64 {
     with_text_stack(|font_system, _| {
         let buffer = run_buffer(font_system, text, family, bold, size);
@@ -1043,7 +1032,6 @@ fn measure_run(text: &str, family: &str, bold: bool, size: f32) -> f64 {
     })
 }
 
-/// One line of text with its baseline at `at.1`, starting at `at.0`.
 fn rasterize_run(
     text: &str,
     family: &str,

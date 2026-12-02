@@ -51,9 +51,6 @@ use crate::ui;
 // Tools
 // ---------------------------------------------------------------------------
 
-/// The toolbar's tool group, in the order it lays them out. `Select` is the
-/// Move tool; `Circle` is the Ellipse and `Mask` the Redaction tool -- the
-/// names the saved annotation types already carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tool {
     Select,
@@ -103,7 +100,6 @@ impl Tool {
         }
     }
 
-    /// The stable name the remembered tool is stored under.
     pub fn id(self) -> &'static str {
         match self {
             Tool::Select => "Select",
@@ -138,7 +134,6 @@ impl Tool {
         }
     }
 
-    /// The single key that picks the tool.
     pub fn shortcut(self) -> &'static str {
         match self {
             Tool::Select => "V",
@@ -156,7 +151,6 @@ impl Tool {
         }
     }
 
-    /// The saved type this tool draws, if it draws one.
     pub fn annotation_type(self) -> Option<AnnotationType> {
         match self {
             Tool::Select => None,
@@ -171,7 +165,6 @@ impl Tool {
         }
     }
 
-    /// What the tool adds on top of that type.
     pub fn kind(self) -> Option<AnnotationKind> {
         match self {
             Tool::Line => Some(AnnotationKind::Line),
@@ -575,7 +568,6 @@ pub(crate) const TEXT_FONT: &str = "Helvetica";
 /// A `getBoundingClientRect` stand-in: an element's window-space rect, written
 /// at prepaint. The same shape `screenshot_editor`'s anchors use.
 type BoundsCell = Rc<Cell<Option<Bounds<Pixels>>>>;
-/// The last spotlight dim rendered, keyed by the geometry it was drawn for.
 type SpotlightCache = Rc<RefCell<Option<(Vec<u64>, Arc<RenderImage>)>>>;
 
 /// `clampValue` (`AnnotationLayer.tsx:68-69`) -- `Math.min(Math.max(v, min),
@@ -610,7 +602,6 @@ pub enum Handle {
     Start,
     /// An arrow's tip.
     End,
-    /// A curved arrow's bow, at the middle of the curve.
     Bend,
 }
 
@@ -1033,8 +1024,6 @@ pub fn reorder_move(len: usize, dragged_reversed: usize, target: usize) -> Optio
     (from != to).then_some((from, to))
 }
 
-/// A styled text's grips scale the whole run: the side grips by the width
-/// they drag, keeping the baseline; the corner grip keeps the top-left.
 pub fn resize_text(original: &Annotation, handle: Handle, dx: f64, dy: f64) -> Rect {
     let width = original.width.abs().max(1.);
     let height = original.height.max(1.);
@@ -1190,8 +1179,8 @@ struct Dragging {
     /// canvas's `state.moved` (`editor_canvas.rs`), which the source layer
     /// does not have. Sticky: once a drag, always a drag.
     moved: bool,
-    /// Option-drag: the copy is made once the drag crosses the threshold, so
-    /// an Option-click with no movement leaves nothing behind.
+    // Option-drag copies only once the drag moves, so an Option-click leaves
+    // no untracked copy behind.
     duplicate: bool,
 }
 
@@ -1345,26 +1334,19 @@ pub struct AnnotationState {
     masks: Vec<MaskEntry<MaskOverlay>>,
     mask_pending: Option<Vec<MaskRequest>>,
     mask_task: Option<gpui::Task<()>>,
-    /// The remembered tool options and the Annotate settings.
     pub(crate) tools: crate::screenshot_tools::ToolSettings,
-    /// The toolbar popover that is open, if any.
     tool_popover: Option<tool_bar::ToolPopover>,
     tool_anchors: HashMap<crate::screenshot_tools::Control, BoundsCell>,
-    /// A tool button being held down, and whether its key hint shows yet.
     held_tool: Option<(Tool, bool)>,
     held_task: Option<gpui::Task<()>>,
     hex_input: Option<Entity<ui::TextInputState>>,
     favorites_full: bool,
-    /// The next press on the screenshot picks its colour.
     picking: bool,
     tool_slider: Option<tool_bar::ToolSlider>,
     tool_slider_tracks: HashMap<tool_bar::ToolSlider, ui::SliderTrack>,
-    /// The emoji button's window-space rect while text is being edited.
     emoji_button: BoundsCell,
-    /// The tool group's window-space rect, for the held-key hint.
     tool_group: BoundsCell,
     spotlight_cache: SpotlightCache,
-    /// The colour panel's custom section is open.
     custom_open: bool,
 }
 
@@ -1689,9 +1671,6 @@ impl ScreenshotEditorWindow {
         if self.tool == Tool::Select {
             return self.begin_select_gesture(point, event.click_count, window, cx);
         }
-        // A drawing tool still grabs what it just drew: a press on the
-        // selection's grips or body moves it instead of starting a new one.
-        // "Lock canvas" turns that off for the pen and the highlighter.
         let locked = self.annotation_state.tools.lock_canvas
             && matches!(self.tool, Tool::Draw | Tool::Highlighter);
         if !locked && self.press_on_selection(point, window) {
@@ -1710,7 +1689,6 @@ impl ScreenshotEditorWindow {
         true
     }
 
-    /// Whether a press lands on the selected annotation's grips or body.
     fn press_on_selection(&self, point: (f64, f64), window: &Window) -> bool {
         let handle_size = self.handle_size();
         self.selected().is_some_and(|annotation| {
@@ -1788,8 +1766,6 @@ impl ScreenshotEditorWindow {
         false
     }
 
-    /// Start the tool's annotation at `point`: a zero-size shape the drag
-    /// grows, or a whole counter badge.
     fn begin_create(&mut self, tool: Tool, point: (f64, f64), cx: &mut Context<Self>) {
         self.annotation_state.tools.refresh_settings();
         let is_mask = tool == Tool::Mask;
@@ -1905,8 +1881,6 @@ impl ScreenshotEditorWindow {
         let mut width = current_x - temp.x;
         let mut height = current_y - temp.y;
 
-        // The original circle is round unless Shift; the ellipse tool is free
-        // unless Shift, like every other shape.
         let round_by_default = temp.style.is_none();
         if temp.annotation_type == AnnotationType::Circle && round_by_default != shift {
             let size = width.abs().max(height.abs());
@@ -2161,7 +2135,6 @@ impl ScreenshotEditorWindow {
                 return;
             }
             let highlighter = crate::screenshot_tools::is_kind(&annotation, AnnotationKind::Highlighter);
-            // Holding Command (Control elsewhere) draws the highlight freehand.
             let band = (highlighter && !window.modifiers().secondary())
                 .then(|| self.snap_band(&raw))
                 .flatten();
@@ -2193,7 +2166,6 @@ impl ScreenshotEditorWindow {
             }
             self.selected_annotation = Some(annotation.id.clone());
             self.project.annotations.push(annotation);
-            // The pen stays armed for the next stroke (`:460`).
             self.commit_annotations(window, cx);
             return;
         }
@@ -2261,8 +2233,6 @@ impl ScreenshotEditorWindow {
         } else {
             self.project.annotations.push(annotation);
         }
-        // The toolbar's tools stay armed after a shape, so the next drag
-        // draws another; only the original select-after-draw flow switched.
         if !styled {
             self.tool = Tool::Select;
         }
@@ -2274,7 +2244,6 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    /// The text line under a highlighter stroke, read off the preview frame.
     fn snap_band(&self, points: &[[f64; 2]]) -> Option<crate::screenshot_tools::Band> {
         let frame = self.frame.as_ref()?;
         let bytes = frame.as_bytes(0)?;
@@ -2282,7 +2251,6 @@ impl ScreenshotEditorWindow {
         if width <= 0 || height <= 0 || bytes.len() < (width * height * 4) as usize {
             return None;
         }
-        // Only the screenshot itself: never snap to the padding around it.
         let rect = self.annotation_image_rect();
         crate::screenshot_tools::snap_highlight(points, |x, y| {
             if x < 0
@@ -2297,14 +2265,12 @@ impl ScreenshotEditorWindow {
                 return None;
             }
             let at = ((y * width + x) * 4) as usize;
-            // The atlas is BGRA.
+            // The frame atlas is BGRA.
             let (b, g, r) = (bytes[at] as u32, bytes[at + 1] as u32, bytes[at + 2] as u32);
             Some(((r * 299 + g * 587 + b * 114) / 1000) as u8)
         })
     }
 
-    /// The eyedropper's press on the screenshot: its colour becomes the
-    /// tool colour.
     fn pick_canvas_color(
         &mut self,
         point: (f64, f64),
@@ -2379,8 +2345,6 @@ impl ScreenshotEditorWindow {
             return;
         };
         if self.tool != Tool::Select {
-            // A drawing tool still shows the resize cursors over the grips of
-            // what it just drew.
             let handle_size = self.handle_size();
             let cursor = self
                 .selected()
@@ -2545,8 +2509,6 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    /// A styled text's box follows its glyph run, so its grips sit on the
-    /// text. The original text keeps the width it was saved with.
     fn fit_text_width(&mut self, id: &str, window: &Window) {
         let Some(annotation) = self.annotation(id) else {
             return;
@@ -2844,8 +2806,6 @@ impl ScreenshotEditorWindow {
             );
         };
 
-        // The field draws the glyphs while editing, in the style's face and
-        // on the same baseline the paint uses.
         let rgba = parse_css_rgba(&annotation.stroke_color, annotation.opacity)
             .unwrap_or(([0, 0, 0], 1.));
         let look = crate::screenshot_tools::text_look(style, rgba, annotation.height, 1.);
@@ -2923,8 +2883,6 @@ impl ScreenshotEditorWindow {
         )
     }
 
-    /// The emoji button: the system character palette, typing into the text
-    /// being edited.
     fn open_emoji_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(input) = self.annotation_state.text_input.clone() {
             let focus = input.read(cx).focus_handle();
@@ -2989,8 +2947,6 @@ impl ScreenshotEditorWindow {
         layers
     }
 
-    /// The second-row config bar edits annotations saved before the toolbar
-    /// tools; the toolbar's own controls edit everything drawn with them.
     pub(crate) fn annotation_config_bar_visible(&self) -> bool {
         self.selected()
             .is_some_and(|annotation| annotation.style.is_none())
@@ -4064,8 +4020,6 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
         let _ = window.paint_image(region, Corners::default(), overlay.image.clone(), 0, false);
     }
 
-    // The live drag joins the list for the two things that read across
-    // annotations: the counter numbering and the spotlight dim.
     let mut all = paint.annotations.clone();
     if let Some(temp) = paint.temp.as_ref().filter(|temp| temp.style.is_some()) {
         all.push(temp.clone());
@@ -4138,8 +4092,6 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
         }
 
     }
-    // A toolbar tool keeps what it just drew selected, so its grips show
-    // under any tool; the editing text shows its dashed box.
     let show_selection = paint.select_tool
         || paint
             .selected
@@ -4393,9 +4345,6 @@ fn op_color((rgb, alpha): crate::screenshot_tools::Rgba) -> Hsla {
     })
 }
 
-/// One [`crate::screenshot_tools::Op`] through gpui. Round caps and joins
-/// come out as discs at each subpath's ends, the way the original strokes
-/// draw theirs.
 fn paint_op(
     op: &crate::screenshot_tools::Op,
     origin: Point<Pixels>,
@@ -4480,9 +4429,6 @@ fn paint_op(
     }
 }
 
-/// The spotlight dim, rendered by the export's own rasterizer at screen
-/// resolution so the preview and the export clear overlapping holes the
-/// same way. Rebuilt only when the geometry changes.
 fn paint_spotlights(
     all: &[Annotation],
     bounds: Bounds<Pixels>,
@@ -4534,7 +4480,6 @@ fn paint_spotlights(
     let _ = window.paint_image(bounds, Corners::default(), image, 0, false);
 }
 
-/// An annotation drawn by one of the toolbar's tools.
 fn paint_styled(
     annotation: &Annotation,
     label: Option<&str>,
@@ -4610,9 +4555,6 @@ fn shape_run(
         .shape_line(text.into(), px(size.max(1.)), &[run], None)
 }
 
-/// A styled text: its box (when the style has one), shadow, outline ring and
-/// glyphs. While it is being edited only the box paints; the field draws the
-/// glyphs.
 fn paint_styled_text(
     annotation: &Annotation,
     editing: bool,
@@ -4743,8 +4685,6 @@ fn paint_selection(
 ) {
     let is_text = annotation.annotation_type == AnnotationType::Text;
     if is_text && annotation.style.is_some() {
-        // A dashed box, round grips on the sides that scale the run, and a
-        // square one at the corner.
         let rect = screen_rect(origin, scale, selection_rect(annotation, handle_size));
         let mut dashes = PathBuilder::stroke(px(1.)).dash_array(&[px(4.), px(3.)]);
         push_rounded_rect(&mut dashes, rect, 3.);
@@ -4840,9 +4780,6 @@ fn paint_selection(
     }
 }
 
-/// The toolbar tools' selection, measured off the reference: a 4 pt
-/// translucent blue outline round boxes, and 12 pt blue grips in a 2 pt
-/// white ring.
 const TOOL_SELECTION: (u8, u8, u8) = (109, 165, 250);
 const TOOL_GRIP: f32 = 12.;
 
@@ -4966,7 +4903,6 @@ fn mask_request(mask: &Annotation, frame: MaskFrame) -> Option<MaskRequest> {
     if mask.annotation_type != AnnotationType::Mask {
         return None;
     }
-    // Black Out paints a solid rect; there is nothing to filter.
     let redaction = crate::screenshot_tools::kernel_redaction(mask)?;
     Some(MaskRequest {
         id: mask.id.clone(),

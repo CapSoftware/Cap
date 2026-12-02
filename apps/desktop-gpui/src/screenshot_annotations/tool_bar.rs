@@ -1,10 +1,3 @@
-//! The toolbar's tool group, the contextual controls after it, their
-//! popovers, the tool keys and the colour picker.
-//!
-//! The controls show the options of the selected annotation's tool, or of
-//! the armed tool when nothing is selected. A change applies to both: the
-//! selection repaints and the tool remembers it for the next drawing.
-
 use cap_project::{ArrowStyle, CounterStyle, RedactStyle, SpotlightShape, TextStyle};
 use gpui::SharedString;
 
@@ -46,7 +39,6 @@ pub enum ToolSlider {
 impl ToolSlider {
     const ALL: [ToolSlider; 3] = [ToolSlider::Intensity, ToolSlider::Dim, ToolSlider::Opacity];
 
-    /// `(min, max, step)`.
     fn range(self) -> (f32, f32, f32) {
         match self {
             Self::Intensity => (
@@ -91,14 +83,10 @@ const ALL_CONTROLS: [Control; 12] = [
     Control::Lock,
 ];
 
-/// Where a popover opens against its button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Placement {
-    /// Under the toolbar, centred on the button (the colour panel).
     Below,
-    /// Over the button, centred on it (the line-weight menu).
     Centered,
-    /// Over the button, 11 pt left of it, like a pop-up menu.
     Over,
 }
 
@@ -108,19 +96,14 @@ const MENU_ROW: f32 = 36.;
 const MENU_ROW_TALL: f32 = 42.;
 const SWATCH: f32 = 24.;
 const SWATCH_PITCH: f32 = 34.;
-/// The six diagonal samples in the line-weight menu, thinnest first.
 const LINE_SAMPLE_WEIGHTS: [f32; 6] = [1.5, 2., 3.5, 4.5, 5., 6.5];
 
-/// One tool button plus the hairline after it.
 const TOOL_PITCH: f32 = 36.;
 const TOOL_HEIGHT: f32 = 24.;
-/// A contextual control: 42 x 28 pt, 4 pt apart.
 const CONTROL_SIZE: (f32, f32) = (42., 28.);
 
-/// The widest control set (highlighter: colour, size, opacity, lock).
 const CONTROLS_WIDTH: f32 = 220.;
 
-/// How long a tool button is held before its key shows under it.
 const HOLD_HINT_DELAY: std::time::Duration = std::time::Duration::from_millis(450);
 
 const ARROW_STYLES: [(ArrowStyle, &str); 4] = [
@@ -205,9 +188,6 @@ fn counter_style_sample(style: CounterStyle) -> String {
     format!("{} …", labels.join(", "))
 }
 
-/// The size each tool's glyph renders at, so its drawn extent matches the
-/// reference toolbar's (measured at 1x: about 11 pt for the plain shapes,
-/// wider for spotlight and highlighter).
 fn icon_px(tool: Tool) -> f32 {
     match tool {
         Tool::Select => 16.,
@@ -256,14 +236,12 @@ impl ScreenshotEditorWindow {
         self.annotation_state.hex_input = Some(input);
     }
 
-    /// The tool whose options the controls show.
     pub(crate) fn options_tool(&self) -> Tool {
         self.selected()
             .map(tools::tool_for_annotation)
             .unwrap_or(self.tool)
     }
 
-    /// Arm a tool from its button or its key.
     pub(crate) fn select_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         self.tool = tool;
         if tool != Tool::Select {
@@ -278,7 +256,6 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    /// One change to the selected annotation, as one undo step.
     fn edit_selected(
         &mut self,
         change: impl FnOnce(&mut Annotation) -> bool,
@@ -301,7 +278,6 @@ impl ScreenshotEditorWindow {
         );
     }
 
-    /// Does the selection belong to `tool`?
     fn selection_is(&self, tool: Tool) -> bool {
         self.selected()
             .is_some_and(|annotation| tools::tool_for_annotation(annotation) == tool)
@@ -431,8 +407,6 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    /// The counter style and start apply to every counter on the canvas, so
-    /// the badges stay one sequence.
     fn set_counter_style(
         &mut self,
         style: CounterStyle,
@@ -546,10 +520,6 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    // -- Keys -----------------------------------------------------------------
-
-    /// The tool keys: a letter arms its tool, 1-6 pick a size, `=` and `-`
-    /// step it, Command-D duplicates. `true` when the key was used.
     pub(crate) fn annotation_key_down(
         &mut self,
         key: &str,
@@ -609,7 +579,6 @@ impl ScreenshotEditorWindow {
         true
     }
 
-    /// Command-D: a copy of the selection, offset and selected.
     pub(crate) fn duplicate_selected_annotation(
         &mut self,
         window: &mut Window,
@@ -625,13 +594,8 @@ impl ScreenshotEditorWindow {
         true
     }
 
-    // -- The tool group ---------------------------------------------------------
-
     pub(crate) fn render_tool_group(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        // Measured off the reference at 1x: a 24 pt pill, 35 pt cells on a
-        // 36 pt pitch with 1 x 14 pt hairlines, the armed tool a full-height
-        // pill.
         let mut group = div()
             .flex()
             .flex_row()
@@ -659,9 +623,6 @@ impl ScreenshotEditorWindow {
                             .w(px(TOOL_PITCH - 1.))
                             .h(px(TOOL_HEIGHT))
                             .rounded(px(TOOL_HEIGHT / 2.))
-                            // Measured: no hover wash and the plain arrow
-                            // cursor; a grey pill while pressed, and the
-                            // tool changes on release.
                             .when(active, |this| this.bg(theme.blue_9))
                             .when(!active, |this| this.active(|style| style.bg(theme.gray_5)))
                             .child(svg().path(tool.icon()).size(px(icon_px(tool))).text_color(if active {
@@ -712,8 +673,6 @@ impl ScreenshotEditorWindow {
             .into_any_element()
     }
 
-    /// The key a held tool button answers to, under the button. It hangs off
-    /// the window root: the toolbar row clips anything below itself.
     fn render_held_hint(&self) -> Option<AnyElement> {
         let (tool, shown) = self.annotation_state.held_tool?;
         let group = self.annotation_state.tool_group.get()?;
@@ -766,8 +725,6 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    // -- The contextual controls -------------------------------------------------
-
     fn tool_anchor(&self, control: Control, child: impl IntoElement) -> AnyElement {
         let cell = self
             .annotation_state
@@ -818,12 +775,10 @@ impl ScreenshotEditorWindow {
                         .size(px(10.))
                         .text_color(theme.gray_10),
                 )
-                // An open menu covers its button; no tooltip over it.
                 .when(!open, |this| {
                     this.tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
                         .tooltip(move |_window, cx| ui::Tooltip::new(&theme, tooltip).view(cx))
                 })
-                // Measured: a menu opens on the press, not the release.
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, window, cx| {
@@ -863,8 +818,6 @@ impl ScreenshotEditorWindow {
             .unwrap_or_else(|| self.annotation_state.tools.color.clone())
     }
 
-    /// The controls for the tool in force, in the reference order, in a
-    /// fixed-width slot so switching tools never moves the tool buttons.
     pub(crate) fn render_tool_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tool = self.options_tool();
         let controls = tools::controls(tool);
@@ -1097,9 +1050,6 @@ impl ScreenshotEditorWindow {
         )
     }
 
-    // -- Popovers -------------------------------------------------------------
-
-    /// The open popover, its click-away backdrop, and the slider drag layer.
     pub(super) fn render_tool_overlays(
         &self,
         window: &Window,
@@ -1148,8 +1098,6 @@ impl ScreenshotEditorWindow {
             )
         });
         let (left, top) = match placement {
-            // One point under the toolbar's bottom edge; the button sits on
-            // the toolbar's centre line, so that edge is twice its centre.
             Placement::Below => (
                 anchor_x + anchor_w / 2. - width / 2.,
                 (anchor_y + anchor_h / 2.) * 2. + 1.,
@@ -1198,8 +1146,6 @@ impl ScreenshotEditorWindow {
         layers
     }
 
-    /// The geometry each popover was measured at: its width, and where it
-    /// opens against its button.
     fn popover_layout(&self, popover: ToolPopover) -> (f32, Placement) {
         match popover {
             ToolPopover::Color => (
@@ -1219,8 +1165,6 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    /// One menu row: the blue highlight follows the pointer, as a menu's
-    /// does; the current choice is marked by its content.
     fn popover_row(
         &self,
         id: SharedString,
@@ -1249,10 +1193,6 @@ impl ScreenshotEditorWindow {
             .into_any_element()
     }
 
-    /// The colour panel, measured: 24 pt swatches on a 34 pt pitch in a
-    /// 52 pt column, a ring around the current one, a hairline, then the
-    /// custom colour button. The custom section (hex, eyedropper, saved
-    /// colours) opens under it.
     fn render_color_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let current = self.current_color();
@@ -1315,7 +1255,6 @@ impl ScreenshotEditorWindow {
         }
         let custom_open = self.annotation_state.custom_open;
         column = column
-            // Measured: 8 pt from the last swatch to the hairline, 9 pt on.
             .child(
                 div()
                     .h(px(1.))
@@ -1489,8 +1428,6 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    /// Pick a colour off the screen: the system sampler on macOS, a press on
-    /// the screenshot elsewhere.
     fn start_eyedropper(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.annotation_state.tool_popover = None;
         #[cfg(target_os = "macos")]
@@ -1515,9 +1452,6 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    /// The line-weight menu: 36 pt rows of diagonal samples, the current
-    /// weight drawn white. The text tool's size menu lists point sizes with
-    /// an "Aa" at each size.
     fn render_size_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let tool = self.options_tool();
@@ -1603,7 +1537,6 @@ impl ScreenshotEditorWindow {
         column.into_any_element()
     }
 
-    /// Icon and label rows, 42 pt tall: Standard, Fancy, Curved, Double.
     fn render_arrow_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let current = self
@@ -1639,7 +1572,6 @@ impl ScreenshotEditorWindow {
         column.into_any_element()
     }
 
-    /// A "Text" preview in each style, then its name: 42 pt rows.
     fn render_text_style_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let current = self
@@ -1722,7 +1654,6 @@ impl ScreenshotEditorWindow {
         column.into_any_element()
     }
 
-    /// A 16 pt icon and the style's name: 36 pt rows.
     fn icon_rows<T: Copy + PartialEq + std::fmt::Debug + 'static>(
         &self,
         prefix: &'static str,
@@ -1792,8 +1723,6 @@ impl ScreenshotEditorWindow {
         )
     }
 
-    /// Four styles with a check on the current one, a hairline, the starting
-    /// number with its stepper, a hairline, and Size.
     fn render_counter_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let style = self.annotation_state.tools.counter_style;
@@ -1906,7 +1835,6 @@ impl ScreenshotEditorWindow {
     }
 }
 
-/// One diagonal stroke sample, 18 pt across, round-capped.
 fn line_sample(weight: f32, selected: bool, theme: Theme) -> AnyElement {
     let color: Hsla = if selected {
         gpui::white()
@@ -1938,7 +1866,6 @@ fn set_opacity(annotation: &mut Annotation, value: f64) -> bool {
     true
 }
 
-/// Open the system character palette, which types into the focused field.
 pub(crate) fn show_character_palette() {
     #[cfg(target_os = "macos")]
     unsafe {
@@ -1952,9 +1879,6 @@ pub(crate) fn show_character_palette() {
     }
 }
 
-/// The system colour sampler: a magnifier that picks any pixel on any
-/// screen. `send` gets the sRGB colour, or is dropped when the person
-/// cancels.
 #[cfg(target_os = "macos")]
 fn sample_screen_color(send: tokio::sync::oneshot::Sender<[u8; 3]>) {
     use std::sync::Mutex;
@@ -1990,9 +1914,6 @@ fn sample_screen_color(send: tokio::sync::oneshot::Sender<[u8; 3]>) {
         let Some(sampler) = sampler else {
             return;
         };
-        // The sampler copies the handler. The sampler itself is left alive:
-        // one small object per pick, and releasing it while its magnifier is
-        // up is not safe.
         let _: () = msg_send![&*sampler, showSamplerWithSelectionHandler: &*handler];
         std::mem::forget(sampler);
     }

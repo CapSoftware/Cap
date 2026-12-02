@@ -570,8 +570,6 @@ impl Popover {
         }
     }
 
-    /// The `kbd` chips on the trigger's tooltip. P, H and E now pick the
-    /// redaction, spotlight and ellipse tools.
     fn keys(self) -> &'static [&'static str] {
         match self {
             Self::Background => &["B"],
@@ -2744,8 +2742,6 @@ impl ScreenshotEditorWindow {
             return;
         }
 
-        // The tool letters, 1-6 and = / - are taken above
-        // (`annotation_key_down`); these are the keys left over.
         match key {
             // 'o' for oval, the same alias `Editor.tsx:134-138` carries.
             "o" => self.set_tool(Tool::Circle, cx),
@@ -2899,8 +2895,6 @@ impl ScreenshotEditorWindow {
                     .into_any_element()
                 }),
             );
-        // A scrolling row between the window chrome and the actions, so the
-        // full tool set never paints under the Copy / Save cluster.
         let tools = div()
             .id("screenshot-header-tools")
             .flex()
@@ -5594,7 +5588,6 @@ mod tests {
                 assert!(editor.active_popover == Some(Popover::Background));
             });
 
-            // A tool letter arms its tool the same way.
             cx.simulate_keystrokes("c");
             editor.read_with(cx, |editor, _| {
                 assert!(editor.tool == Tool::Counter);

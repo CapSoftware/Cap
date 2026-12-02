@@ -17,9 +17,7 @@ pub struct MaskRequest {
     pub region: (u32, u32, u32, u32),
     pub pixelate: bool,
     pub level: u64,
-    /// `Legacy` keeps the original blur / pixelate pair `pixelate` picks.
     pub redaction: Redaction,
-    /// Seeds the noise of the redactions that randomise their output.
     pub seed: u64,
 }
 

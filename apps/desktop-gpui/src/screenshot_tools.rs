@@ -1,11 +1,3 @@
-//! The screenshot editor's tool set: the twelve toolbar tools, their keys,
-//! sizes and remembered options, and the geometry every tool draws with.
-//!
-//! Everything here is pure, so the preview (gpui) and the export (tiny-skia)
-//! paint the same shapes from the same numbers. An annotation saved before
-//! these tools existed has no `style`, and both painters keep drawing it
-//! through their original code; only annotations with a `style` come here.
-
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,11 +13,6 @@ use crate::screenshot_annotations::{
     PathSegment,
 };
 
-// ---------------------------------------------------------------------------
-// Tools, keys and controls
-// ---------------------------------------------------------------------------
-
-/// The contextual controls the toolbar shows after the tool group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Control {
     Color,
@@ -58,14 +45,12 @@ pub fn controls(tool: Tool) -> &'static [Control] {
     }
 }
 
-/// The single key that picks a tool, lower-case as gpui reports it.
 pub fn tool_for_key(key: &str) -> Option<Tool> {
     Tool::ALL
         .into_iter()
         .find(|tool| tool.shortcut().eq_ignore_ascii_case(key))
 }
 
-/// `1`..`6` pick one of the six sizes.
 pub fn size_index_for_key(key: &str) -> Option<usize> {
     match key {
         "1" => Some(0),
@@ -78,8 +63,6 @@ pub fn size_index_for_key(key: &str) -> Option<usize> {
     }
 }
 
-/// The tool an existing annotation belongs to, so selecting it shows its
-/// options.
 pub fn tool_for_annotation(annotation: &Annotation) -> Tool {
     match kind_of(annotation) {
         Some(AnnotationKind::Line) => return Tool::Line,
@@ -107,39 +90,23 @@ pub fn is_kind(annotation: &Annotation, kind: AnnotationKind) -> bool {
     kind_of(annotation) == Some(kind)
 }
 
-// ---------------------------------------------------------------------------
-// Sizes
-// ---------------------------------------------------------------------------
-
-/// The six line weights the size menu lists and keys 1-6 pick.
-/// The default (third) weight is the reference's measured 7 pt; the others
-/// keep the proportions of its weight menu.
 pub const STROKE_WIDTHS: [f64; 6] = [3., 4., 7., 9., 10., 13.];
-/// The default highlighter band is the reference's measured 14 pt.
 pub const HIGHLIGHTER_WIDTHS: [f64; 6] = [6., 10., 14., 20., 28., 36.];
-/// A counter badge's diameter per size.
 pub const COUNTER_DIAMETERS: [f64; 6] = [18., 22., 28., 34., 42., 52.];
-/// The text size menu.
 pub const TEXT_SIZES: [f64; 13] = [
     10., 13., 16., 20., 24., 30., 36., 48., 72., 96., 144., 216., 288.,
 ];
-/// What keys 1-6 pick for text.
 pub const TEXT_KEY_SIZES: [f64; 6] = [13., 20., 30., 48., 72., 144.];
-/// What keys 1-6 pick for the redaction intensity.
 pub const REDACT_LEVELS: [f64; 6] = [6., 10., 16., 24., 34., 46.];
 pub const DEFAULT_STROKE_INDEX: usize = 2;
 pub const DEFAULT_TEXT_SIZE: f64 = 30.;
 pub const DEFAULT_REDACT_LEVEL: f64 = 16.;
 pub const REDACT_RANGE: (f64, f64) = (4., 50.);
 pub const DEFAULT_SPOTLIGHT_DIM: f64 = 0.45;
-/// Measured: the reference band composites at about 29%.
 pub const DEFAULT_HIGHLIGHTER_OPACITY: f64 = 0.3;
-/// A curved arrow's default bow; negative bows to the left of its direction.
 pub const DEFAULT_BEND: f64 = -0.22;
-/// How many colours the favourites row keeps.
 pub const FAVORITES_LIMIT: usize = 10;
 
-/// The index of the entry nearest `value`.
 pub fn nearest_index(values: &[f64], value: f64) -> usize {
     values
         .iter()
@@ -153,7 +120,6 @@ pub fn nearest_index(values: &[f64], value: f64) -> usize {
         .map_or(0, |(index, _)| index)
 }
 
-/// Step a size list one entry up or down, for `=` and `-`.
 pub fn step_size(values: &[f64], value: f64, up: bool) -> f64 {
     let index = nearest_index(values, value);
     let next = if up {
@@ -164,11 +130,6 @@ pub fn step_size(values: &[f64], value: f64, up: bool) -> f64 {
     values[next]
 }
 
-// ---------------------------------------------------------------------------
-// Colours
-// ---------------------------------------------------------------------------
-
-/// The swatch column, top to bottom, with the names "Show color names" shows.
 pub const PALETTE: [(&str, fn() -> &'static str); 10] = [
     ("#020202", crate::i18n::tr::screenshot_tools::color::black),
     ("#E3675B", crate::i18n::tr::screenshot_tools::color::red),
@@ -183,12 +144,10 @@ pub const PALETTE: [(&str, fn() -> &'static str); 10] = [
 ];
 pub const DEFAULT_COLOR: &str = "#E3675B";
 
-/// `#RRGGBB` from bytes.
 pub fn hex(rgb: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
 }
 
-/// A normalised `#RRGGBB`, or `None` for anything that is not one.
 pub fn normalize_hex(value: &str) -> Option<String> {
     let digits = value.trim().trim_start_matches('#');
     if digits.len() != 6 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -197,7 +156,6 @@ pub fn normalize_hex(value: &str) -> Option<String> {
     Some(format!("#{}", digits.to_ascii_uppercase()))
 }
 
-/// Add a favourite at the front; `Err` when the row is full.
 pub fn add_favorite(favorites: &mut Vec<String>, color: &str) -> Result<(), ()> {
     let Some(color) = normalize_hex(color) else {
         return Ok(());
@@ -212,13 +170,11 @@ pub fn add_favorite(favorites: &mut Vec<String>, color: &str) -> Result<(), ()> 
     Ok(())
 }
 
-/// White or black, whichever reads on `rgb`.
 pub fn contrast(rgb: [u8; 3]) -> [u8; 3] {
     let luma = 0.299 * f64::from(rgb[0]) + 0.587 * f64::from(rgb[1]) + 0.114 * f64::from(rgb[2]);
     if luma > 170. { [0, 0, 0] } else { [255, 255, 255] }
 }
 
-/// The colour the toolbar's swatch shows for an annotation.
 pub fn color_of(annotation: &Annotation) -> String {
     if matches!(
         kind_of(annotation),
@@ -230,8 +186,6 @@ pub fn color_of(annotation: &Annotation) -> String {
     }
 }
 
-/// Recolour an annotation the way its tool paints. `false` when nothing
-/// changed (or the tool has no colour).
 pub fn apply_color(annotation: &mut Annotation, color: &str) -> bool {
     let tool = tool_for_annotation(annotation);
     if !controls(tool).contains(&Control::Color) {
@@ -249,11 +203,6 @@ pub fn apply_color(annotation: &mut Annotation, color: &str) -> bool {
     true
 }
 
-// ---------------------------------------------------------------------------
-// Remembered options and the Annotate settings
-// ---------------------------------------------------------------------------
-
-/// The store section the tool options and the Annotate settings live in.
 pub const SECTION: &str = "screenshot_annotate";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -275,7 +224,6 @@ pub struct ToolSettings {
     pub highlighter_opacity: f64,
     pub lock_canvas: bool,
     pub favorites: Vec<String>,
-    // The Annotate section of Settings.
     pub inverse_arrow: bool,
     pub smooth_drawing: bool,
     pub draw_shadow: bool,
@@ -337,7 +285,6 @@ pub mod keys {
 static SAVE_GENERATION: AtomicU64 = AtomicU64::new(0);
 static SAVE_WRITER: Mutex<()> = Mutex::new(());
 
-/// The keys the Settings window owns.
 pub const SETTINGS_KEYS: [&str; 4] = [
     keys::INVERSE_ARROW,
     keys::SMOOTH_DRAWING,
@@ -363,7 +310,6 @@ fn number_in(map: &Map<String, Value>, key: &str, min: f64, max: f64) -> Option<
 
 impl ToolSettings {
     pub fn load() -> Self {
-        // Unit tests see the defaults, never the machine's own store.
         if cfg!(test) {
             return Self::default();
         }
@@ -456,11 +402,8 @@ impl ToolSettings {
         map
     }
 
-    /// Write the remembered tool options back to the store, off the main
-    /// thread. The four Annotate settings are left alone: Settings owns them,
-    /// and an editor that was open while they changed must not undo that.
     pub fn save(&self) {
-        // Unit tests drive the editor; they must never write the real store.
+        // Editor unit tests reach this; they must never write the real store.
         if cfg!(test) {
             return;
         }
@@ -471,8 +414,8 @@ impl ToolSettings {
         let generation = SAVE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         std::thread::spawn(move || {
             let _writer = SAVE_WRITER.lock();
-            // Saves race on separate threads; a snapshot that is no longer the
-            // newest must not overwrite the one that is.
+            // Saves race on separate threads; a snapshot that is no longer
+            // the newest must not overwrite the one that is.
             if SAVE_GENERATION.load(Ordering::SeqCst) != generation {
                 return;
             }
@@ -485,7 +428,6 @@ impl ToolSettings {
         });
     }
 
-    /// Take the Annotate settings as Settings last stored them.
     pub fn refresh_settings(&mut self) {
         let stored = Self::load();
         self.inverse_arrow = stored.inverse_arrow;
@@ -494,7 +436,6 @@ impl ToolSettings {
         self.show_color_names = stored.show_color_names;
     }
 
-    /// The size a tool draws at.
     pub fn size_for(&self, tool: Tool) -> f64 {
         match tool {
             Tool::Highlighter => self.highlighter_width,
@@ -505,7 +446,6 @@ impl ToolSettings {
         }
     }
 
-    /// The six sizes a tool's keys 1-6 pick from.
     pub fn key_sizes(tool: Tool) -> &'static [f64] {
         match tool {
             Tool::Highlighter => &HIGHLIGHTER_WIDTHS,
@@ -516,7 +456,6 @@ impl ToolSettings {
         }
     }
 
-    /// The list `=` and `-` step through.
     pub fn step_sizes(tool: Tool) -> &'static [f64] {
         match tool {
             Tool::Text => &TEXT_SIZES,
@@ -535,7 +474,6 @@ impl ToolSettings {
     }
 }
 
-/// The size an annotation is drawn at, in its tool's units.
 pub fn size_of(annotation: &Annotation) -> Option<f64> {
     match tool_for_annotation(annotation) {
         Tool::Select | Tool::FilledRectangle | Tool::Spotlight => None,
@@ -546,8 +484,6 @@ pub fn size_of(annotation: &Annotation) -> Option<f64> {
     }
 }
 
-/// Resize an annotation the way its tool's size control does. `false` when
-/// nothing changed.
 pub fn apply_size(annotation: &mut Annotation, value: f64) -> bool {
     match tool_for_annotation(annotation) {
         Tool::Select | Tool::FilledRectangle | Tool::Spotlight => false,
@@ -570,7 +506,6 @@ pub fn apply_size(annotation: &mut Annotation, value: f64) -> bool {
                 return false;
             }
             let factor = value / annotation.height;
-            // The baseline stays where it is: the text grows upward.
             annotation.y += annotation.height - value;
             annotation.width *= factor;
             annotation.height = value;
@@ -593,12 +528,6 @@ pub fn apply_size(annotation: &mut Annotation, value: f64) -> bool {
     }
 }
 
-// ---------------------------------------------------------------------------
-// New annotations
-// ---------------------------------------------------------------------------
-
-/// The annotation a tool starts at `point` -- a zero-size shape the drag then
-/// grows, or (counter, text) the finished object.
 pub fn new_annotation(
     tool: Tool,
     settings: &ToolSettings,
@@ -648,8 +577,6 @@ pub fn new_annotation(
         Tool::Text => {
             style.text_style = Some(settings.text_style);
             annotation.height = settings.text_size;
-            // The baseline sits a line below the press, so the text lands
-            // where the caret was clicked.
             annotation.y = point.1 - settings.text_size * 0.75;
             annotation.width = settings.text_size * 3.;
             annotation.stroke_width = 0.;
@@ -699,8 +626,6 @@ fn casts_shadow(tool: Tool) -> bool {
     )
 }
 
-/// The filter an older build shows for a redaction it does not know: every
-/// style still hides what is under it.
 pub fn legacy_mask_type(style: RedactStyle) -> MaskType {
     match style {
         RedactStyle::SmoothBlur => MaskType::Blur,
@@ -714,8 +639,6 @@ pub fn redact_style_of(annotation: &Annotation) -> Option<RedactStyle> {
     annotation.style.as_ref().and_then(|style| style.redact_style)
 }
 
-/// The kernel redaction a mask asks for. `Legacy` keeps the original
-/// blur / pixelate; `None` means the mask is painted, not filtered.
 pub fn kernel_redaction(
     annotation: &Annotation,
 ) -> Option<cap_gpui_kernels::screenshot::Redaction> {
@@ -728,9 +651,7 @@ pub fn kernel_redaction(
     }
 }
 
-/// A stable seed for a mask's noise, from its id.
 pub fn redact_seed(id: &str) -> u64 {
-    // FNV-1a: stable across runs and builds, unlike `DefaultHasher`.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in id.as_bytes() {
         hash ^= u64::from(*byte);
@@ -739,12 +660,6 @@ pub fn redact_seed(id: &str) -> u64 {
     hash
 }
 
-// ---------------------------------------------------------------------------
-// Counters
-// ---------------------------------------------------------------------------
-
-/// A counter's label for its number in a style. Letters and Roman numerals
-/// only cover 1 and up; zero and below fall back to the number.
 pub fn counter_label(style: CounterStyle, number: i64) -> String {
     match style {
         CounterStyle::Numbers => number.to_string(),
@@ -792,8 +707,6 @@ fn roman(mut number: i64) -> String {
     out
 }
 
-/// Every counter's label, keyed by id: counters number in list order from
-/// their start, so deleting one renumbers the rest.
 pub fn counter_labels(annotations: &[Annotation]) -> HashMap<String, String> {
     let mut labels = HashMap::new();
     let mut index = 0i64;
@@ -815,8 +728,6 @@ pub fn counter_labels(annotations: &[Annotation]) -> HashMap<String, String> {
     labels
 }
 
-/// Apply a counter style and start to every counter, so the sequence stays
-/// one sequence. `false` when nothing changed.
 pub fn restyle_counters(annotations: &mut [Annotation], style: CounterStyle, start: i64) -> bool {
     let mut changed = false;
     for annotation in annotations {
@@ -833,21 +744,12 @@ pub fn restyle_counters(annotations: &mut [Annotation], style: CounterStyle, sta
     changed
 }
 
-// ---------------------------------------------------------------------------
-// Paint order
-// ---------------------------------------------------------------------------
-
-/// One step of the paint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layer {
     At(usize),
-    /// The one dim layer every spotlight cuts its hole in.
     Spotlight,
 }
 
-/// Highlighters first, under everything; then the list; then the spotlight
-/// dim; then counters, which always stay on top. A list with none of those
-/// paints in plain list order, exactly as before.
 pub fn paint_layers(annotations: &[Annotation]) -> Vec<Layer> {
     let kinds: Vec<Option<AnnotationKind>> = annotations.iter().map(kind_of).collect();
     let mut layers = Vec::with_capacity(annotations.len() + 1);
@@ -875,7 +777,6 @@ pub fn paint_layers(annotations: &[Annotation]) -> Vec<Layer> {
     layers
 }
 
-/// Annotation indices topmost first, for hit testing.
 pub fn hit_order(annotations: &[Annotation]) -> Vec<usize> {
     let mut order: Vec<usize> = paint_layers(annotations)
         .into_iter()
@@ -884,7 +785,6 @@ pub fn hit_order(annotations: &[Annotation]) -> Vec<usize> {
             Layer::Spotlight => None,
         })
         .collect();
-    // Spotlights are hit like the shapes they cut, under the counters.
     let spotlights: Vec<usize> = annotations
         .iter()
         .enumerate()
@@ -903,26 +803,17 @@ pub fn hit_order(annotations: &[Annotation]) -> Vec<usize> {
     order
 }
 
-// ---------------------------------------------------------------------------
-// Draw ops
-// ---------------------------------------------------------------------------
-
 pub type Rgba = ([u8; 3], f32);
 
-/// One path command in frame space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Cmd {
     Move(f64, f64),
     Line(f64, f64),
-    /// Control, then end.
     Quad(f64, f64, f64, f64),
-    /// Two controls, then end.
     Cubic(f64, f64, f64, f64, f64, f64),
     Close,
 }
 
-/// One paint. Fills use the even-odd rule (gpui's tessellator default), so a
-/// path with holes paints the same in both painters.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
     Fill {
@@ -933,7 +824,6 @@ pub enum Op {
         path: Vec<Cmd>,
         color: Rgba,
         width: f64,
-        /// Round caps and joins; butt caps and miter joins otherwise.
         round: bool,
     },
 }
@@ -1033,12 +923,8 @@ fn polygon_path(points: &[(f64, f64)]) -> Vec<Cmd> {
     path
 }
 
-/// The corner radius of a filled rectangle.
 pub const FILLED_RECT_RADIUS: f64 = 4.;
 
-/// What a styled annotation paints, minus text and the spotlight dim (which
-/// the painters draw themselves). Empty for anything the original painter
-/// still owns.
 pub fn shape_ops(annotation: &Annotation, unit: f64) -> Vec<Op> {
     let opacity = annotation.opacity;
     let stroke = parse_css_rgba(&annotation.stroke_color, opacity).filter(|(_, a)| *a > 0.);
@@ -1149,8 +1035,6 @@ fn smooth_cmds(points: &[[f64; 2]]) -> Vec<Cmd> {
         .collect()
 }
 
-/// The soft shadow under an annotation: the same shapes, nudged down twice
-/// at falling strength. Empty unless the annotation asked for one.
 pub fn shadow_ops(annotation: &Annotation, ops: &[Op], unit: f64) -> Vec<Op> {
     if annotation.style.as_ref().and_then(|style| style.shadow) != Some(true) {
         return Vec::new();
@@ -1166,7 +1050,6 @@ pub fn shadow_ops(annotation: &Annotation, ops: &[Op], unit: f64) -> Vec<Op> {
     out
 }
 
-/// How far an annotation's shadow drops, in frame units.
 pub fn shadow_offset(annotation: &Annotation, unit: f64) -> f64 {
     match tool_for_annotation(annotation) {
         Tool::Text => (annotation.height * 0.04).clamp(unit, 4. * unit),
@@ -1174,10 +1057,6 @@ pub fn shadow_offset(annotation: &Annotation, unit: f64) -> f64 {
         _ => (annotation.stroke_width * 0.3).clamp(unit, 4. * unit),
     }
 }
-
-// ---------------------------------------------------------------------------
-// Arrows
-// ---------------------------------------------------------------------------
 
 pub fn arrow_style_of(annotation: &Annotation) -> ArrowStyle {
     annotation
@@ -1208,20 +1087,16 @@ pub fn bend_of(annotation: &Annotation) -> f64 {
         .unwrap_or(DEFAULT_BEND)
 }
 
-/// A curved arrow's quadratic control point.
 pub fn curve_control(start: (f64, f64), end: (f64, f64), bend: f64) -> (f64, f64) {
     let (dx, dy) = (end.0 - start.0, end.1 - start.1);
     let mid = ((start.0 + end.0) / 2., (start.1 + end.1) / 2.);
-    // The perpendicular scaled by the length is `(-dy, dx)` itself.
     (mid.0 - dy * bend, mid.1 + dx * bend)
 }
 
-/// The point on the curve halfway along it, where the bend grip sits.
 pub fn curve_midpoint(start: (f64, f64), end: (f64, f64), bend: f64) -> (f64, f64) {
     quad_point(start, curve_control(start, end, bend), end, 0.5)
 }
 
-/// The bend that puts the curve's midpoint nearest `point`.
 pub fn bend_from_point(start: (f64, f64), end: (f64, f64), point: (f64, f64)) -> f64 {
     let (dx, dy) = (end.0 - start.0, end.1 - start.1);
     let length_squared = dx * dx + dy * dy;
@@ -1241,12 +1116,6 @@ pub fn quad_point(p0: (f64, f64), control: (f64, f64), p2: (f64, f64), t: f64) -
     )
 }
 
-/// A straight arrow as one polygon: the shaft from the tail to a head whose
-/// barbs sweep back past its base. `tapered` (the standard style) widens
-/// the shaft from a point at the tail to the head; otherwise the shaft keeps
-/// the stroke's width (the fancy style). Proportions measured off the
-/// reference at a 7 pt stroke: a 40 pt head, 36 pt across, barbs 12 pt
-/// behind the base.
 pub fn arrow_polygon(
     start: (f64, f64),
     end: (f64, f64),
@@ -1285,8 +1154,6 @@ pub fn arrow_polygon(
     ]
 }
 
-/// An open chevron at `end`, pointing along `angle`: the curved styles'
-/// head.
 pub fn chevron(end: (f64, f64), angle: f64, stroke: f64, unit: f64) -> Vec<Cmd> {
     let reach = (stroke * 3.2).max(12. * unit);
     let spread = 0.55_f64;
@@ -1361,8 +1228,6 @@ fn arrow_ops(annotation: &Annotation, color: Rgba, unit: f64) -> Vec<Op> {
     ops
 }
 
-/// Flip an arrow end for end -- what "Inverse arrow direction" and Option
-/// while drawing do.
 pub fn invert_arrow(annotation: &mut Annotation) {
     annotation.x += annotation.width;
     annotation.y += annotation.height;
@@ -1371,19 +1236,14 @@ pub fn invert_arrow(annotation: &mut Annotation) {
     if let Some(style) = annotation.style.as_mut()
         && let Some(bend) = style.bend
     {
-        // Swapping the ends flips the perpendicular, so the bow keeps its
-        // side by flipping the bend's sign.
         style.bend = Some(-bend);
     }
 }
 
-/// Whether a drawn arrow should point back at where the drag began.
 pub fn arrow_inverted(setting: bool, option_held: bool) -> bool {
     setting != option_held
 }
 
-/// A hit test for the shapes the original test does not know. `None` hands
-/// the annotation back to it.
 pub fn hit_styled(annotation: &Annotation, point: (f64, f64), tolerance: f64) -> Option<bool> {
     if annotation.annotation_type != AnnotationType::Arrow || annotation.style.is_none() {
         return None;
@@ -1443,7 +1303,6 @@ fn point_in_polygon(point: (f64, f64), polygon: &[(f64, f64)]) -> bool {
     inside
 }
 
-/// Everything an op list can touch, for the export's canvas bounds.
 pub fn ops_bounds(ops: &[Op]) -> Option<Rect> {
     let mut bounds: Option<(f64, f64, f64, f64)> = None;
     for op in ops {
@@ -1475,10 +1334,6 @@ pub fn ops_bounds(ops: &[Op]) -> Option<Rect> {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Spotlight
-// ---------------------------------------------------------------------------
-
 pub fn spotlight_shape_of(annotation: &Annotation) -> SpotlightShape {
     annotation
         .style
@@ -1498,7 +1353,6 @@ pub fn spotlight_hole(annotation: &Annotation, unit: f64) -> Vec<Cmd> {
     }
 }
 
-/// The spotlights in `annotations`, and the strongest dim among them.
 pub fn spotlights(annotations: &[Annotation]) -> (Vec<&Annotation>, f64) {
     let spotlights: Vec<&Annotation> = annotations
         .iter()
@@ -1516,10 +1370,6 @@ pub fn spotlights(annotations: &[Annotation]) -> (Vec<&Annotation>, f64) {
     (spotlights, dim)
 }
 
-// ---------------------------------------------------------------------------
-// Text styles
-// ---------------------------------------------------------------------------
-
 #[cfg(target_os = "macos")]
 pub const MONO_FONT: &str = "Menlo";
 #[cfg(target_os = "windows")]
@@ -1533,16 +1383,12 @@ pub fn text_style_of(annotation: &Annotation) -> Option<TextStyle> {
     annotation.style.as_ref().and_then(|style| style.text_style)
 }
 
-/// How a text style draws: the face, the glyph colour, an optional outline
-/// and an optional box behind the run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextLook {
     pub family: &'static str,
     pub bold: bool,
     pub color: Rgba,
-    /// Colour and width of the ring drawn around each glyph.
     pub outline: Option<(Rgba, f64)>,
-    /// Fill and corner radius of the box behind the run.
     pub boxed: Option<(Rgba, f64)>,
 }
 
@@ -1587,9 +1433,6 @@ pub fn text_look(style: TextStyle, color: Rgba, size: f64, unit: f64) -> TextLoo
     }
 }
 
-/// The box behind a run whose glyphs span `x .. x + width` on `baseline`.
-/// Its height comes from the font size, not the measured line, so the
-/// preview and the export (two different text stacks) draw the same box.
 pub fn text_box(x: f64, baseline: f64, width: f64, size: f64) -> Rect {
     let pad_x = size * 0.32;
     let pad_y = size * 0.14;
@@ -1602,16 +1445,12 @@ pub fn text_box(x: f64, baseline: f64, width: f64, size: f64) -> Rect {
     }
 }
 
-/// A counter label's font size for a badge `diameter` across.
 pub fn counter_font_size(diameter: f64) -> f64 {
     (diameter.abs() * 0.56).max(4.)
 }
 
-/// Where a counter label's baseline sits below the badge's centre, as a
-/// fraction of the font size: half a digit's height.
 pub const COUNTER_BASELINE: f32 = 0.35;
 
-/// Where the ring of an outline is drawn: the run, offset in a circle.
 pub fn outline_offsets(width: f64) -> Vec<(f64, f64)> {
     (0..12)
         .map(|step| {
@@ -1621,11 +1460,6 @@ pub fn outline_offsets(width: f64) -> Vec<(f64, f64)> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// Highlighter snapping and smooth drawing
-// ---------------------------------------------------------------------------
-
-/// A snapped highlight: the band over one line of text.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Band {
     pub x0: f64,
@@ -1634,16 +1468,9 @@ pub struct Band {
     pub bottom: f64,
 }
 
-/// How far from the stroke the line search looks, in frame pixels.
 const SNAP_SEARCH: i64 = 48;
-/// How far a pixel's brightness must sit from the background to be ink.
 const INK_THRESHOLD: i32 = 48;
 
-/// Snap a roughly horizontal highlighter stroke to the line of text under
-/// it: the band takes the line's height and grows to the ends of the words
-/// the stroke started and ended in. `luma(x, y)` reads the screenshot's
-/// brightness in frame pixels (`None` outside the image). `None` when the
-/// stroke is not horizontal or there is no text under it.
 pub fn snap_highlight(
     points: &[[f64; 2]],
     luma: impl Fn(i64, i64) -> Option<u8>,
@@ -1668,7 +1495,6 @@ pub fn snap_highlight(
     let center = (sum_y / points.len() as f64).round() as i64;
     let (xa, xb) = (min_x.floor() as i64, max_x.ceil() as i64);
 
-    // The background is the most common brightness around the stroke.
     let mut histogram = [0u32; 16];
     for y in center - SNAP_SEARCH..=center + SNAP_SEARCH {
         for x in xa..=xb {
@@ -1689,7 +1515,6 @@ pub fn snap_highlight(
     };
     let row_ink = |y: i64| (xa..=xb).filter(|x| ink(*x, y)).count() >= 2;
 
-    // The text line nearest the stroke's middle.
     let seed = (0..=SNAP_SEARCH / 2)
         .flat_map(|distance| [center - distance, center + distance])
         .find(|y| row_ink(*y))?;
@@ -1710,7 +1535,6 @@ pub fn snap_highlight(
         return None;
     }
 
-    // Grow each end to the edge of the word it landed in.
     let column_ink = |x: i64| (top..=bottom).any(|y| ink(x, y));
     let gap = (height / 2).max(2);
     let reach = |from: i64, step: i64| {
@@ -1756,8 +1580,6 @@ pub fn snap_highlight(
     })
 }
 
-/// Turn a snapped band into the highlighter annotation's geometry: a
-/// straight stroke as thick as the band.
 pub fn apply_band(annotation: &mut Annotation, band: Band) {
     annotation.x = band.x0;
     annotation.y = band.top;
@@ -1767,8 +1589,6 @@ pub fn apply_band(annotation: &mut Annotation, band: Band) {
     annotation.points = Some(vec![[0., 0.5], [1., 0.5]]);
 }
 
-/// "Smooth drawing": a short moving average to take the tremor out, then
-/// one round of corner cutting. The ends stay where they were drawn.
 pub fn smooth_stroke(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     if points.len() < 3 {
         return points.to_vec();
@@ -1801,7 +1621,6 @@ pub fn smooth_stroke(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     out
 }
 
-/// Duplicate an annotation under a new id, offset by `offset`.
 pub fn duplicate(annotation: &Annotation, id: String, offset: (f64, f64)) -> Annotation {
     let mut copy = annotation.clone();
     copy.id = id;
@@ -1810,7 +1629,6 @@ pub fn duplicate(annotation: &Annotation, id: String, offset: (f64, f64)) -> Ann
     copy
 }
 
-/// Shift-drag: keep only the larger of the two axes.
 pub fn lock_axis(dx: f64, dy: f64) -> (f64, f64) {
     if dx.abs() >= dy.abs() { (dx, 0.) } else { (0., dy) }
 }
