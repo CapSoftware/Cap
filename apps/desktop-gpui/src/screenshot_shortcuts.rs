@@ -373,9 +373,11 @@ pub fn warn_not_disabled() {
 #[cfg(not(target_os = "macos"))]
 pub fn warn_not_disabled() {}
 
-/// Done passed: Capture Area on ⇧⌘4, Capture Fullscreen on ⇧⌘3, then the
-/// ⇧⌘5 question. `closed` is dropped once the flow is over.
-pub fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
+/// Done passed: Capture Area on ⇧⌘4 and Capture Fullscreen on ⇧⌘3. Returns
+/// whether to offer ⇧⌘5 for All-In-One, which waits until macOS has let go
+/// of that key too; otherwise Cap would hold a binding the screenshot
+/// toolbar still answers.
+pub fn assign_system_defaults(cx: &mut App) -> bool {
     let mut bindings = store::hotkeys_raw();
     for (action, hotkey) in system_defaults() {
         assign(&mut bindings, action, &hotkey);
@@ -383,31 +385,84 @@ pub fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
     save(&bindings, cx);
     tracing::info!("screenshot shortcuts set to the system defaults");
 
-    // ⇧⌘5 is only offered once macOS has let go of it too; otherwise Cap
-    // would hold a binding the screenshot toolbar still answers.
     let (all_in_one, all_in_one_keys) = all_in_one_default();
-    let offer = screenshot_entry::available(all_in_one, cx)
+    screenshot_entry::available(all_in_one, cx)
         && !owned_by_macos(&all_in_one_keys)
         && bindings
             .get(all_in_one.store_key())
             .and_then(store::hotkey_from_value)
             .as_ref()
-            != Some(&all_in_one_keys);
-    cx.spawn(async move |cx| {
-        if offer
-            && crate::platform::confirm_dialog(
-                tr::shot_entry::defaults::all_in_one_title(),
-                tr::shot_entry::defaults::all_in_one_message(),
-                tr::shot_entry::defaults::all_in_one_accept(),
-                tr::shot_entry::defaults::all_in_one_cancel(),
-                false,
-            )
-        {
-            cx.update(|cx| {
-                let mut bindings = store::hotkeys_raw();
-                assign(&mut bindings, all_in_one, &all_in_one_keys);
-                save(&bindings, cx);
+            != Some(&all_in_one_keys)
+}
+
+pub fn assign_all_in_one(cx: &mut App) {
+    let (all_in_one, keys) = all_in_one_default();
+    let mut bindings = store::hotkeys_raw();
+    assign(&mut bindings, all_in_one, &keys);
+    save(&bindings, cx);
+}
+
+/// The ⇧⌘5 question as a sheet on the key window (the steps window), or an
+/// app-modal alert when no window is key. The answer arrives on the
+/// receiver; a closed channel means no.
+#[cfg(target_os = "macos")]
+pub fn ask_all_in_one() -> flume::Receiver<bool> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    /// `NSAlertFirstButtonReturn`.
+    const FIRST: isize = 1000;
+
+    let (answer, answered) = flume::bounded(1);
+    unsafe {
+        let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+        let title = NSString::from_str(tr::shot_entry::defaults::all_in_one_title());
+        let message = NSString::from_str(tr::shot_entry::defaults::all_in_one_message());
+        let _: () = msg_send![&*alert, setMessageText: &*title];
+        let _: () = msg_send![&*alert, setInformativeText: &*message];
+        for label in [
+            tr::shot_entry::defaults::all_in_one_accept(),
+            tr::shot_entry::defaults::all_in_one_cancel(),
+        ] {
+            let _: *mut AnyObject =
+                msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(label)];
+        }
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let key: *mut AnyObject = msg_send![app, keyWindow];
+        if key.is_null() {
+            let response: isize = msg_send![&*alert, runModal];
+            let _ = answer.send(response == FIRST);
+        } else {
+            let done = block2::RcBlock::new(move |response: isize| {
+                let _ = answer.send(response == FIRST);
             });
+            let _: () = msg_send![
+                &*alert,
+                beginSheetModalForWindow: key,
+                completionHandler: &*done
+            ];
+        }
+    }
+    answered
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn ask_all_in_one() -> flume::Receiver<bool> {
+    flume::bounded(1).1
+}
+
+/// The keys were already free (onboarding): take them and ask about ⇧⌘5,
+/// dropping `closed` once the flow is over.
+fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
+    let offer = assign_system_defaults(cx);
+    let answered = offer.then(ask_all_in_one);
+    cx.spawn(async move |cx| {
+        if let Some(answered) = answered
+            && answered.recv_async().await.unwrap_or(false)
+        {
+            cx.update(assign_all_in_one);
         }
         cx.update(|cx| cx.refresh_windows());
         drop(closed);

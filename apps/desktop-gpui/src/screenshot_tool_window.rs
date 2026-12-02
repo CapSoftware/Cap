@@ -203,10 +203,26 @@ impl ScreenshotToolWindow {
                 match next {
                     screenshot_shortcuts::AfterCheck::TakeKeys => {
                         let closed = this.closed.take();
-                        if this.assigns {
-                            screenshot_shortcuts::take_keys(closed, cx);
+                        if !(this.assigns && screenshot_shortcuts::assign_system_defaults(cx)) {
+                            this.close(window, cx);
+                            drop(closed);
+                            return;
                         }
-                        this.close(window, cx);
+                        // The ⇧⌘5 question sits on this window; it closes
+                        // once that is answered.
+                        let answered = screenshot_shortcuts::ask_all_in_one();
+                        cx.spawn_in(window, async move |this, cx| {
+                            let yes = answered.recv_async().await.unwrap_or(false);
+                            this.update_in(cx, |this, window, cx| {
+                                if yes {
+                                    screenshot_shortcuts::assign_all_in_one(cx);
+                                }
+                                this.close(window, cx);
+                            })
+                            .ok();
+                            drop(closed);
+                        })
+                        .detach();
                     }
                     screenshot_shortcuts::AfterCheck::ShowSteps => {
                         this.page = Page::Steps;
