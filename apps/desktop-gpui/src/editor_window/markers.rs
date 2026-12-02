@@ -294,6 +294,7 @@ impl EditorWindow {
         if self.markers.mode {
             self.split_mode = false;
             self.split_preview = None;
+            self.range.mode = false;
             self.markers.list = None;
         }
         cx.notify();

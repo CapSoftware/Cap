@@ -47,6 +47,20 @@ select_all = "Select All"
 title = "Edit"
 undo = "Undo"
 
+[menu.timeline]
+clear_range = "Clear In and Out"
+delete_range = "Delete Range"
+mark_in = "Mark In"
+mark_out = "Mark Out"
+select_tool = "Select Range Tool"
+split = "Split at Playhead"
+title = "Timeline"
+trim_end = "Trim End to Playhead"
+trim_start = "Trim Start to Playhead"
+zoom_in = "Zoom In"
+zoom_out = "Zoom Out"
+zoom_to_fit = "Zoom to Fit"
+
 [menu.view]
 enter_full_screen = "Enter Full Screen"
 title = "View"
@@ -3531,7 +3545,24 @@ wipe_up = { text = "Wipe up", context = "Transition type: an edge sweeping upwar
 wipe_down = { text = "Wipe down", context = "Transition type: an edge sweeping downward uncovers the next clip." }
 zoom = { text = "Zoom", context = "Transition type: the picture zooms through the cut into the next clip." }
 
+[editor.window.timeline_menu]
+clear_range = "Clear in and out"
+delete_range = "Delete range"
+delete_selected = "Delete selected"
+mark_in = "Mark in"
+mark_out = "Mark out"
+playhead_hint = "Move the playhead into a clip"
+refused_everything = "That would cut the whole video."
+refused_hold = "A fullscreen text card holds part of that range."
+refused_transition = "That range touches a transition. Remove the transition first."
+trim_end = "Trim end to playhead"
+trim_start = "Trim start to playhead"
+zoom_to_fit = "Zoom to fit"
+zoom_to_range = "Zoom to range"
+
 [editor.window.transport]
+select = "Select"
+select_tooltip = "Drag across the timeline to select a range. Esc to finish."
 done_splitting = "Done splitting"
 enhance = "Enhance"
 enhance_card_body = "Uses an AI model to sharpen small text and fine detail in every frame, so your video stays crisp when it is zoomed in or scaled down."

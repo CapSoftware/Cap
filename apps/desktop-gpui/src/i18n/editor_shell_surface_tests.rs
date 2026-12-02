@@ -1559,6 +1559,57 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::window::transport::enhance_card_preview(),
             "Pause the video to see it in the preview.",
         ),
+        (
+            tr::editor::window::timeline_menu::clear_range(),
+            "Clear in and out",
+        ),
+        (
+            tr::editor::window::timeline_menu::delete_range(),
+            "Delete range",
+        ),
+        (
+            tr::editor::window::timeline_menu::delete_selected(),
+            "Delete selected",
+        ),
+        (tr::editor::window::timeline_menu::mark_in(), "Mark in"),
+        (tr::editor::window::timeline_menu::mark_out(), "Mark out"),
+        (
+            tr::editor::window::timeline_menu::playhead_hint(),
+            "Move the playhead into a clip",
+        ),
+        (
+            tr::editor::window::timeline_menu::refused_everything(),
+            "That would cut the whole video.",
+        ),
+        (
+            tr::editor::window::timeline_menu::refused_hold(),
+            "A fullscreen text card holds part of that range.",
+        ),
+        (
+            tr::editor::window::timeline_menu::refused_transition(),
+            "That range touches a transition. Remove the transition first.",
+        ),
+        (
+            tr::editor::window::timeline_menu::trim_end(),
+            "Trim end to playhead",
+        ),
+        (
+            tr::editor::window::timeline_menu::trim_start(),
+            "Trim start to playhead",
+        ),
+        (
+            tr::editor::window::timeline_menu::zoom_to_fit(),
+            "Zoom to fit",
+        ),
+        (
+            tr::editor::window::timeline_menu::zoom_to_range(),
+            "Zoom to range",
+        ),
+        (tr::editor::window::transport::select(), "Select"),
+        (
+            tr::editor::window::transport::select_tooltip(),
+            "Drag across the timeline to select a range. Esc to finish.",
+        ),
         (tr::editor::window::transport::zoom_in(), "Zoom in"),
         (tr::editor::window::transport::zoom_out(), "Zoom out"),
         (tr::editor::window::undo(), "Undo"),
