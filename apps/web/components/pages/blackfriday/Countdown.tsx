@@ -23,7 +23,7 @@ export function Countdown() {
 		return () => window.clearInterval(timer);
 	}, []);
 
-	if (now === null) return <span>Ends Cyber Monday</span>;
+	if (now === null) return <span>Ends Sunday</span>;
 	const left = ENDS_AT - now;
 	if (left <= 0) return <span>The offer has ended</span>;
 	return <span className="tabular-nums">Ends in {remaining(left)}</span>;

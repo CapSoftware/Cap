@@ -151,8 +151,9 @@ const libvaPattern = /^libva(?:-drm)?\.so\.2(?:\..+)?$/;
 // The fallback libva, for hosts without one. It must be new enough for the
 // host's own FFmpeg, which host PipeWire plugins load into Cap: NixOS's
 // FFmpeg 9 needs vaMapBuffer2, which the build image's libva 2.20 lacks. A
-// newer libva keeps the ABI the bundled FFmpeg was built against. These need
-// glibc 2.38, older than the build image's.
+// newer libva keeps the ABI the bundled FFmpeg was built against. These
+// packages need glibc 2.38, so release builds pass CAP_APPIMAGE_LIBVA_DIR
+// with the same libva rebuilt on the build image (build-fallback-libva.sh).
 export const fallbackLibvaPackages = [
 	{
 		url: "http://archive.ubuntu.com/ubuntu/pool/main/libv/libva/libva2_2.23.0-1ubuntu1_amd64.deb",
@@ -573,6 +574,22 @@ export async function relativizeDirIcon(appDir) {
 	await symlink(name, icon);
 }
 
+// `--appimage-extract` leaves directories at 0700, and appimagetool refuses to
+// pack an AppDir that other users cannot read. This matches `chmod -R a+rX`:
+// symlinks are skipped, never followed, and setuid/setgid bits are kept as is.
+export async function makeAppDirReadable(filename) {
+	const entry = await lstat(filename);
+	if (entry.isSymbolicLink()) return;
+	const mode = entry.mode & 0o7777;
+	const traversable = entry.isDirectory() || (mode & 0o111) !== 0;
+	const readable = mode | 0o444 | (traversable ? 0o111 : 0);
+	if (readable !== mode) await chmod(filename, readable);
+	if (!entry.isDirectory()) return;
+	for (const name of await readdir(filename)) {
+		await makeAppDirReadable(path.join(filename, name));
+	}
+}
+
 const updaterSecrets = [
 	"TAURI_SIGNING_PRIVATE_KEY",
 	"TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
@@ -665,6 +682,7 @@ export async function finalizeLinuxAppImage(
 		}
 		await relativizeDirIcon(appDir);
 		await preserveAppImageWorkingDirectory(appDir, { direct: !webview });
+		await makeAppDirReadable(appDir);
 		const output = path.join(work, path.basename(image));
 		await run(
 			outputPlugin,

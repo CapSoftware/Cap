@@ -481,6 +481,9 @@ jobs:
           fi
           ls -la /dev/dri
 
+      - name: Arch Linux base image
+        run: sudo bash scripts/linux-desktop-harness/pull-arch-base.sh
+
       - name: Hyprland (portal refuses host apps, tray Stop control)
         run: |
           chmod +x "$RUNNER_TEMP/build/cap-gpui"
@@ -545,9 +548,13 @@ jobs:
       - name: Install Linux desktop dependencies
         uses: ./.github/actions/install-desktop-deps
 
-      - name: X11 recording with a camera
+      - name: Install camera test dependencies
+        timeout-minutes: 10
         run: |
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" v4l2loopback-dkms xvfb xdotool ffmpeg dbus >/dev/null
+
+      - name: X11 recording with a camera
+        run: |
           chmod +x "$RUNNER_TEMP/build/cap-gpui"
           # Each format Cap's Linux camera path converts: packed YUYV, NV12 and
           # MJPEG (decoded before use).
@@ -615,7 +622,7 @@ jobs:
     # connects a capture stream through the real launchers, with the AppDir as
     # 0.6.1 shipped it and as scripts/finalize-linux-appimage.mjs lays it out.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -625,9 +632,23 @@ jobs:
           curl --fail --location --retry 3 -o "$RUNNER_TEMP/Cap.AppImage" "$CAP_APPIMAGE_URL"
           echo "$CAP_APPIMAGE_SHA256  $RUNNER_TEMP/Cap.AppImage" | sha256sum --check
 
-      - name: Connect a capture stream in NixOS appimage-run
+      - name: apt-install.sh falls back when the Ubuntu archive is unreachable
         run: |
-          sudo bash scripts/linux-desktop-harness/appimage-pipewire/run.sh \
+          log="$RUNNER_TEMP/apt-install-self-test.log"
+          status=0
+          docker run --rm --add-host archive.ubuntu.com:127.0.0.1 --add-host security.ubuntu.com:127.0.0.1 \
+            -v "$PWD/scripts/linux-desktop-harness/apt-install.sh":/apt-install.sh:ro ubuntu:24.04 \
+            sh -c 'sh /apt-install.sh -qq hello >/dev/null && hello' 2>"$log" || status=$?
+          cat "$log"
+          [ "$status" = 0 ]
+          grep -q "falling back to http://azure.archive.ubuntu.com/ubuntu" "$log"
+
+      - name: Connect a capture stream in NixOS appimage-run
+        timeout-minutes: 30
+        env:
+          NIX_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          sudo --preserve-env=NIX_GITHUB_TOKEN bash scripts/linux-desktop-harness/appimage-pipewire/run.sh \
             "$RUNNER_TEMP/Cap.AppImage" "$RUNNER_TEMP/out/appimage-nixos"
 
       - name: Check results
@@ -679,6 +700,9 @@ jobs:
             sudo modprobe vkms
           fi
           ls -la /dev/dri
+
+      - name: Arch Linux base image
+        run: sudo bash scripts/linux-desktop-harness/pull-arch-base.sh
 
       - name: Build niri
         run: |
