@@ -48,7 +48,6 @@ fn settings_roundtrip_through_the_state_file() {
     assert!(json.contains("\"pinned_screenshots\""));
     let back: crate::store::PersistedState = serde_json::from_str(&json).unwrap();
     assert_eq!(back.pinned_screenshots, state.pinned_screenshots);
-    // Nothing is written for people who never touched the section.
     let untouched = serde_json::to_string(&crate::store::PersistedState::default()).unwrap();
     assert!(!untouched.contains("pinned_screenshots"));
 }
@@ -70,13 +69,10 @@ fn zoom_stays_in_range_and_never_below_a_grabbable_size() {
     assert!(close(clamp_zoom(100., base), MAX_ZOOM));
     assert!(close(clamp_zoom(0.0001, base), MIN_ZOOM));
     assert!(close(clamp_zoom(f32::NAN, base), 1.));
-    // A small image's floor is the minimum side, not the zoom floor.
     let small = (100., 60.);
     assert!(close(clamp_zoom(0.1, small), MIN_SIDE / 60.));
     let (_, height) = scaled(small, clamp_zoom(0.1, small));
     assert!(height >= MIN_SIDE);
-    // An image far below the minimum side shows as large as the zoom range
-    // allows, never past it.
     let tiny = (4., 4.);
     assert!(close(clamp_zoom(1., tiny), MAX_ZOOM));
 }
@@ -100,17 +96,17 @@ fn scroll_and_pinch_zoom_both_directions() {
 
 #[test]
 fn a_new_pin_opens_at_its_point_size_or_fits_the_display() {
-    // A Retina capture: 2 pixels per point.
     let base = point_size((1600, 1000), 2.);
     assert_eq!(base, (800., 500.));
     assert!(close(opening_zoom(base, (1440., 900.)), 1.));
-    // Too big for the display: shrinks to 90% of the work area.
     let big = point_size((3000, 2000), 1.);
     let zoom = opening_zoom(big, (1440., 900.));
     let (width, height) = scaled(big, zoom);
     assert!(width <= 1440. * 0.9 + 0.5 && height <= 900. * 0.9 + 0.5);
     assert!(close(height, 810.));
-    // A bad scale factor falls back to 1.
+    let narrow = (4000., 50.);
+    let zoom = opening_zoom(narrow, (1440., 900.));
+    assert!(scaled(narrow, zoom).0 <= 1440. * 0.9 + 0.5);
     assert_eq!(point_size((10, 20), 0.), (10., 20.));
     assert_eq!(point_size((10, 20), f32::NAN), (10., 20.));
 }
@@ -139,17 +135,16 @@ fn arrow_keys_move_one_point_or_ten_with_shift() {
 #[test]
 fn corner_drags_scale_with_the_aspect_and_hold_the_opposite_corner() {
     let base = (200., 100.);
-    // Bottom-right, dragged 100 right: twice as wide.
     let zoom = zoom_after_corner_drag(1., base, Corner::BottomRight, (100., 0.));
     assert!(close(zoom, 1.5));
-    // Top-left, dragged up and left by 50: the larger relative change wins
-    // (height doubles before width does).
     let zoom = zoom_after_corner_drag(1., base, Corner::TopLeft, (-50., -50.));
     assert!(close(zoom, 1.5));
-    // Dragging inward shrinks.
     let zoom = zoom_after_corner_drag(1., base, Corner::BottomRight, (-100., -50.));
     assert!(close(zoom, 0.5));
-    // Holding the corner opposite the dragged one.
+    let zoom = zoom_after_corner_drag(1., base, Corner::BottomRight, (-100., 0.));
+    assert!(close(zoom, 0.5));
+    let zoom = zoom_after_corner_drag(1., base, Corner::TopLeft, (0., 30.));
+    assert!(close(zoom, 0.7));
     let start = (200., 100.);
     let next = (300., 150.);
     assert_eq!(
@@ -172,7 +167,21 @@ fn corner_drags_scale_with_the_aspect_and_hold_the_opposite_corner() {
 }
 
 fn state(locked: bool, settings: PinSettings) -> MenuState {
-    MenuState { locked, settings }
+    MenuState {
+        locked,
+        settings,
+        shadow_option: true,
+    }
+}
+
+#[test]
+fn the_shadow_row_is_left_out_where_it_does_nothing() {
+    let rows = menu_rows(MenuState {
+        shadow_option: false,
+        ..state(false, PinSettings::default())
+    });
+    assert!(!picked(&rows).contains(&MenuAction::Shadow));
+    assert!(picked(&rows).contains(&MenuAction::Border));
 }
 
 fn picked(rows: &[MenuRow]) -> Vec<MenuAction> {
@@ -206,7 +215,6 @@ fn the_menu_matches_the_reference_layout() {
             MenuAction::Border,
         ]
     );
-    // Every id maps back to exactly the action that made it.
     for row in &rows {
         if let MenuRow::Item { id, .. } = row {
             assert!(MenuAction::from_id(*id).is_some(), "{id}");
@@ -265,14 +273,11 @@ fn the_menu_ticks_lock_and_the_look_toggles() {
 #[test]
 fn a_locked_pin_takes_clicks_only_on_its_buttons() {
     let pin = (400., 300.);
-    // Close: 9 pt in, 24 pt across.
     assert!(on_control((9., 9.), pin));
     assert!(on_control((33., 33.), pin));
     assert!(!on_control((34., 20.), pin));
-    // Lock: top right.
     assert!(on_control((400. - 9. - 12., 20.), pin));
     assert!(!on_control((400. - 5., 20.), pin));
-    // The image itself lets clicks through.
     assert!(!on_control((200., 150.), pin));
     assert!(!on_control((20., 290.), pin));
 }
@@ -312,10 +317,17 @@ fn the_last_screenshot_is_the_newest_bundle() {
     for bundle in [&older, &newer] {
         std::fs::create_dir_all(bundle).unwrap();
     }
-    std::fs::write(older.join("original.png"), b"a").unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    std::fs::write(newer.join("original.png"), b"b").unwrap();
-    // A stray file and a bundle with no image are skipped.
+    let stamp = |png: PathBuf, secs: u64| {
+        std::fs::write(&png, b"png").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&png)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    };
+    stamp(older.join("original.png"), 2_000_000_000);
+    stamp(newer.join("original.png"), 2_000_000_100);
     std::fs::write(dir.join("notes.txt"), b"x").unwrap();
     std::fs::create_dir_all(dir.join("Empty.cap")).unwrap();
     assert_eq!(latest_screenshot_in(&dir), Some(newer.join("original.png")));

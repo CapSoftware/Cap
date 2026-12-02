@@ -49,6 +49,10 @@ pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows")
 /// Dragging an image out into another app is an AppKit drag session.
 const DRAG_OUT_SUPPORTED: bool = cfg!(target_os = "macos");
 
+/// Only AppKit draws a shadow for a borderless window; the option is hidden
+/// elsewhere.
+pub const SHADOW_SUPPORTED: bool = cfg!(target_os = "macos");
+
 pub const PIN_LAST_HOTKEY: &str = "pinLastScreenshot";
 pub const PIN_IMAGE_HOTKEY: &str = "pinImage";
 pub const TOGGLE_PINS_HOTKEY: &str = "togglePinsVisibility";
@@ -102,10 +106,6 @@ fn pin_level() -> isize {
     1
 }
 
-// ---------------------------------------------------------------------------
-// Settings
-// ---------------------------------------------------------------------------
-
 /// Settings > Screenshots > Pinned screenshots. Kept in `gpui-state.json`
 /// under `pinned_screenshots`; a file without it reads as these defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,10 +125,6 @@ impl Default for PinSettings {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Geometry (pure, unit tested)
-// ---------------------------------------------------------------------------
 
 pub fn clamp_opacity(opacity: f32) -> f32 {
     if opacity.is_nan() {
@@ -188,7 +184,9 @@ pub fn opening_zoom(base: (f32, f32), area: (f32, f32)) -> f32 {
         return 1.;
     }
     let fit = (area.0 * DISPLAY_MARGIN / base.0).min(area.1 * DISPLAY_MARGIN / base.1);
-    clamp_zoom(fit.min(1.), base)
+    // The display limit wins over the minimum side: a very long, thin image
+    // would otherwise open wider than the screen.
+    clamp_zoom(fit.min(1.), base).min(fit.max(f32::MIN_POSITIVE))
 }
 
 /// The origin that centres `size` in `area`.
@@ -261,8 +259,8 @@ impl Corner {
     }
 }
 
-/// A corner drag: the pointer's outward travel on either axis scales the pin
-/// with its aspect kept, the axis that moved further winning.
+/// A corner drag scales the pin with its aspect kept, following whichever
+/// axis the pointer moved further relative to the image, in or out.
 pub fn zoom_after_corner_drag(
     start_zoom: f32,
     base: (f32, f32),
@@ -271,18 +269,14 @@ pub fn zoom_after_corner_drag(
 ) -> f32 {
     let outward_x = if corner.east() { delta.0 } else { -delta.0 };
     let outward_y = if corner.south() { delta.1 } else { -delta.1 };
-    let start = scaled(base, start_zoom);
-    let by_width = if base.0 > 0. {
-        (start.0 + outward_x) / base.0
+    let change_x = if base.0 > 0. { outward_x / base.0 } else { 0. };
+    let change_y = if base.1 > 0. { outward_y / base.1 } else { 0. };
+    let change = if change_x.abs() >= change_y.abs() {
+        change_x
     } else {
-        start_zoom
+        change_y
     };
-    let by_height = if base.1 > 0. {
-        (start.1 + outward_y) / base.1
-    } else {
-        start_zoom
-    };
-    clamp_zoom(by_width.max(by_height), base)
+    clamp_zoom(start_zoom + change, base)
 }
 
 /// Where the pin's origin goes when it grows from `start` to `next`, with the
@@ -365,10 +359,6 @@ pub fn latest_screenshot_in(dir: &Path) -> Option<PathBuf> {
         .map(|(_, png)| png)
 }
 
-// ---------------------------------------------------------------------------
-// Global state and entry points
-// ---------------------------------------------------------------------------
-
 struct PinEntry {
     id: u64,
     handle: WindowHandle<PinView>,
@@ -398,10 +388,18 @@ pub fn settings(cx: &mut App) -> PinSettings {
 }
 
 pub fn set_settings(next: PinSettings, cx: &mut App) {
+    static LATEST_WRITE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     pins(cx).settings = Some(next);
+    let write = LATEST_WRITE.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     cx.background_executor()
         .spawn(async move {
-            crate::store::update(|state| state.pinned_screenshots = Some(next));
+            // Checked under the store's lock, so a write overtaken by a newer
+            // change never lands after it.
+            crate::store::update(|state| {
+                if LATEST_WRITE.load(std::sync::atomic::Ordering::SeqCst) == write {
+                    state.pinned_screenshots = Some(next);
+                }
+            });
         })
         .detach();
     let handles: Vec<_> = pins(cx).entries.iter().map(|entry| entry.handle).collect();
@@ -572,6 +570,9 @@ fn set_window_visible(handle: WindowHandle<PinView>, visible: bool, cx: &mut App
         cx.spawn(async move |_| {
             if visible {
                 platform::show_native_quietly(&native);
+                // Windows' quiet show drops the window out of the topmost band.
+                #[cfg(target_os = "windows")]
+                platform::raise_panel_native(&native, pin_level());
             } else {
                 platform::hide_native(&native);
             }
@@ -692,10 +693,6 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
     }
     crate::tray::refresh_menu(cx);
 }
-
-// ---------------------------------------------------------------------------
-// Harness
-// ---------------------------------------------------------------------------
 
 /// One step of `CAP_GPUI_AUTO_PIN_STEPS`, run against the newest pin.
 #[derive(Debug, Clone, PartialEq)]
@@ -857,10 +854,6 @@ fn write_harness_log(log: Option<&Path>, cx: &mut App) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The pin window
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     Close,
@@ -950,6 +943,7 @@ pub enum MenuRow {
 pub struct MenuState {
     pub locked: bool,
     pub settings: PinSettings,
+    pub shadow_option: bool,
 }
 
 pub fn menu_rows(state: MenuState) -> Vec<MenuRow> {
@@ -1022,12 +1016,14 @@ pub fn menu_rows(state: MenuState) -> Vec<MenuRow> {
         ));
     }
     rows.push(MenuRow::Separator);
-    rows.push(item(
-        MenuAction::Shadow,
-        tr::pinned_screenshots::menu::shadow().into(),
-        state.settings.shadow,
-        None,
-    ));
+    if state.shadow_option {
+        rows.push(item(
+            MenuAction::Shadow,
+            tr::pinned_screenshots::menu::shadow().into(),
+            state.settings.shadow,
+            None,
+        ));
+    }
     rows.push(item(
         MenuAction::RoundedCorners,
         tr::pinned_screenshots::menu::rounded_corners().into(),
@@ -1447,6 +1443,7 @@ impl PinView {
         let rows = menu_rows(MenuState {
             locked: self.locked,
             settings: self.settings,
+            shadow_option: SHADOW_SUPPORTED,
         });
         #[cfg(target_os = "windows")]
         let hwnd = platform::window_number(window);
@@ -1798,7 +1795,6 @@ impl Render for PinView {
                     },
                 ))
             })
-            // Locked and away from the pointer: a small lock glyph says so.
             .when(locked && !show_locked_controls, |this| {
                 this.child(
                     div()

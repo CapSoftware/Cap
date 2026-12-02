@@ -26,6 +26,8 @@ static PICKED: AtomicIsize = AtomicIsize::new(0);
 const OPTION_FLAG: usize = 1 << 19;
 /// `NSEventModifierFlagCommand`.
 const COMMAND_FLAG: usize = 1 << 20;
+const CONTROL_STATE_ON: isize = 1;
+const CONTROL_STATE_OFF: isize = 0;
 /// The drag image's longer side, in points.
 const DRAG_IMAGE_SIDE: f64 = 160.;
 
@@ -90,8 +92,7 @@ pub fn show_menu(rows: &[MenuRow]) -> Option<u32> {
                     let _: () = msg_send![item, setTarget: target];
                     let _: () = msg_send![item, setTag: *id as isize];
                     let _: () = msg_send![item, setEnabled: true];
-                    // NSControlStateValueOn / Off
-                    let state: isize = if *checked { 1 } else { 0 };
+                    let state: isize = if *checked { CONTROL_STATE_ON } else { CONTROL_STATE_OFF };
                     let _: () = msg_send![item, setState: state];
                     let _: () = msg_send![menu, addItem: item];
                     let _: () = msg_send![item, release];

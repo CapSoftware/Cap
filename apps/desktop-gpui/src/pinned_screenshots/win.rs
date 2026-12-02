@@ -36,7 +36,6 @@ pub fn show_menu(hwnd: isize, rows: &[MenuRow]) -> Option<u32> {
                     checked,
                     key,
                 } => {
-                    // Win32 right-aligns whatever follows a tab.
                     let label = match key {
                         Some(key) if key.command => {
                             format!("{title}\tCtrl+{}", key.key.to_uppercase())

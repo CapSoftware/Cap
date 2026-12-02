@@ -52,26 +52,26 @@ pub fn section(view: &SettingsWindow, cx: &mut Context<SettingsWindow>) -> Optio
             .into_any_element(),
         )
     };
-    let rows = vec![
-        row(
-            "pin-rounded-corners",
-            tr::pinned_screenshots::settings::rounded_corners(),
-            Field::RoundedCorners,
-            cx,
-        ),
-        row(
+    let mut rows = vec![row(
+        "pin-rounded-corners",
+        tr::pinned_screenshots::settings::rounded_corners(),
+        Field::RoundedCorners,
+        cx,
+    )];
+    if super::SHADOW_SUPPORTED {
+        rows.push(row(
             "pin-shadow",
             tr::pinned_screenshots::settings::shadow(),
             Field::Shadow,
             cx,
-        ),
-        row(
-            "pin-border",
-            tr::pinned_screenshots::settings::border(),
-            Field::Border,
-            cx,
-        ),
-    ];
+        ));
+    }
+    rows.push(row(
+        "pin-border",
+        tr::pinned_screenshots::settings::border(),
+        Field::Border,
+        cx,
+    ));
     Some(
         view.section(
             tr::pinned_screenshots::settings::title(),
