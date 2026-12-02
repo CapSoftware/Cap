@@ -542,16 +542,18 @@ fn preview_frame(display: Rect, selection: Rect) -> Option<(Rect, Side)> {
     ))
 }
 
-fn status_top(display: Rect, selection: Rect, controls: Rect) -> f64 {
+/// `None` when the only place left is over the region and frames are not
+/// grabbed from beneath the pill, which would put it in the image.
+fn status_top(display: Rect, selection: Rect, controls: Rect) -> Option<f64> {
     let gap = STATUS_GAP as f64;
     let height = STATUS_HEIGHT as f64;
     let above = selection.y - gap - height;
     if above >= 4. && controls.y > selection.y {
-        above
+        Some(above)
     } else if controls.bottom() + gap + height <= display.height - 4. {
-        controls.bottom() + gap
+        Some(controls.bottom() + gap)
     } else {
-        4.
+        IN_REGION_PANELS.then_some(4.)
     }
 }
 
@@ -1124,7 +1126,7 @@ pub struct ScrollSession {
     preview: Option<Arc<RenderImage>>,
     preview_generation: u64,
     preview_box: Option<(Rect, Side)>,
-    status_top: f64,
+    status_top: Option<f64>,
     chip: Option<gpui::AnyWindowHandle>,
     _tick: Task<()>,
 }
@@ -1728,12 +1730,12 @@ impl Render for Backdrop {
                 .bg(DIM)
         };
         let status = session.status();
-        let status_pill = status.text().map(|text| {
+        let status_pill = status.text().zip(session.status_top).map(|(text, top)| {
             div()
                 .absolute()
                 .left(px(s.x as f32))
                 .w(px(s.width as f32))
-                .top(px(session.status_top as f32))
+                .top(px(top as f32))
                 .flex()
                 .justify_center()
                 .child(pill(text, status == Status::MoveCursorHere))
@@ -2772,6 +2774,20 @@ mod tests {
         assert_eq!(left + row / 2., 550.);
         let (left, row) = start_row(1400., 40., 1440.);
         assert!(left >= 4. && left + row <= 1436.);
+    }
+
+    #[test]
+    fn the_status_pill_never_lands_over_a_region_it_cannot_leave_out() {
+        let full = rect(0., 0., 1440., 900.);
+        let controls = controls_row(DISPLAY, full, BUTTONS_WIDTH as f64);
+        let top = status_top(DISPLAY, full, controls);
+        assert_eq!(top.is_some(), IN_REGION_PANELS);
+        let roomy = rect(300., 200., 600., 400.);
+        let controls = controls_row(DISPLAY, roomy, BUTTONS_WIDTH as f64);
+        assert_eq!(
+            status_top(DISPLAY, roomy, controls),
+            Some(200. - (STATUS_GAP + STATUS_HEIGHT) as f64)
+        );
     }
 
     #[test]
