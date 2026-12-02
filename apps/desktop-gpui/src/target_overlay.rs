@@ -3840,7 +3840,13 @@ impl OverlayWindow {
             .size_full()
             .relative()
             .when(interactive, |this| {
-                this.when(editable, |this| this.cursor(gpui::CursorStyle::Crosshair))
+                this.when(editable, |this| {
+                    this.cursor(if crate::scrolling_capture::picker_armed() {
+                        gpui::CursorStyle::Arrow
+                    } else {
+                        gpui::CursorStyle::Crosshair
+                    })
+                })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
@@ -3866,7 +3872,11 @@ impl OverlayWindow {
 
         // The occluder: four `bg-black/45` rectangles around the crop (one
         // full-screen rectangle while nothing is drawn).
-        let dim: Hsla = gpui::hsla(0., 0., 0., 0.45);
+        let dim: Hsla = if crate::scrolling_capture::picker_armed() {
+            crate::scrolling_capture::DIM
+        } else {
+            gpui::hsla(0., 0., 0., 0.45)
+        };
         root = match shown {
             None => root.child(div().absolute().inset_0().bg(dim)),
             Some(crop) => root
@@ -3938,6 +3948,13 @@ impl OverlayWindow {
             };
         }
         if scrolling {
+            if let Some(shown) = shown.filter(|_| !interacting) {
+                root = root.child(crate::scrolling_capture::picker_controls(
+                    (shown.x, shown.y, shown.width, shown.height),
+                    self.display_size,
+                    cx.listener(|this, _, window, cx| this.start_recording(window, cx)),
+                ));
+            }
             return root;
         }
         root = root.child(self.render_area_toolbar(crop, valid, cx));
@@ -3961,14 +3978,17 @@ impl OverlayWindow {
             Some(AreaDrag::Resize { handle, .. }) => Some(handle),
             _ => None,
         };
+        let scrolling = crate::scrolling_capture::picker_armed();
         let mut region = div()
             .absolute()
             .left(px(crop.x))
             .top(px(crop.y))
             .w(px(crop.width))
             .h(px(crop.height))
-            .border_2()
-            .border_color(gpui::hsla(0., 0., 1., if interactive { 0.95 } else { 0.7 }))
+            .when(!scrolling, |this| {
+                this.border_2()
+                    .border_color(gpui::hsla(0., 0., 1., if interactive { 0.95 } else { 0.7 }))
+            })
             .when(hover == Some(AreaZone::Inside) || moving, |this| {
                 this.bg(gpui::hsla(0., 0., 1., 0.06))
             })
@@ -3979,18 +3999,21 @@ impl OverlayWindow {
                     gpui::CursorStyle::OpenHand
                 })
             })
-            .child(
-                div()
-                    .absolute()
-                    .top(px(-3.))
-                    .left(px(-3.))
-                    .right(px(-3.))
-                    .bottom(px(-3.))
-                    .border_1()
-                    .border_color(gpui::hsla(0., 0., 0., 0.45)),
-            );
+            .when(!scrolling, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(-3.))
+                        .left(px(-3.))
+                        .right(px(-3.))
+                        .bottom(px(-3.))
+                        .border_1()
+                        .border_color(gpui::hsla(0., 0., 0., 0.45)),
+                )
+            });
 
-        if hover == Some(AreaZone::Inside) && crop.width >= 220. && crop.height >= 120. {
+        if !scrolling && hover == Some(AreaZone::Inside) && crop.width >= 220. && crop.height >= 120.
+        {
             region = region.child(
                 div()
                     .absolute()
@@ -4078,7 +4101,15 @@ impl OverlayWindow {
             } else {
                 None
             };
-            if let Some(knob) = knob {
+            if scrolling {
+                zone = zone.child(crate::scrolling_capture::handle_knob(
+                    handle.is_corner(),
+                    horizontal,
+                    handle.west(),
+                    handle.north(),
+                    AREA_HANDLE_GRAB,
+                ));
+            } else if let Some(knob) = knob {
                 zone = zone.flex().items_center().justify_center().child(
                     knob.rounded_full()
                         .bg(gpui::white())
@@ -5554,6 +5585,7 @@ impl OverlayWindow {
         if matches!(drag, AreaDrag::Draw { .. })
             && !clicked
             && self.select.read(cx).recording_mode == Mode::Screenshot
+            && !crate::scrolling_capture::picker_armed()
             && let Some(target) = self.target(cx)
         {
             cx.defer(move |cx: &mut App| crate::screenshot::take_screenshot(target, cx));
