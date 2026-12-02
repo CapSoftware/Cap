@@ -108,13 +108,13 @@ class ScreenRecordingTest {
         }
         device.pressHome()
         device.openNotification()
-        val row =
-            device.wait(
-                Until.findObject(By.res(NOTIFICATION_ROW).hasDescendant(By.text(RECORDING))),
-                WAIT_MILLIS,
-            )
-        assertNotNull(row)
-        if (!row.hasObject(By.text(STOP))) row.findObject(By.res(EXPAND_BUTTON))?.click()
+        assertNotNull(device.wait(Until.findObject(By.text(RECORDING)), WAIT_MILLIS))
+        if (!device.hasObject(By.text(STOP))) {
+            device
+                .findObject(By.res(NOTIFICATION_ROW).hasDescendant(By.text(RECORDING)))
+                ?.findObject(By.res(EXPAND_BUTTON))
+                ?.click()
+        }
         val stop = device.wait(Until.findObject(By.text(STOP)), WAIT_MILLIS)
         assertNotNull(stop)
         stop.click()
