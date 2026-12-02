@@ -410,34 +410,55 @@ impl EditorWindow {
         if kept < edits::min_split_duration(kind) {
             return;
         }
-        let trim = move |timeline: &mut TimelineConfiguration| match side {
-            TrimSide::Start => edits::set_segment_start(timeline, kind, index, playhead),
-            TrimSide::End => edits::set_segment_end(timeline, kind, index, playhead),
+        let local = playhead - start;
+        let drop = match side {
+            TrimSide::Start => index,
+            TrimSide::End => index + 1,
         };
-        let trimmed = if kind == TrackKind::Caption {
-            let recording_durations = self.clip_display_durations.clone();
-            self.edit_caption_project(
-                |project| {
-                    let trimmed = project.timeline.as_mut().is_some_and(trim);
-                    if trimmed {
-                        crate::transcription::write_caption_edit_to_source(
-                            project,
-                            index,
-                            &recording_durations,
-                        );
+        // Moving an edge would leave a caption's word timings behind and
+        // squeeze a 3D shot's whole camera move into the shorter shot. Both
+        // cut at the playhead instead, which carries words and keyframes
+        // over correctly, and drop the far piece.
+        let trimmed = match kind {
+            TrackKind::Caption => {
+                let recording_durations = self.clip_display_durations.clone();
+                self.edit_caption_project(
+                    |project| {
+                        let mut draft = project.clone();
+                        let done =
+                            split_caption_segment(&mut draft, index, local, &recording_durations)
+                                && delete_caption_segments(&mut draft, &[drop]);
+                        if done {
+                            *project = draft;
+                        }
+                        done
+                    },
+                    window,
+                    cx,
+                )
+            }
+            TrackKind::ThreeD => self.edit(
+                |timeline| {
+                    let mut draft = timeline.clone();
+                    let done = split_camera3d_segment(&mut draft, index, local)
+                        && edits::delete_segments(&mut draft, kind, &[drop]);
+                    if done {
+                        *timeline = draft;
                     }
-                    trimmed
+                    done
                 },
                 window,
                 cx,
-            )
-        } else {
-            self.edit(trim, window, cx)
+            ),
+            _ => self.edit(
+                move |timeline| match side {
+                    TrimSide::Start => edits::set_segment_start(timeline, kind, index, playhead),
+                    TrimSide::End => edits::set_segment_end(timeline, kind, index, playhead),
+                },
+                window,
+                cx,
+            ),
         };
-        if kind == TrackKind::Caption && trimmed {
-            self.synchronize_caption_track(false);
-            self.rebuild_timeline();
-        }
         tracing::info!(track = ?kind, side = ?side, trimmed, "timeline segment trim to playhead");
         if trimmed {
             let edge = |segment: &timeline::Segment| match side {
