@@ -126,6 +126,7 @@ impl OverlayWindow {
     }
 
     fn hud_pick(&mut self, mode: HudMode, cx: &mut Context<Self>) {
+        self.hints.dismiss();
         self.hud.ratio_menu = None;
         self.hud_commit_edit(cx);
         let area = self.target(cx);
@@ -224,6 +225,7 @@ impl OverlayWindow {
     fn hud_open_ratio_menu(&mut self, button: gpui::Bounds<Pixels>, cx: &mut Context<Self>) {
         self.hud_commit_edit(cx);
         let items = self.hud_ratio_items();
+        self.hints.dismiss();
         self.hud.closing_menu = None;
         // Measured: the menu drops 5 pt below the pill and 4 pt left of the
         // button, which is 14 pt further down than the button's own bottom.
