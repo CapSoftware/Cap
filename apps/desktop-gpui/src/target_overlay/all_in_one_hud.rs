@@ -20,6 +20,7 @@ pub(super) struct Hud {
     ratio_menu: Option<crate::ui::MenuState>,
     before_fullscreen: Option<AreaRect>,
     closing_menu: Option<(crate::ui::MenuState, Instant)>,
+    handed_off: bool,
 }
 
 fn mode_id(mode: HudMode) -> &'static str {
@@ -156,10 +157,9 @@ impl OverlayWindow {
                 let target = area.unwrap_or_else(|| ScreenCaptureTarget::Display {
                     id: self.display_id.clone(),
                 });
-                cx.defer(move |cx: &mut App| {
-                    all_in_one::end(cx);
-                    hook(target, cx);
-                });
+                self.hud.handed_off = true;
+                self.hud.edit = None;
+                cx.defer(move |cx: &mut App| hook(target, cx));
             }
             HudMode::Record => {
                 if area.is_some() {
@@ -306,6 +306,9 @@ impl OverlayWindow {
         if !self.all_in_one_shown(cx) {
             return false;
         }
+        if self.hud.handed_off {
+            return true;
+        }
         let key = keystroke.key.as_str();
         if let Some(menu) = &mut self.hud.ratio_menu {
             match menu.on_key(key) {
@@ -401,7 +404,14 @@ impl OverlayWindow {
         shown: Option<AreaRect>,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        if self.drag.is_some() {
+        let reshaping = match &self.drag {
+            Some(AreaDrag::Draw { previous, .. }) => self.crop != *previous,
+            Some(AreaDrag::Move { start, .. } | AreaDrag::Resize { start, .. }) => {
+                self.crop != Some(*start)
+            }
+            None => false,
+        };
+        if reshaping || self.hud.handed_off {
             self.hud.edit = None;
             self.hud.ratio_menu = None;
             self.hud.closing_menu = None;

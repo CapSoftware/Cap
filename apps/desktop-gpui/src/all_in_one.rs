@@ -478,8 +478,11 @@ pub fn store_ratio(ratio: Option<(u32, u32)>) {
     crate::store::update_store_section(STORE, |section| write_ratio(section, ratio));
 }
 
-/// Runs with the picker overlays still up; the hook closes them the way its
-/// capture needs.
+/// Runs with the picker overlays still up and the HUD already hidden, so the
+/// dim and selection stay until the hook closes them the way its capture
+/// needs. Measured on the reference: Scrolling starts capturing the selection
+/// at once (no Start step, dim kept); Text takes the overlay down in one frame
+/// and puts the text on the clipboard with no toast.
 pub type CaptureHook = fn(ScreenCaptureTarget, &mut App);
 
 #[derive(Default)]

@@ -5349,12 +5349,18 @@ impl OverlayWindow {
             None => {
                 // A press outside the selection starts a fresh one, the way the
                 // Cropper's full-screen "Start selection" button does.
-                let previous = self.crop.replace(AreaRect {
-                    x: point.0,
-                    y: point.1,
-                    width: 0.,
-                    height: 0.,
-                });
+                // Under the All-In-One HUD a click on the dim changes nothing,
+                // so the selection only goes once the pointer drags.
+                let previous = if self.all_in_one_shown(cx) {
+                    self.crop
+                } else {
+                    self.crop.replace(AreaRect {
+                        x: point.0,
+                        y: point.1,
+                        width: 0.,
+                        height: 0.,
+                    })
+                };
                 self.area_snapped = None;
                 Some(AreaDrag::Draw {
                     anchor: point,
@@ -5537,6 +5543,14 @@ impl OverlayWindow {
             }
             _ => false,
         };
+        if clicked && self.all_in_one_shown(cx) {
+            if let AreaDrag::Draw { previous, .. } = &drag {
+                self.crop = *previous;
+            }
+            self.area_snapped = None;
+            cx.notify();
+            return;
+        }
         if let Some(crop) = self.crop {
             // A click with no drag is not a selection: it fits the area to
             // the window under it instead.
