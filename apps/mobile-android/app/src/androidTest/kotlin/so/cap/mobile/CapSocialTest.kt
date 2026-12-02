@@ -112,6 +112,7 @@ class CapSocialTest {
 
     private fun send(text: String) {
         compose.onNode(hasSetTextAction()).performTextInput(text)
+        Espresso.closeSoftKeyboard()
         compose.onNode(hasContentDescription("Send comment")).performClick()
     }
 
@@ -144,6 +145,7 @@ class CapSocialTest {
         compose.onNode(hasContentDescription("Reply to Ana Ortiz")).performClick()
         compose.onNode(hasText("Replying to Ana Ortiz")).assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performTextInput(text)
+        Espresso.closeSoftKeyboard()
         compose.onNode(hasContentDescription("Send reply")).performClick()
         await { model.pendingCommentIds.isEmpty() && !model.isSendingComment }
 
