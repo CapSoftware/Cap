@@ -103,9 +103,10 @@ class ScreenRecordingTest {
         const val WAIT_MILLIS = 10_000L
         const val CHOICE_MILLIS = 3_000L
         val STOP: Pattern = Pattern.compile("Stop", Pattern.CASE_INSENSITIVE)
-        val SINGLE_APP: Pattern = Pattern.compile("A single app", Pattern.CASE_INSENSITIVE)
+        val SINGLE_APP: Pattern =
+            Pattern.compile("A single app|Share one app", Pattern.CASE_INSENSITIVE)
         val ENTIRE_SCREEN: Pattern =
-            Pattern.compile("(Entire|Full) screen", Pattern.CASE_INSENSITIVE)
+            Pattern.compile("(Share )?(Entire|Full) screen", Pattern.CASE_INSENSITIVE)
         val START: Pattern =
             Pattern.compile("Start( now| recording)?|Share screen", Pattern.CASE_INSENSITIVE)
     }
