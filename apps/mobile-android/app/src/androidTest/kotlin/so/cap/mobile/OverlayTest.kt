@@ -308,18 +308,24 @@ class OverlayTest {
         overlay(allowed = true)
         startInstant()
         assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+        shell(
+            "am start -W -n ${instrumentation.context.packageName}/${FakeBrowserActivity::class.java.name}"
+        )
         try {
             device.setOrientationLandscape()
             device.waitForIdle()
-            val turned = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)!!.visibleBounds
-            assertTrue(turned.right <= device.displayWidth && turned.bottom <= device.displayHeight)
-            assertTrue(turned.centerX() > device.displayWidth / 2)
+            val width = device.displayWidth
+            val height = device.displayHeight
+            assertTrue(width > height)
+            await { frame(BUBBLE_WINDOW)?.let { it.onRightEdgeInside(width, height) } == true }
+            assertTrue(window(BUBBLE_WINDOW)!!.contains("isOnScreen=true"))
             save("overlay-landscape")
         } finally {
             device.setOrientationNatural()
         }
-        val back = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)!!.visibleBounds
-        assertTrue(back.right <= device.displayWidth && back.centerX() > device.displayWidth / 2)
+        val width = device.displayWidth
+        val height = device.displayHeight
+        await { frame(BUBBLE_WINDOW)?.let { it.onRightEdgeInside(width, height) } == true }
     }
 
     @Test
@@ -478,14 +484,19 @@ class OverlayTest {
         }
     }
 
+    private fun window(title: String): String? =
+        shell("dumpsys window windows").split(Regex("\\n  Window #")).singleOrNull {
+            it.lineSequence().first().contains(title)
+        }
+
     private fun frame(title: String): Rect? {
-        val window =
-            shell("dumpsys window windows").split(Regex("\\n  Window #")).singleOrNull {
-                it.lineSequence().first().contains(title)
-            } ?: return null
+        val window = window(title) ?: return null
         val (left, top, right, bottom) = FRAME.find(window)?.destructured ?: return null
         return Rect(left.toInt(), top.toInt(), right.toInt(), bottom.toInt())
     }
+
+    private fun Rect.onRightEdgeInside(width: Int, height: Int) =
+        left >= 0 && top >= 0 && right <= width && bottom <= height && centerX() > width / 2
 
     private fun overlay(allowed: Boolean) {
         shell(
