@@ -152,6 +152,21 @@ class UploadTransferTest {
     }
 
     @Test
+    fun retriesOnlyWhatStorageMayAcceptLater() = runTest {
+        val storage = StorageServer { Reply(it.path.removePrefix("/").toInt()) }
+        val engine = storage.engine()
+        val file = staged()
+        storage.use {
+            val retried =
+                listOf(400, 403, 404, 408, 412, 429, 500, 503).filter { status ->
+                    val target = UploadTarget.Put("${storage.origin}/$status", emptyMap())
+                    transferFailure { engine.send(engine.prepare(file, target)) }.isRetryable
+                }
+            assertEquals(listOf(408, 429, 500, 503), retried)
+        }
+    }
+
+    @Test
     fun sendsEachUploadOnceWhateverStorageAnswers() = runTest {
         val rejected =
             listOf(
