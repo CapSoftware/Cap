@@ -140,9 +140,13 @@ class CapDetailModel(
     }
 
     private fun apply(fresh: CapDetail) {
+        show(fresh)
+        startPollingIfNeeded(fresh)
+    }
+
+    private fun show(fresh: CapDetail) {
         content = Content.Loaded(fresh)
         if (fresh.cap.isOwned(session.credentials.userId)) session.capChanged(fresh.cap)
-        startPollingIfNeeded(fresh)
     }
 
     private fun startPollingIfNeeded(detail: CapDetail) {
@@ -163,9 +167,8 @@ class CapDetailModel(
                         } catch (_: CapApiException) {
                             return@repeat
                         }
-                    poll = null
                     val attached = mediaUrl != null
-                    apply(fresh)
+                    show(fresh)
                     attachPlaybackIfNeeded(fresh)
                     if (
                         fresh.transcriptionStatus == TranscriptionStatus.COMPLETE &&
@@ -175,9 +178,13 @@ class CapDetailModel(
                         transcript = Transcript.Idle
                         loadTranscriptIfNeeded()
                     }
-                    if (poll != null || !fresh.isWaiting) return@launch
+                    if (!fresh.isWaiting) {
+                        poll = null
+                        return@launch
+                    }
                     wait = (wait * 2).coerceAtMost(POLL_LONGEST)
                 }
+                poll = null
             }
     }
 
