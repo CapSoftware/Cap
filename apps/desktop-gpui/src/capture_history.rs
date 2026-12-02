@@ -895,8 +895,9 @@ impl Render for PreviewView {
 // ---------------------------------------------------------------------------
 
 const BAND_BG: u32 = 0x141414ff;
-/// The system accent, as the reference draws it.
-const BLUE: u32 = 0x0a84ffff;
+/// The accent, set so the selection ring and Restore pill land on the
+/// reference's colour through the same screen capture.
+const BLUE: u32 = 0x0179fdff;
 
 /// `CAP_GPUI_CAPTURE_HISTORY_ACCENT=0179fd` tries another accent from the
 /// parity rig. Debug builds only.
