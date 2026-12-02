@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -51,7 +52,6 @@ import so.cap.kit.ZoomSegment
 import so.cap.mobile.features.studio.ExportQuality
 import so.cap.mobile.features.studio.StudioExportResult
 import so.cap.mobile.features.studio.startStudioExport
-import so.cap.mobile.services.StudioAssembly
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
 
@@ -242,11 +242,14 @@ class StudioTest {
         assertTrue(projects.screenSegments(id).list().orEmpty().any { it.endsWith(".m4s") })
         assertEquals(listOf(id), projects.unfinished())
 
+        scenario.moveToState(Lifecycle.State.CREATED)
         projects.screen(id).delete()
-        val finished = StudioAssembly.finishUnfinished(projects)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitUntil(SAVE_MILLIS) {
+            compose.onAllNodes(hasTestTag("studio-export")).fetchSemanticsNodes().isNotEmpty()
+        }
 
-        assertEquals(id, finished?.id)
-        assertEquals(finished, projects.load(id))
+        assertNotNull(projects.load(id))
         assertTrue(projects.screen(id).isFile)
         assertFalse(projects.screenSegments(id).exists())
         assertEquals(emptyList<String>(), projects.unfinished())

@@ -39,6 +39,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -47,10 +48,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
@@ -158,9 +161,13 @@ fun MainShell(
             capsStack.add(Route.Studio(saved.projectId))
         }
     }
-    LaunchedEffect(studioProjects) {
-        withContext(Dispatchers.IO) { StudioAssembly.finishUnfinished(studioProjects) }
-            ?.let { StudioRecordingService.finished(it.id) }
+    val scope = rememberCoroutineScope()
+    LifecycleStartEffect(studioProjects) {
+        scope.launch {
+            withContext(Dispatchers.IO) { StudioAssembly.finishUnfinished(studioProjects) }
+                ?.let { StudioRecordingService.finished(it.id) }
+        }
+        onStopOrDispose {}
     }
     val analyticsStack = rememberNavBackStack(Route.Analytics)
     val settingsStack = rememberNavBackStack(Route.Settings)
