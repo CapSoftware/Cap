@@ -29,3 +29,5 @@ include(":baselineprofile")
 include(":capkit")
 
 include(":media")
+
+include(":speech")

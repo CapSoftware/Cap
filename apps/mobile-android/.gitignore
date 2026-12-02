@@ -3,4 +3,5 @@ build/
 .kotlin/
 local.properties
 captures/
+.cxx/
 *.iml
