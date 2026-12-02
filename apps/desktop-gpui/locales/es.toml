@@ -781,7 +781,7 @@ match_any = "Cumplir alguna"
 name = "Nombre"
 new = "Nueva automatización"
 no_presets = "Aún no hay preajustes; crea uno primero en el editor."
-only_if = "SOLO SI"
+only_if = "Solo si"
 open_in_browser = "Abrir en el navegador"
 retry_save = "Reintentar guardar"
 run_through_shell = "Ejecutar a través del shell"
@@ -790,9 +790,9 @@ start_from_scratch = "Empezar desde cero"
 summary_empty = "{trigger} → aún no hay acciones"
 templates_description = "Un clic para añadir una automatización lista para usar. Ajusta lo que quieras después."
 templates_title = "Plantillas"
-then = "ENTONCES HACER ESTO"
+then = "Entonces hacer esto"
 title = "Automatizaciones"
-when = "CUANDO OCURRA ESTO"
+when = "Cuando ocurra esto"
 
 [settings.automations.status]
 disabled_saved = "Desactivada · Guardada"
@@ -1353,7 +1353,7 @@ description = "Atajos globales para grabar, hacer capturas y cambiar de modo"
 title = "Atajos de teclado"
 
 [onboarding.demo]
-background = "FONDO"
+background = "Fondo"
 copied = "¡Copiado!"
 copied_to_clipboard = "Copiado al portapapeles"
 copy = "Copiar"
@@ -1365,7 +1365,7 @@ link_ready = "¡Enlace listo para compartir!"
 save = "Guardar"
 start_recording = "Empezar a grabar"
 stopped = "Detenido"
-style = "ESTILO"
+style = "Estilo"
 
 [onboarding.demo.steps]
 beautify = "Embellecer"
@@ -1852,7 +1852,7 @@ wallpaper = "Fondo"
 [screenshot_editor.corner]
 rounded = "Redondeado"
 squircle = "Squircle"
-style = "ESTILO DE ESQUINAS"
+style = "Estilo de esquinas"
 
 [screenshot_editor.crop]
 full = "Completo"

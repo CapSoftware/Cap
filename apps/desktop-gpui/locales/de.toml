@@ -781,7 +781,7 @@ match_any = "Eine Bedingung"
 name = "Name"
 new = "Neue Automatisierung"
 no_presets = "Noch keine Vorlagen. Erstellen Sie zuerst eine im Editor."
-only_if = "NUR AUSFÜHREN, WENN"
+only_if = "Nur ausführen, wenn"
 open_in_browser = "Im Browser öffnen"
 retry_save = "Speichern wiederholen"
 run_through_shell = "Über die Shell ausführen"
@@ -790,9 +790,9 @@ start_from_scratch = "Neu beginnen"
 summary_empty = "{trigger} → noch keine Aktionen"
 templates_description = "Mit einem Klick eine fertige Automatisierung hinzufügen. Danach lässt sich alles anpassen."
 templates_title = "Vorlagen"
-then = "DANN DIES TUN"
+then = "Dann dies tun"
 title = "Automatisierungen"
-when = "WENN DIES PASSIERT"
+when = "Wenn dies passiert"
 
 [settings.automations.status]
 disabled_saved = "Deaktiviert · Gespeichert"
@@ -1353,7 +1353,7 @@ description = "Globale Tastenkürzel für Aufnahmen, Bildschirmfotos und den Mod
 title = "Tastenkürzel"
 
 [onboarding.demo]
-background = "HINTERGRUND"
+background = "Hintergrund"
 copied = "Kopiert!"
 copied_to_clipboard = "In die Zwischenablage kopiert"
 copy = "Kopieren"
@@ -1365,7 +1365,7 @@ link_ready = "Link bereit zum Teilen!"
 save = "Speichern"
 start_recording = "Aufnahme starten"
 stopped = "Beendet"
-style = "STIL"
+style = "Stil"
 
 [onboarding.demo.steps]
 beautify = "Verschönern"
@@ -1852,7 +1852,7 @@ wallpaper = "Hintergrund"
 [screenshot_editor.corner]
 rounded = "Abgerundet"
 squircle = "Squircle"
-style = "ECKENSTIL"
+style = "Eckenstil"
 
 [screenshot_editor.crop]
 full = "Voll"

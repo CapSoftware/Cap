@@ -7301,7 +7301,7 @@ impl SettingsWindow {
     /// without case keep their text.
     fn group_label(&self, text: &'static str) -> impl IntoElement {
         div()
-            .text_size(px(11.))
+            .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(self.theme.settings_muted())
             .child(text)

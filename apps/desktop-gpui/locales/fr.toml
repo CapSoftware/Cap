@@ -781,7 +781,7 @@ match_any = "Au moins une condition"
 name = "Nom"
 new = "Nouvelle automatisation"
 no_presets = "Aucun préréglage pour l'instant : créez-en un d'abord dans l'éditeur."
-only_if = "UNIQUEMENT SI"
+only_if = "Uniquement si"
 open_in_browser = "Ouvrir dans le navigateur"
 retry_save = "Réessayer l'enregistrement"
 run_through_shell = "Exécuter via le shell"
@@ -790,9 +790,9 @@ start_from_scratch = "Partir de zéro"
 summary_empty = "{trigger} → aucune action pour l'instant"
 templates_description = "Un clic pour ajouter une automatisation toute prête. Ajustez ce que vous voulez ensuite."
 templates_title = "Modèles"
-then = "ALORS FAIRE CECI"
+then = "Alors faire ceci"
 title = "Automatisations"
-when = "QUAND CECI SE PRODUIT"
+when = "Quand ceci se produit"
 
 [settings.automations.status]
 disabled_saved = "Désactivée · Enregistrée"
@@ -1353,7 +1353,7 @@ description = "Raccourcis globaux pour enregistrer, faire des captures et change
 title = "Raccourcis clavier"
 
 [onboarding.demo]
-background = "ARRIÈRE-PLAN"
+background = "Arrière-plan"
 copied = "Copié !"
 copied_to_clipboard = "Copié dans le presse-papiers"
 copy = "Copier"
@@ -1365,7 +1365,7 @@ link_ready = "Lien prêt à partager !"
 save = "Enregistrer"
 start_recording = "Lancer l'enregistrement"
 stopped = "Arrêté"
-style = "STYLE"
+style = "Style"
 
 [onboarding.demo.steps]
 beautify = "Embellir"
@@ -1852,7 +1852,7 @@ wallpaper = "Fond d'écran"
 [screenshot_editor.corner]
 rounded = "Arrondi"
 squircle = "Squircle"
-style = "STYLE DES COINS"
+style = "Style des coins"
 
 [screenshot_editor.crop]
 full = "Entier"
