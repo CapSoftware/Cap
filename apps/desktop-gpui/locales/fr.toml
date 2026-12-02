@@ -4664,3 +4664,47 @@ editor = "Ouvrir dans l'éditeur"
 heading = "Après une capture"
 set_up = "Configurer"
 shortcuts = "Raccourcis clavier"
+
+[pinned_screenshots]
+drag_me = "Faites-moi glisser"
+error_no_screenshot = "Faites d'abord une capture, puis épinglez-la."
+error_save = "Cap n'a pas pu enregistrer cette capture."
+error_title = "Impossible d'épingler la capture"
+error_unreadable = "Cap n'a pas pu ouvrir cette image."
+zoom_badge = "{percent} %"
+
+[pinned_screenshots.menu]
+close = "Fermer"
+copy = "Copier"
+lock = "Verrouiller"
+open_in_editor = "Ouvrir dans l'éditeur"
+save = "Enregistrer..."
+
+[pinned_screenshots.settings]
+border = "Bordure"
+description = "L'apparence des captures que vous épinglez à l'écran."
+rounded_corners = "Coins arrondis"
+shadow = "Ombre"
+title = "Captures épinglées"
+
+[pinned_screenshots.shortcuts]
+close_all = "Fermer toutes les épingles"
+close_all_effect = "fermer toutes les captures épinglées"
+close_all_sentence = "Fermer toutes les captures épinglées."
+pin_image = "Épingler une image"
+pin_image_effect = "choisir une image et l'épingler à l'écran"
+pin_image_sentence = "Choisir une image et l'épingler à l'écran."
+pin_last = "Épingler la dernière capture"
+pin_last_effect = "épingler votre dernière capture à l'écran"
+pin_last_sentence = "Épingler votre dernière capture à l'écran."
+toggle = "Afficher ou masquer les épingles"
+toggle_effect = "afficher ou masquer vos captures épinglées"
+toggle_sentence = "Afficher ou masquer vos captures épinglées."
+
+[pinned_screenshots.tray]
+close_all = "Fermer toutes les épingles"
+hide_pins = "Masquer les épingles"
+pin_image = "Épingler à l'écran..."
+pin_last = "Épingler la dernière capture"
+show_pins = "Afficher les épingles"
+unlock_pins = "Déverrouiller les épingles"

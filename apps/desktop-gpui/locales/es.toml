@@ -4664,3 +4664,47 @@ editor = "Abrir en el editor"
 heading = "Después de una captura"
 set_up = "Configurar"
 shortcuts = "Atajos de teclado"
+
+[pinned_screenshots]
+drag_me = "Arrástrame"
+error_no_screenshot = "Haz una captura primero y luego fíjala."
+error_save = "Cap no pudo guardar esta captura."
+error_title = "No se pudo fijar la captura"
+error_unreadable = "Cap no pudo abrir esta imagen."
+zoom_badge = "{percent} %"
+
+[pinned_screenshots.menu]
+close = "Cerrar"
+copy = "Copiar"
+lock = "Bloquear"
+open_in_editor = "Abrir en el editor"
+save = "Guardar..."
+
+[pinned_screenshots.settings]
+border = "Borde"
+description = "Cómo se ven las capturas que fijas en la pantalla."
+rounded_corners = "Esquinas redondeadas"
+shadow = "Sombra"
+title = "Capturas fijadas"
+
+[pinned_screenshots.shortcuts]
+close_all = "Cerrar todas las fijadas"
+close_all_effect = "cerrar todas las capturas fijadas"
+close_all_sentence = "Cerrar todas las capturas fijadas."
+pin_image = "Fijar una imagen"
+pin_image_effect = "elegir una imagen y fijarla en la pantalla"
+pin_image_sentence = "Elegir una imagen y fijarla en la pantalla."
+pin_last = "Fijar la última captura"
+pin_last_effect = "fijar tu última captura en la pantalla"
+pin_last_sentence = "Fijar tu última captura en la pantalla."
+toggle = "Mostrar u ocultar fijadas"
+toggle_effect = "mostrar u ocultar tus capturas fijadas"
+toggle_sentence = "Mostrar u ocultar tus capturas fijadas."
+
+[pinned_screenshots.tray]
+close_all = "Cerrar todas las fijadas"
+hide_pins = "Ocultar fijadas"
+pin_image = "Fijar en la pantalla..."
+pin_last = "Fijar la última captura"
+show_pins = "Mostrar fijadas"
+unlock_pins = "Desbloquear fijadas"
