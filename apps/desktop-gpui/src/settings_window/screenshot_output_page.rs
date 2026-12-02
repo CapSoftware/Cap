@@ -3,16 +3,17 @@
 //! [`crate::screenshot_output`].
 
 use gpui::{
-    AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _,
-    Styled, Window, div, px,
+    AppContext as _, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
 };
 use serde_json::Value;
 
 use super::{MenuKind, SettingsWindow};
 use crate::i18n::tr;
-use crate::screenshot_output::naming::Token;
+use crate::screenshot_output::naming::{self, Token};
 use crate::screenshot_output::presets::BackgroundPreset;
+use crate::screenshot_output::template_edit::{Piece, TemplateEdit, pieces};
 use crate::screenshot_output::settings::{
     self as keys, ClipboardFormat, FileFormat, MAX_JPEG_QUALITY, MIN_JPEG_QUALITY, OutputSettings,
     ShutterSound,
@@ -29,54 +30,67 @@ pub(crate) enum OutputMenu {
 
 pub(crate) struct OutputPageState {
     pub(crate) settings: OutputSettings,
-    template_input: Entity<ui::TextInputState>,
+    /// The file name sheet while it is open: a draft that only reaches the
+    /// store on OK.
+    sheet: Option<NameSheet>,
+    field_focus: FocusHandle,
     start_input: Entity<ui::TextInputState>,
     quality_track: ui::SliderTrack,
     quality_dragging: bool,
-    _subscriptions: [gpui::Subscription; 2],
+    _subscriptions: [gpui::Subscription; 1],
+}
+
+struct NameSheet {
+    edit: TemplateEdit,
+    remove_illegal: bool,
+    use_utc: bool,
+    start: u64,
+}
+
+impl NameSheet {
+    fn from_settings(settings: &OutputSettings) -> Self {
+        Self {
+            edit: TemplateEdit::new(settings.file_name_template.clone()),
+            remove_illegal: settings.remove_illegal,
+            use_utc: settings.use_utc,
+            start: settings.increment_start,
+        }
+    }
+
+    /// The settings the preview shows: the stored ones with the draft on top.
+    fn preview_settings(&self, stored: &OutputSettings) -> OutputSettings {
+        OutputSettings {
+            file_name_template: self.edit.text.clone(),
+            remove_illegal: self.remove_illegal,
+            use_utc: self.use_utc,
+            increment_next: self.start,
+            ..stored.clone()
+        }
+    }
 }
 
 impl OutputPageState {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<SettingsWindow>) -> Self {
         let settings = OutputSettings::load();
-        let template_input = cx.new(|cx| {
-            let mut input = ui::TextInputState::single_line(window, cx);
-            input.set_text(settings.file_name_template.clone(), cx);
-            input
-        });
         let start_input = cx.new(|cx| {
             let mut input = ui::TextInputState::single_line(window, cx);
             input.set_text(settings.increment_start.to_string(), cx);
             input
         });
-        let subscriptions = [
-            cx.subscribe(&template_input, |this, input, event, cx| {
-                if matches!(event, ui::TextInputEvent::Changed) {
-                    let text = input.read(cx).text().to_string();
-                    this.set_template(text, cx);
-                }
-            }),
-            cx.subscribe(&start_input, |this, input, event, cx| match event {
-                ui::TextInputEvent::Changed => {
-                    let text = input.read(cx).text().trim().to_string();
-                    if let Ok(start) = text.parse::<u64>() {
-                        this.set_increment_start(start, cx);
-                    }
-                }
-                ui::TextInputEvent::Blurred | ui::TextInputEvent::Confirmed => {
-                    let stored = this.output.settings.increment_start.to_string();
-                    input.update(cx, |input, cx| {
-                        if input.text() != stored {
-                            input.set_text(stored, cx);
-                        }
-                    });
-                }
-                _ => {}
-            }),
-        ];
+        let subscriptions = [cx.subscribe(&start_input, |this, input, event, cx| {
+            if !matches!(event, ui::TextInputEvent::Changed) {
+                return;
+            }
+            let text = input.read(cx).text().trim().to_string();
+            if let (Some(sheet), Ok(start)) = (this.output.sheet.as_mut(), text.parse::<u64>()) {
+                sheet.start = start;
+                cx.notify();
+            }
+        })];
         Self {
             settings,
-            template_input,
+            sheet: None,
+            field_focus: cx.focus_handle(),
             start_input,
             quality_track: Default::default(),
             quality_dragging: false,
@@ -86,8 +100,12 @@ impl OutputPageState {
 }
 
 /// What a chip carries while it is dragged onto the name field.
-#[derive(Clone, Copy)]
-struct TokenDrag(Token);
+#[derive(Clone)]
+struct TokenDrag {
+    token: Token,
+    /// Set when the chip is dragged out of the field itself.
+    from: Option<std::ops::Range<usize>>,
+}
 
 struct TokenDragPreview {
     label: SharedString,
@@ -101,15 +119,28 @@ impl Render for TokenDragPreview {
     }
 }
 
+/// A token chip: 15 pt tall, square-ish corners, 12 pt text, 16 pt side
+/// padding.
 fn chip_body(label: SharedString, bg: Hsla, text: Hsla) -> gpui::Div {
     div()
-        .px(px(8.))
-        .py(px(3.))
-        .rounded(px(6.))
+        .h(px(15.))
+        .px(px(16.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(2.))
         .bg(bg)
         .text_size(px(12.))
+        .line_height(px(15.))
         .text_color(text)
         .child(label)
+}
+
+fn chip_fill(theme: &crate::theme::Theme) -> Hsla {
+    Hsla {
+        a: if theme.is_dark() { 0.3 } else { 0.18 },
+        ..Hsla::from(theme.blue_9)
+    }
 }
 
 /// The token grid's two columns.
@@ -151,21 +182,6 @@ pub(crate) fn token_label(token: Token) -> &'static str {
     }
 }
 
-/// Inserts `code` over `selection` (byte offsets) in `text`, returning the new
-/// text. A selection past the end or off a character boundary appends.
-pub(crate) fn insert_code(text: &str, selection: std::ops::Range<usize>, code: &str) -> String {
-    let valid = selection.start <= selection.end
-        && selection.end <= text.len()
-        && text.is_char_boundary(selection.start)
-        && text.is_char_boundary(selection.end);
-    let (start, end) = if valid {
-        (selection.start, selection.end)
-    } else {
-        (text.len(), text.len())
-    };
-    format!("{}{code}{}", &text[..start], &text[end..])
-}
-
 fn quality_fraction(quality: u8) -> f32 {
     f32::from(quality - MIN_JPEG_QUALITY) / f32::from(MAX_JPEG_QUALITY - MIN_JPEG_QUALITY)
 }
@@ -184,51 +200,102 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    fn set_template(&mut self, text: String, cx: &mut Context<Self>) {
-        if text.trim().is_empty() || text == self.output.settings.file_name_template {
+    fn open_name_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sheet = NameSheet::from_settings(&self.output.settings);
+        let start = sheet.start.to_string();
+        self.output.sheet = Some(sheet);
+        self.output
+            .start_input
+            .update(cx, |input, cx| input.set_text(start, cx));
+        window.focus(&self.output.field_focus, cx);
+        cx.notify();
+    }
+
+    fn close_name_sheet(&mut self, commit: bool, cx: &mut Context<Self>) {
+        let Some(sheet) = self.output.sheet.take() else {
+            return;
+        };
+        if commit {
+            let template = if sheet.edit.text.trim().is_empty() {
+                naming::DEFAULT_TEMPLATE.to_string()
+            } else {
+                sheet.edit.text
+            };
+            keys::set(keys::REMOVE_ILLEGAL, Value::from(sheet.remove_illegal));
+            keys::set(keys::USE_UTC, Value::from(sheet.use_utc));
+            if sheet.start != self.output.settings.increment_start {
+                keys::set(keys::INCREMENT_START, Value::from(sheet.start));
+                keys::set(keys::INCREMENT_NEXT, Value::from(sheet.start));
+            }
+            self.write_output(keys::FILE_NAME_TEMPLATE, Value::from(template), cx);
+        }
+        cx.notify();
+    }
+
+    fn sheet_edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut NameSheet)) {
+        if let Some(sheet) = self.output.sheet.as_mut() {
+            change(sheet);
             cx.notify();
-            return;
         }
-        self.write_output(keys::FILE_NAME_TEMPLATE, Value::from(text), cx);
-    }
-
-    fn set_increment_start(&mut self, start: u64, cx: &mut Context<Self>) {
-        if start == self.output.settings.increment_start {
-            return;
-        }
-        keys::set(keys::INCREMENT_NEXT, Value::from(start));
-        self.write_output(keys::INCREMENT_START, Value::from(start), cx);
-    }
-
-    fn insert_token(&mut self, token: Token, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.output.template_input.clone();
-        input.update(cx, |input, cx| {
-            let next = insert_code(input.text(), input.selection(), token.code());
-            input.set_text(next, cx);
-            input.move_to_end(cx);
-        });
-        let text = input.read(cx).text().to_string();
-        self.set_template(text, cx);
-        let focus = input.read(cx).focus_handle();
-        window.focus(&focus, cx);
     }
 
     fn restore_name_defaults(&mut self, cx: &mut Context<Self>) {
         let defaults = OutputSettings::default();
-        keys::set(keys::REMOVE_ILLEGAL, Value::from(defaults.remove_illegal));
-        keys::set(keys::USE_UTC, Value::from(defaults.use_utc));
-        keys::set(keys::INCREMENT_START, Value::from(defaults.increment_start));
-        keys::set(keys::INCREMENT_NEXT, Value::from(defaults.increment_start));
-        self.write_output(
-            keys::FILE_NAME_TEMPLATE,
-            Value::from(defaults.file_name_template.clone()),
-            cx,
-        );
-        self.output.template_input.update(cx, |input, cx| {
-            input.set_text(defaults.file_name_template, cx)
+        self.sheet_edit(cx, |sheet| {
+            sheet.edit = TemplateEdit::new(defaults.file_name_template.clone());
+            sheet.remove_illegal = defaults.remove_illegal;
+            sheet.use_utc = defaults.use_utc;
+            sheet.start = defaults.increment_start;
         });
         self.output.start_input.update(cx, |input, cx| {
             input.set_text(defaults.increment_start.to_string(), cx)
+        });
+    }
+
+    /// Keys in the name field: typing, the caret, Backspace and Delete over
+    /// whole tokens, paste, Return for OK and Escape for Cancel.
+    fn name_field_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let command = keystroke.modifiers.platform || keystroke.modifiers.control;
+        match keystroke.key.as_str() {
+            "enter" => return self.close_name_sheet(true, cx),
+            "escape" => return self.close_name_sheet(false, cx),
+            "backspace" => return self.sheet_edit(cx, |sheet| sheet.edit.backspace()),
+            "delete" => return self.sheet_edit(cx, |sheet| sheet.edit.delete_forward()),
+            "left" => return self.sheet_edit(cx, |sheet| sheet.edit.left()),
+            "right" => return self.sheet_edit(cx, |sheet| sheet.edit.right()),
+            "home" | "up" => return self.sheet_edit(cx, |sheet| sheet.edit.home()),
+            "end" | "down" => return self.sheet_edit(cx, |sheet| sheet.edit.end()),
+            "v" if command => {
+                let pasted = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .map(|text| text.replace(['\n', '\r', '\t'], " "));
+                if let Some(text) = pasted {
+                    self.sheet_edit(cx, |sheet| sheet.edit.insert(&text));
+                }
+                return;
+            }
+            _ => {}
+        }
+        if command {
+            return;
+        }
+        if let Some(typed) = keystroke.key_char.as_deref()
+            && !typed.chars().any(char::is_control)
+        {
+            let typed = typed.to_string();
+            self.sheet_edit(cx, |sheet| sheet.edit.insert(&typed));
+        }
+    }
+
+    /// A chip dropped at `at` in the field: a new token from the grid, or a
+    /// token moved within the field.
+    fn drop_token(&mut self, drag: &TokenDrag, at: usize, cx: &mut Context<Self>) {
+        let drag = drag.clone();
+        self.sheet_edit(cx, |sheet| match drag.from {
+            Some(from) => sheet.edit.move_token(from, at),
+            None => sheet.edit.insert_token_at(drag.token, at),
         });
     }
 
@@ -248,14 +315,17 @@ impl SettingsWindow {
         }
     }
 
-    pub(super) fn render_output_drag_layer(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::AnyElement> {
-        if !self.output.quality_dragging {
-            return None;
+    /// What the page paints over the whole window: the quality slider's drag
+    /// layer while it is held, and the file name sheet while it is open.
+    pub(super) fn render_output_overlays(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let mut overlays = Vec::new();
+        if let Some(sheet) = self.output.sheet.as_ref() {
+            overlays.push(self.render_name_sheet(sheet, cx));
         }
-        Some(
+        if !self.output.quality_dragging {
+            return overlays;
+        }
+        overlays.push(
             ui::Slider::drag_layer(
                 "output-quality-drag",
                 cx.listener(|this, event: &gpui::MouseMoveEvent, _window, cx| {
@@ -268,7 +338,8 @@ impl SettingsWindow {
                 }),
             )
             .into_any_element(),
-        )
+        );
+        overlays
     }
 
     pub(super) fn output_menu_items(&self, menu: OutputMenu) -> Vec<ui::MenuItem> {
@@ -367,6 +438,8 @@ impl SettingsWindow {
         )
     }
 
+    /// Output: File format (and JPEG quality), then the three pixel options,
+    /// then Background preset, as three groups.
     fn render_output_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = &self.output.settings;
         let format_control = self
@@ -377,30 +450,35 @@ impl SettingsWindow {
                 cx,
             )
             .into_any_element();
-
-        let mut rows = vec![self.setting_row(tr::screenshot_output::output::format(), None, format_control)];
+        let mut format_rows = vec![self.setting_row(
+            tr::screenshot_output::output::format(),
+            None,
+            format_control,
+        )];
         if settings.file_format.has_quality() {
-            rows.push(self.render_quality_row(cx));
+            format_rows.push(self.render_quality_row(cx));
         }
+
+        let mut pixel_rows = Vec::new();
         if crate::screenshot_output::encode::srgb_conversion_available() {
-            rows.push(self.output_toggle(
+            pixel_rows.push(self.output_toggle(
                 "output-srgb",
                 tr::screenshot_output::output::srgb(),
-                Some(tr::screenshot_output::output::srgb_description()),
+                None,
                 keys::CONVERT_TO_SRGB,
                 settings.convert_to_srgb,
                 cx,
             ));
         }
-        rows.push(self.output_toggle(
+        pixel_rows.push(self.output_toggle(
             "output-scale",
             tr::screenshot_output::output::scale(),
-            Some(tr::screenshot_output::output::scale_description()),
+            None,
             keys::SCALE_RETINA_TO_1X,
             settings.scale_retina_to_1x,
             cx,
         ));
-        rows.push(self.output_toggle(
+        pixel_rows.push(self.output_toggle(
             "output-border",
             tr::screenshot_output::output::border(),
             None,
@@ -408,13 +486,14 @@ impl SettingsWindow {
             settings.add_border,
             cx,
         ));
+
         let preset_label: SharedString = settings
             .background_preset
             .as_deref()
             .and_then(BackgroundPreset::from_id)
             .map(|preset| preset.label().into())
             .unwrap_or_else(|| tr::screenshot_output::output::none().into());
-        rows.push(self.setting_row(
+        let preset_row = self.setting_row(
             tr::screenshot_output::output::background(),
             Some(tr::screenshot_output::output::background_description()),
             self.select(
@@ -424,13 +503,17 @@ impl SettingsWindow {
                 cx,
             )
             .into_any_element(),
-        ));
+        );
 
         self.section(
             tr::screenshot_output::output::title(),
-            Some(tr::screenshot_output::output::description()),
             None,
-            vec![self.rows(rows).into_any_element()],
+            None,
+            vec![
+                self.rows(format_rows).into_any_element(),
+                self.rows(pixel_rows).into_any_element(),
+                self.rows(vec![preset_row]).into_any_element(),
+            ],
         )
     }
 
@@ -500,26 +583,22 @@ impl SettingsWindow {
         )
     }
 
+    /// Export: a folder icon and the folder's name, then Choose..., with the
+    /// help line under the row.
     fn render_export_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let settings = &self.output.settings;
-        let shown: SharedString = match &settings.export_path {
-            Some(path) => path.clone().into(),
+        let folder: SharedString = match &settings.export_path {
+            Some(path) => std::path::Path::new(path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone())
+                .into(),
             None => tr::screenshot_output::export::desktop().into(),
         };
+        let full_path: SharedString = settings.export_dir().display().to_string().into();
 
-        let mut actions = div().flex().flex_row().items_center().gap(px(8.));
-        if settings.export_path.is_some() {
-            actions = actions.child(self.button(
-                "output-export-reset",
-                (ui::ButtonVariant::Gray, None),
-                tr::common::reset_to_default(),
-                false,
-                cx,
-                |this, _window, cx| this.write_output(keys::EXPORT_PATH, Value::Null, cx),
-            ));
-        }
-        actions = actions.child(self.button(
+        let choose = self.button(
             "output-export-choose",
             (ui::ButtonVariant::Gray, None),
             tr::screenshot_output::export::choose(),
@@ -547,33 +626,52 @@ impl SettingsWindow {
                 })
                 .detach();
             },
-        ));
+        );
 
         let location = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(12.))
+            .gap(px(10.))
             .min_w_0()
             .child(
                 div()
-                    .id("output-export-path")
-                    .max_w(px(260.))
-                    .truncate()
-                    .text_size(px(12.))
-                    .text_color(theme.settings_muted())
-                    .child(shown),
+                    .id("output-export-folder")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.))
+                    .max_w(px(220.))
+                    .child(
+                        svg()
+                            .path("icons/folder.svg")
+                            .size(px(14.))
+                            .flex_shrink_0()
+                            .text_color(Hsla::from(theme.blue_9)),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(13.))
+                            .text_color(theme.settings_muted())
+                            .child(folder),
+                    )
+                    .tooltip(move |_, cx| {
+                        ui::Tooltip::new(&theme, full_path.clone())
+                            .style(ui::TooltipStyle::Light)
+                            .view(cx)
+                    }),
             )
-            .child(actions);
+            .child(choose);
 
         self.section(
             tr::screenshot_output::export::title(),
-            Some(tr::screenshot_output::export::description()),
+            None,
             None,
             vec![
                 self.rows(vec![self.setting_row(
                     tr::screenshot_output::export::location(),
-                    None,
+                    Some(tr::screenshot_output::export::description()),
                     location.into_any_element(),
                 )])
                 .into_any_element(),
@@ -581,47 +679,381 @@ impl SettingsWindow {
         )
     }
 
+    /// File name: Ask for name, File name format with Customize..., and the
+    /// @2x suffix.
     fn render_file_name_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
         let settings = &self.output.settings;
-        // Label and code chip per token, in two columns: the date first,
-        // then the time and the rest.
-        let chip_bg = Hsla {
-            a: 0.16,
-            ..Hsla::from(theme.blue_9)
+        let customize = self
+            .button(
+                "output-name-customize",
+                (ui::ButtonVariant::Gray, None),
+                tr::screenshot_output::file_name::customize(),
+                false,
+                cx,
+                |this, window, cx| this.open_name_sheet(window, cx),
+            )
+            .into_any_element();
+        let rows = vec![
+            self.output_toggle(
+                "output-ask-name",
+                tr::screenshot_output::file_name::ask(),
+                None,
+                keys::ASK_FOR_NAME,
+                settings.ask_for_name,
+                cx,
+            ),
+            self.setting_row(tr::screenshot_output::file_name::format(), None, customize),
+            self.output_toggle(
+                "output-retina-suffix",
+                tr::screenshot_output::file_name::retina_suffix(),
+                Some(tr::screenshot_output::file_name::retina_suffix_description()),
+                keys::RETINA_SUFFIX,
+                settings.retina_suffix,
+                cx,
+            ),
+        ];
+        self.section(
+            tr::screenshot_output::file_name::title(),
+            None,
+            None,
+            vec![self.rows(rows).into_any_element()],
+        )
+    }
+
+    /// The sheet behind Customize...: 574 pt wide, over a dimmed window.
+    fn render_name_sheet(&self, sheet: &NameSheet, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let preview =
+            crate::screenshot_output::preview_stem(&sheet.preview_settings(&self.output.settings));
+
+        let heading = div()
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.settings_text())
+            .child(tr::screenshot_output::file_name::hint());
+
+        let preview_row = div()
+            .flex()
+            .flex_row()
+            .gap(px(8.))
+            .text_size(px(13.))
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.settings_text())
+                    .child(tr::screenshot_output::file_name::preview_label()),
+            )
+            .child(div().text_color(theme.settings_muted()).truncate().child(preview));
+
+        let checkbox = |id: &'static str,
+                        label: &'static str,
+                        checked: bool,
+                        toggle: fn(&mut NameSheet),
+                        cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .size(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .when(checked, |this| {
+                            this.bg(Hsla::from(theme.blue_9)).child(
+                                svg()
+                                    .path("icons/check.svg")
+                                    .size(px(11.))
+                                    .text_color(gpui::white()),
+                            )
+                        })
+                        .when(!checked, |this| {
+                            this.bg(theme.settings_fill())
+                                .border_1()
+                                .border_color(theme.settings_border())
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(theme.settings_text())
+                        .child(label),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.sheet_edit(cx, toggle)))
         };
-        let chip_text = theme.settings_text();
+
+        let start = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(theme.settings_text())
+                    .child(tr::screenshot_output::file_name::start_number()),
+            )
+            .child(div().w(px(72.)).child(ui::TextInput::settings(
+                &theme,
+                "output-increment-start",
+                &self.output.start_input,
+            )));
+
+        let buttons = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(self.button(
+                "output-name-restore",
+                (ui::ButtonVariant::Gray, None),
+                tr::screenshot_output::file_name::restore(),
+                false,
+                cx,
+                |this, _window, cx| this.restore_name_defaults(cx),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(11.))
+                    .child(self.button(
+                        "output-name-cancel",
+                        (ui::ButtonVariant::Gray, None),
+                        tr::common::cancel(),
+                        false,
+                        cx,
+                        |this, _window, cx| this.close_name_sheet(false, cx),
+                    ))
+                    .child(self.button(
+                        "output-name-ok",
+                        (ui::ButtonVariant::Blue, None),
+                        tr::common::ok(),
+                        false,
+                        cx,
+                        |this, _window, cx| this.close_name_sheet(true, cx),
+                    )),
+            );
+
+        let panel = div()
+            .id("output-name-sheet")
+            .w(px(574.))
+            .flex()
+            .flex_col()
+            .px(px(20.))
+            .pt(px(20.))
+            .pb(px(17.))
+            .rounded(px(12.))
+            .bg(theme.settings_card_bg())
+            .border_1()
+            .border_color(theme.settings_border())
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(heading)
+            .child(div().mt(px(15.)).child(self.render_name_field(sheet, cx)))
+            .child(div().mt(px(14.)).child(preview_row))
+            .child(div().mt(px(22.)).child(self.render_token_grid(cx)))
+            .child(
+                div()
+                    .mt(px(16.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(checkbox(
+                        "output-remove-illegal",
+                        tr::screenshot_output::file_name::remove_illegal(),
+                        sheet.remove_illegal,
+                        |sheet| sheet.remove_illegal = !sheet.remove_illegal,
+                        cx,
+                    ))
+                    .child(checkbox(
+                        "output-use-utc",
+                        tr::screenshot_output::file_name::use_utc(),
+                        sheet.use_utc,
+                        |sheet| sheet.use_utc = !sheet.use_utc,
+                        cx,
+                    ))
+                    .child(start),
+            )
+            .child(div().mt(px(26.)).child(buttons));
+
+        div()
+            .id("output-name-backdrop")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::black().opacity(0.35))
+            .occlude()
+            .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => this.close_name_sheet(false, cx),
+                    "enter" => this.close_name_sheet(true, cx),
+                    _ => {}
+                }
+            }))
+            .child(panel)
+            .into_any_element()
+    }
+
+    /// The template as text with chips in it, a caret while focused, and
+    /// drop targets between every piece.
+    fn render_name_field(&self, sheet: &NameSheet, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let focus = self.output.field_focus.clone();
+        let edit = &sheet.edit;
+        let caret = edit.caret;
+        let caret_bar = || {
+            div()
+                .w(px(1.5))
+                .h(px(15.))
+                .bg(Hsla::from(theme.blue_9))
+                .flex_shrink_0()
+        };
+        let mut children: Vec<gpui::AnyElement> = Vec::new();
+        if caret == 0 {
+            children.push(caret_bar().into_any_element());
+        }
+        for piece in pieces(&edit.text) {
+            match piece {
+                Piece::Token(range, token) => {
+                    let end = range.end;
+                    let start = range.start;
+                    let code: SharedString = token.code().into();
+                    children.push(
+                        div()
+                            .id(SharedString::from(format!("output-field-token-{start}")))
+                            .cursor_grab()
+                            .child(chip_body(code.clone(), chip_fill(&theme), theme.settings_text()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.sheet_edit(cx, |sheet| sheet.edit.set_caret(end));
+                            }))
+                            .on_drag(
+                                TokenDrag {
+                                    token,
+                                    from: Some(range.clone()),
+                                },
+                                move |_, _, _, cx| {
+                                    cx.new(|_| TokenDragPreview {
+                                        label: code.clone(),
+                                        bg: Hsla::from(theme.blue_9),
+                                        text: Hsla::from(gpui::white()),
+                                    })
+                                },
+                            )
+                            .on_drop(cx.listener(move |this, drag: &TokenDrag, _, cx| {
+                                cx.stop_propagation();
+                                this.drop_token(drag, start, cx);
+                            }))
+                            .into_any_element(),
+                    );
+                    if caret == end {
+                        children.push(caret_bar().into_any_element());
+                    }
+                }
+                Piece::Text(range) => {
+                    for (offset, ch) in edit.text[range.clone()].char_indices() {
+                        let at = range.start + offset;
+                        let after = at + ch.len_utf8();
+                        let glyph = if ch == ' ' { '\u{00a0}' } else { ch };
+                        children.push(
+                            div()
+                                .id(SharedString::from(format!("output-field-char-{at}")))
+                                .child(glyph.to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.sheet_edit(cx, |sheet| sheet.edit.set_caret(after));
+                                }))
+                                .on_drop(cx.listener(move |this, drag: &TokenDrag, _, cx| {
+                                    cx.stop_propagation();
+                                    this.drop_token(drag, at, cx);
+                                }))
+                                .into_any_element(),
+                        );
+                        if caret == after {
+                            children.push(caret_bar().into_any_element());
+                        }
+                    }
+                }
+            }
+        }
+        let len = edit.text.len();
+        div()
+            .id("output-name-field")
+            .track_focus(&focus)
+            .h(px(42.))
+            .w_full()
+            .px(px(6.))
+            .pt(px(5.))
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_start()
+            .rounded(px(6.))
+            .bg(theme.settings_fill())
+            .border_1()
+            .border_color(theme.settings_border())
+            .cursor_text()
+            .text_size(px(13.))
+            .line_height(px(15.))
+            .text_color(theme.settings_text())
+            .overflow_hidden()
+            .drag_over::<TokenDrag>(move |style, _, _, _| {
+                style.border_color(Hsla::from(theme.blue_9))
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.output.field_focus, cx);
+                this.sheet_edit(cx, |sheet| sheet.edit.end());
+            }))
+            .on_drop(cx.listener(move |this, drag: &TokenDrag, _, cx| {
+                this.drop_token(drag, len, cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.name_field_key(event, cx);
+            }))
+            .children(children)
+    }
+
+    /// Label and code chip per token in two columns, 35 pt apart, as in the
+    /// reference grid. Chips drag into the field or insert at the caret.
+    fn render_token_grid(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
         let token_row = |token: Token, cx: &mut Context<Self>| {
             let code: SharedString = token.code().into();
             div()
+                .h(px(15.))
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
                 .child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(theme.settings_muted())
-                        .child(token_label(token)),
+                        .text_size(px(11.))
+                        .text_color(theme.settings_text())
+                        .child(tr::screenshot_output::token::with_colon(token_label(token))),
                 )
                 .child(
                     div()
                         .id(SharedString::from(format!("output-token-{}", token.code())))
                         .cursor_grab()
-                        .child(
-                            chip_body(code.clone(), chip_bg, chip_text)
-                                .min_w(px(44.))
-                                .flex()
-                                .justify_center()
-                                .border_1()
-                                .border_color(gpui::transparent_black())
-                                .hover(|style| style.border_color(Hsla::from(theme.blue_9))),
-                        )
+                        .child(chip_body(code.clone(), chip_fill(&theme), theme.settings_text()))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.insert_token(token, window, cx);
+                            window.focus(&this.output.field_focus, cx);
+                            this.sheet_edit(cx, |sheet| {
+                                let at = sheet.edit.caret;
+                                sheet.edit.insert_token_at(token, at);
+                            });
                         }))
-                        .on_drag(TokenDrag(token), move |_, _, _, cx| {
+                        .on_drag(TokenDrag { token, from: None }, move |_, _, _, cx| {
                             cx.new(|_| TokenDragPreview {
                                 label: code.clone(),
                                 bg: Hsla::from(theme.blue_9),
@@ -632,135 +1064,24 @@ impl SettingsWindow {
         };
         let column = |tokens: &[Token], cx: &mut Context<Self>| {
             div()
+                .w(px(112.))
                 .flex()
                 .flex_col()
-                .flex_1()
-                .gap(px(8.))
+                .gap(px(20.))
                 .children(tokens.iter().map(|token| token_row(*token, cx)).collect::<Vec<_>>())
         };
-        let chips = div()
+        div()
+            .w_full()
+            .h(px(266.))
+            .pt(px(19.))
+            .pl(px(116.))
             .flex()
             .flex_row()
-            .gap(px(32.))
-            .p(px(12.))
+            .gap(px(132.))
             .rounded(px(8.))
             .bg(theme.settings_fill())
             .child(column(&TOKEN_COLUMNS.0, cx))
-            .child(column(&TOKEN_COLUMNS.1, cx));
-
-        let field = div()
-            .id("output-template-drop")
-            .w_full()
-            .rounded(px(8.))
-            .drag_over::<TokenDrag>(move |style, _, _, _| {
-                style.bg(Hsla {
-                    a: 0.12,
-                    ..Hsla::from(theme.blue_9)
-                })
-            })
-            .on_drop(cx.listener(|this, drag: &TokenDrag, window, cx| {
-                this.insert_token(drag.0, window, cx);
-            }))
-            .child(ui::TextInput::settings(
-                &theme,
-                "output-template",
-                &self.output.template_input,
-            ));
-
-        let preview = div()
-            .text_size(px(12.))
-            .text_color(theme.settings_muted())
-            .child(tr::screenshot_output::file_name::preview(crate::screenshot_output::preview_name(settings)));
-
-        let editor = div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .p(px(14.))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(theme.settings_text())
-                            .child(tr::screenshot_output::file_name::format()),
-                    )
-                    .child(self.button(
-                        "output-name-restore",
-                        (ui::ButtonVariant::Gray, None),
-                        tr::screenshot_output::file_name::restore(),
-                        false,
-                        cx,
-                        |this, _window, cx| this.restore_name_defaults(cx),
-                    )),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(theme.settings_muted())
-                    .child(tr::screenshot_output::file_name::hint()),
-            )
-            .child(field)
-            .child(chips)
-            .child(preview);
-
-        let start = div()
-            .w(px(88.))
-            .child(ui::TextInput::settings(
-                &theme,
-                "output-increment-start",
-                &self.output.start_input,
-            ))
-            .into_any_element();
-
-        let rows = vec![
-            editor.into_any_element(),
-            self.output_toggle(
-                "output-remove-illegal",
-                tr::screenshot_output::file_name::remove_illegal(),
-                None,
-                keys::REMOVE_ILLEGAL,
-                settings.remove_illegal,
-                cx,
-            ),
-            self.output_toggle(
-                "output-use-utc",
-                tr::screenshot_output::file_name::use_utc(),
-                None,
-                keys::USE_UTC,
-                settings.use_utc,
-                cx,
-            ),
-            self.setting_row(tr::screenshot_output::file_name::start_number(), Some(tr::screenshot_output::file_name::start_number_description()), start),
-            self.output_toggle(
-                "output-retina-suffix",
-                tr::screenshot_output::file_name::retina_suffix(),
-                Some(tr::screenshot_output::file_name::retina_suffix_description()),
-                keys::RETINA_SUFFIX,
-                settings.retina_suffix,
-                cx,
-            ),
-            self.output_toggle(
-                "output-ask-name",
-                tr::screenshot_output::file_name::ask(),
-                Some(tr::screenshot_output::file_name::ask_description()),
-                keys::ASK_FOR_NAME,
-                settings.ask_for_name,
-                cx,
-            ),
-        ];
-
-        self.section(
-            tr::screenshot_output::file_name::title(),
-            Some(tr::screenshot_output::file_name::description()),
-            None,
-            vec![self.rows(rows).into_any_element()],
-        )
+            .child(column(&TOKEN_COLUMNS.1, cx))
     }
 
     fn render_clipboard_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -774,12 +1095,12 @@ impl SettingsWindow {
             .into_any_element();
         self.section(
             tr::screenshot_output::clipboard::title(),
-            Some(tr::screenshot_output::clipboard::description()),
+            None,
             None,
             vec![
                 self.rows(vec![self.setting_row(
                     tr::screenshot_output::clipboard::label(),
-                    None,
+                    Some(tr::screenshot_output::clipboard::description()),
                     control,
                 )])
                 .into_any_element(),
@@ -801,7 +1122,7 @@ impl SettingsWindow {
             self.output_toggle(
                 "output-play-sounds",
                 tr::screenshot_output::sounds::play(),
-                Some(tr::screenshot_output::sounds::play_description()),
+                None,
                 keys::PLAY_SOUNDS,
                 settings.play_sounds,
                 cx,
@@ -838,15 +1159,6 @@ fn shutter_label(sound: ShutterSound) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tokens_insert_at_the_cursor_or_over_the_selection() {
-        assert_eq!(insert_code("Cap ", 4..4, "%y"), "Cap %y");
-        assert_eq!(insert_code("Cap  at", 4..4, "%d"), "Cap %d at");
-        assert_eq!(insert_code("Cap XX", 4..6, "%H"), "Cap %H");
-        assert_eq!(insert_code("Cap", 9..9, "%i"), "Cap%i");
-        assert_eq!(insert_code("é", 1..1, "%i"), "é%i");
-    }
 
     #[test]
     fn quality_slider_maps_both_ends() {

@@ -2097,7 +2097,7 @@ impl Render for SettingsWindow {
             .children(self.render_menu(cx))
             .children(self.render_slider_drag_layer(cx))
             .children(self.render_bitrate_drag_layer(cx))
-            .children(self.render_output_drag_layer(cx))
+            .children(self.render_output_overlays(cx))
             .children(crate::keylat::probe())
     }
 }

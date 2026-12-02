@@ -18,6 +18,7 @@ pub mod naming;
 pub mod presets;
 pub mod settings;
 pub mod shutter;
+pub mod template_edit;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -180,17 +181,26 @@ pub fn file_name(settings: &OutputSettings, info: &CaptureInfo, increment: u64, 
     format!("{stem}{suffix}.{}", settings.file_format.extension())
 }
 
-/// What the settings page shows: a name for a capture taken now on a Retina
-/// screen of the frontmost app, without using up an increment number.
-pub fn preview_name(settings: &OutputSettings) -> String {
+/// The name part alone, no suffix or extension: the file name sheet's
+/// Preview line.
+pub fn preview_stem(settings: &OutputSettings) -> String {
     let info = CaptureInfo {
         captured_at: Some(Local::now().fixed_offset().to_rfc3339()),
-        scale: Some(2.0),
-        display_id: None,
         window_title: Some("Inbox".into()),
         app_name: Some("Mail".into()),
+        ..CaptureInfo::default()
     };
-    file_name(settings, &info, settings.increment_next, "a1B2c3")
+    let inputs = naming::NameInputs {
+        time: name_time(&info, settings.use_utc),
+        window_title: "Inbox",
+        app_name: "Mail",
+        increment: settings.increment_next,
+        random: "a1B2c3",
+    };
+    naming::file_stem(
+        &naming::expand(&settings.file_name_template, &inputs),
+        settings.remove_illegal,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -661,7 +671,12 @@ mod tests {
             increment_next: 41,
             ..OutputSettings::default()
         };
-        assert_eq!(preview_name(&settings), "Shot 41.png");
-        assert_eq!(preview_name(&settings), "Shot 41.png");
+        assert_eq!(preview_stem(&settings), "Shot 41");
+        assert_eq!(preview_stem(&settings), "Shot 41");
+        let suffixed = OutputSettings {
+            retina_suffix: true,
+            ..settings
+        };
+        assert_eq!(preview_stem(&suffixed), "Shot 41");
     }
 }
