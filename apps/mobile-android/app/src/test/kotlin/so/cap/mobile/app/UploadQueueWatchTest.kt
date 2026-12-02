@@ -6,6 +6,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -47,7 +48,14 @@ class UploadQueueWatchTest {
         queue.switchTo(Samples.richie.userId)
         val watch =
             queue.watch("cap_loom", onEnd = { cleared += "cap_loom" }) {
-                watchLoomImport(api, "cap_loom", progress = {}, imported = {}, failed = {})
+                watchLoomImport(
+                    api,
+                    "cap_loom",
+                    progress = {},
+                    imported = {},
+                    failed = {},
+                    stopped = {},
+                )
             }
         clock.advance(5.seconds)
         runBlocking { checks.receive() }
@@ -109,5 +117,23 @@ class UploadQueueWatchTest {
 
         assertTrue(watch.isActive)
         assertTrue(cleared.isEmpty())
+    }
+
+    @Test
+    fun aLoomImportStillProcessingWhenCapStopsCheckingClearsItsProgress() = runTest {
+        vault.replace(Samples.richie)
+        val ended = mutableListOf<String>()
+
+        watchLoomImport(
+            api,
+            "cap_loom",
+            progress = {},
+            imported = { ended += "imported" },
+            failed = { ended += "failed" },
+            stopped = { ended += "stopped" },
+        )
+
+        assertEquals(listOf("stopped"), ended)
+        assertEquals(120, server.count("POST", "/api/mobile/caps/statuses"))
     }
 }

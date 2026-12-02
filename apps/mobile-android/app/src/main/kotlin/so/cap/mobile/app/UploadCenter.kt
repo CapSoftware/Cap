@@ -152,6 +152,7 @@ suspend fun watchLoomImport(
     progress: (Double) -> Unit,
     imported: () -> Unit,
     failed: () -> Unit,
+    stopped: () -> Unit,
 ) {
     var wait = 5.seconds
     repeat(LOOM_IMPORT_CHECKS) {
@@ -174,6 +175,7 @@ suspend fun watchLoomImport(
         }
         progress(upload.fractionCompleted)
     }
+    stopped()
 }
 
 private const val LOOM_IMPORT_CHECKS = 120
@@ -334,6 +336,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 progress = { notifications.importing(capId, it) },
                 imported = { notifications.imported(capId) },
                 failed = { notifications.importFailed(capId) },
+                stopped = { notifications.cancel(capId) },
             )
         }
     }
