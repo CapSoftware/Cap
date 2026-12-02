@@ -139,6 +139,7 @@ class Notifications(private val context: Context) {
                     context,
                     0,
                     Intent(context, MainActivity::class.java)
+                        .setAction(MainActivity.OPEN_SCREENSHOT)
                         .putExtra(MainActivity.OPEN_SCREENSHOT, id),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 )

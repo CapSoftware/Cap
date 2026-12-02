@@ -2,6 +2,7 @@ package so.cap.mobile
 
 import android.Manifest
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
@@ -289,6 +290,29 @@ class ScreenshotTest {
 
     @Test
     fun theReadyNotificationReopensTheScreenshotAfterTheEditorWasClosed() {
+        captureAndCloseTheEditor()
+
+        tapTheReadyNotification()
+
+        awaitEditor()
+    }
+
+    @Test
+    fun theReadyNotificationKeepsItsScreenshotWhenPlaybackPointsAtCap() {
+        captureAndCloseTheEditor()
+        PendingIntent.getActivity(
+            app,
+            0,
+            Intent(app, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        tapTheReadyNotification()
+
+        awaitEditor()
+    }
+
+    private fun captureAndCloseTheEditor() {
         compose.onNode(hasContentDescription("Take screenshot")).performClick()
         acceptCaptureConsent()
         awaitCapture()
@@ -303,13 +327,13 @@ class ScreenshotTest {
             compose.onAllNodes(hasTestTag("screenshot-editor")).fetchSemanticsNodes().isEmpty()
         }
         assertEquals(ScreenshotState.Idle, ScreenshotService.current.value)
+    }
 
+    private fun tapTheReadyNotification() {
         device.openNotification()
         val ready = device.wait(Until.findObject(By.text("Your screenshot is ready")), WAIT_MILLIS)
         assertNotNull(ready)
         ready.click()
-
-        awaitEditor()
     }
 
     private fun awaitCapture() {
