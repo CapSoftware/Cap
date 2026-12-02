@@ -360,6 +360,7 @@ mod mac {
             }
         }
     }
+}
 
 #[cfg(test)]
 mod tests {
