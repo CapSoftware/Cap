@@ -948,7 +948,7 @@ pub struct ScreenshotEditorWindow {
     /// `prevState` in the resize effect (`context.tsx:465-472`).
     pub(crate) previous_transform: Option<((f32, f32), annotations::ImageTransform)>,
     /// `isRenderReady`: the skeleton stands in until the first frame lands.
-    ready: bool,
+    pub(crate) ready: bool,
     pending_save: Rc<RefCell<PendingConfigSave>>,
     save_task: Option<gpui::Task<()>>,
 
