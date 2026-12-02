@@ -2139,19 +2139,6 @@ impl MainWindow {
                     // synthetic clicks are dropped (as for every
                     // `CAP_GPUI_AUTO_*` hook).
                     this.process_incomplete_recording(true, window, cx);
-                } else if std::env::var("CAP_GPUI_AUTO_DISCARD").is_ok_and(|value| value == "1") {
-                    // The harness keeps the app busy while the question is
-                    // open, as a camera preview or any timer does for a person.
-                    cx.spawn(async move |_, cx| {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_secs(1))
-                            .await;
-                        cx.update(|_| {
-                            tracing::info!("the app updated while the discard question was open");
-                        });
-                    })
-                    .detach();
-                    this.process_incomplete_recording(false, window, cx);
                 }
                 cx.notify();
                 window.refresh();
