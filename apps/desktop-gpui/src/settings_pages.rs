@@ -1768,8 +1768,7 @@ impl SettingsWindow {
         let screenshot_actions: Vec<&'static str> = SCREENSHOT_SHORTCUTS
             .into_iter()
             .filter(|action| {
-                *action != crate::scrolling_capture::HOTKEY
-                    || crate::scrolling_capture::supported()
+                *action != crate::scrolling_capture::HOTKEY || crate::scrolling_capture::supported()
             })
             .collect();
         let mut screenshots = rows_for(&screenshot_actions, cx);

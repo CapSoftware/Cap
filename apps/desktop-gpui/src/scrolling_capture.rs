@@ -108,18 +108,35 @@ pub(crate) fn claim(target: &ScreenCaptureTarget, cx: &mut App) -> bool {
     if !PICKER_ARMED.swap(false, Ordering::AcqRel) {
         return false;
     }
-    let ScreenCaptureTarget::Area { screen, bounds } = target else {
+    if !matches!(target, ScreenCaptureTarget::Area { .. }) {
         return false;
-    };
+    }
+    begin(target.clone(), cx);
+    true
+}
+
+/// Starts a scrolling capture of an area chosen elsewhere (the all-in-one
+/// bar's Scrolling mode), closing whatever picker chose it.
+pub fn begin(target: ScreenCaptureTarget, cx: &mut App) {
+    disarm_picker();
     app_windows::prepare_for_screenshot_capture(cx);
-    match Region::resolve(screen, bounds) {
-        Some(region) => open(region, target.clone(), cx),
+    let region = match &target {
+        ScreenCaptureTarget::Area { screen, bounds } if supported() => {
+            Region::resolve(screen, bounds)
+        }
+        _ => None,
+    };
+    if cx.has_global::<SessionWindows>() {
+        tracing::info!("a scrolling capture is already running");
+        return;
+    }
+    match region {
+        Some(region) => open(region, target, cx),
         None => {
-            tracing::error!("scrolling capture: the selected display went away");
+            tracing::error!("scrolling capture needs an area on an available display");
             app_windows::screenshot_finished(None, None, false, cx);
         }
     }
-    true
 }
 
 /// The status pill the picker shows while it waits for the area.
@@ -244,7 +261,10 @@ fn bar_frame(display: Rect, selection: Rect, width: f32) -> Rect {
 fn preview_frame(display: Rect, selection: Rect) -> Option<(Rect, Side)> {
     let width = PREVIEW_WIDTH as f64;
     let gap = PREVIEW_GAP as f64;
-    let height = selection.height.max(PREVIEW_MIN_HEIGHT as f64).min(display.height - 8.);
+    let height = selection
+        .height
+        .max(PREVIEW_MIN_HEIGHT as f64)
+        .min(display.height - 8.);
     let y = (selection.bottom() - height).clamp(4., (display.height - height - 4.).max(4.));
     let left = selection.x - gap - width;
     if left >= 8. {
@@ -304,7 +324,6 @@ struct Report {
     full: bool,
     cursor_outside: bool,
     auto_ended: bool,
-    grab_failed: bool,
 }
 
 struct Shared {
@@ -387,9 +406,6 @@ fn run_capture(
         let frame = grabber.grab(&region, &target);
         let grabbed = tick.elapsed();
         let Some(frame) = frame else {
-            if let Ok(mut report) = shared.report.lock() {
-                report.grab_failed = true;
-            }
             std::thread::sleep(FRAME_INTERVAL);
             continue;
         };
@@ -457,7 +473,6 @@ fn run_capture(
             report.full = stitcher.is_full();
             report.cursor_outside = cursor_outside;
             report.auto_ended |= auto_ended;
-            report.grab_failed = false;
         }
 
         if let Some(rest) = FRAME_INTERVAL.checked_sub(tick.elapsed()) {
@@ -465,7 +480,10 @@ fn run_capture(
         }
     }
     let summary = timings.summary();
-    tracing::info!(lines = stitcher.length(), "scrolling capture stopped: {summary}");
+    tracing::info!(
+        lines = stitcher.length(),
+        "scrolling capture stopped: {summary}"
+    );
     if let Ok(path) = std::env::var("CAP_GPUI_SCROLL_STATS") {
         let _ = std::fs::write(path, format!("{summary} lines={}\n", stitcher.length()));
     }
@@ -787,7 +805,6 @@ pub struct ScrollSession {
     finishing: bool,
     preview: Option<Arc<RenderImage>>,
     preview_generation: u64,
-    bar: Rect,
     preview_box: Option<(Rect, Side)>,
     pill_top: f64,
     _tick: Task<()>,
@@ -877,14 +894,14 @@ fn open(region: Region, target: ScreenCaptureTarget, cx: &mut App) {
     let preview_box = preview_frame(display, selection);
     let pill_top = pill_top(display, selection, bar);
     let scale = scap_targets::Display::from_id(&region.display)
-        .and_then(|display| display.raw_handle().scale())
+        .and_then(|display| {
+            Some(display.physical_size()?.width() / display.logical_size()?.width())
+        })
+        .filter(|scale| scale.is_finite())
         .unwrap_or(1.)
         .max(1.);
     let preview_pixels = preview_box.map_or((1, 1), |(frame, _)| {
-        (
-            (frame.width * scale) as u32,
-            (frame.height * scale) as u32,
-        )
+        ((frame.width * scale) as u32, (frame.height * scale) as u32)
     });
 
     let shared = Arc::new(Shared {
@@ -931,7 +948,6 @@ fn open(region: Region, target: ScreenCaptureTarget, cx: &mut App) {
             finishing: false,
             preview: None,
             preview_generation: 0,
-            bar,
             preview_box,
             pill_top,
             _tick: tick,
@@ -1203,7 +1219,7 @@ impl Render for Backdrop {
             .border_1()
             .border_color(gpui::hsla(0., 0., 1., 0.55));
         let status = session.status();
-        let pill = status.text().map(|text| {
+        let status_pill = status.text().map(|text| {
             div()
                 .absolute()
                 .left(px(s.x as f32))
@@ -1217,11 +1233,16 @@ impl Render for Backdrop {
             .size_full()
             .relative()
             .child(band(0., 0., display.width, s.y))
-            .child(band(0., s.bottom(), display.width, display.height - s.bottom()))
+            .child(band(
+                0.,
+                s.bottom(),
+                display.width,
+                display.height - s.bottom(),
+            ))
             .child(band(0., s.y, s.x, s.height))
             .child(band(s.right(), s.y, display.width - s.right(), s.height))
             .child(outline)
-            .children(pill)
+            .children(status_pill)
     }
 }
 
@@ -1588,7 +1609,10 @@ mod tests {
             moved: true,
             ..Snapshot::default()
         };
-        assert_eq!(status(Snapshot::default(), false, false), Status::ScrollSlowly);
+        assert_eq!(
+            status(Snapshot::default(), false, false),
+            Status::ScrollSlowly
+        );
         assert_eq!(status(quiet, false, false), Status::Quiet);
         let outside = Snapshot {
             cursor_outside: true,

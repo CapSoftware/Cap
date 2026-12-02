@@ -191,7 +191,9 @@ fn profile_line(line: &[u8]) -> [u8; PROFILE_BINS] {
     let mut profile = [0u8; PROFILE_BINS];
     for (bin, value) in profile.iter_mut().enumerate() {
         let start = bin * pixels / PROFILE_BINS;
-        let end = ((bin + 1) * pixels / PROFILE_BINS).max(start + 1).min(pixels);
+        let end = ((bin + 1) * pixels / PROFILE_BINS)
+            .max(start + 1)
+            .min(pixels);
         if start >= end {
             continue;
         }
@@ -696,7 +698,8 @@ impl Stitcher {
             visit(LineRef::Rgb(canvas.line(i)));
         }
         if let Some(deep) = &self.deepest {
-            let from = (canvas.bottom() - deep.position).clamp(0, deep.frame.height as i64) as usize;
+            let from =
+                (canvas.bottom() - deep.position).clamp(0, deep.frame.height as i64) as usize;
             for i in from..deep.frame.height as usize {
                 visit(LineRef::Rgba(deep.frame.line(i)));
             }
@@ -759,8 +762,12 @@ impl Stitcher {
                 let source = ((x as f64 + 0.5) / scale) as usize;
                 let source = source.min(line_pixels - 1);
                 let (r, g, b) = match line {
-                    LineRef::Rgb(line) => (line[source * 3], line[source * 3 + 1], line[source * 3 + 2]),
-                    LineRef::Rgba(line) => (line[source * 4], line[source * 4 + 1], line[source * 4 + 2]),
+                    LineRef::Rgb(line) => {
+                        (line[source * 3], line[source * 3 + 1], line[source * 3 + 2])
+                    }
+                    LineRef::Rgba(line) => {
+                        (line[source * 4], line[source * 4 + 1], line[source * 4 + 2])
+                    }
                 };
                 pixel.copy_from_slice(&[b, g, r, 255]);
             }
@@ -983,7 +990,9 @@ mod tests {
             header: band(160, 40, [230, 230, 240], 2),
             footer: band(160, 30, [200, 220, 255], 3),
         };
-        for offset in [1usize, 2, 3, 5, 8, 13, 31, 64, 99, 128, 250, 333, 420, 499, 500] {
+        for offset in [
+            1usize, 2, 3, 5, 8, 13, 31, 64, 99, 128, 250, 333, 420, 499, 500,
+        ] {
             let steps = (8000 / offset).min(16);
             let positions: Vec<usize> = (0..=steps).map(|i| i * offset).collect();
             let (stitcher, results) = run(&viewport, &positions);
@@ -1267,10 +1276,7 @@ mod tests {
         // Still a valid image of the page's top.
         let result = stitcher.finish().unwrap();
         let expected = viewport.expected(0, 0);
-        assert_eq!(
-            &result.rgb[..expected.rgb.len()],
-            expected.rgb.as_slice()
-        );
+        assert_eq!(&result.rgb[..expected.rgb.len()], expected.rgb.as_slice());
     }
 
     #[test]
