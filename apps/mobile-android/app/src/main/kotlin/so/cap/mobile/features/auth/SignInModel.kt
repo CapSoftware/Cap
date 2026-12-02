@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.IOException
+import java.util.Locale
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
@@ -29,8 +30,8 @@ class SignInModel(
     private val api: CapApi,
     private val scope: CoroutineScope,
     private val timeSource: TimeSource = TimeSource.Monotonic,
-    pendingProvider: String? = null,
-    private val onProviderPending: (String?) -> Unit = {},
+    pending: Pending? = null,
+    private val onProviderPending: (Pending?) -> Unit = {},
     private val onSession: suspend (ApiKeySession) -> Unit,
 ) {
     sealed interface Step {
@@ -49,13 +50,15 @@ class SignInModel(
         data class Provider(val name: String) : Activity
     }
 
+    data class Pending(val provider: String, val state: String)
+
     var step: Step by mutableStateOf(Step.Start)
         private set
 
     val email = TextFieldState()
     val code = TextFieldState()
 
-    var activity: Activity? by mutableStateOf(pendingProvider?.let(Activity::Provider))
+    var activity: Activity? by mutableStateOf(pending?.provider?.let(Activity::Provider))
         private set
 
     var errorMessage: String? by mutableStateOf(null)
@@ -68,6 +71,8 @@ class SignInModel(
         private set
 
     private var cooldown: Job? = null
+
+    private var pendingState: String? = pending?.state
 
     val canSubmitEmail: Boolean
         get() = EmailValidator.isValid(email.text.toString()) && activity == null
@@ -136,14 +141,27 @@ class SignInModel(
 
     fun startProvider(provider: String): String? {
         if (activity != null) return null
+        val state = AuthCallback.newState()
         activity = Activity.Provider(provider)
-        onProviderPending(provider)
+        pendingState = state
+        onProviderPending(Pending(provider, state))
         errorMessage = null
-        return api.sessionRequestUrl(provider)
+        return api.sessionRequestUrl(provider, state)
     }
 
-    fun finishProvider(callbackUrl: String): Job? {
-        if (activity !is Activity.Provider) return null
+    fun finishProvider(callbackUrl: String, fromAuthTab: Boolean): Job? {
+        val provider = activity as? Activity.Provider ?: return null
+        val expected = pendingState
+        if (!fromAuthTab && (expected == null || AuthCallback.state(callbackUrl) != expected)) {
+            activity = null
+            pendingState = null
+            onProviderPending(null)
+            errorMessage =
+                provider.name.replaceFirstChar { it.titlecase(Locale.ROOT) } +
+                    BROWSER_COULD_NOT_FINISH
+            return null
+        }
+        pendingState = null
         onProviderPending(null)
         val session =
             try {
@@ -168,12 +186,14 @@ class SignInModel(
     fun cancelProvider() {
         if (activity !is Activity.Provider) return
         activity = null
+        pendingState = null
         onProviderPending(null)
     }
 
     fun failProvider() {
         if (activity !is Activity.Provider) return
         activity = null
+        pendingState = null
         onProviderPending(null)
         errorMessage = COULD_NOT_START
     }
@@ -244,5 +264,8 @@ class SignInModel(
             "This email can't sign in with a code. Try another sign in option."
         const val COULD_NOT_START = "Sign in couldn't start. Check your connection and try again."
         const val SESSION_NOT_SAVED = "Cap couldn't save your session securely. Try again."
+        const val BROWSER_COULD_NOT_FINISH =
+            " sign-in couldn't finish in this browser. Install or turn on Chrome, " +
+                "or sign in with your email."
     }
 }

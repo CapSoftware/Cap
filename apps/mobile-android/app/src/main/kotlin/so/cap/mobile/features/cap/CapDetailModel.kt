@@ -295,6 +295,11 @@ class CapDetailModel(
     }
 
     private fun apply(fresh: CapDetail, asked: Int) {
+        show(fresh, asked)
+        startPollingIfNeeded(fresh)
+    }
+
+    private fun show(fresh: CapDetail, asked: Int) {
         val deleted = edits.deleted
         val served = fresh.comments.mapTo(HashSet()) { it.id }
         val pending = detail?.comments.orEmpty().filter { it.id in pendingCommentIds }
@@ -306,7 +311,6 @@ class CapDetailModel(
         content = Content.Loaded(fresh.copy(comments = comments))
         if (fresh.cap.isOwned(session.credentials.userId))
             session.capChanged(fresh.cap.id) { fresh.cap }
-        startPollingIfNeeded(fresh)
     }
 
     private fun startPollingIfNeeded(detail: CapDetail) {
@@ -328,9 +332,8 @@ class CapDetailModel(
                         } catch (_: CapApiException) {
                             return@repeat
                         }
-                    poll = null
                     val attached = mediaUrl != null
-                    apply(fresh, asked)
+                    show(fresh, asked)
                     attachPlaybackIfNeeded(fresh)
                     if (
                         fresh.transcriptionStatus == TranscriptionStatus.COMPLETE &&
@@ -340,9 +343,13 @@ class CapDetailModel(
                         transcript = Transcript.Idle
                         loadTranscriptIfNeeded()
                     }
-                    if (poll != null || !fresh.isWaiting) return@launch
+                    if (!fresh.isWaiting) {
+                        poll = null
+                        return@launch
+                    }
                     wait = (wait * 2).coerceAtMost(POLL_LONGEST)
                 }
+                poll = null
             }
     }
 
