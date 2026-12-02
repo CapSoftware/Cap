@@ -4730,5 +4730,5 @@ save_button = "保存按钮"
 save_button_description = "点按保存时按住 ⌥ 或 Alt 可使用另一选项。"
 save_to_export_location = "保存到桌面"
 seconds = { other = "{count} 秒" }
-size = "卡片大小"
+card_size = "卡片大小"
 title = "截图卡片"

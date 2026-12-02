@@ -4730,5 +4730,5 @@ save_button = "सेव बटन"
 save_button_description = "दूसरे विकल्प के लिए सेव पर क्लिक करते समय ⌥ या Alt दबाए रखें।"
 save_to_export_location = "डेस्कटॉप पर सेव करें"
 seconds = { one = "{count} सेकंड", other = "{count} सेकंड" }
-size = "कार्ड का आकार"
+card_size = "कार्ड का आकार"
 title = "स्क्रीनशॉट कार्ड"

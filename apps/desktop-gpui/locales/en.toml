@@ -4732,5 +4732,5 @@ save_button = "Save button"
 save_button_description = "Hold ⌥ or Alt while clicking Save for the other choice."
 save_to_export_location = "Save to Desktop"
 seconds = { one = "{count} second", other = "{count} seconds" }
-size = "Card size"
+card_size = "Card size"
 title = "Screenshot card"
