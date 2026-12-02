@@ -2565,7 +2565,10 @@ mod tests {
     fn the_start_pill_and_help_follow_the_reference_offsets() {
         let top = controls_top(100., 400., START_PILL.1, 900.);
         assert_eq!(top, 520.);
-        assert_eq!(controls_top(500., 380., START_PILL.1, 900.), 450.);
+        assert_eq!(
+            controls_top(500., 380., START_PILL.1, 900.),
+            500. - CONTROLS_GAP - START_PILL.1
+        );
     }
 
     #[test]
