@@ -5666,7 +5666,53 @@ impl OverlayWindow {
             }
         };
         self.sync_area_camera(cx);
+        if self.screenshot_aids(cx) {
+            self.watch_for_release(cx);
+        }
         cx.notify();
+    }
+
+    /// A release the overlay never hears about (seen with other apps'
+    /// windows under the picker) would leave the drag stuck: when the
+    /// window server says the button is up and the drag is still going, it
+    /// ends where the pointer last was.
+    fn watch_for_release(&mut self, cx: &mut Context<Self>) {
+        // Only a drag the button is really holding: the picker probe drags
+        // with the button up.
+        if crate::capture_overlay::primary_button_down() != Some(true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(30))
+                    .await;
+                let Ok(dragging) = this.read_with(cx, |this, _| this.drag.is_some()) else {
+                    return;
+                };
+                if !dragging {
+                    return;
+                }
+                if crate::capture_overlay::primary_button_down() != Some(false) {
+                    continue;
+                }
+                // Give a release already on its way a frame to arrive.
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                this.update(cx, |this, cx| {
+                    if this.drag.is_some()
+                        && let Some(pointer) = this.pointer
+                    {
+                        tracing::info!("the release never arrived; ending the drag");
+                        this.area_mouse_up(gpui::point(px(pointer.0), px(pointer.1)), false, cx);
+                    }
+                })
+                .ok();
+                return;
+            }
+        })
+        .detach();
     }
 
     fn snap_free_area_to_ratio(

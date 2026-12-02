@@ -806,6 +806,24 @@ pub(crate) fn pointer_location() -> Option<(f64, f64)> {
     mac_pointer::location()
 }
 
+/// Whether the primary button is held, from the window server rather than
+/// the app's own events. `None` where it cannot be asked.
+pub fn primary_button_down() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
+        }
+        // kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft
+        Some(unsafe { CGEventSourceButtonState(0, 0) })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 /// Where the pointer is on a display whose top-left is at `origin` (global
 /// points), when it is on it: the crosshair and magnifier show from the
 /// moment the picker opens, before the pointer moves.
