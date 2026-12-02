@@ -164,6 +164,13 @@ pub struct HeldKeys {
 /// every way into a window capture sees the same keys. Linux reports nothing
 /// held.
 pub fn held_keys() -> HeldKeys {
+    #[cfg(debug_assertions)]
+    if let Some(keys) = *HARNESS_KEYS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        return keys;
+    }
     #[cfg(target_os = "macos")]
     {
         #[link(name = "CoreGraphics", kind = "framework")]
@@ -193,6 +200,80 @@ pub fn held_keys() -> HeldKeys {
     {
         HeldKeys::default()
     }
+}
+
+/// Debug builds: the keys [`drive_from_env`] pretends are held.
+#[cfg(debug_assertions)]
+static HARNESS_KEYS: std::sync::Mutex<Option<HeldKeys>> = std::sync::Mutex::new(None);
+
+/// `CAP_GPUI_AUTO_WINDOW_SHOT=<app>[+shift][+option],...` (debug builds):
+/// capture the frontmost window of each app in turn, four seconds apart,
+/// through the same path a click in the picker takes, as if those keys were
+/// held. Synthetic clicks do not reach the picker on the test machines.
+pub fn drive_from_env(cx: &mut gpui::App) {
+    #[cfg(debug_assertions)]
+    {
+        let Ok(spec) = std::env::var("CAP_GPUI_AUTO_WINDOW_SHOT") else {
+            return;
+        };
+        let shots = parse_harness_spec(&spec);
+        cx.spawn(async move |cx| {
+            for (app, keys) in shots {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(4))
+                    .await;
+                let window = scap_targets::Window::list().into_iter().find(|window| {
+                    window.owner_name().as_deref() == Some(app.as_str())
+                        && window
+                            .logical_size()
+                            .is_some_and(|size| size.width() > 100. && size.height() > 100.)
+                });
+                let Some(window) = window else {
+                    tracing::error!(app, "CAP_GPUI_AUTO_WINDOW_SHOT: no window");
+                    continue;
+                };
+                tracing::info!(app, ?keys, "CAP_GPUI_AUTO_WINDOW_SHOT");
+                *HARNESS_KEYS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(keys);
+                cx.update(|cx| {
+                    crate::screenshot::take_screenshot(
+                        cap_recording::sources::screen_capture::ScreenCaptureTarget::Window {
+                            id: window.id(),
+                        },
+                        cx,
+                    )
+                });
+                *HARNESS_KEYS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            }
+        })
+        .detach();
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = cx;
+}
+
+#[cfg(any(debug_assertions, test))]
+fn parse_harness_spec(spec: &str) -> Vec<(String, HeldKeys)> {
+    spec.split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(|item| {
+            let mut parts = item.split('+');
+            let app = parts.next().unwrap_or_default().to_string();
+            let mut keys = HeldKeys::default();
+            for part in parts {
+                match part {
+                    "shift" => keys.shift = true,
+                    "option" | "alt" => keys.option = true,
+                    _ => {}
+                }
+            }
+            (app, keys)
+        })
+        .collect()
 }
 
 /// The drop shadow drawn when the system's own is not in the capture: a
@@ -720,6 +801,30 @@ mod tests {
             .leaves_capture_as_is(true)
         );
         assert!(!Settings::default().leaves_capture_as_is(true));
+    }
+
+    #[test]
+    fn harness_spec_reads_apps_and_keys() {
+        assert_eq!(
+            parse_harness_spec("TextEdit, Finder+shift ,Notes+option+shift,"),
+            vec![
+                ("TextEdit".to_string(), HeldKeys::default()),
+                (
+                    "Finder".to_string(),
+                    HeldKeys {
+                        shift: true,
+                        option: false
+                    }
+                ),
+                (
+                    "Notes".to_string(),
+                    HeldKeys {
+                        shift: true,
+                        option: true
+                    }
+                ),
+            ]
+        );
     }
 
     #[test]
