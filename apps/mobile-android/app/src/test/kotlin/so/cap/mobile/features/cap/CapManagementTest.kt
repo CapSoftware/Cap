@@ -244,9 +244,10 @@ class CapManagementTest {
 
         val detailChange = checkNotNull(model.management.setPublic(false))
         held.arrived.await()
-        checkNotNull(session.setPublic(library.caps.single(), isPublic = true)).join()
+        val libraryChange = checkNotNull(session.setPublic(library.caps.single(), isPublic = true))
         held.release.complete(Unit)
         detailChange.join()
+        libraryChange.join()
 
         assertTrue(model.cap.isPublic)
         assertTrue(library.caps.single().isPublic)
