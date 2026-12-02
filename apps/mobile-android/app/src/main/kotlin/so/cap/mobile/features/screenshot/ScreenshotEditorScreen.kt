@@ -192,7 +192,7 @@ private fun ScreenshotCanvas(
     modifier: Modifier,
 ) {
     val text = rememberTextMeasurer()
-    val project = model.project
+    val project = model.shown
     val wallpaper =
         (project.background.source as? BackgroundSource.Wallpaper)?.let { source ->
             Wallpaper.of(source.id)?.let { ImageBitmap.imageResource(it.image) }
@@ -252,7 +252,7 @@ private fun ScreenshotCanvas(
                 )
             }
             if (model.tool == ScreenshotEditorModel.Tool.CROP) {
-                val visible = project.visible
+                val visible = model.project.visible
                 val topLeft = geometry.toCanvas(visible.x, visible.y)
                 drawRect(
                     Color.White,

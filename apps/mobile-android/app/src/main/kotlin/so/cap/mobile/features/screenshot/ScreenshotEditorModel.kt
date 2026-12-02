@@ -65,6 +65,9 @@ class ScreenshotEditorModel(
     val project: ScreenshotProject
         get() = draft ?: history.current
 
+    val shown: ScreenshotProject
+        get() = if (gesture is Gesture.Cropping) history.current else project
+
     var tool by mutableStateOf(Tool.ARROW)
         private set
 
@@ -80,7 +83,7 @@ class ScreenshotEditorModel(
     var editingText: String? by mutableStateOf(null)
         private set
 
-    private var gesture: Gesture? = null
+    private var gesture: Gesture? by mutableStateOf(null)
 
     val canUndo: Boolean
         get() = history.canUndo
