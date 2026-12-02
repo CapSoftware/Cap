@@ -466,20 +466,28 @@ impl OverlayWindow {
             };
             let button = div()
                 .id(id)
-                .w(px(BUTTON_WIDTH - 2.))
-                .h(px(BUTTON_HEIGHT - 2.))
-                .mx(px(1.))
-                .my(px(1.))
+                .group(id)
+                .relative()
+                .w(px(BUTTON_WIDTH))
+                .h(px(BUTTON_HEIGHT))
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
                 .pt(px(4.))
-                .rounded(px(8.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(ready, |button| {
-                    button.hover(|style| style.bg(gpui::hsla(0., 0., 1., 0.05)))
+                    button.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(1.))
+                            .w(px(BUTTON_WIDTH - 3.))
+                            .h(px(BUTTON_HEIGHT - 2.))
+                            .rounded(px(11.))
+                            .group_hover(id, |style| style.bg(gpui::hsla(0., 0., 1., 0.05))),
+                    )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.hud_pick(mode, cx);
