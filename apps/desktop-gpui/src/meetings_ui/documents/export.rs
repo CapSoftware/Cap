@@ -279,7 +279,7 @@ mod tests {
         let mine = out.find("## My notes").unwrap();
         let transcript = out.find("## Transcript").unwrap();
         assert!(notes < mine && mine < transcript);
-        assert!(out.contains("**You** [00:00]: Shall we start"));
+        assert!(out.contains("**Me** [00:00]: Shall we start"));
         assert!(out.contains("**Others** [00:05]: Yes, the mockups are ready"));
     }
 
