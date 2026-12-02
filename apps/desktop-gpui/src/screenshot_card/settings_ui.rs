@@ -205,30 +205,31 @@ impl SettingsWindow {
                 .into_any_element(),
             ),
         ];
-        if auto_close {
-            rows.push(self.setting_row(
-                tr::screenshot_card::settings::auto_close_action(),
-                None,
-                self.select(
-                    "screenshot-card-auto-close-action",
-                    auto_close_action_label(prefs.auto_close_action),
-                    MenuKind::ScreenshotCard(CardMenu::AutoCloseAction),
-                    cx,
-                )
-                .into_any_element(),
-            ));
-            rows.push(self.setting_row(
-                tr::screenshot_card::settings::interval(),
-                None,
-                self.select(
-                    "screenshot-card-interval",
-                    interval_label(prefs.auto_close_secs),
-                    MenuKind::ScreenshotCard(CardMenu::Interval),
-                    cx,
-                )
-                .into_any_element(),
-            ));
-        }
+        // Shown either way, greyed out until auto-close is on.
+        rows.push(self.setting_row(
+            tr::screenshot_card::settings::auto_close_action(),
+            None,
+            self.select(
+                "screenshot-card-auto-close-action",
+                auto_close_action_label(prefs.auto_close_action),
+                MenuKind::ScreenshotCard(CardMenu::AutoCloseAction),
+                cx,
+            )
+            .disabled(!auto_close)
+            .into_any_element(),
+        ));
+        rows.push(self.setting_row(
+            tr::screenshot_card::settings::interval(),
+            None,
+            self.select(
+                "screenshot-card-interval",
+                interval_label(prefs.auto_close_secs),
+                MenuKind::ScreenshotCard(CardMenu::Interval),
+                cx,
+            )
+            .disabled(!auto_close)
+            .into_any_element(),
+        ));
         if super::native::drag_supported() {
             rows.push(self.setting_row(
                 tr::screenshot_card::settings::close_after_drag(),
@@ -437,7 +438,18 @@ mod tests {
 
     #[test]
     fn intervals_read_as_seconds_then_minutes() {
-        assert!(interval_label(30).contains("30"));
-        assert!(interval_label(300).contains('5'));
+        assert_eq!(
+            settings::AUTO_CLOSE_INTERVALS.map(interval_label),
+            [
+                "5 seconds",
+                "10 seconds",
+                "15 seconds",
+                "30 seconds",
+                "1 minute",
+                "2 minutes",
+                "5 minutes",
+                "10 minutes",
+            ]
+        );
     }
 }

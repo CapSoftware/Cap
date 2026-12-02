@@ -23,45 +23,57 @@ use crate::{
 
 const RADIUS: f32 = 10.;
 const CORNER_BUTTON: f32 = 24.;
-const CORNER_INSET: f32 = 7.;
+const CORNER_INSET: f32 = 5.;
 const DRAG_THRESHOLD: f32 = 4.;
-const APPEAR: Duration = Duration::from_millis(260);
+const APPEAR: Duration = Duration::from_millis(250);
+const PILL_HEIGHT: f32 = 29.;
+const PILL_GAP: f32 = 8.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuAction {
-    Copy,
-    Save,
     SaveAs,
     Annotate,
     Pin,
     Upload,
-    QuickLook,
+    Preview,
     Reveal,
     Hide,
     Close,
-    CloseAll,
 }
 
-fn menu() -> Vec<Option<(MenuAction, &'static str)>> {
-    let mut rows = vec![
-        Some((MenuAction::Copy, tr::screenshot_card::menu::copy())),
-        Some((MenuAction::Save, tr::screenshot_card::menu::save())),
-        Some((MenuAction::SaveAs, tr::screenshot_card::menu::save_as())),
-        None,
-        Some((MenuAction::Annotate, tr::screenshot_card::menu::open_editor())),
-    ];
+/// The right-click menu, in the order and with the key hints of the market
+/// leader's card, keeping the rows Cap can do.
+fn menu() -> Vec<Option<(MenuAction, &'static str, Option<Key>)>> {
+    let mut rows = vec![Some((
+        MenuAction::Annotate,
+        tr::screenshot_card::menu::open_editor(),
+        Some(Key::Annotate),
+    ))];
     if settings::PIN_AVAILABLE {
-        rows.push(Some((MenuAction::Pin, tr::screenshot_card::menu::pin())));
+        rows.push(Some((MenuAction::Pin, tr::screenshot_card::menu::pin(), None)));
     }
     rows.extend([
-        Some((MenuAction::Upload, tr::screenshot_card::menu::upload())),
-        Some((MenuAction::QuickLook, tr::screenshot_card::menu::quick_look())),
         None,
-        Some((MenuAction::Reveal, reveal_label())),
+        Some((
+            MenuAction::Upload,
+            tr::screenshot_card::menu::upload(),
+            Some(Key::Upload),
+        )),
+        Some((
+            MenuAction::Preview,
+            tr::screenshot_card::menu::quick_look(),
+            Some(Key::QuickLook),
+        )),
+        Some((MenuAction::SaveAs, tr::screenshot_card::menu::save_as(), None)),
         None,
-        Some((MenuAction::Hide, tr::screenshot_card::menu::hide())),
-        Some((MenuAction::Close, tr::screenshot_card::menu::close())),
-        Some((MenuAction::CloseAll, tr::screenshot_card::menu::close_all())),
+        Some((MenuAction::Reveal, reveal_label(), None)),
+        None,
+        Some((MenuAction::Hide, tr::screenshot_card::menu::hide(), None)),
+        Some((
+            MenuAction::Close,
+            tr::screenshot_card::menu::close(),
+            Some(Key::Close),
+        )),
     ]);
     rows
 }
@@ -140,7 +152,7 @@ impl CardView {
         let entries = menu();
         let rows: Vec<MenuRow> = entries
             .iter()
-            .map(|entry| entry.map(|(_, label)| label.to_string()))
+            .map(|entry| entry.map(|(_, label, key)| (label.to_string(), key)))
             .collect();
         #[cfg(windows)]
         let hwnd = native::hwnd(window);
@@ -158,7 +170,7 @@ impl CardView {
             };
             let Some(action) = picked
                 .and_then(|index| entries.get(index).copied().flatten())
-                .map(|(action, _)| action)
+                .map(|(action, _, _)| action)
             else {
                 return;
             };
@@ -170,17 +182,14 @@ impl CardView {
 
     fn menu_action(&mut self, id: u64, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            MenuAction::Copy => self.update_stack(cx, |stack, cx| stack.copy(id, false, cx)),
-            MenuAction::Save => self.save(id, false, window, cx),
             MenuAction::SaveAs => self.save_as(id, window, cx),
             MenuAction::Annotate => self.update_stack(cx, |stack, cx| stack.annotate(id, cx)),
             MenuAction::Pin => self.update_stack(cx, |stack, cx| stack.pin(id, cx)),
             MenuAction::Upload => self.update_stack(cx, |stack, cx| stack.upload(id, cx)),
-            MenuAction::QuickLook => self.update_stack(cx, |stack, cx| stack.quick_look(id, cx)),
+            MenuAction::Preview => self.update_stack(cx, |stack, cx| stack.toggle_preview(id, cx)),
             MenuAction::Reveal => self.update_stack(cx, |stack, cx| stack.reveal(id, cx)),
             MenuAction::Hide => self.update_stack(cx, |stack, cx| stack.set_folded(true, cx)),
             MenuAction::Close => self.update_stack(cx, |stack, cx| stack.close(id, cx)),
-            MenuAction::CloseAll => self.update_stack(cx, |stack, cx| stack.close_all(cx)),
         }
     }
 
@@ -230,16 +239,16 @@ impl CardView {
         let theme = self.theme;
         div()
             .id(id.into())
-            .h(px(24.))
-            .px(px(12.))
+            .h(px(PILL_HEIGHT))
+            .px(px(11.))
             .flex()
             .items_center()
             .justify_center()
             .rounded_full()
             .bg(gpui::white().opacity(0.92))
             .text_color(gpui::black().opacity(0.88))
-            .text_size(px(12.))
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
             .shadow_sm()
             .cursor_pointer()
             .hover(|style| style.bg(gpui::white()))
@@ -266,7 +275,10 @@ impl CardView {
         let id = card.id;
         let group: SharedString = format!("screenshot-card-{id}").into();
         let idle = card.state == CardState::Idle;
-        let shown_hovered = self.model.read(cx).shown_hovered == Some(id);
+        let (shown_hovered, dragging) = {
+            let stack = self.model.read(cx);
+            (stack.shown_hovered == Some(id), stack.dragging == Some(id))
+        };
         let offset = layout::swipe_offset(card.swipe_dx, side);
         let thumbnail = card.sharp.clone().unwrap_or_else(|| card.png.clone());
         let blurred = card.blurred.clone();
@@ -312,7 +324,7 @@ impl CardView {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(6.))
+                    .gap(px(PILL_GAP))
                     .child(self.pill(
                         ("screenshot-card-copy", id),
                         tr::screenshot_card::copy(),
@@ -463,16 +475,22 @@ impl CardView {
             .h(px(height))
             .left(px(offset))
             .rounded(px(RADIUS))
-            .border_1()
-            .border_color(if newest {
-                Hsla::from(self.theme.blue_9).opacity(0.85)
-            } else {
-                gpui::white().opacity(0.14)
+            .map(|this| {
+                if newest {
+                    // The newest card's 2 pt outline.
+                    this.border_2().border_color(gpui::rgb(0x7697de))
+                } else {
+                    this.border_1().border_color(gpui::black().opacity(0.2))
+                }
             })
             .bg(self.theme.gray_12)
             .shadow_lg()
             .cursor_pointer()
-            .opacity(1. - (offset.abs() / (width * 1.2)).min(0.8))
+            .opacity(if dragging {
+                0.5
+            } else {
+                1. - (offset.abs() / (width * 1.2)).min(0.8)
+            })
             .child(image)
             .child(controls)
             .when_some(status, |this, status| this.child(status))
@@ -502,11 +520,12 @@ impl CardView {
                     return;
                 }
                 this.press = None;
-                let Some((file, image)) = this.model.read(cx).drag_file(id) else {
+                let Some((file, image, size)) = this.model.read(cx).drag_file(id) else {
                     return;
                 };
-                if native::begin_file_drag(window, id, &file, &image, (f64::from(width), f64::from(height))) {
+                if native::begin_file_drag(window, id, &file, &image, size) {
                     tracing::info!("screenshot card drag started");
+                    this.update_stack(cx, |stack, cx| stack.drag_started(id, cx));
                 }
             }))
             .on_mouse_down(
@@ -531,41 +550,66 @@ impl CardView {
         if reduce_motion || card.added.elapsed() > APPEAR * 2 {
             return card_element.into_any_element();
         }
+        // In from the screen edge it sits against.
+        let travel = width + layout::EDGE + layout::PADDING;
         let from = match side {
-            settings::Side::Left => -18.,
-            settings::Side::Right => 18.,
+            settings::Side::Left => -travel,
+            settings::Side::Right => travel,
         };
         card_element
             .with_animation(
                 ("screenshot-card-appear", id),
                 Animation::new(APPEAR).with_easing(gpui::ease_out_quint()),
                 move |element, delta| {
-                    element
-                        .opacity(delta)
-                        .left(px(offset + from * (1. - delta)))
+                    element.left(px(offset + from * (1. - delta)))
                 },
             )
             .into_any_element()
     }
 
+    /// The folded stack: a strip at the bottom edge, a frosted look at the
+    /// newest card with a chevron to bring them back.
     fn render_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let newest = self
+            .model
+            .read(cx)
+            .visible_cards()
+            .next()
+            .and_then(|card| card.blurred.clone().or_else(|| card.sharp.clone()));
         div()
             .id("screenshot-card-tab")
+            .relative()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .rounded_t(px(8.))
-            .bg(theme.gray_12)
+            .rounded_t(px(RADIUS))
+            .overflow_hidden()
             .border_1()
-            .border_color(gpui::white().opacity(0.14))
+            .border_color(gpui::black().opacity(0.2))
+            .bg(theme.gray_3)
             .cursor_pointer()
+            .when_some(newest, |this, image| {
+                this.child(
+                    img(image)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui::white().opacity(0.45)),
+            )
             .child(
                 svg()
                     .path("icons/chevron-up.svg")
-                    .size(px(12.))
-                    .text_color(theme.gray_1),
+                    .size(px(18.))
+                    .text_color(gpui::black()),
             )
             .tooltip(move |_, cx| ui::Tooltip::new(&theme, tr::screenshot_card::show_tooltip()).view(cx))
             .on_click(cx.listener(|this, _, _, cx| {

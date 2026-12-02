@@ -33,12 +33,12 @@ const SAVE_BUTTON: &str = "saveButton";
 pub const EXPORT_LOCATION: &str = "exportLocation";
 
 /// The card sizes, smallest first, as card widths in points. The card is
-/// always 160:110, so the middle step is 160 x 110.
-pub const SIZE_STEPS: [f32; 5] = [120., 140., 160., 190., 220.];
+/// always 210:150, so the middle step is 210 x 150.
+pub const SIZE_STEPS: [f32; 5] = [150., 180., 210., 240., 270.];
 pub const DEFAULT_SIZE: usize = 2;
-pub const CARD_ASPECT: f32 = 110. / 160.;
+pub const CARD_ASPECT: f32 = 150. / 210.;
 
-pub const AUTO_CLOSE_INTERVALS: [u32; 6] = [5, 10, 30, 60, 300, 600];
+pub const AUTO_CLOSE_INTERVALS: [u32; 8] = [5, 10, 15, 30, 60, 120, 300, 600];
 pub const DEFAULT_AUTO_CLOSE_SECONDS: u32 = 30;
 
 /// Whether the pin action exists yet. Its checkbox, button and menu item
@@ -627,7 +627,7 @@ mod tests {
         assert_eq!(prefs.side, Side::Left);
         assert!(prefs.follow_active_screen);
         assert_eq!(prefs.size, 2);
-        assert_eq!((prefs.card_width(), prefs.card_height()), (160., 110.));
+        assert_eq!((prefs.card_width(), prefs.card_height()), (210., 150.));
         assert!(!prefs.auto_close);
         assert_eq!(prefs.auto_close_action, AutoCloseAction::SaveAndClose);
         assert_eq!(prefs.auto_close_secs, 30);

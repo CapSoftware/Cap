@@ -1,11 +1,12 @@
 //! What the card needs from the OS that gpui does not offer: a native
-//! right-click menu (the card window is too small to hold an in-window one),
-//! a file drag into other apps that reports how it ended, and Quick Look.
+//! right-click menu (the card window is too small to hold an in-window one)
+//! and a file drag into other apps that reports how it ended.
 
 use std::path::Path;
 
-/// One row of the right-click menu. `None` is a separator.
-pub type MenuRow = Option<String>;
+/// One row of the right-click menu, with the card key it shows as its
+/// shortcut. `None` is a separator.
+pub type MenuRow = Option<(String, Option<super::Key>)>;
 
 /// Shows `rows` at the pointer and returns the picked row's index. Blocks
 /// in the menu's own event loop, so call it with no app state borrowed.
@@ -82,49 +83,6 @@ pub fn drag_supported() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// Toggles a Quick Look preview of `file`. False when Quick Look is not
-/// there, so the caller can open its own preview instead.
-pub fn quick_look(file: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        use std::sync::Mutex;
-        static PREVIEW: Mutex<Option<std::process::Child>> = Mutex::new(None);
-        let mut preview = PREVIEW
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(mut child) = preview.take() {
-            let running = matches!(child.try_wait(), Ok(None));
-            if running {
-                let _ = child.kill();
-                let _ = child.wait();
-                return true;
-            }
-        }
-        match std::process::Command::new("/usr/bin/qlmanage")
-            .arg("-p")
-            .arg(file)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(child) => {
-                *preview = Some(child);
-                true
-            }
-            Err(error) => {
-                tracing::warn!("Quick Look unavailable: {error}");
-                false
-            }
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = file;
-        false
-    }
-}
-
 #[cfg(target_os = "macos")]
 mod mac {
     use std::{
@@ -178,6 +136,22 @@ mod mac {
         }) as *mut AnyObject
     }
 
+    /// The shortcut a row shows. Only shown: the card's keys are held while
+    /// the pointer is over it, not while the menu is up.
+    fn key_equivalent(key: Option<crate::screenshot_card::Key>) -> (&'static str, usize) {
+        use crate::screenshot_card::Key;
+        const COMMAND: usize = 1 << 20;
+        match key {
+            Some(Key::Copy) => ("c", COMMAND),
+            Some(Key::Save) => ("s", COMMAND),
+            Some(Key::Annotate) => ("e", COMMAND),
+            Some(Key::Upload) => ("u", COMMAND),
+            Some(Key::Close) => ("w", COMMAND),
+            Some(Key::QuickLook) => (" ", 0),
+            None => ("", 0),
+        }
+    }
+
     pub fn context_menu(rows: &[MenuRow]) -> Option<usize> {
         let target = menu_target();
         if target.is_null() {
@@ -190,19 +164,21 @@ mod mac {
                 return None;
             }
             let _: () = msg_send![menu, setAutoenablesItems: false];
-            let empty = NSString::from_str("");
             for (index, row) in rows.iter().enumerate() {
                 let item: *mut AnyObject = match row {
                     None => msg_send![class!(NSMenuItem), separatorItem],
-                    Some(title) => {
+                    Some((title, key)) => {
                         let title = NSString::from_str(title);
+                        let (equivalent, mask) = key_equivalent(*key);
+                        let equivalent = NSString::from_str(equivalent);
                         let item: *mut AnyObject = msg_send![class!(NSMenuItem), alloc];
                         let item: *mut AnyObject = msg_send![
                             item,
                             initWithTitle: &*title,
                             action: sel!(capCardMenuPicked:),
-                            keyEquivalent: &*empty
+                            keyEquivalent: &*equivalent
                         ];
+                        let _: () = msg_send![item, setKeyEquivalentModifierMask: mask];
                         let _: () = msg_send![item, setTarget: target];
                         let _: () = msg_send![item, setTag: index as isize];
                         let _: () = msg_send![item, setEnabled: true];
@@ -380,8 +356,12 @@ mod win {
                     None => {
                         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
                     }
-                    Some(title) => {
-                        let wide: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+                    Some((title, key)) => {
+                        let label = match key {
+                            Some(key) => format!("{title}\t{}", key.chips().join("+").replace("ctrl", "Ctrl")),
+                            None => title.clone(),
+                        };
+                        let wide: Vec<u16> = label.encode_utf16().chain(Some(0)).collect();
                         AppendMenuW(menu, MF_STRING, index + 1, wide.as_ptr());
                     }
                 }
