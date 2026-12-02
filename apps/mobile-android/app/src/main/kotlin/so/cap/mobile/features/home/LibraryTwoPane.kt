@@ -79,7 +79,8 @@ fun LibraryDisplay(
     onBack: () -> Unit,
     entryProvider: (NavKey) -> NavEntry<NavKey>,
 ) {
-    if (!twoPane) {
+    val path = CapsPath(backStack)
+    if (!twoPane || path.trailing.any { it is Route.Edit }) {
         NavDisplay(
             backStack = backStack,
             modifier = modifier,
@@ -88,7 +89,6 @@ fun LibraryDisplay(
         )
         return
     }
-    val path = CapsPath(backStack)
     val cap = path.cap
     CompositionLocalProvider(
         LocalCapSelection provides CapSelection(cap?.id) { backStack.selectCap(it) }

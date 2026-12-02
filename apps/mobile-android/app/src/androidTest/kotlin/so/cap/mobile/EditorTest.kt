@@ -9,6 +9,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.percentOffset
 import androidx.compose.ui.test.performClick
@@ -25,6 +26,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -180,6 +182,19 @@ class EditorTest {
 
         compose.onNode(secondClip).assertExists()
         assertEquals(2, editor.timeline.clips.size)
+    }
+
+    @Test
+    fun theEditorCoversTheLibraryInTwoPanes() {
+        val window = app.resources.configuration
+        assumeTrue(window.screenWidthDp >= 600 && window.screenHeightDp >= 480)
+        openEditor()
+
+        compose.onNode(hasText("My Caps") and isHeading()).assertDoesNotExist()
+
+        compose.onNode(hasText("Cancel") and hasClickAction()).performClick()
+        compose.onNode(hasText("My Caps") and isHeading()).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Split")).assertDoesNotExist()
     }
 
     @Test
