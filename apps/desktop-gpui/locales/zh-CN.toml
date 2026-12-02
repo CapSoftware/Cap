@@ -4638,3 +4638,8 @@ yes = "是"
 [documents.transcript_toggle]
 hide = "隐藏转写"
 show = "显示转写"
+
+[main.recent_shots]
+heading = "最近的截图"
+view_all = "查看全部"
+empty = "你的截图会显示在这里。"

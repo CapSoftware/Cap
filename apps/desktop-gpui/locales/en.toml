@@ -4640,3 +4640,8 @@ yes = "yes"
 [documents.transcript_toggle]
 hide = "Hide transcript"
 show = "Show transcript"
+
+[main.recent_shots]
+heading = "Recent screenshots"
+view_all = "View all"
+empty = "Your screenshots will show up here."

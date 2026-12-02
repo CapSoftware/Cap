@@ -4638,3 +4638,8 @@ yes = "sí"
 [documents.transcript_toggle]
 hide = "Ocultar transcripción"
 show = "Mostrar transcripción"
+
+[main.recent_shots]
+heading = "Capturas recientes"
+view_all = "Ver todas"
+empty = "Tus capturas aparecerán aquí."

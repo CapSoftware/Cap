@@ -4638,3 +4638,8 @@ yes = "ja"
 [documents.transcript_toggle]
 hide = "Transkript ausblenden"
 show = "Transkript einblenden"
+
+[main.recent_shots]
+heading = "Letzte Screenshots"
+view_all = "Alle anzeigen"
+empty = "Ihre Screenshots erscheinen hier."

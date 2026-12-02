@@ -85,8 +85,15 @@ fn header_label(slot: usize) -> &'static str {
     }
 }
 const TILE_LABEL_INSET: f32 = 2.;
-/// A tile row: 8px padding each side, the 20px icon, 4px gap, 16px label.
-const TILE_ROW_HEIGHT: f32 = 56.;
+/// A tile row: 1px border and 8px padding each side, the 20px icon, 4px gap
+/// and the 16px label. Rows lay out at their own height; this is only how
+/// far the second row folds.
+const TILE_ROW_HEIGHT: f32 = 58.;
+/// The device block until its first layout: an 18px heading, three 42px rows
+/// and the 8px gaps between them.
+const BASE_CONTROLS_HEIGHT: f32 = 168.;
+/// Screenshot mode shows this many of the newest screenshots.
+const RECENT_SHOTS: usize = 4;
 
 fn remembered_camera(id: &recording::DeviceOrModelID, cameras: &[CameraOption]) -> CameraOption {
     cameras
@@ -1303,6 +1310,11 @@ pub struct MainWindow {
     tile_morph: TileMorph,
     tile_morph_level: f32,
     tile_morph_started: bool,
+    /// The camera, microphone and system audio block's laid-out height, so
+    /// screenshot mode can fold it away and shrink the window by as much.
+    base_controls_height: Rc<Cell<f32>>,
+    recent_shots: Vec<LibraryRow<ScreenshotItem>>,
+    recent_shots_task: Option<Task<()>>,
     pub(crate) devices: DeviceSnapshot,
     camera: Option<CameraOption>,
     camera_id: Option<recording::DeviceOrModelID>,
@@ -1695,6 +1707,9 @@ impl MainWindow {
             },
             tile_morph_level: 0.,
             tile_morph_started: false,
+            base_controls_height: Rc::new(Cell::new(BASE_CONTROLS_HEIGHT)),
+            recent_shots: Vec::new(),
+            recent_shots_task: None,
             devices: DeviceSnapshot::default(),
             camera: None,
             camera_id: None,
@@ -5097,7 +5112,35 @@ impl MainWindow {
                     // meeting is close; it leads so it is never below the fold.
                     .children(self.render_meeting_row(cx))
                     .child(self.render_targets(cx))
-                    .child(self.render_base_controls(cx)),
+                    .when(self.tile_morph_level < 1., |this| {
+                        // Screenshot mode folds the device block away with the
+                        // second tile row; the column's 8px gap goes with it.
+                        let fold = self.tile_morph_level;
+                        let natural = self.base_controls_height.get();
+                        this.child(
+                            div()
+                                .w_full()
+                                .flex_shrink_0()
+                                .when(fold > 0., |this| {
+                                    this.h(px(natural * (1. - fold)))
+                                        .mt(px(-8. * fold))
+                                        .overflow_hidden()
+                                        .opacity(1. - fold)
+                                })
+                                .child(self.render_base_controls(cx)),
+                        )
+                    })
+                    .when(self.tile_morph_level > 0., |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .w_full()
+                                .opacity(self.tile_morph_level)
+                                .child(self.render_recent_shots(cx)),
+                        )
+                    }),
             ),
         }
     }
@@ -8069,9 +8112,7 @@ impl MainWindow {
     }
 
     fn render_targets(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // The window keeps its height in screenshot mode: the one remaining
-        // row grows into the space the second row leaves, so the device rows
-        // below stay where they are.
+        // Screenshot mode folds the second row away.
         let morph = self.tile_morph_level;
         div()
             .flex()
@@ -8092,21 +8133,21 @@ impl MainWindow {
                     [SourceTile::Display, SourceTile::Window, SourceTile::Area],
                     cx,
                 )
-                .h(px(TILE_ROW_HEIGHT + (TILE_ROW_HEIGHT + 8.) * morph)),
             )
             .when(morph < 1., |this| {
                 this.child(
                     div()
                         .mt(px(8. * (1. - morph)))
-                        .h(px(TILE_ROW_HEIGHT * (1. - morph)))
-                        .overflow_hidden()
-                        .opacity(1. - morph)
+                        .when(morph > 0., |this| {
+                            this.h(px(TILE_ROW_HEIGHT * (1. - morph)))
+                                .overflow_hidden()
+                                .opacity(1. - morph)
+                        })
                         .child(
                             self.render_source_row(
                                 [SourceTile::Camera, SourceTile::Audio, SourceTile::Notes],
                                 cx,
-                            )
-                            .h(px(TILE_ROW_HEIGHT)),
+                            ),
                         ),
                 )
             })
@@ -8136,12 +8177,115 @@ impl MainWindow {
             && !self.tile_morph_started;
         self.tile_morph_started = true;
         let animate = !first && !cx.reduce_motion();
+        if self.tile_morph.to != want && want == 1. {
+            self.refresh_recent_shots(window, cx);
+        }
         self.tile_morph.aim(want, now, animate);
         let (level, animating) = self.tile_morph.level(now);
         self.tile_morph_level = level;
         if animating {
             window.request_animation_frame();
         }
+    }
+
+    /// The four newest screenshots for screenshot mode, thumbnails included.
+    fn refresh_recent_shots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recent_shots_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let rows = cx
+                .background_executor()
+                .spawn(async move {
+                    library::list_screenshots_limited(RECENT_SHOTS)
+                        .into_iter()
+                        .map(|item| {
+                            let thumbnail =
+                                item.thumbnail.as_deref().and_then(library::decode_thumbnail);
+                            LibraryRow {
+                                item,
+                                thumbnail,
+                                thumbnail_stale: false,
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                for old in std::mem::replace(&mut this.recent_shots, rows) {
+                    if let Some(image) = old.thumbnail {
+                        let _ = window.drop_image(image);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn render_recent_shots(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .h(px(18.))
+            .px(px(4.))
+            .text_size(px(10.))
+            .line_height(px(14.))
+            .text_color(theme.gray_11)
+            .child(tr::main::recent_shots::heading())
+            .child(
+                div()
+                    .id("recent-shots-all")
+                    .cursor_pointer()
+                    .text_color(theme.blue_11)
+                    .hover(|style| style.opacity(0.8))
+                    .child(tr::main::recent_shots::view_all())
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        if let Some(page) = LibraryKind::Screenshots.settings_page() {
+                            cx.defer(move |cx| app_windows::open_settings(page, cx));
+                        }
+                    })),
+            );
+        let body = if self.recent_shots.is_empty() {
+            div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(theme.gray_10)
+                .child(tr::main::recent_shots::empty())
+                .into_any_element()
+        } else {
+            let mut cards: Vec<gpui::AnyElement> = self
+                .recent_shots
+                .iter()
+                .map(|row| self.render_screenshot_card(row, cx).into_any_element())
+                .collect();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .w_full()
+                .children(cards.chunks_mut(2).map(|pair| {
+                    let mut row = div().flex().flex_row().gap(px(8.)).w_full().items_stretch();
+                    for card in pair.iter_mut() {
+                        row = row.child(std::mem::replace(card, div().into_any_element()));
+                    }
+                    if pair.len() == 1 {
+                        row = row.child(div().flex_1().min_w_0());
+                    }
+                    row
+                }))
+                .into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .gap(px(8.))
+            .w_full()
+            .child(header)
+            .child(body)
     }
 
     /// Screenshot mode cannot use Camera or Audio: put either aside while it
@@ -8347,7 +8491,7 @@ impl MainWindow {
             .min_w_0()
             .flex_col()
             .items_center()
-            .justify_center()
+            .justify_end()
             .gap(px(4.))
             .py(px(8.))
             .px(px(TILE_LABEL_INSET))
@@ -8446,11 +8590,22 @@ impl MainWindow {
 
     /// `BaseControls`: camera, microphone, system audio.
     fn render_base_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let measured = self.base_controls_height.clone();
         div()
+            .relative()
             .flex()
             .flex_col()
             .gap(px(8.))
             .w_full()
+            .flex_shrink_0()
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| measured.set(bounds.size.height.as_f32()),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(
                 div()
                     .flex()
