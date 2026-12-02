@@ -1414,7 +1414,7 @@ impl HistoryView {
                     .border_1()
                     .border_color(rgba(0xffffff1f))
                     .shadow_lg()
-                    .child(svg().path("icons/logo-mark.svg").size(px(48.)))
+                    .child(img("icons/logo-mark.svg").size(px(48.)))
                     .child(
                         div()
                             .text_size(px(13.))
