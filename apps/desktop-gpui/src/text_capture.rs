@@ -250,15 +250,21 @@ fn offer_to_open(link: String, cx: &mut App) {
 
 #[cfg(not(target_os = "macos"))]
 fn ask_to_open(link: &str) -> (bool, bool) {
-    use crate::i18n::tr::text_capture::link;
-    let open = crate::platform::confirm_dialog(link::title(), link, link::open(), link::copy(), false);
+    use crate::i18n::tr;
+    let open = crate::platform::confirm_dialog(
+        tr::text_capture::link::title(),
+        link,
+        tr::text_capture::link::open(),
+        tr::text_capture::link::copy(),
+        false,
+    );
     (open, false)
 }
 
 /// Returns whether to open the link, and whether "Never open links" was ticked.
 #[cfg(target_os = "macos")]
 fn ask_to_open(link: &str) -> (bool, bool) {
-    use crate::i18n::tr::text_capture::link as text;
+    use crate::i18n::tr;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, msg_send};
@@ -268,26 +274,28 @@ fn ask_to_open(link: &str) -> (bool, bool) {
     const NS_ALERT_FIRST_BUTTON_RETURN: isize = 1000;
     const NS_CONTROL_STATE_VALUE_ON: isize = 1;
 
+    let title = NSString::from_str(tr::text_capture::link::title());
+    let open = NSString::from_str(tr::text_capture::link::open());
+    let copy = NSString::from_str(tr::text_capture::link::copy());
+    let never = NSString::from_str(tr::text_capture::link::never());
     unsafe {
         let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
-        let _: () = msg_send![&*alert, setMessageText: &*NSString::from_str(text::title())];
+        let _: () = msg_send![&*alert, setMessageText: &*title];
         let _: () = msg_send![&*alert, setInformativeText: &*NSString::from_str(link)];
         let _: () = msg_send![&*alert, setAlertStyle: NS_ALERT_STYLE_INFORMATIONAL];
-        let _: *mut AnyObject =
-            msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(text::open())];
-        let _: *mut AnyObject =
-            msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(text::copy())];
+        let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*open];
+        let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*copy];
         let _: () = msg_send![&*alert, setShowsSuppressionButton: Bool::YES];
         let suppression: *mut AnyObject = msg_send![&*alert, suppressionButton];
         if !suppression.is_null() {
-            let _: () = msg_send![suppression, setTitle: &*NSString::from_str(text::never())];
+            let _: () = msg_send![suppression, setTitle: &*never];
         }
         let response: isize = msg_send![&*alert, runModal];
-        let never = !suppression.is_null() && {
+        let ticked = !suppression.is_null() && {
             let state: isize = msg_send![suppression, state];
             state == NS_CONTROL_STATE_VALUE_ON
         };
-        (response == NS_ALERT_FIRST_BUTTON_RETURN, never)
+        (response == NS_ALERT_FIRST_BUTTON_RETURN, ticked)
     }
 }
 
