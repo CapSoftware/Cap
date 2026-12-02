@@ -6,10 +6,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.work.Data
 import androidx.work.WorkInfo
+import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -19,9 +22,11 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.CapId
+import so.cap.kit.CredentialSnapshot
 import so.cap.kit.PendingUpload
 import so.cap.kit.UploadPhase as ServerPhase
 import so.cap.kit.UploadRequest
@@ -72,24 +77,140 @@ class UploadJob(val fileName: String) {
             }
 }
 
+class UploadQueue(private val scope: CoroutineScope, vault: CredentialVault) {
+    private val tasks = mutableMapOf<UploadJob, Job>()
+    private val watches = mutableMapOf<String, Pair<Job, () -> Unit>>()
+    private var userId: String? = null
+
+    val jobs = mutableStateListOf<UploadJob>()
+
+    init {
+        vault.observe(::credentialsChanged)
+    }
+
+    fun switchTo(userId: String): Boolean =
+        synchronized(watches) {
+            if (this.userId == userId) return false
+            this.userId = userId
+            true
+        }
+
+    fun launch(job: UploadJob, work: suspend () -> Unit) {
+        jobs += job
+        val task =
+            scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    work()
+                } finally {
+                    synchronized(watches) { tasks.remove(job) }
+                }
+            }
+        synchronized(watches) { tasks[job] = task }
+        task.start()
+    }
+
+    fun watch(capId: String, onEnd: () -> Unit, work: suspend () -> Unit): Job {
+        lateinit var task: Job
+        task =
+            scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    work()
+                } finally {
+                    synchronized(watches) {
+                        if (watches[capId]?.first === task) watches.remove(capId)
+                    }
+                }
+            }
+        synchronized(watches) { watches.put(capId, task to onEnd) }?.first?.cancel()
+        task.start()
+        return task
+    }
+
+    private fun credentialsChanged(credentials: CredentialSnapshot?) {
+        val preparing: List<Job>
+        val ended: List<Pair<Job, () -> Unit>>
+        synchronized(watches) {
+            if (credentials?.userId == userId) return
+            userId = null
+            preparing = tasks.values.toList()
+            tasks.clear()
+            ended = watches.values.toList()
+            watches.clear()
+        }
+        jobs.clear()
+        preparing.forEach { it.cancel() }
+        for ((task, onEnd) in ended) {
+            task.cancel()
+            onEnd()
+        }
+    }
+}
+
+suspend fun watchLoomImport(
+    api: CapApi,
+    capId: String,
+    progress: (Double) -> Unit,
+    imported: () -> Unit,
+    failed: () -> Unit,
+    stopped: () -> Unit,
+) {
+    var wait = 5.seconds
+    repeat(LOOM_IMPORT_CHECKS) {
+        delay(wait)
+        wait = minOf(wait + 3.seconds, 20.seconds)
+        val status =
+            try {
+                api.capStatuses(listOf(capId)).firstOrNull { it.id == capId }
+            } catch (_: CapApiException) {
+                null
+            } ?: return@repeat
+        val upload = status.upload
+        if (upload == null || upload.phase == ServerPhase.COMPLETE) {
+            imported()
+            return
+        }
+        if (upload.phase == ServerPhase.ERROR) {
+            failed()
+            return
+        }
+        progress(upload.fractionCompleted)
+    }
+    stopped()
+}
+
+private const val LOOM_IMPORT_CHECKS = 120
+
+enum class RestoredUpload {
+    Follow,
+    Finish,
+    Fail,
+}
+
+fun restoredUpload(record: PendingUpload, hasWork: Boolean): RestoredUpload =
+    when {
+        hasWork -> RestoredUpload.Follow
+        record.state == PendingUpload.State.UPLOADED -> RestoredUpload.Finish
+        else -> RestoredUpload.Fail
+    }
+
 class UploadCenter(private val services: AppServices, context: Context) {
     private val resolver = context.contentResolver
     private val notifications = UploadNotifications(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val tasks = mutableMapOf<UploadJob, Job>()
-    private var session: SessionModel? = null
+    private val queue = UploadQueue(scope, services.vault)
+    private var attached: SessionModel? = null
+    private val session: SessionModel?
+        get() = attached?.takeIf { it.credentials == services.vault.credentials }
 
-    val jobs = mutableStateListOf<UploadJob>()
+    val jobs: SnapshotStateList<UploadJob>
+        get() = queue.jobs
 
     val visibleJob: UploadJob?
         get() = jobs.lastOrNull { it.isActive } ?: jobs.lastOrNull()
 
     fun attach(session: SessionModel) {
         val userId = session.credentials.userId
-        if (this.session?.credentials?.userId != userId) {
-            tasks.values.forEach { it.cancel() }
-            tasks.clear()
-            jobs.clear()
+        if (queue.switchTo(userId)) {
             for (record in services.pendingUploads.records.filter { it.userId == userId }) {
                 val job = UploadJob(record.title)
                 job.capId = record.capId
@@ -101,10 +222,10 @@ class UploadCenter(private val services: AppServices, context: Context) {
                         UploadPhase.Uploading(0.0)
                     }
                 jobs += job
-                follow(job, record.capId)
+                restore(job, record)
             }
         }
-        this.session = session
+        attached = session
     }
 
     fun dismiss(job: UploadJob) {
@@ -114,18 +235,23 @@ class UploadCenter(private val services: AppServices, context: Context) {
     fun enqueue(uri: Uri, source: UploadSource, folderId: String?) {
         val session = session ?: return
         val name =
-            when (source) {
-                UploadSource.Photos ->
-                    if (resolver.getType(uri).orEmpty().startsWith("image/")) {
-                        "Photo"
-                    } else {
-                        "Video from Photos"
+            try {
+                readPicked {
+                    when (source) {
+                        UploadSource.Photos ->
+                            if (resolver.getType(uri).orEmpty().startsWith("image/")) {
+                                "Photo"
+                            } else {
+                                "Video from Photos"
+                            }
+                        UploadSource.Files -> displayName(resolver, uri) ?: "Video"
                     }
-                UploadSource.Files -> displayName(resolver, uri) ?: "Video"
+                }
+            } catch (_: UploadPreparationException) {
+                "Video"
             }
         val job = UploadJob(name)
-        jobs += job
-        tasks[job] = scope.launch { run(job, session, uri, folderId) }
+        queue.launch(job) { run(job, session, uri, folderId) }
     }
 
     private suspend fun run(job: UploadJob, session: SessionModel, uri: Uri, folderId: String?) {
@@ -185,8 +311,9 @@ class UploadCenter(private val services: AppServices, context: Context) {
             job.phase = UploadPhase.Failed(error.message ?: FAILED)
         } catch (error: CapApiException) {
             job.phase = UploadPhase.Failed(error.error.description)
+        } catch (_: IOException) {
+            job.phase = UploadPhase.Failed(NOT_SAVED)
         } finally {
-            tasks.remove(job)
             if (!handedOff) prepared?.file?.delete()
         }
     }
@@ -202,28 +329,44 @@ class UploadCenter(private val services: AppServices, context: Context) {
 
     private fun trackImport(capId: String) {
         notifications.importing(capId, fraction = null)
+        queue.watch(capId, onEnd = { notifications.cancel(capId) }) {
+            watchLoomImport(
+                services.api,
+                capId,
+                progress = { notifications.importing(capId, it) },
+                imported = { notifications.imported(capId) },
+                failed = { notifications.importFailed(capId) },
+                stopped = { notifications.cancel(capId) },
+            )
+        }
+    }
+
+    private fun restore(job: UploadJob, record: PendingUpload) {
         scope.launch {
-            var wait = 5.seconds
-            repeat(IMPORT_CHECKS) {
-                delay(wait)
-                wait = minOf(wait + 3.seconds, 20.seconds)
-                val status =
+            val hasWork =
+                services.workManager
+                    .getWorkInfosForUniqueWorkFlow(UploadWorker.workName(record.capId))
+                    .first()
+                    .isNotEmpty()
+            when (restoredUpload(record, hasWork)) {
+                RestoredUpload.Follow -> Unit
+                RestoredUpload.Finish ->
+                    UploadWorker.start(
+                        services.workManager,
+                        record,
+                        fileName = record.title,
+                        contentType = "",
+                        target = null,
+                    )
+                RestoredUpload.Fail -> {
                     try {
-                        services.api.capStatuses(listOf(capId)).firstOrNull { it.id == capId }
-                    } catch (_: CapApiException) {
-                        null
-                    } ?: return@repeat
-                val upload = status.upload
-                if (upload == null || upload.phase == ServerPhase.COMPLETE) {
-                    notifications.imported(capId)
+                        services.pendingUploads.remove(record.capId)
+                    } catch (_: IOException) {}
+                    job.phase = UploadPhase.Failed(INTERRUPTED)
                     return@launch
                 }
-                if (upload.phase == ServerPhase.ERROR) {
-                    notifications.importFailed(capId)
-                    return@launch
-                }
-                notifications.importing(capId, upload.fractionCompleted)
             }
+            follow(job, record.capId)
         }
     }
 
@@ -269,6 +412,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
 
     private companion object {
         const val FAILED = "The upload failed. Try again."
-        const val IMPORT_CHECKS = 120
+        const val INTERRUPTED = "The upload stopped before it could start. Try again."
+        const val NOT_SAVED = "Cap couldn't save the upload on this device. Try again."
     }
 }

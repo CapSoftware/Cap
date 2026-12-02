@@ -99,14 +99,21 @@ class CredentialStore(
 
 class CredentialVault(private val store: CredentialStore) {
     private var current: CredentialSnapshot? = store.load()
+    private val observers = mutableListOf<(CredentialSnapshot?) -> Unit>()
 
     val credentials: CredentialSnapshot?
         @Synchronized get() = current
 
     @Synchronized
+    fun observe(observer: (CredentialSnapshot?) -> Unit) {
+        observers += observer
+    }
+
+    @Synchronized
     fun replace(credentials: CredentialSnapshot) {
         store.save(credentials)
         current = credentials
+        observers.forEach { it(credentials) }
     }
 
     @Synchronized
@@ -114,6 +121,7 @@ class CredentialVault(private val store: CredentialStore) {
         if (ifMatching != null && current != ifMatching) return false
         current = null
         store.delete()
+        observers.forEach { it(null) }
         return true
     }
 }

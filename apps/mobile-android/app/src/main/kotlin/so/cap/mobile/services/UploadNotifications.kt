@@ -115,6 +115,8 @@ class UploadNotifications(private val context: Context) {
                 }
             )
 
+    fun cancel(capId: String) = manager.cancel(capId, ID)
+
     private fun post(capId: String, notification: Notification) {
         if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&

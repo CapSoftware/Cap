@@ -40,6 +40,15 @@ fun uploadFileName(suggested: String?, extension: String, fallback: String): Str
     return "${if (base.isEmpty()) fallback else base.take(120)}.$extension"
 }
 
+fun <T> readPicked(read: () -> T): T =
+    try {
+        read()
+    } catch (_: SecurityException) {
+        throw UploadPreparationException(UploadPreparationException.UNREADABLE)
+    } catch (_: IllegalArgumentException) {
+        throw UploadPreparationException(UploadPreparationException.UNREADABLE)
+    }
+
 fun displayName(resolver: ContentResolver, uri: Uri): String? =
     if (uri.scheme == ContentResolver.SCHEME_FILE) {
         uri.lastPathSegment?.substringBeforeLast('.')
@@ -50,14 +59,14 @@ fun displayName(resolver: ContentResolver, uri: Uri): String? =
     }
 
 class MediaProbe(private val resolver: ContentResolver, private val staging: File) {
-    fun prepare(uri: Uri): PreparedUpload {
+    fun prepare(uri: Uri): PreparedUpload = readPicked {
         val type =
             resolver.getType(uri)
                 ?: MimeTypeMap.getSingleton()
                     .getMimeTypeFromExtension(MimeTypeMap.getFileExtensionFromUrl(uri.toString()))
                     .orEmpty()
         val name = displayName(resolver, uri)
-        return when {
+        when {
             type.startsWith("image/") -> prepareImage(uri, name)
             type.startsWith("video/") -> prepareVideo(uri, name, type)
             else -> throw UploadPreparationException(UploadPreparationException.UNSUPPORTED)

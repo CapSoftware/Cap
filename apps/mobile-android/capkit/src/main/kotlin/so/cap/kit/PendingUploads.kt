@@ -98,10 +98,11 @@ class PendingUploads(val directory: File) {
 
     private fun save(change: (MutableMap<String, PendingUpload>) -> Unit) {
         synchronized(saved) {
-            change(saved)
-            try {
-                store.writeAtomically(CapJson.json.encodeToString(saved.toMap()).toByteArray())
-            } catch (_: IOException) {}
+            val next = LinkedHashMap(saved)
+            change(next)
+            store.writeAtomically(CapJson.json.encodeToString(next.toMap()).toByteArray())
+            saved.clear()
+            saved.putAll(next)
         }
     }
 
