@@ -677,19 +677,31 @@ fn copy_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     if metadata.is_dir() {
         std::fs::create_dir(to)?;
-        for entry in std::fs::read_dir(from)? {
-            let entry = entry?;
-            copy_exclusive(&entry.path(), &to.join(entry.file_name()))?;
+        let copied = (|| -> std::io::Result<()> {
+            for entry in std::fs::read_dir(from)? {
+                let entry = entry?;
+                copy_exclusive(&entry.path(), &to.join(entry.file_name()))?;
+            }
+            std::fs::set_permissions(to, metadata.permissions())
+        })();
+        if copied.is_err() {
+            // Only `to` was created here, so a half copy never stays behind
+            // looking complete.
+            let _ = std::fs::remove_dir_all(to);
         }
-        return Ok(());
+        return copied;
     }
     let mut source = std::fs::File::open(from)?;
     let mut target = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(to)?;
-    std::io::copy(&mut source, &mut target)?;
-    target.set_permissions(metadata.permissions())
+    let copied = std::io::copy(&mut source, &mut target)
+        .and_then(|_| target.set_permissions(metadata.permissions()));
+    if copied.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    copied
 }
 
 #[cfg(target_os = "macos")]
@@ -702,8 +714,9 @@ fn dirs_desktop() -> Option<PathBuf> {
 
 #[cfg(any(target_os = "macos", test))]
 pub fn unique_destination(folder: &Path, name: &Path) -> PathBuf {
+    let taken = |path: &Path| std::fs::symlink_metadata(path).is_ok();
     let first = folder.join(name);
-    if !first.exists() {
+    if !taken(&first) {
         return first;
     }
     let stem = name
@@ -716,7 +729,7 @@ pub fn unique_destination(folder: &Path, name: &Path) -> PathBuf {
         .unwrap_or_default();
     (2..)
         .map(|n| folder.join(format!("{stem} {n}{extension}")))
-        .find(|candidate| !candidate.exists())
+        .find(|candidate| !taken(candidate))
         .unwrap_or(first)
 }
 
@@ -767,6 +780,33 @@ mod tests {
 
         let error = copy_exclusive(&from, &to).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_copies_keep_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("modes");
+        let from = root.join("private");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::set_permissions(&from, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let to = root.join("copy");
+        copy_exclusive(&from, &to).unwrap();
+        let mode = std::fs::metadata(&to).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_counts_as_taken() {
+        let root = scratch("dangling");
+        std::os::unix::fs::symlink(root.join("gone"), root.join("a.png")).unwrap();
+        assert_eq!(
+            unique_destination(&root, Path::new("a.png")),
+            root.join("a 2.png")
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
