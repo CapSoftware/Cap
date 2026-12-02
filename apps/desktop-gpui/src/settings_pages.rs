@@ -8473,6 +8473,14 @@ mod tests {
                     assert!(
                         settings.shortcuts_capture_key(&gpui::Keystroke::parse(key).unwrap(), cx)
                     );
+                    if key == "ctrl-s" {
+                        assert!(
+                            settings.shortcuts_capture_key(
+                                &gpui::Keystroke::parse("enter").unwrap(),
+                                cx
+                            )
+                        );
+                    }
                     assert_eq!(store::hotkeys_raw(), original);
                     assert_eq!(settings.pages.hotkeys, original, "{key}");
                     assert!(settings.pages.shortcut_saved.is_none());
@@ -8485,6 +8493,9 @@ mod tests {
                 std::fs::remove_dir(path.with_extension("gpui-tmp")).unwrap();
                 settings.shortcuts_start_listening("screenshotArea", window, cx);
                 settings.shortcuts_capture_key(&gpui::Keystroke::parse("ctrl-s").unwrap(), cx);
+                assert!(
+                    settings.shortcuts_capture_key(&gpui::Keystroke::parse("enter").unwrap(), cx)
+                );
                 assert_eq!(settings.pages.hotkeys, store::hotkeys_raw());
                 assert!(!settings.pages.hotkeys.contains_key("stopRecording"));
                 assert_eq!(
