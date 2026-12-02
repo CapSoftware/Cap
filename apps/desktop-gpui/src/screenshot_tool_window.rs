@@ -76,22 +76,32 @@ pub struct ScreenshotToolWindow {
     /// Whether a passing Done takes ⇧⌘3 and ⇧⌘4. The settings notice opens
     /// the steps only to turn the macOS keys off, so it leaves bindings be.
     assigns: bool,
-    closed: Option<flume::Sender<()>>,
+    /// One sender per caller waiting on this window; dropped when it goes.
+    closed: Vec<flume::Sender<()>>,
 }
 
 /// Open the window on `page`, or bring an open one forward. The task ends
 /// when the flow is over, so a caller can re-read the shortcuts.
 pub fn open(page: Page, assigns: bool, cx: &mut App) -> Task<()> {
-    if let Some(handle) = cx.try_global::<ToolWindow>().and_then(|tool| tool.0) {
-        if handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-        {
-            cx.activate(true);
-            return Task::ready(());
-        }
-    }
     let (closed, on_close) = flume::bounded::<()>(1);
+    // An open window takes on the stronger request: the setup flow assigns
+    // even if the window was opened only to show the steps.
+    if let Some(handle) = cx.try_global::<ToolWindow>().and_then(|tool| tool.0)
+        && handle
+            .update(cx, |view, window, cx| {
+                view.assigns |= assigns;
+                view.closed.push(closed.clone());
+                window.activate_window();
+                cx.notify();
+            })
+            .is_ok()
+    {
+        drop(closed);
+        cx.activate(true);
+        return cx.spawn(async move |_| {
+            let _ = on_close.recv_async().await;
+        });
+    }
     let bounds = Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
     let handle = cx.open_window(
         WindowOptions {
@@ -169,7 +179,7 @@ impl ScreenshotToolWindow {
             focus: cx.focus_handle(),
             checking: false,
             assigns,
-            closed: Some(closed),
+            closed: vec![closed],
         }
     }
 
@@ -177,7 +187,7 @@ impl ScreenshotToolWindow {
         if cx.has_global::<ToolWindow>() {
             cx.global_mut::<ToolWindow>().0 = None;
         }
-        self.closed.take();
+        self.closed.clear();
         window.remove_window();
     }
 
@@ -202,7 +212,7 @@ impl ScreenshotToolWindow {
                 this.checking = false;
                 match next {
                     screenshot_shortcuts::AfterCheck::TakeKeys => {
-                        let closed = this.closed.take();
+                        let closed = std::mem::take(&mut this.closed);
                         if !(this.assigns && screenshot_shortcuts::assign_system_defaults(cx)) {
                             this.close(window, cx);
                             drop(closed);

@@ -30,7 +30,9 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
         return;
     }
     tracing::info!(kind = target.kind_str(), "taking a screenshot");
-    let after = crate::screenshot_entry::take_armed();
+    let (after, armed_for) = crate::screenshot_entry::take_armed();
+    #[cfg(not(target_os = "linux"))]
+    let _ = armed_for;
 
     #[cfg(target_os = "linux")]
     if cap_recording::screenshot::uses_wayland_portal()
@@ -55,7 +57,7 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
             }
             // The picker is still up, so the user can try again.
             Err(error) => {
-                crate::screenshot_entry::rearm(after);
+                crate::screenshot_entry::rearm(after, armed_for);
                 tracing::error!("screenshot capture failed: {error:#}")
             }
         })

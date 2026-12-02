@@ -443,25 +443,34 @@ pub fn run(action: ShotAction, cx: &mut App) {
 /// The choice a "Capture Area & ..." shortcut armed for the picker it
 /// opened. The capture that starts takes it and carries it to its own
 /// finish, so a second capture can never take or clear another's choice;
-/// closing the picker without a capture drops it.
-static ARMED: Mutex<Option<AfterCapture>> = Mutex::new(None);
+/// closing the picker without a capture drops it. The generation moves on
+/// every arm and every close, so a late reply can tell its picker is gone.
+static ARMED: Mutex<(Option<AfterCapture>, u64)> = Mutex::new((None, 0));
 
 fn set_armed(after: Option<AfterCapture>) {
     if let Ok(mut slot) = ARMED.lock() {
-        *slot = after;
+        *slot = (after, slot.1.wrapping_add(1));
     }
 }
 
-pub fn take_armed() -> Option<AfterCapture> {
-    ARMED.lock().ok().and_then(|mut slot| slot.take())
+/// This capture's choice, if one was armed, and the picker it belongs to.
+pub fn take_armed() -> (Option<AfterCapture>, u64) {
+    ARMED
+        .lock()
+        .map(|mut slot| (slot.0.take(), slot.1))
+        .unwrap_or((None, 0))
 }
 
 /// A capture that could not start (a refused permission, with the picker
-/// still up) gives its choice back for the retry.
+/// still up) gives its choice back for the retry, unless that picker has
+/// since closed or another shortcut armed a new one.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub fn rearm(after: Option<AfterCapture>) {
-    if after.is_some() {
-        set_armed(after);
+pub fn rearm(after: Option<AfterCapture>, generation: u64) {
+    if let Ok(mut slot) = ARMED.lock()
+        && slot.1 == generation
+        && slot.0.is_none()
+    {
+        slot.0 = after;
     }
 }
 
@@ -615,21 +624,39 @@ mod tests {
     fn an_armed_choice_goes_to_one_capture_only() {
         set_armed(Some(AfterCapture::Copy));
         picker_closed();
-        assert_eq!(take_armed(), None, "a cancelled picker leaves nothing");
+        assert_eq!(take_armed().0, None, "a cancelled picker leaves nothing");
 
         set_armed(Some(AfterCapture::Save));
-        let first = take_armed();
+        let (first, _) = take_armed();
         assert_eq!(first, Some(AfterCapture::Save));
-        assert_eq!(take_armed(), None, "a second capture gets no choice");
+        assert_eq!(take_armed().0, None, "a second capture gets no choice");
         picker_closed();
         assert_eq!(first, Some(AfterCapture::Save), "the first keeps its own");
 
         set_armed(Some(AfterCapture::Annotate));
-        let refused = take_armed();
-        rearm(refused);
-        assert_eq!(take_armed(), Some(AfterCapture::Annotate), "a retry gets it back");
-        rearm(None);
-        assert_eq!(take_armed(), None);
+        let (refused, generation) = take_armed();
+        rearm(refused, generation);
+        assert_eq!(
+            take_armed().0,
+            Some(AfterCapture::Annotate),
+            "a retry gets it back"
+        );
+
+        set_armed(Some(AfterCapture::Copy));
+        let (late, generation) = take_armed();
+        picker_closed();
+        rearm(late, generation);
+        assert_eq!(take_armed().0, None, "a late reply after a close restores nothing");
+
+        set_armed(Some(AfterCapture::Copy));
+        let (late, generation) = take_armed();
+        set_armed(Some(AfterCapture::Save));
+        rearm(late, generation);
+        assert_eq!(
+            take_armed().0,
+            Some(AfterCapture::Save),
+            "a late reply never replaces a newer choice"
+        );
     }
 
     #[test]
