@@ -148,6 +148,8 @@ pub(crate) struct Stack {
     display: Option<scap_targets::Display>,
     /// How many cards fit on the screen the window last opened on.
     limit: usize,
+    /// Debug harness: draw this card as if the pointer were over it.
+    pub shown_hovered: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -216,6 +218,106 @@ pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
             stack.upload(id, cx);
         }
     });
+    #[cfg(debug_assertions)]
+    run_auto_actions(model, cx);
+}
+
+/// `CAP_GPUI_AUTO_SCREENSHOT_CARD=hover,key:copy,close,restore,...`: drive the
+/// newest card after a capture, one step a second, so real-app tests can
+/// prove each action without synthetic clicks (unprivileged sessions drop
+/// them). Steps: `hover`, `unhover`, `copy`, `save`, `save_as:<path>`,
+/// `upload`, `annotate`, `close`, `close_all`, `restore`, `fold`, `unfold`,
+/// `quick_look`, `key:<copy|save|annotate|upload|close|quick_look>` (through
+/// the held keys, as a press would arrive), `drag_end`, `drag_end_keep`.
+#[cfg(debug_assertions)]
+fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    let Ok(spec) = std::env::var("CAP_GPUI_AUTO_SCREENSHOT_CARD") else {
+        return;
+    };
+    if STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let steps: Vec<String> = spec
+        .split(',')
+        .map(|step| step.trim().to_string())
+        .filter(|step| !step.is_empty())
+        .collect();
+    cx.spawn(async move |cx| {
+        for step in steps {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            tracing::info!(step = %step, "screenshot card auto action");
+            cx.update(|cx| {
+                let newest = model.read(cx).visible_cards().next().map(|card| card.id);
+                let key = |name: &str| match name {
+                    "copy" => Some(Key::Copy),
+                    "save" => Some(Key::Save),
+                    "annotate" => Some(Key::Annotate),
+                    "upload" => Some(Key::Upload),
+                    "close" => Some(Key::Close),
+                    "quick_look" => Some(Key::QuickLook),
+                    _ => None,
+                };
+                match (step.as_str(), newest) {
+                    ("restore", _) => restore_last(cx),
+                    ("unfold", _) => model.update(cx, |stack, cx| stack.set_folded(false, cx)),
+                    ("hover", Some(id)) => model.update(cx, |stack, cx| {
+                        stack.set_hovered(id, true, cx);
+                        stack.shown_hovered = Some(id);
+                        cx.notify();
+                    }),
+                    ("unhover", Some(id)) => model.update(cx, |stack, cx| {
+                        stack.set_hovered(id, false, cx);
+                        stack.shown_hovered = None;
+                        cx.notify();
+                    }),
+                    ("copy", Some(id)) => model.update(cx, |stack, cx| stack.copy(id, false, cx)),
+                    ("save", Some(id)) => model.update(cx, |stack, cx| {
+                        stack.save_to_export_location(id, Then::Close, cx)
+                    }),
+                    ("upload", Some(id)) => model.update(cx, |stack, cx| stack.upload(id, cx)),
+                    ("annotate", Some(id)) => model.update(cx, |stack, cx| stack.annotate(id, cx)),
+                    ("close", Some(id)) => model.update(cx, |stack, cx| stack.close(id, cx)),
+                    ("close_all", Some(_)) => model.update(cx, |stack, cx| stack.close_all(cx)),
+                    ("fold", Some(_)) => model.update(cx, |stack, cx| stack.set_folded(true, cx)),
+                    ("quick_look", Some(id)) => {
+                        model.update(cx, |stack, cx| stack.quick_look(id, cx))
+                    }
+                    ("drag_end", Some(id)) | ("drag_end_keep", Some(id)) => {
+                        let keep = step == "drag_end_keep";
+                        model.update(cx, |stack, cx| {
+                            stack.drag_ended(
+                                native::DragEnded {
+                                    card: id,
+                                    dropped: true,
+                                    keep,
+                                },
+                                cx,
+                            )
+                        });
+                    }
+                    (step, Some(id)) if step.starts_with("save_as:") => {
+                        let file = PathBuf::from(&step["save_as:".len()..]);
+                        model.update(cx, |stack, cx| stack.save_to_file(id, file, cx));
+                    }
+                    (step, Some(_)) if step.starts_with("key:") => {
+                        match key(&step["key:".len()..]) {
+                            Some(key) => {
+                                let held = hotkey_event(key.hotkey().id(), true, cx);
+                                hotkey_event(key.hotkey().id(), false, cx);
+                                tracing::info!(?key, held, "screenshot card key step");
+                            }
+                            None => tracing::warn!(step, "unknown card key"),
+                        }
+                    }
+                    (step, None) => tracing::warn!(step, "no screenshot card for this step"),
+                    (step, _) => tracing::warn!(step, "unknown screenshot card step"),
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 /// Brings back the most recently closed card. Tray, shortcut and the card's

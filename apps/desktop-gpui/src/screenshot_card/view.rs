@@ -266,6 +266,7 @@ impl CardView {
         let id = card.id;
         let group: SharedString = format!("screenshot-card-{id}").into();
         let idle = card.state == CardState::Idle;
+        let shown_hovered = self.model.read(cx).shown_hovered == Some(id);
         let offset = layout::swipe_offset(card.swipe_dx, side);
         let thumbnail = card.sharp.clone().unwrap_or_else(|| card.png.clone());
         let blurred = card.blurred.clone();
@@ -282,7 +283,7 @@ impl CardView {
             .inset_0()
             .rounded(px(RADIUS))
             .overflow_hidden()
-            .opacity(0.)
+            .opacity(if shown_hovered && idle { 1. } else { 0. })
             .when(idle, |this| {
                 this.group_hover(group.clone(), |style| style.opacity(1.))
             })
