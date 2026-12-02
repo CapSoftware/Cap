@@ -19,6 +19,15 @@ class ZoomDetector {
         val extent: Double
             get() = max(right - left, bottom - top)
 
+        val fit: Double
+            get() = 1 / (extent + MARGIN)
+
+        fun near(other: Region) =
+            other.left - right <= NEAR &&
+                left - other.right <= NEAR &&
+                other.top - bottom <= NEAR &&
+                top - other.bottom <= NEAR
+
         fun union(other: Region) =
             Region(
                 min(left, other.left),
@@ -33,14 +42,29 @@ class ZoomDetector {
         val to: Double
     }
 
-    private class Activity(override val from: Double, override val to: Double, val region: Region) :
-        Change
+    private class Activity(
+        override val from: Double,
+        override val to: Double,
+        val regions: List<Region>,
+    ) : Change
 
     private class Break(override val from: Double, override val to: Double) : Change
 
-    private class Cluster(val first: Activity, var last: Activity, var region: Region) {
+    private class Cluster(
+        val floor: Double,
+        val first: Activity,
+        var last: Activity,
+        var region: Region,
+    ) {
         var count = 1
     }
+
+    private data class Candidate(
+        val count: Int,
+        val region: Region,
+        val start: Double,
+        val end: Double,
+    )
 
     private var previous: LumaFrame? = null
     private var pending: LumaFrame? = null
@@ -76,58 +100,88 @@ class ZoomDetector {
         val all =
             changes +
                 listOfNotNull(after?.let { before?.let { compare(settled, it, after, null) } })
-        val found = mutableListOf<ZoomSegment>()
+        val candidates = mutableListOf<Candidate>()
+        val open = mutableListOf<Cluster>()
         var floor = 0.0
-        var cluster: Cluster? = null
-        fun close(limit: Double) {
-            val closing = cluster ?: return
-            cluster = null
+        fun close(closing: Cluster, limit: Double) {
             val active = closing.last.to - closing.first.from
             val rate = (closing.count - 1) / (closing.last.to - closing.first.to)
             if (active < MIN_ACTIVITY || closing.count < 2 || rate < MIN_RATE) return
             val region = closing.region
-            val fit = 1 / (region.extent + MARGIN)
-            if (region.extent < MIN_EXTENT || fit < MIN_AMOUNT) return
-            val start = maxOf(floor, found.lastOrNull()?.end ?: 0.0, closing.first.from - LEAD)
+            if (region.extent < MIN_EXTENT || region.fit < MIN_AMOUNT) return
+            val start = maxOf(closing.floor, closing.first.from - LEAD)
             val end = minOf(limit, duration, closing.last.to + HOLD)
-            if (end - start < MIN_LENGTH) return
-            found +=
-                ZoomSegment(
-                    start = start,
-                    end = end,
-                    amount = (fit.coerceAtMost(MAX_AMOUNT) * 10).roundToInt() / 10.0,
-                    x = (region.left + region.right) / 2,
-                    y = (region.top + region.bottom) / 2,
-                    suggested = true,
-                )
+            if (end - start >= MIN_LENGTH)
+                candidates += Candidate(closing.count, region, start, end)
         }
         for (change in all) {
             when (change) {
                 is Break -> {
-                    close(change.from)
+                    open.forEach { close(it, change.from) }
+                    open.clear()
                     floor = change.to
                 }
                 is Activity -> {
-                    val current = cluster
-                    val joined = current?.region?.union(change.region)
-                    if (
-                        current != null &&
-                            joined != null &&
-                            change.from - current.last.to <= MERGE_GAP &&
-                            joined.extent <= MAX_EXTENT
-                    ) {
-                        current.last = change
-                        current.region = joined
-                        current.count++
-                    } else {
-                        close(change.from)
-                        cluster = Cluster(change, change, change.region)
+                    val stale = open.filter { change.from - it.last.to > MERGE_GAP }
+                    stale.forEach { close(it, duration) }
+                    open -= stale.toSet()
+                    val joined = mutableSetOf<Cluster>()
+                    for (region in change.regions) {
+                        val cluster = open.firstOrNull {
+                            it !in joined &&
+                                it.region.near(region) &&
+                                it.region.union(region).extent <= MAX_EXTENT
+                        }
+                        if (cluster == null) {
+                            open += Cluster(floor, change, change, region).also { joined += it }
+                            continue
+                        }
+                        cluster.last = change
+                        cluster.region = cluster.region.union(region)
+                        cluster.count++
+                        joined += cluster
                     }
                 }
             }
         }
-        close(duration)
-        return found
+        open.forEach { close(it, duration) }
+        val kept = mutableListOf<Candidate>()
+        for (candidate in candidates.sortedByDescending { it.count * it.region.fit }) {
+            var start = candidate.start
+            var end = candidate.end
+            for (taken in kept.sortedBy { it.start }) {
+                if (taken.end <= start || taken.start >= end) continue
+                if (taken.start <= start) start = taken.end else end = taken.start
+            }
+            if (end - start >= MIN_LENGTH) kept += candidate.copy(start = start, end = end)
+        }
+        val merged = mutableListOf<Candidate>()
+        for (candidate in kept.sortedBy { it.start }) {
+            val last = merged.lastOrNull()
+            val union = last?.region?.union(candidate.region)
+            if (
+                last != null &&
+                    union != null &&
+                    candidate.start - last.end <= MERGE_GAP &&
+                    last.region.near(candidate.region) &&
+                    union.fit >= MIN_AMOUNT
+            ) {
+                merged[merged.lastIndex] =
+                    Candidate(last.count + candidate.count, union, last.start, candidate.end)
+            } else {
+                merged += candidate
+            }
+        }
+        return merged.map {
+            ZoomSegment(
+                start = it.start,
+                end = it.end,
+                amount = (it.region.fit.coerceAtMost(MAX_AMOUNT) * 10).roundToInt() / 10.0,
+                x = (it.region.left + it.region.right) / 2,
+                y = (it.region.top + it.region.bottom) / 2,
+                suggested = true,
+            )
+        }
     }
 
     private fun compare(
@@ -178,8 +232,9 @@ class ZoomDetector {
             BooleanArray(changed.size) { index ->
                 changed[index] && (later == null || same(later, index)) && !same(earlier, index)
             }
-        val region = largestRegion(kept, width, height, limit) ?: return null
-        return Activity(before.time, after.time, region)
+        val regions = regionsOf(kept, width, height, limit)
+        if (regions.isEmpty() || regions.size > MAX_PLACES) return null
+        return Activity(before.time, after.time, regions)
     }
 
     private fun bottomBand(changed: BooleanArray, rows: IntArray, width: Int, height: Int): Int? {
@@ -259,7 +314,12 @@ class ZoomDetector {
         return if (count == 0) Double.MAX_VALUE else sum / count
     }
 
-    private fun largestRegion(changed: BooleanArray, width: Int, height: Int, limit: Int): Region? {
+    private fun regionsOf(
+        changed: BooleanArray,
+        width: Int,
+        height: Int,
+        limit: Int,
+    ): List<Region> {
         val cell = max(2, width / CELLS)
         val columns = (width + cell - 1) / cell
         val rows = (limit + cell - 1) / cell
@@ -270,8 +330,7 @@ class ZoomDetector {
             }
         }
         val seen = BooleanArray(weights.size)
-        var best: Region? = null
-        var bestWeight = 0
+        val found = mutableListOf<Pair<Int, Region>>()
         for (start in weights.indices) {
             if (seen[start] || weights[start] < MIN_CELL) continue
             val queue = ArrayDeque(listOf(start))
@@ -299,18 +358,18 @@ class ZoomDetector {
                     }
                 }
             }
-            if (weight > bestWeight) {
-                bestWeight = weight
-                best =
-                    Region(
-                        left * cell / width.toDouble(),
-                        top * cell / height.toDouble(),
-                        min(width, (right + 1) * cell) / width.toDouble(),
-                        min(limit, (bottom + 1) * cell) / height.toDouble(),
-                    )
+            if (weight >= MIN_PIXELS) {
+                found +=
+                    weight to
+                        Region(
+                            left * cell / width.toDouble(),
+                            top * cell / height.toDouble(),
+                            min(width, (right + 1) * cell) / width.toDouble(),
+                            min(limit, (bottom + 1) * cell) / height.toDouble(),
+                        )
             }
         }
-        return best.takeIf { bestWeight >= MIN_PIXELS }
+        return found.sortedByDescending { it.first }.map { it.second }
     }
 
     private companion object {
@@ -327,6 +386,8 @@ class ZoomDetector {
         const val SCROLL_RATIO = 0.3
         const val TRANSITION_SHARE = 0.4
         const val MERGE_GAP = 1.5
+        const val NEAR = 0.05
+        const val MAX_PLACES = 4
         const val MAX_EXTENT = 0.85
         const val MIN_EXTENT = 0.08
         const val MIN_ACTIVITY = 0.5

@@ -192,6 +192,110 @@ class ZoomDetectorTest {
     }
 
     @Test
+    fun typingASearchZoomsOnTheFieldWhileTheResultsChangeBelow() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 1.0)
+        var time = 1.0
+        repeat(8) { index ->
+            screen.fill(12 + index * 6, 63, 4, 8, 30)
+            for (line in listOf(index % 6, (index + 3) % 6)) {
+                screen.fill(2, 90 + line * 12, 86, 6, 235)
+                screen.fill(4, 90 + line * 12, 20 + (index * 7 + line * 13) % 64, 6, 60)
+            }
+            detector.add(screen.frame(time))
+            time += STEP
+        }
+        detector.hold(screen, time, 6.0)
+
+        val suggestions = detector.suggestions(6.0)
+
+        assertEquals(1, suggestions.size)
+        suggestions.single().focusesOn(10, 60, 70, 14, screen)
+    }
+
+    @Test
+    fun typingZoomsOnTheFieldRatherThanResultsRedrawnBelowIt() {
+        val screen = Screen()
+        val widths = listOf(70, 20, 45)
+        fun results(index: Int) {
+            for (line in 0 until 3) {
+                val width = widths[(line + index) % 3]
+                screen.fill(2, 90 + line * 12, 86, 6, 235)
+                screen.fill(if (index % 2 == 0) 4 else 86 - width, 90 + line * 12, width, 6, 60)
+            }
+        }
+        results(0)
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 1.0)
+        var time = 1.0
+        repeat(8) { index ->
+            screen.fill(12 + index * 6, 63, 4, 8, 30)
+            results(index + 1)
+            detector.add(screen.frame(time))
+            time += STEP
+        }
+        detector.hold(screen, time, 6.0)
+
+        val suggestions = detector.suggestions(6.0)
+
+        assertEquals(1, suggestions.size)
+        suggestions.single().focusesOn(10, 60, 70, 14, screen)
+    }
+
+    @Test
+    fun changesHoppingAroundTheScreenSuggestNoZoom() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 1.0)
+        var time = 1.0
+        for ((x, y) in listOf(10 to 40, 55 to 130, 15 to 100, 60 to 45, 20 to 135, 50 to 80)) {
+            screen.fill(x, y, 12, 8, 30)
+            detector.add(screen.frame(time))
+            time += STEP
+        }
+        detector.hold(screen, time, 6.0)
+
+        assertEquals(emptyList<ZoomSegment>(), detector.suggestions(6.0))
+    }
+
+    @Test
+    fun changesInManyPlacesAtOnceSuggestNoZoom() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 1.0)
+        var time = 1.0
+        repeat(6) { index ->
+            screen.fill(10 + index * 4, 30, 4, 10, 30)
+            for ((x, y) in listOf(60 to 30, 10 to 100, 60 to 100, 10 to 170, 60 to 170)) {
+                screen.fill(x + index * 4, y, 4, 4, 30)
+            }
+            detector.add(screen.frame(time))
+            time += STEP
+        }
+        detector.hold(screen, time, 6.0)
+
+        assertEquals(emptyList<ZoomSegment>(), detector.suggestions(6.0))
+    }
+
+    @Test
+    fun aMomentaryBreakWhileTypingKeepsOneZoom() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 1.0)
+        val typed = detector.type(screen, 1.0, 5, 12, 63)
+        screen.fill(0, 80, screen.width, 120, 200)
+        detector.add(screen.frame(typed))
+        val resumed = detector.type(screen, typed + STEP, 5, 42, 63)
+        detector.hold(screen, resumed, 7.0)
+
+        val suggestions = detector.suggestions(7.0)
+
+        assertEquals(1, suggestions.size)
+        suggestions.single().focusesOn(10, 60, 70, 14, screen)
+    }
+
+    @Test
     fun aStaticScreenSuggestsNothing() {
         val screen = Screen()
         val detector = ZoomDetector()
