@@ -57,6 +57,7 @@ class SessionModel(
     private var started = false
     private var bootstrapRefresh: Job? = null
     private var bootstrapGeneration = 0
+    private var switching: Job? = null
     private var scopeRestoredFor: String? = null
     private val libraries = mutableMapOf<LibraryKey, LibraryModel>()
     private val edits = CapEdits()
@@ -83,7 +84,9 @@ class SessionModel(
 
     fun library(key: LibraryKey): LibraryModel =
         libraries.getOrPut(key) {
-            LibraryModel(key, api, cache, credentials.userId, toasts, scope, timeSource, edits)
+            LibraryModel(key, api, cache, credentials.userId, toasts, scope, timeSource, edits) {
+                switching?.join()
+            }
         }
 
     fun start(): Job? {
@@ -182,7 +185,7 @@ class SessionModel(
     fun switchOrganization(organization: Organization): Job? {
         if (organization.id == organizationId || isSwitchingOrganization) return null
         isSwitchingOrganization = true
-        return scope.launch {
+        val switch = scope.launch {
             try {
                 val fresh = api.setActiveOrganization(organization.id)
                 bootstrapGeneration += 1
@@ -196,6 +199,8 @@ class SessionModel(
                 isSwitchingOrganization = false
             }
         }
+        switching = switch
+        return switch
     }
 
     var folderDraft: FolderDraft? by mutableStateOf(null)
