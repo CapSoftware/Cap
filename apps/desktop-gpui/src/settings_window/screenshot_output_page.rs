@@ -151,9 +151,16 @@ fn chip_body(label: SharedString, bg: Hsla, text: Hsla) -> gpui::Div {
 }
 
 fn chip_fill(theme: &crate::theme::Theme) -> Hsla {
-    Hsla {
-        a: if theme.is_dark() { 0.3 } else { 0.18 },
-        ..Hsla::from(theme.blue_9)
+    if theme.is_dark() {
+        Hsla {
+            a: 0.31,
+            ..Hsla::from(gpui::rgb(0x4d8cef))
+        }
+    } else {
+        Hsla {
+            a: 0.18,
+            ..Hsla::from(theme.blue_9)
+        }
     }
 }
 
@@ -753,6 +760,7 @@ impl SettingsWindow {
                         cx: &mut Context<Self>| {
             div()
                 .id(id)
+                .h(px(16.))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -817,7 +825,7 @@ impl SettingsWindow {
                 false,
                 cx,
                 |this, _window, cx| this.restore_name_defaults(cx),
-            ))
+            ).height(px(24.)))
             .child(
                 div()
                     .flex()
@@ -830,7 +838,7 @@ impl SettingsWindow {
                         false,
                         cx,
                         |this, _window, cx| this.close_name_sheet(false, cx),
-                    ))
+                    ).height(px(24.)))
                     .child(self.button(
                         "output-name-ok",
                         (ui::ButtonVariant::Blue, None),
@@ -838,7 +846,7 @@ impl SettingsWindow {
                         false,
                         cx,
                         |this, _window, cx| this.close_name_sheet(true, cx),
-                    )),
+                    ).height(px(24.))),
             );
 
         let panel = div()
@@ -847,7 +855,7 @@ impl SettingsWindow {
             .flex()
             .flex_col()
             .px(px(20.))
-            .pt(px(20.))
+            .pt(px(15.))
             .pb(px(17.))
             .rounded(px(12.))
             .bg(Hsla::from(theme.gray_2))
@@ -856,12 +864,17 @@ impl SettingsWindow {
             .shadow_lg()
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(heading)
-            .child(div().mt(px(15.)).child(self.render_name_field(sheet, cx)))
-            .child(div().mt(px(14.)).child(preview_row))
-            .child(div().mt(px(22.)).child(self.render_token_grid(cx)))
             .child(
                 div()
-                    .mt(px(16.))
+                    .mt(px(9.))
+                    .mx(px(-1.))
+                    .child(self.render_name_field(sheet, cx)),
+            )
+            .child(div().mt(px(14.)).child(preview_row))
+            .child(div().mt(px(21.)).child(self.render_token_grid(cx)))
+            .child(
+                div()
+                    .mt(px(13.))
                     .flex()
                     .flex_col()
                     .gap(px(10.))
