@@ -333,6 +333,43 @@ fn english_matches_the_literals_it_replaced() {
             tr::streaming_mode::rename_blocked(),
             "Turn off streaming mode to rename.".into(),
         ),
+        (tr::all_in_one::tray(), "All-In-One".into()),
+        (tr::all_in_one::mode::area(), "Area".into()),
+        (tr::all_in_one::mode::fullscreen(), "Fullscreen".into()),
+        (tr::all_in_one::mode::record(), "Record".into()),
+        (tr::all_in_one::mode::scrolling(), "Scrolling".into()),
+        (tr::all_in_one::mode::text_capture(), "Text".into()),
+        (tr::all_in_one::mode::timer(), "Timer".into()),
+        (tr::all_in_one::mode::window(), "Window".into()),
+        (tr::all_in_one::hint::area(), "Capture area".into()),
+        (tr::all_in_one::hint::fullscreen(), "Capture fullscreen".into()),
+        (tr::all_in_one::hint::not_available(), "Not available yet".into()),
+        (tr::all_in_one::hint::record(), "Record screen".into()),
+        (tr::all_in_one::hint::scrolling(), "Scrolling capture".into()),
+        (tr::all_in_one::hint::text_capture(), "Capture text".into()),
+        (tr::all_in_one::hint::timer(), "Self-timer".into()),
+        (tr::all_in_one::hint::window(), "Capture window".into()),
+        (tr::all_in_one::ratio::freeform(), "Freeform".into()),
+        (tr::all_in_one::ratio::title(), "Aspect ratio".into()),
+        (
+            tr::all_in_one::settings::description(),
+            "One shortcut opens an area selection with every capture mode next to it.".into(),
+        ),
+        (
+            tr::all_in_one::settings::effect(),
+            "select an area with every capture mode at hand".into(),
+        ),
+        (tr::all_in_one::settings::remember(), "Remember last selection".into()),
+        (
+            tr::all_in_one::settings::remember_description(),
+            "Open with last time's area already selected.".into(),
+        ),
+        (
+            tr::all_in_one::settings::sentence(),
+            "Select an area with every capture mode at hand.".into(),
+        ),
+        (tr::all_in_one::settings::shortcut(), "All-In-One".into()),
+        (tr::all_in_one::settings::title(), "All-In-One".into()),
         (
             tr::settings::general::recording::keep_drawings::label(),
             "Keep drawings on screen".into(),
@@ -536,8 +573,9 @@ fn english_matches_the_literals_it_replaced() {
         })
         .count()
         // `tray.version`, `excluded_windows.missing_body`, `self_host.confirm_change`,
-        // `menu.update.badge_progress` and `menu.update.badge_version` take arguments.
-        - 5;
+        // `menu.update.badge_progress`, `menu.update.badge_version` and
+        // `all_in_one.hint.key` take arguments.
+        - 6;
     assert_eq!(
         pairs.len(),
         plain_keys,
@@ -924,6 +962,7 @@ fn english_messages_format_like_the_literals_they_replaced() {
         "v0.4.0 · 42%"
     );
     assert_eq!(tr::menu::update::badge_version("0.4.0"), "v0.4.0");
+    assert_eq!(tr::all_in_one::hint::key("A"), "Shortcut: A");
 }
 
 #[test]

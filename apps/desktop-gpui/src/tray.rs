@@ -2498,6 +2498,7 @@ mod tests {
         };
         let mut expected = vec!["Open Main Window", "-", mode_label, "-"];
         expected.extend([
+            "All-In-One",
             "Record Display",
             "Record Window",
             "Record Area",
@@ -2535,12 +2536,13 @@ mod tests {
             "Select Mode"
         };
         assert_eq!(
-            &titles[..6],
+            &titles[..7],
             &[
                 "Open Main Window",
                 "-",
                 mode_label,
                 "-",
+                "All-In-One",
                 "Screenshot Display",
                 "Screenshot Window",
             ]
