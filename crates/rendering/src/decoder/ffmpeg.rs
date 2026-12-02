@@ -8,7 +8,12 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, OnceLock, mpsc},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    time::Instant,
 };
 use tokio::sync::oneshot;
 use tracing::info;
@@ -20,8 +25,8 @@ use cap_video_decode::FrameTextures;
 use crate::cpu_yuv::YuvMatrix;
 
 use super::{
-    DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, ManagedVideoControl, ManagedVideoError,
-    ManagedVideoInput, VideoDecoderMessage,
+    DecoderInitResult, DecoderType, ExactFrame, FRAME_CACHE_SIZE, ManagedVideoControl,
+    ManagedVideoError, ManagedVideoInput, VideoDecoderMessage,
     frame_converter::{FrameConverter, PlanePool},
     pts_to_frame, record_pts_hole,
 };
@@ -32,6 +37,7 @@ mod tests;
 #[derive(Clone)]
 struct ProcessedFrame {
     number: u32,
+    presentation_secs: f64,
     data: Arc<Vec<u8>>,
     width: u32,
     height: u32,
@@ -40,6 +46,7 @@ struct ProcessedFrame {
     y_stride: u32,
     uv_stride: u32,
     planes: Arc<PlanePool>,
+    ffmpeg_backing: Option<Arc<frame::Video>>,
     #[cfg(target_os = "linux")]
     cuda: Option<Arc<crate::linux_gpu::CudaNv12Frame>>,
 }
@@ -65,11 +72,51 @@ impl Drop for ProcessedFrame {
 }
 
 impl ProcessedFrame {
+    fn estimated_bytes(&self) -> usize {
+        if !self.data.is_empty() {
+            return self.data.len();
+        }
+
+        let y_bytes = (self.y_stride as usize).saturating_mul(self.height as usize);
+        let uv_bytes = (self.uv_stride as usize).saturating_mul(self.height.div_ceil(2) as usize);
+
+        match self.format {
+            PixelFormat::Rgba => (self.width as usize)
+                .saturating_mul(self.height as usize)
+                .saturating_mul(4),
+            PixelFormat::Nv12 => y_bytes.saturating_add(uv_bytes),
+            PixelFormat::Yuv420p => y_bytes.saturating_add(uv_bytes.saturating_mul(2)),
+        }
+    }
+
     fn to_decoded_frame(&self) -> DecodedFrame {
         #[cfg(target_os = "linux")]
         if let Some(cuda) = &self.cuda {
             return DecodedFrame::new_nv12_cuda(Arc::clone(cuda), Arc::clone(&self.data))
-                .with_matrix(self.matrix);
+                .with_matrix(self.matrix)
+                .with_presentation_secs(self.presentation_secs);
+        }
+        if let Some(backing) = &self.ffmpeg_backing {
+            let frame = match self.format {
+                PixelFormat::Nv12 => DecodedFrame::new_nv12_with_ffmpeg_frame(
+                    Arc::clone(backing),
+                    self.width,
+                    self.height,
+                    self.y_stride,
+                    self.uv_stride,
+                ),
+                PixelFormat::Yuv420p => DecodedFrame::new_yuv420p_with_ffmpeg_frame(
+                    Arc::clone(backing),
+                    self.width,
+                    self.height,
+                    self.y_stride,
+                    self.uv_stride,
+                ),
+                PixelFormat::Rgba => unreachable!("RGBA frames are copied out of FFmpeg"),
+            };
+            return frame
+                .with_matrix(self.matrix)
+                .with_presentation_secs(self.presentation_secs);
         }
         let frame = match self.format {
             PixelFormat::Rgba => {
@@ -90,7 +137,9 @@ impl ProcessedFrame {
                 self.uv_stride,
             ),
         };
-        frame.with_matrix(self.matrix)
+        frame
+            .with_matrix(self.matrix)
+            .with_presentation_secs(self.presentation_secs)
     }
 }
 
@@ -103,6 +152,7 @@ struct OutputFrame {
 struct PendingRequest {
     time: f32,
     frame: u32,
+    exact: Option<ExactFrame>,
     reply: oneshot::Sender<DecodedFrame>,
 }
 
@@ -110,6 +160,68 @@ const MAX_FRAME_CACHE_BYTES: usize = 128 * 1024 * 1024;
 /// Cache weight of a frame still on the GPU (it pins an NVDEC surface).
 #[cfg(target_os = "linux")]
 const CUDA_FRAME_CACHE_WEIGHT: usize = 16 * 1024 * 1024;
+
+static BORROWED_FRAMES: AtomicU64 = AtomicU64::new(0);
+static BORROWED_BYTES: AtomicU64 = AtomicU64::new(0);
+static COPIED_FRAMES: AtomicU64 = AtomicU64::new(0);
+static COPIED_BYTES: AtomicU64 = AtomicU64::new(0);
+static COPIED_NANOS: AtomicU64 = AtomicU64::new(0);
+
+fn record_borrowed_frame(bytes: usize) {
+    let frames = BORROWED_FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    let total = BORROWED_BYTES.fetch_add(bytes as u64, Ordering::Relaxed) + bytes as u64;
+    if frames % 240 == 0 {
+        let copied = COPIED_BYTES.load(Ordering::Relaxed);
+        tracing::debug!(
+            frames,
+            borrowed_mb = total as f64 / (1024.0 * 1024.0),
+            copied_mb = copied as f64 / (1024.0 * 1024.0),
+            "FFmpeg decoder kept decoded planes borrowed"
+        );
+    }
+}
+
+fn record_copied_frame(bytes: usize, copy_nanos: u64) {
+    let frames = COPIED_FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    let total = COPIED_BYTES.fetch_add(bytes as u64, Ordering::Relaxed) + bytes as u64;
+    let nanos = COPIED_NANOS.fetch_add(copy_nanos, Ordering::Relaxed) + copy_nanos;
+    if frames % 240 == 0 {
+        tracing::debug!(
+            frames,
+            copied_mb = total as f64 / (1024.0 * 1024.0),
+            copy_ms_per_frame = nanos as f64 / frames as f64 / 1_000_000.0,
+            "FFmpeg decoder copied decoded planes"
+        );
+    }
+}
+
+fn borrowable_yuv_layout(frame: &frame::Video) -> Option<(PixelFormat, u32, u32)> {
+    match frame.format() {
+        format::Pixel::NV12 => Some((
+            PixelFormat::Nv12,
+            frame.stride(0) as u32,
+            frame.stride(1) as u32,
+        )),
+        // Consumers index U and V with one stride; borrow only when FFmpeg
+        // gives both planes the same linesize.
+        format::Pixel::YUV420P if frame.stride(1) == frame.stride(2) => Some((
+            PixelFormat::Yuv420p,
+            frame.stride(0) as u32,
+            frame.stride(1) as u32,
+        )),
+        _ => None,
+    }
+}
+
+fn yuv_plane_bytes(format: PixelFormat, y_stride: u32, uv_stride: u32, height: u32) -> usize {
+    let y_bytes = (y_stride as usize).saturating_mul(height as usize);
+    let uv_bytes = (uv_stride as usize).saturating_mul(height.div_ceil(2) as usize);
+    match format {
+        PixelFormat::Nv12 => y_bytes.saturating_add(uv_bytes),
+        PixelFormat::Yuv420p => y_bytes.saturating_add(uv_bytes.saturating_mul(2)),
+        PixelFormat::Rgba => 0,
+    }
+}
 
 fn extract_yuv_planes(
     frame: &frame::Video,
@@ -190,7 +302,11 @@ fn pack_yuv420p(
 impl CachedFrame {
     fn process_cpu(&mut self, converter: &mut FrameConverter) -> ProcessedFrame {
         match self {
-            Self::Raw { frame, number } => {
+            Self::Raw {
+                frame,
+                number,
+                presentation_secs,
+            } => {
                 #[cfg(target_os = "linux")]
                 if crate::linux_gpu::enabled() && frame.format() == format::Pixel::CUDA {
                     // Keep NVDEC's surface: a new reference holds it alive
@@ -211,6 +327,7 @@ impl CachedFrame {
                         ProcessedFrame {
                             data: Arc::new(Vec::new()),
                             number: *number,
+                            presentation_secs: *presentation_secs,
                             width: frame.width(),
                             height: frame.height(),
                             format: PixelFormat::Nv12,
@@ -218,6 +335,7 @@ impl CachedFrame {
                             y_stride: cuda.y_pitch as u32,
                             uv_stride: cuda.uv_pitch as u32,
                             planes: Arc::clone(converter.plane_pool()),
+                            ffmpeg_backing: None,
                             cuda: Some(Arc::new(cuda)),
                         }
                     };
@@ -225,19 +343,50 @@ impl CachedFrame {
                     return data;
                 }
                 let planes = Arc::clone(converter.plane_pool());
+                let width = frame.width();
+                let height = frame.height();
+                let matrix = YuvMatrix::from_color_space(frame.color_space());
+
+                if let Some((pixel_format, y_stride, uv_stride)) = borrowable_yuv_layout(frame) {
+                    let bytes = yuv_plane_bytes(pixel_format, y_stride, uv_stride, height);
+                    let backing = std::mem::replace(frame, frame::Video::empty());
+                    let data = ProcessedFrame {
+                        data: empty_plane_slot(),
+                        number: *number,
+                        presentation_secs: *presentation_secs,
+                        width,
+                        height,
+                        format: pixel_format,
+                        matrix,
+                        y_stride,
+                        uv_stride,
+                        planes: Arc::clone(&planes),
+                        ffmpeg_backing: Some(Arc::new(backing)),
+                        #[cfg(target_os = "linux")]
+                        cuda: None,
+                    };
+                    record_borrowed_frame(bytes);
+                    *self = Self::Processed(data.clone());
+                    return data;
+                }
+
+                let copy_start = Instant::now();
                 let data = if let Some((yuv_data, pixel_format, y_stride, uv_stride)) =
                     extract_yuv_planes(frame, &planes)
                 {
+                    record_copied_frame(yuv_data.len(), copy_start.elapsed().as_nanos() as u64);
                     ProcessedFrame {
                         data: Arc::new(yuv_data),
                         number: *number,
-                        width: frame.width(),
-                        height: frame.height(),
+                        presentation_secs: *presentation_secs,
+                        width,
+                        height,
                         format: pixel_format,
-                        matrix: YuvMatrix::from_color_space(frame.color_space()),
+                        matrix,
                         y_stride,
                         uv_stride,
                         planes,
+                        ffmpeg_backing: None,
                         #[cfg(target_os = "linux")]
                         cuda: None,
                     }
@@ -246,13 +395,15 @@ impl CachedFrame {
                     ProcessedFrame {
                         data: Arc::new(frame_buffer),
                         number: *number,
-                        width: frame.width(),
-                        height: frame.height(),
+                        presentation_secs: *presentation_secs,
+                        width,
+                        height,
                         format: PixelFormat::Rgba,
-                        matrix: YuvMatrix::from_color_space(frame.color_space()),
-                        y_stride: frame.width() * 4,
+                        matrix,
+                        y_stride: width * 4,
                         uv_stride: 0,
                         planes,
+                        ffmpeg_backing: None,
                         #[cfg(target_os = "linux")]
                         cuda: None,
                     }
@@ -295,6 +446,7 @@ enum CachedFrame {
     Raw {
         frame: frame::Video,
         number: u32,
+        presentation_secs: f64,
     },
     Processed(ProcessedFrame),
     #[cfg(target_os = "windows")]
@@ -339,7 +491,7 @@ impl CachedFrame {
                         .saturating_mul(4),
                 }
             }
-            Self::Processed(frame) => frame.data.len(),
+            Self::Processed(frame) => frame.estimated_bytes(),
             #[cfg(target_os = "windows")]
             Self::Gpu { frame, .. } => (frame.width() as usize)
                 .saturating_mul(frame.height() as usize)
@@ -437,6 +589,24 @@ fn managed_error(control: &ManagedVideoControl, error: ManagedVideoError) -> Man
 
 fn managed_stopped(control: Option<&Arc<ManagedVideoControl>>) -> bool {
     control.is_some_and(|control| control.is_cancelled() || control.terminal().is_some())
+}
+
+/// After a decode error, an export frame is decoded again from the keyframe
+/// before it, in software when the reader decoded in hardware.
+fn restart_for_exact_frame(
+    name: &str,
+    input: &DecoderInput,
+    managed: Option<&Arc<ManagedVideoControl>>,
+    decoder: &mut cap_video_decode::FFmpegDecoder,
+    hardware: &mut bool,
+    time: f32,
+) -> Result<(), String> {
+    if *hardware {
+        *decoder = input.open(None, managed)?;
+        *hardware = false;
+        tracing::warn!(name, "Video decode failed; switching to software decoding");
+    }
+    decoder.reset(time).map_err(|error| error.to_string())
 }
 
 fn first_frame(
@@ -646,6 +816,9 @@ impl FfmpegDecoder {
         // Newest frame the reader has vended since its last reset: where the
         // reader is. The last sent frame is not, as it can be a cache hit.
         let mut reader_at: Option<u32> = None;
+        // The reader skipped a picture it could not decode since its last
+        // reset, so frames after it may be missing until the next keyframe.
+        let mut decode_error = false;
 
         let last_sent_frame = Rc::new(RefCell::new(None::<OutputFrame>));
         let first_ever_frame = Rc::new(RefCell::new(None::<OutputFrame>));
@@ -653,7 +826,11 @@ impl FfmpegDecoder {
         let mut frames = this.frames();
         let mut converter = FrameConverter::new();
 
-        let first_frame_result = match first_frame(&mut frames, managed.as_ref()) {
+        let mut opening_error = false;
+        let first_frame_result = match first_frame(
+            &mut (&mut frames).inspect(|frame| opening_error |= frame.is_err()),
+            managed.as_ref(),
+        ) {
             Ok(frame) => frame,
             Err(error) => {
                 let _ = ready_tx.send(Err(error.to_string()));
@@ -661,7 +838,9 @@ impl FfmpegDecoder {
             }
         };
 
-        if first_frame_result.is_none() && is_hw {
+        // Hardware that failed before its first picture decodes in software
+        // from the start, so no request before that picture gets a later one.
+        if (first_frame_result.is_none() || opening_error) && is_hw {
             let mut sw_this = match input.open(None, managed.as_ref()) {
                 Err(e) => {
                     if let Some(control) = &managed {
@@ -691,6 +870,8 @@ impl FfmpegDecoder {
             // Newest frame the reader has vended since its last reset: where the
             // reader is. The last sent frame is not, as it can be a cache hit.
             let mut sw_reader_at: Option<u32> = None;
+            // See `decode_error` below.
+            let mut sw_decode_error = false;
             let sw_last_sent_frame = Rc::new(RefCell::new(None::<OutputFrame>));
             let sw_first_ever_frame = Rc::new(RefCell::new(None::<OutputFrame>));
             let mut sw_frames = sw_this.frames();
@@ -712,9 +893,11 @@ impl FfmpegDecoder {
             }
             if let Some(frame) = first_software_frame {
                 let current_frame = pts_to_frame(frame.pts().unwrap_or(0), sw_time_base, fps);
+                let current_secs = super::pts_secs(frame.pts().unwrap_or(0), sw_time_base);
                 let mut cache_frame = CachedFrame::Raw {
                     frame,
                     number: current_frame,
+                    presentation_secs: current_secs,
                 };
                 let output = cache_frame.produce(&mut sw_converter);
                 sw_cache.insert(current_frame, cache_frame);
@@ -740,7 +923,9 @@ impl FfmpegDecoder {
                 }
                 let mut pending_requests: Vec<PendingRequest> = Vec::with_capacity(8);
                 let mut push_request =
-                    |requested_time: f32, reply: oneshot::Sender<DecodedFrame>| {
+                    |requested_time: f32,
+                     exact: Option<ExactFrame>,
+                     reply: oneshot::Sender<DecodedFrame>| {
                         if reply.is_closed() {
                             return;
                         }
@@ -751,13 +936,14 @@ impl FfmpegDecoder {
                         pending_requests.push(PendingRequest {
                             time: requested_time,
                             frame: requested_frame,
+                            exact,
                             reply,
                         });
                     };
 
                 match r {
-                    VideoDecoderMessage::GetFrame(requested_time, _, reply) => {
-                        push_request(requested_time, reply);
+                    VideoDecoderMessage::GetFrame(requested_time, request, reply) => {
+                        push_request(requested_time, request.exact, reply);
                     }
                 }
 
@@ -766,8 +952,8 @@ impl FfmpegDecoder {
                         return;
                     }
                     match msg {
-                        VideoDecoderMessage::GetFrame(requested_time, _, reply) => {
-                            push_request(requested_time, reply);
+                        VideoDecoderMessage::GetFrame(requested_time, request, reply) => {
+                            push_request(requested_time, request.exact, reply);
                         }
                     }
                 }
@@ -777,6 +963,7 @@ impl FfmpegDecoder {
                 for PendingRequest {
                     time: requested_time,
                     frame: requested_frame,
+                    exact,
                     reply,
                 } in pending_requests
                 {
@@ -849,6 +1036,28 @@ impl FfmpegDecoder {
                         sw_cache.clear();
                         sw_prev_vended = None;
                         sw_reader_at = None;
+                        sw_decode_error = false;
+                    }
+
+                    // An export frame after a decode error is decoded again
+                    // from the keyframe before it.
+                    let mut retried = false;
+                    if let Some(exact) = &exact
+                        && sw_decode_error
+                    {
+                        retried = true;
+                        let restart = sw_this.reset(requested_time);
+                        sw_frames = sw_this.frames();
+                        *sw_last_sent_frame.borrow_mut() = None;
+                        sw_cache.clear();
+                        sw_prev_vended = None;
+                        sw_reader_at = None;
+                        if let Err(error) = restart {
+                            tracing::error!(name, requested_frame, %error, "Video decoder could not restart");
+                            exact.fail();
+                            continue;
+                        }
+                        sw_decode_error = false;
                     }
 
                     if reply.is_closed() {
@@ -915,6 +1124,7 @@ impl FfmpegDecoder {
                         sw_cache.clear();
                         sw_prev_vended = None;
                         sw_reader_at = None;
+                        sw_decode_error = false;
                     }
 
                     let mut exit = false;
@@ -924,7 +1134,7 @@ impl FfmpegDecoder {
                     // a pts hole.
                     let mut hold_candidate: Option<(u32, CachedFrame)> = None;
 
-                    for frame in &mut sw_frames {
+                    while let Some(frame) = sw_frames.next() {
                         if let Some(control) = &managed {
                             if control.is_cancelled() {
                                 control.fail(ManagedVideoError::Cancelled);
@@ -947,14 +1157,48 @@ impl FfmpegDecoder {
                             {
                                 sw_reader_at = Some(pts_to_frame(pts, sw_time_base, fps));
                             }
+                            sw_decode_error |= frame.is_err();
                             break;
                         }
 
-                        let Ok(frame) = frame.map_err(|e| format!("read frame / {e}")) else {
-                            // A skipped frame breaks the vend continuity
-                            // that hole discovery relies on.
-                            sw_prev_vended = None;
-                            continue;
+                        let frame = match frame {
+                            Ok(frame) => frame,
+                            Err(error) => {
+                                // A skipped frame breaks the vend continuity
+                                // that hole discovery relies on.
+                                sw_prev_vended = None;
+                                sw_decode_error = true;
+                                let Some(exact) = &exact else {
+                                    continue;
+                                };
+                                tracing::warn!(name, requested_frame, %error, "Video frame failed to decode");
+                                if !retried {
+                                    retried = true;
+                                    let restart = sw_this.reset(requested_time);
+                                    sw_frames = sw_this.frames();
+                                    *sw_last_sent_frame.borrow_mut() = None;
+                                    sw_cache.clear();
+                                    sw_reader_at = None;
+                                    hold_candidate = None;
+                                    match restart {
+                                        Ok(()) => {
+                                            sw_decode_error = false;
+                                            continue;
+                                        }
+                                        Err(error) => tracing::error!(
+                                            name,
+                                            requested_frame,
+                                            %error,
+                                            "Video decoder could not restart"
+                                        ),
+                                    }
+                                }
+                                // Never an older frame in its place.
+                                exact.fail();
+                                respond.take();
+                                reply_cell.borrow_mut().take();
+                                break;
+                            }
                         };
 
                         let Some(pts) = frame.pts() else {
@@ -962,6 +1206,7 @@ impl FfmpegDecoder {
                             continue;
                         };
                         let current_frame = pts_to_frame(pts, sw_time_base, fps);
+                        let current_secs = super::pts_secs(pts, sw_time_base);
 
                         if let Some(prev) = sw_prev_vended
                             && current_frame > prev + 1
@@ -974,6 +1219,7 @@ impl FfmpegDecoder {
                         let mut cache_frame = CachedFrame::Raw {
                             frame,
                             number: current_frame,
+                            presentation_secs: current_secs,
                         };
 
                         if sw_first_ever_frame.borrow().is_none() {
@@ -1187,9 +1433,11 @@ impl FfmpegDecoder {
         }
         if let Some(frame) = first_frame_result {
             let current_frame = pts_to_frame(frame.pts().unwrap_or(0), time_base, fps);
+            let current_secs = super::pts_secs(frame.pts().unwrap_or(0), time_base);
             let mut cache_frame = CachedFrame::Raw {
                 frame,
                 number: current_frame,
+                presentation_secs: current_secs,
             };
             let output = cache_frame.produce(&mut converter);
 
@@ -1208,7 +1456,8 @@ impl FfmpegDecoder {
 
         // A failed hardware setup falls back to software inside FFmpeg, which
         // only shows once the first frame has been decoded.
-        let decoder_type = if frames.is_hardware_accelerated() {
+        let mut hardware = frames.is_hardware_accelerated();
+        let decoder_type = if hardware {
             DecoderType::FFmpegHardware
         } else {
             DecoderType::FFmpegSoftware
@@ -1259,6 +1508,7 @@ impl FfmpegDecoder {
                                 Some(Ok(frame)) => {
                                     if let Some(pts) = frame.pts() {
                                         let current_frame = pts_to_frame(pts, time_base, fps);
+                                        let current_secs = super::pts_secs(pts, time_base);
                                         if let Some(prev) = prev_vended
                                             && current_frame > prev + 1
                                         {
@@ -1269,6 +1519,7 @@ impl FfmpegDecoder {
                                         let mut cache_frame = CachedFrame::Raw {
                                             frame,
                                             number: current_frame,
+                                            presentation_secs: current_secs,
                                         };
                                         cache_frame.produce(&mut converter);
                                         insert_cached_frame(
@@ -1283,7 +1534,13 @@ impl FfmpegDecoder {
                                         prev_vended = None;
                                     }
                                 }
-                                Some(Err(_)) => prev_vended = None,
+                                Some(Err(_)) => {
+                                    // Nothing after a failed picture is read
+                                    // ahead: an export decodes it again first.
+                                    prev_vended = None;
+                                    decode_error = true;
+                                    readahead_exhausted = true;
+                                }
                                 None => readahead_exhausted = true,
                             }
                             continue;
@@ -1304,24 +1561,28 @@ impl FfmpegDecoder {
                 return;
             }
             let mut pending_requests: Vec<PendingRequest> = Vec::with_capacity(8);
-            let mut push_request = |requested_time: f32, reply: oneshot::Sender<DecodedFrame>| {
-                if reply.is_closed() {
-                    return;
-                }
+            let mut push_request =
+                |requested_time: f32,
+                 exact: Option<ExactFrame>,
+                 reply: oneshot::Sender<DecodedFrame>| {
+                    if reply.is_closed() {
+                        return;
+                    }
 
-                let requested_time = requested_time.max(0.0);
-                let requested_frame = super::request_frame(requested_time, fps);
+                    let requested_time = requested_time.max(0.0);
+                    let requested_frame = super::request_frame(requested_time, fps);
 
-                pending_requests.push(PendingRequest {
-                    time: requested_time,
-                    frame: requested_frame,
-                    reply,
-                });
-            };
+                    pending_requests.push(PendingRequest {
+                        time: requested_time,
+                        frame: requested_frame,
+                        exact,
+                        reply,
+                    });
+                };
 
             match r {
-                VideoDecoderMessage::GetFrame(requested_time, _, reply) => {
-                    push_request(requested_time, reply);
+                VideoDecoderMessage::GetFrame(requested_time, request, reply) => {
+                    push_request(requested_time, request.exact, reply);
                 }
             }
 
@@ -1330,8 +1591,8 @@ impl FfmpegDecoder {
                     return;
                 }
                 match msg {
-                    VideoDecoderMessage::GetFrame(requested_time, _, reply) => {
-                        push_request(requested_time, reply);
+                    VideoDecoderMessage::GetFrame(requested_time, request, reply) => {
+                        push_request(requested_time, request.exact, reply);
                     }
                 }
             }
@@ -1341,6 +1602,7 @@ impl FfmpegDecoder {
             for PendingRequest {
                 time: requested_time,
                 frame: requested_frame,
+                exact,
                 reply,
             } in pending_requests
             {
@@ -1420,6 +1682,36 @@ impl FfmpegDecoder {
                     cache.clear();
                     prev_vended = None;
                     reader_at = None;
+                    decode_error = false;
+                }
+
+                // An export frame after a decode error is decoded again from
+                // the keyframe before it.
+                let mut retried = false;
+                if let Some(exact) = &exact
+                    && decode_error
+                {
+                    retried = true;
+                    let restart = restart_for_exact_frame(
+                        name,
+                        &input,
+                        managed.as_ref(),
+                        &mut this,
+                        &mut hardware,
+                        requested_time,
+                    );
+                    frames = this.frames();
+                    readahead_exhausted = false;
+                    *last_sent_frame.borrow_mut() = None;
+                    cache.clear();
+                    prev_vended = None;
+                    reader_at = None;
+                    if let Err(error) = restart {
+                        tracing::error!(name, requested_frame, %error, "Video decoder could not restart");
+                        exact.fail();
+                        continue;
+                    }
+                    decode_error = false;
                 }
 
                 if reply.is_closed() {
@@ -1485,6 +1777,7 @@ impl FfmpegDecoder {
                     cache.clear();
                     prev_vended = None;
                     reader_at = None;
+                    decode_error = false;
                 }
 
                 let mut exit = false;
@@ -1494,7 +1787,7 @@ impl FfmpegDecoder {
                 // a pts hole.
                 let mut hold_candidate: Option<(u32, CachedFrame)> = None;
 
-                for frame in &mut frames {
+                while let Some(frame) = frames.next() {
                     if let Some(control) = &managed {
                         if control.is_cancelled() {
                             control.fail(ManagedVideoError::Cancelled);
@@ -1516,14 +1809,56 @@ impl FfmpegDecoder {
                         {
                             reader_at = Some(pts_to_frame(pts, time_base, fps));
                         }
+                        decode_error |= frame.is_err();
                         break;
                     }
 
-                    let Ok(frame) = frame.map_err(|e| format!("read frame / {e}")) else {
-                        // A skipped frame breaks the vend continuity that
-                        // hole discovery relies on.
-                        prev_vended = None;
-                        continue;
+                    let frame = match frame {
+                        Ok(frame) => frame,
+                        Err(error) => {
+                            // A skipped frame breaks the vend continuity that
+                            // hole discovery relies on.
+                            prev_vended = None;
+                            decode_error = true;
+                            let Some(exact) = &exact else {
+                                continue;
+                            };
+                            tracing::warn!(name, requested_frame, %error, "Video frame failed to decode");
+                            if !retried {
+                                retried = true;
+                                let restart = restart_for_exact_frame(
+                                    name,
+                                    &input,
+                                    managed.as_ref(),
+                                    &mut this,
+                                    &mut hardware,
+                                    requested_time,
+                                );
+                                frames = this.frames();
+                                readahead_exhausted = false;
+                                *last_sent_frame.borrow_mut() = None;
+                                cache.clear();
+                                reader_at = None;
+                                hold_candidate = None;
+                                match restart {
+                                    Ok(()) => {
+                                        decode_error = false;
+                                        continue;
+                                    }
+                                    Err(error) => tracing::error!(
+                                        name,
+                                        requested_frame,
+                                        %error,
+                                        "Video decoder could not restart"
+                                    ),
+                                }
+                            }
+                            // Never an older frame in its place.
+                            exact.fail();
+                            respond.take();
+                            reply_cell.borrow_mut().take();
+                            break;
+                        }
                     };
 
                     let Some(pts) = frame.pts() else {
@@ -1531,6 +1866,7 @@ impl FfmpegDecoder {
                         continue;
                     };
                     let current_frame = pts_to_frame(pts, time_base, fps);
+                    let current_secs = super::pts_secs(pts, time_base);
 
                     if let Some(prev) = prev_vended
                         && current_frame > prev + 1
@@ -1543,6 +1879,7 @@ impl FfmpegDecoder {
                     let mut cache_frame = CachedFrame::Raw {
                         frame,
                         number: current_frame,
+                        presentation_secs: current_secs,
                     };
 
                     if first_ever_frame.borrow().is_none() {
@@ -1756,6 +2093,7 @@ mod cache_tests {
     fn frame(number: u32, bytes: usize) -> CachedFrame {
         CachedFrame::Processed(ProcessedFrame {
             number,
+            presentation_secs: f64::from(number),
             data: Arc::new(vec![0; bytes]),
             width: 2,
             height: 2,
@@ -1764,6 +2102,7 @@ mod cache_tests {
             y_stride: 2,
             uv_stride: 2,
             planes: Arc::new(PlanePool::new()),
+            ffmpeg_backing: None,
             #[cfg(target_os = "linux")]
             cuda: None,
         })
@@ -1843,37 +2182,59 @@ mod cache_tests {
 
     #[test]
     fn released_software_frame_reuses_its_plane_buffer() {
-        for pixel_format in [
-            format::Pixel::YUV420P,
-            format::Pixel::NV12,
-            format::Pixel::RGBA,
-        ] {
+        let pixel_format = format::Pixel::RGBA;
+        let mut converter = FrameConverter::new();
+        let (cached, output) = decoded_packed(&mut converter, pixel_format, 1);
+        let ptr = output.frame.data().as_ptr() as usize;
+        assert_eq!(output.frame.data()[0], 1);
+        drop(output);
+        drop(cached);
+        let (_cached, output) = decoded_packed(&mut converter, pixel_format, 2);
+        assert_eq!(output.frame.data().as_ptr() as usize, ptr);
+        assert_eq!(output.frame.data()[0], 2);
+    }
+
+    #[test]
+    fn borrowable_software_frames_keep_the_decoder_planes() {
+        for pixel_format in [format::Pixel::YUV420P, format::Pixel::NV12] {
             let mut converter = FrameConverter::new();
             let (cached, output) = decoded_packed(&mut converter, pixel_format, 1);
-            let ptr = output.frame.data().as_ptr() as usize;
-            assert_eq!(output.frame.data()[0], 1);
+            assert!(
+                output.frame.data().is_empty(),
+                "{pixel_format:?} should borrow its planes"
+            );
+            assert_eq!(output.frame.y_plane().unwrap()[0], 1, "{pixel_format:?}");
             drop(output);
             drop(cached);
-            let (_cached, output) = decoded_packed(&mut converter, pixel_format, 2);
             assert_eq!(
-                output.frame.data().as_ptr() as usize,
-                ptr,
-                "{pixel_format:?}"
+                converter.plane_pool().spare_count(),
+                0,
+                "{pixel_format:?} should not use the plane pool"
             );
-            assert_eq!(output.frame.data()[0], 2);
         }
+    }
+
+    #[test]
+    fn cache_hits_keep_the_borrowed_storage_identity() {
+        let mut converter = FrameConverter::new();
+        let (mut cached, output) = decoded_packed(&mut converter, format::Pixel::NV12, 1);
+        let identity = output.frame.storage_identity();
+        drop(output);
+
+        let repeated = cached.produce(&mut converter).frame;
+        assert!(identity.matches(&repeated.storage_identity()));
     }
 
     #[test]
     fn renderer_held_frame_is_not_recycled() {
         let mut converter = FrameConverter::new();
-        let (cached, output) = decoded_packed(&mut converter, format::Pixel::YUV420P, 7);
+        let (cached, output) = decoded_packed(&mut converter, format::Pixel::RGBA, 7);
         let ptr = output.frame.data().as_ptr() as usize;
-        let y = output.frame.y_plane().unwrap().to_vec();
+        let rgba = output.frame.data().to_vec();
         drop(cached);
-        let (_cached, next) = decoded_packed(&mut converter, format::Pixel::YUV420P, 8);
+        let (_cached, next) = decoded_packed(&mut converter, format::Pixel::RGBA, 8);
         assert_ne!(next.frame.data().as_ptr() as usize, ptr);
-        assert_eq!(output.frame.y_plane().unwrap(), y.as_slice());
+        assert_eq!(output.frame.data(), rgba.as_slice());
         assert_eq!(output.frame.data()[0], 7);
     }
 
@@ -1882,7 +2243,7 @@ mod cache_tests {
         let mut converter = FrameConverter::new();
         let mut held = Vec::new();
         for fill in 1..7u8 {
-            held.push(decoded_packed(&mut converter, format::Pixel::YUV420P, fill));
+            held.push(decoded_packed(&mut converter, format::Pixel::RGBA, fill));
         }
         for (cached, output) in held {
             drop(output);
@@ -1946,6 +2307,7 @@ mod cache_tests {
         let mut cached = CachedFrame::Raw {
             frame: source,
             number: u32::from(fill),
+            presentation_secs: f64::from(fill),
         };
         let output = cached.produce(converter);
         (cached, output)
