@@ -21,7 +21,7 @@ internal object NativeLibrary {
         }
             .getOrDefault(emptySet())
             .let { if (baselineOnly) it - "asimddp" else it }
-        val library = SpeechCpu.library(Build.SUPPORTED_ABIS.firstOrNull(), features)
+        val library = SpeechCpu.library(Build.SUPPORTED_ABIS.toList(), features)
         if (library == null) {
             failure = UnsupportedOperationException("On-device speech does not support this CPU")
             return@lazy false
