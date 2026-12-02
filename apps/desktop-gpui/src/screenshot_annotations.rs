@@ -5796,7 +5796,7 @@ mod tests {
                 editor.drag_resize(&drag, (100. + offset, 100.), false);
                 editor.annotation_state.gesture = Some(Gesture::Resize(drag));
             } else {
-                editor.drag_move(&mut drag, (100. + offset, 100.));
+                editor.drag_move(&mut drag, (100. + offset, 100.), false);
                 editor.annotation_state.gesture = Some(Gesture::Move(drag));
             }
         }
