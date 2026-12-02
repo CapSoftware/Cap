@@ -1,0 +1,144 @@
+name: Package resources proof (temporary)
+
+# Temporary: installs the released Cap .deb on Ubuntu, swaps in this branch's
+# binary, and logs what the bundled wallpaper and music lookups resolve to
+# (CAP_GPUI_AUTO_RESOURCE_PROBE), with and without the fix. Repeats it in the
+# AppImage layout. Removed before this branch merges.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - ".github/workflows/package-resources-proof.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-resources-proof-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CAP_DEB_FEED: https://cdn.crabnebula.app/update/cap/cap/linux-x86_64-deb/0.6.2
+  CAP_APPIMAGE_FEED: https://cdn.crabnebula.app/update/cap/cap/linux-x86_64-appimage/0.6.2
+
+jobs:
+  packaged:
+    name: Bundled resources in the installed package
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 75
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop dependencies
+        uses: ./.github/actions/install-desktop-deps
+
+      - name: Rust setup
+        uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-unknown-linux-gnu
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+
+      - name: Run setup
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: x86_64-unknown-linux-gnu
+
+      - name: Prepare GPUI dependency
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+
+      - name: Build with the fix
+        run: |
+          set -euo pipefail
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --bin cap-gpui
+          mkdir -p "$RUNNER_TEMP/bins"
+          cp apps/desktop-gpui/target/debug/cap-gpui "$RUNNER_TEMP/bins/with-fix"
+
+      - name: Build without the fix
+        run: |
+          set -euo pipefail
+          grep -q 'directories.push(prefix.join("lib").join("Cap"));' apps/desktop-gpui/src/store.rs
+          sed -i '/directories.push(prefix.join("lib").join("Cap"));/d' apps/desktop-gpui/src/store.rs
+          git diff --stat
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --bin cap-gpui
+          cp apps/desktop-gpui/target/debug/cap-gpui "$RUNNER_TEMP/bins/without-fix"
+          git checkout -- apps/desktop-gpui/src/store.rs
+
+      - name: Install the released .deb
+        run: |
+          set -euo pipefail
+          url=$(curl --fail --silent --location --retry 3 "$CAP_DEB_FEED" | python3 -c 'import json, sys; feed = json.load(sys.stdin); print(feed["version"], file=sys.stderr); print(feed["url"])')
+          curl --fail --silent --location --retry 3 -o "$RUNNER_TEMP/cap.deb" "$url"
+          dpkg-deb -f "$RUNNER_TEMP/cap.deb" Package Version
+          dpkg-deb -c "$RUNNER_TEMP/cap.deb" | awk '{print $6}' > "$RUNNER_TEMP/deb-files.txt"
+          grep -E '^\./usr/(bin/|lib/Cap/assets/(backgrounds/macOS/sequoia-dark\.jpg|music/lofi-beats-mirostar\.mp3)$)' "$RUNNER_TEMP/deb-files.txt"
+          sudo apt-get install -y -qq "$RUNNER_TEMP/cap.deb" xvfb >/dev/null
+          ls -la /usr/bin/Cap
+          file -L /usr/bin/Cap || true
+          ls /usr/lib/Cap/assets /usr/lib/cap | head -30
+
+      # A build looks in its own source tree last; with the tree's assets out
+      # of the way only the installed package can answer.
+      - name: Resolve from the installed .deb
+        run: |
+          set -uo pipefail
+          mv apps/desktop-gpui/assets "$RUNNER_TEMP/assets.off"
+          Xvfb :78 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          sleep 1
+          out=$RUNNER_TEMP/probe libs=$GITHUB_WORKSPACE/target/native-deps/lib
+          sudo install -m 755 "$RUNNER_TEMP/bins/without-fix" /usr/bin/Cap
+          bash scripts/package-resources-proof/probe.sh deb-without-fix /usr/bin/Cap "$out" "$libs"
+          sudo install -m 755 "$RUNNER_TEMP/bins/with-fix" /usr/bin/Cap
+          bash scripts/package-resources-proof/probe.sh deb-with-fix /usr/bin/Cap "$out" "$libs"
+          failures=0
+          grep -q 'wallpaper=None' "$out/deb-without-fix.txt" || failures=$((failures + 1))
+          grep -q 'track=None' "$out/deb-without-fix.txt" || failures=$((failures + 1))
+          grep -q 'wallpaper=Some("/usr/lib/Cap/assets/backgrounds/macOS/sequoia-dark.jpg")' "$out/deb-with-fix.txt" || failures=$((failures + 1))
+          grep -q 'track=Some("/usr/lib/Cap/assets/music/lofi-beats-mirostar.mp3")' "$out/deb-with-fix.txt" || failures=$((failures + 1))
+          echo "failures=$failures"
+          exit "$failures"
+
+      - name: Resolve from the AppImage layout
+        run: |
+          set -uo pipefail
+          pgrep Xvfb >/dev/null || { Xvfb :78 -screen 0 1920x1080x24 >/dev/null 2>&1 & sleep 1; }
+          out=$RUNNER_TEMP/probe libs=$GITHUB_WORKSPACE/target/native-deps/lib
+          url=$(curl --fail --silent --location --retry 3 "$CAP_APPIMAGE_FEED" | python3 -c 'import json, sys; print(json.load(sys.stdin)["url"])')
+          curl --fail --silent --location --retry 3 -o "$RUNNER_TEMP/Cap.AppImage" "$url"
+          chmod +x "$RUNNER_TEMP/Cap.AppImage"
+          (cd "$RUNNER_TEMP" && ./Cap.AppImage --appimage-extract >/dev/null)
+          root=$RUNNER_TEMP/squashfs-root
+          ls -la "$root/usr/bin" | head
+          ls "$root/usr/lib/Cap/assets" | head
+          install -m 755 "$RUNNER_TEMP/bins/without-fix" "$root/usr/bin/Cap"
+          bash scripts/package-resources-proof/probe.sh appimage-without-fix "$root/usr/bin/Cap" "$out" "$libs"
+          install -m 755 "$RUNNER_TEMP/bins/with-fix" "$root/usr/bin/Cap"
+          bash scripts/package-resources-proof/probe.sh appimage-with-fix "$root/usr/bin/Cap" "$out" "$libs"
+          failures=0
+          grep -q 'wallpaper=None' "$out/appimage-without-fix.txt" || failures=$((failures + 1))
+          grep -q 'track=None' "$out/appimage-without-fix.txt" || failures=$((failures + 1))
+          grep -q "wallpaper=Some(\"$root/usr/lib/Cap/assets/backgrounds/macOS/sequoia-dark.jpg\")" "$out/appimage-with-fix.txt" || failures=$((failures + 1))
+          grep -q "track=Some(\"$root/usr/lib/Cap/assets/music/lofi-beats-mirostar.mp3\")" "$out/appimage-with-fix.txt" || failures=$((failures + 1))
+          echo "failures=$failures"
+          exit "$failures"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-resources-proof
+          path: |
+            ${{ runner.temp }}/probe
+            ${{ runner.temp }}/deb-files.txt
+          retention-days: 14
