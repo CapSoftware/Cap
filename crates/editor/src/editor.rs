@@ -18,6 +18,7 @@ pub enum RendererMessage {
         width: u32,
         height: u32,
     },
+    ForgetLastFrame,
     RenderThumbnail {
         input: RendererTransitionInput,
         finished: oneshot::Sender<Result<RenderedFrame, String>>,
@@ -94,10 +95,11 @@ pub fn start_renderer_layers_creation(
     if let Err(error) = std::thread::Builder::new()
         .name("renderer-layers-init".into())
         .spawn(move || {
-            let mut layers = RendererLayers::new_with_options(
+            let mut layers = RendererLayers::new_for_editor(
                 &constants.device,
                 &constants.queue,
                 constants.is_software_adapter,
+                &constants._adapter.get_info(),
             );
             layers.prepare_for_video_dimensions(
                 &constants.device,
@@ -209,10 +211,11 @@ impl Renderer {
             Ok(layers) => layers,
             Err(_) => {
                 tracing::warn!("Failed to receive pre-created renderer layers, creating inline");
-                let mut layers = RendererLayers::new_with_options(
+                let mut layers = RendererLayers::new_for_editor(
                     &render_constants.device,
                     &render_constants.queue,
                     render_constants.is_software_adapter,
+                    &render_constants._adapter.get_info(),
                 );
                 layers.prepare_for_video_dimensions(
                     &render_constants.device,
@@ -266,6 +269,10 @@ impl Renderer {
                 match rx.recv().await {
                     Some(RendererMessage::PrepareOutputSize { width, height }) => {
                         Self::prepare_output_size(&telemetry, &mut frame_renderer, width, height);
+                        continue;
+                    }
+                    Some(RendererMessage::ForgetLastFrame) => {
+                        layers.reset_frame_state();
                         continue;
                     }
                     Some(RendererMessage::RenderThumbnail { input, finished }) => {
@@ -350,6 +357,7 @@ impl Renderer {
                     RendererMessage::PrepareOutputSize { width, height } => {
                         Self::prepare_output_size(&telemetry, &mut frame_renderer, width, height);
                     }
+                    RendererMessage::ForgetLastFrame => layers.reset_frame_state(),
                     RendererMessage::RenderFrame {
                         segment_frames,
                         uniforms,
@@ -620,6 +628,12 @@ impl RendererHandle {
         let _ = self
             .tx
             .try_send(RendererMessage::PrepareOutputSize { width, height });
+    }
+
+    /// Makes the next frame upload its video even at the recording time of
+    /// the last one, for a frame decoded from another file.
+    pub async fn forget_last_frame(&self) {
+        let _ = self.tx.send(RendererMessage::ForgetLastFrame).await;
     }
 
     pub fn render_frame(

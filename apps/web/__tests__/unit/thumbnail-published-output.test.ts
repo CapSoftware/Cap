@@ -73,7 +73,12 @@ import { GET } from "@/app/api/thumbnail/route";
 const prefix = "owner/video/";
 const thumbnailKey = `${prefix}.recording/outputs/edit-11111111-1111-4111-8111-111111111111/thumbnail.jpg`;
 const setVideo = (source: { type: string; thumbnailKey?: string }) => {
-	const video = { id: "video", ownerId: "owner", source };
+	const video = {
+		id: "video",
+		ownerId: "owner",
+		source,
+		metadata: Option.none(),
+	};
 	mocks.policy.mockResolvedValue(Exit.succeed([video]));
 	mocks.viewable.mockReturnValue(
 		Effect.succeed(Option.some([video, Option.none()])),
