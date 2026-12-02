@@ -32,6 +32,7 @@ use crate::output_pipeline::{
     WindowsFragmentedM4SCameraMuxerConfig,
 };
 use anyhow::{Context as _, anyhow, bail};
+use cap_enc_ffmpeg::h264::VideoEncoderChoice;
 use cap_media_info::VideoInfo;
 use cap_project::{
     CursorEvents, KeyboardEvents, MultipleSegment, MultipleSegments, Platform, RecordingMeta,
@@ -53,6 +54,8 @@ use tracing::{Instrument, debug, error_span, info, trace, warn};
 
 const COMPATIBILITY_CAMERA_ACTIVE_MAX_SCREEN_WIDTH: u32 = 1600;
 const COMPATIBILITY_CAMERA_ACTIVE_MAX_SCREEN_HEIGHT: u32 = 1000;
+pub const AUDIO_ONLY_NEEDS_A_SOURCE: &str =
+    "Audio only recording needs a microphone or system audio";
 const UNCONFIRMED_CAPTURE_CLEANUP: &str =
     "Studio capture cleanup is unconfirmed; local recording preserved";
 
@@ -82,6 +85,14 @@ fn studio_max_capture_size(
     // on the CPU, which also rules out zero-copy VideoToolbox input.
     camera_active_max_capture_size(quality, camera_active)
         .or_else(|| cfg!(target_os = "macos").then_some((H264_MAX_DIMENSION, H264_MAX_DIMENSION)))
+}
+
+pub fn studio_display_recording_size(physical_width: u32, physical_height: u32) -> (u32, u32) {
+    let (width, height) = (
+        cap_media_info::ensure_even(physical_width),
+        cap_media_info::ensure_even(physical_height),
+    );
+    calculate_gpu_compatible_size(width, height, H264_MAX_DIMENSION).unwrap_or((width, height))
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -235,6 +246,7 @@ struct StudioLifecycleInner {
     terminal: tokio::sync::Mutex<Option<(StudioStopIntent, StudioStopReport)>>,
     terminal_started: std::sync::atomic::AtomicBool,
     runtime: std::sync::Mutex<Option<tokio::runtime::Handle>>,
+    recording_lock: crate::recovery::RecordingLockHolder,
 }
 
 #[cfg(target_os = "linux")]
@@ -248,6 +260,7 @@ impl StudioLifecycle {
             terminal: tokio::sync::Mutex::new(None),
             terminal_started: std::sync::atomic::AtomicBool::new(false),
             runtime: std::sync::Mutex::new(tokio::runtime::Handle::try_current().ok()),
+            recording_lock: Default::default(),
         }))
     }
 
@@ -343,6 +356,10 @@ impl Drop for StudioLifetimeOwner {
 pub struct StudioStopOutcome {
     pub capture_stopped: bool,
     pub result: Result<CompletedRecording, String>,
+    /// Set when the stop returned at its limit while tracks were still
+    /// finishing; the project is kept as recorded and saved once they finish.
+    #[cfg(windows)]
+    pub finishing: Option<StudioFinishing>,
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -351,6 +368,8 @@ pub struct WindowsStudioStopReport {
     pub accepted_intent: bool,
     pub stop_acknowledged: bool,
     pub result: Result<CompletedRecording, String>,
+    #[cfg(windows)]
+    pub finishing: Option<StudioFinishing>,
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -359,6 +378,240 @@ struct WindowsStudioTerminal {
     result: tokio::sync::Mutex<Option<(StudioStopIntent, WindowsStudioStopReport)>>,
     started: std::sync::atomic::AtomicBool,
     acknowledged: std::sync::atomic::AtomicBool,
+    #[cfg(windows)]
+    late_stop: LateStop,
+    #[cfg(windows)]
+    stop_cut: crate::output_pipeline::StopCut,
+    _recording_lock: crate::recovery::RecordingLockHolder,
+}
+
+#[cfg(windows)]
+pub const STUDIO_STILL_FINISHING: &str =
+    "Recording is still finishing; nothing was discarded and it is saved when finishing completes";
+
+/// A stop whose tracks are still finishing at the stop limit. Recovery
+/// ignores the recording until the stop completes, because its writers may
+/// still be writing.
+#[cfg(windows)]
+#[derive(Clone, Default)]
+struct LateStop(Arc<LateStopInner>);
+
+#[cfg(windows)]
+struct LateStopInner {
+    late: watch::Sender<bool>,
+    finishing: std::sync::Mutex<Option<crate::recovery::finishing::FinishingProject>>,
+    inputs: std::sync::Mutex<Option<StopInputs>>,
+    progress: std::sync::OnceLock<crate::stop_progress::StopProgress>,
+}
+
+/// The microphone and camera a stopping recording still holds. A stop that
+/// runs late gives them back at once, so another recording can use them.
+#[cfg(windows)]
+struct StopInputs {
+    mic: Option<Arc<MicrophoneFeedLock>>,
+    camera: Option<Arc<CameraFeedLock>>,
+    camera_input: Option<StudioCameraInput>,
+}
+
+#[cfg(windows)]
+impl Default for LateStopInner {
+    fn default() -> Self {
+        Self {
+            late: watch::channel(false).0,
+            finishing: std::sync::Mutex::new(None),
+            inputs: std::sync::Mutex::new(None),
+            progress: std::sync::OnceLock::new(),
+        }
+    }
+}
+
+#[cfg(windows)]
+impl LateStop {
+    fn mark(&self, recording_dir: &Path) {
+        let mut finishing = self
+            .0
+            .finishing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if finishing.is_none() {
+            warn!(
+                path = %recording_dir.display(),
+                "Studio tracks are still finishing at the stop limit; waiting for them"
+            );
+            *finishing = Some(crate::recovery::finishing::register(recording_dir));
+        }
+        drop(finishing);
+        if let Some(inputs) = self.take_inputs() {
+            drop(inputs.mic);
+            drop(inputs.camera);
+            if let Some(camera_input) = inputs.camera_input
+                && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            {
+                drop(runtime.spawn(async move {
+                    if let Err(error) = camera_input.release().await {
+                        warn!(%error, "Could not release the camera of a late Studio stop");
+                    }
+                }));
+            }
+        }
+        self.0.late.send_replace(true);
+    }
+
+    fn hold_inputs(&self, inputs: StopInputs) {
+        *self
+            .0
+            .inputs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(inputs);
+    }
+
+    fn take_inputs(&self) -> Option<StopInputs> {
+        self.0
+            .inputs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    /// Follows `progress`, which the recording's encoders report to, unless
+    /// this stop already follows one.
+    fn follow(&self, progress: &crate::stop_progress::StopProgress) {
+        let _ = self.0.progress.set(progress.clone());
+        self.progress().stop_began();
+    }
+
+    fn progress(&self) -> &crate::stop_progress::StopProgress {
+        self.0.progress.get_or_init(Default::default)
+    }
+
+    fn release(&self) {
+        self.progress().tracks_finished();
+        drop(self.take_inputs());
+        let finished = self
+            .0
+            .finishing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(finished) = finished {
+            info!(path = %finished.path().display(), "Studio tracks finished after the stop limit");
+            self.0.late.send_replace(false);
+        }
+    }
+
+    async fn wait(&self) {
+        let mut late = self.0.late.subscribe();
+        if late.wait_for(|late| *late).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// How long the tracks of a late stop may show no progress before waiting
+/// for them is given up. A track that is only slow keeps writing packets,
+/// growing its files or working through its storage stages; one that moves
+/// nothing for this long is not expected to finish.
+#[cfg(windows)]
+pub const STUDIO_FINISH_STALL: Duration = Duration::from_secs(5);
+
+/// Completes a stop that returned while its tracks were still finishing.
+#[cfg(windows)]
+#[derive(Clone)]
+pub struct StudioFinishing {
+    terminal: Arc<WindowsStudioTerminal>,
+    recording_dir: PathBuf,
+}
+
+#[cfg(windows)]
+impl StudioFinishing {
+    pub fn project_path(&self) -> &Path {
+        &self.recording_dir
+    }
+
+    /// Resolves once the stop completes, with the outcome a stop that
+    /// finished in time would have returned.
+    pub async fn wait(&self) -> StudioStopOutcome {
+        let report = self
+            .terminal
+            .result
+            .lock()
+            .await
+            .as_ref()
+            .map(|(_, report)| report.clone())
+            .unwrap_or_else(|| WindowsStudioStopReport {
+                accepted_intent: false,
+                stop_acknowledged: false,
+                result: Err("Studio terminal acknowledgement lost; local files preserved".into()),
+                finishing: None,
+            });
+        studio_stop_outcome(report)
+    }
+
+    /// Resolves once the tracks still finishing have shown no progress for
+    /// [`STUDIO_FINISH_STALL`]: nothing written by their encoders, no stage
+    /// of their stop completed and nothing changed in the recording folder.
+    /// Stays pending for good once the tracks have finished, so it never
+    /// cuts short the saving that follows them.
+    pub async fn stalled(&self) {
+        self.stalled_for(STUDIO_FINISH_STALL).await;
+    }
+
+    async fn stalled_for(&self, window: Duration) {
+        self.terminal
+            .late_stop
+            .progress()
+            .stalled(self.recording_dir.clone(), window)
+            .await;
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn studio_stop_outcome(report: WindowsStudioStopReport) -> StudioStopOutcome {
+    let capture_stopped = report.accepted_intent && report.stop_acknowledged;
+    let result = if capture_stopped {
+        report.result
+    } else {
+        Err(report.result.err().unwrap_or_else(|| {
+            "Studio stop is unconfirmed; terminal acknowledgement missing".into()
+        }))
+    };
+    StudioStopOutcome {
+        capture_stopped,
+        result,
+        #[cfg(windows)]
+        finishing: report.finishing,
+    }
+}
+
+/// The muxer of a fragmented Studio audio track. On Windows its finish is
+/// reported to the recording's stop progress.
+#[cfg(windows)]
+type StudioAudioMuxer<M> = crate::stop_progress::StopReportingMuxer<M>;
+#[cfg(not(windows))]
+type StudioAudioMuxer<M> = M;
+
+#[cfg(windows)]
+fn studio_audio_muxer_config<C>(
+    config: C,
+    encoder_preferences: &crate::capture_pipeline::EncoderPreferences,
+) -> (C, crate::stop_progress::StopProgress) {
+    (config, encoder_preferences.finish_wait().progress().clone())
+}
+
+#[cfg(not(windows))]
+fn studio_audio_muxer_config<C>(config: C) -> C {
+    config
+}
+
+#[cfg(windows)]
+async fn stop_track_or_late(
+    track: OutputPipeline,
+    late: impl FnOnce(),
+    progress: &crate::stop_progress::StopProgress,
+) -> anyhow::Result<OutputPipelineStopOutcome> {
+    let stopped = track.stop_with_outcome_or_late(late).await;
+    progress.step();
+    stopped
 }
 
 #[derive(Clone)]
@@ -387,6 +640,8 @@ pub struct Actor {
     terminal_stop_failure: Option<TerminalStopFailure>,
     #[cfg(windows)]
     cancel_error: Option<String>,
+    #[cfg(windows)]
+    late_stop: LateStop,
     segment_factory: SegmentPipelineFactory,
     #[cfg(target_os = "linux")]
     resume_attempt: Option<ResumeAttempt>,
@@ -443,9 +698,28 @@ impl Actor {
         pipeline: Pipeline,
         index: u32,
         segment_start_time: f64,
+        #[cfg(windows)] late_stop: Option<LateStop>,
     ) -> anyhow::Result<((Cursors, u32), SegmentKept)> {
         tracing::info!("pipeline shutting down");
 
+        #[cfg(windows)]
+        let device_ids = (
+            self.segment_factory.camera_device_id(),
+            self.segment_factory.mic_device_id(),
+        );
+        #[cfg(windows)]
+        if let Some(late_stop) = &late_stop {
+            late_stop.hold_inputs(StopInputs {
+                mic: self.segment_factory.base_inputs.mic_feed.take(),
+                camera: self.segment_factory.base_inputs.camera_feed.take(),
+                camera_input: self.segment_factory.live_camera.take(),
+            });
+        }
+        #[cfg(windows)]
+        let stopped = pipeline
+            .stop_with_late_stop(late_stop.map(|late_stop| (late_stop, self.recording_dir.clone())))
+            .await;
+        #[cfg(not(windows))]
         let stopped = pipeline.stop().await;
         #[cfg(windows)]
         let stopped = stopped.map_err(|error| self.preserve_windows_stop_failure(error));
@@ -493,7 +767,11 @@ impl Actor {
             (Default::default(), 0)
         };
 
+        #[cfg(windows)]
+        let (camera_device_id, mic_device_id) = device_ids;
+        #[cfg(not(windows))]
         let camera_device_id = self.segment_factory.camera_device_id();
+        #[cfg(not(windows))]
         let mic_device_id = self.segment_factory.mic_device_id();
 
         if screen_empty && media_error.is_none() {
@@ -665,8 +943,21 @@ impl Actor {
                     tokio::time::sleep_until(deadline.into()).await;
                 }
 
+                #[cfg(windows)]
+                let late_stop = (!discard).then(|| {
+                    let finish_wait = self.segment_factory.encoder_preferences.finish_wait();
+                    finish_wait.wait_without_limit();
+                    self.late_stop.follow(finish_wait.progress());
+                    self.late_stop.clone()
+                });
                 match self
-                    .stop_pipeline(pipeline, index, segment_start_time)
+                    .stop_pipeline(
+                        pipeline,
+                        index,
+                        segment_start_time,
+                        #[cfg(windows)]
+                        late_stop,
+                    )
                     .await
                 {
                     Ok(((cursors, _), _)) => cursors,
@@ -739,6 +1030,11 @@ impl Actor {
             RecordingStartDetails {
                 display_notch: self.display_notch,
                 pretty_name: self.pretty_name.as_deref(),
+                audio_only: self
+                    .segment_factory
+                    .base_inputs
+                    .capture_target
+                    .is_audio_only(),
             },
             known_failure,
             self.markers.snapshot(),
@@ -754,6 +1050,11 @@ impl Actor {
                 };
                 return Err(self.preserve_failure_evidence(error));
             }
+        };
+        #[cfg(target_os = "macos")]
+        let recording = CompletedRecording {
+            screen_frames: self.segment_factory.screen_frames.totals(),
+            ..recording
         };
 
         if !self.all_tracks_stopped {
@@ -810,7 +1111,13 @@ impl Message<Pause> for Actor {
                     diagnostic.stage("pausing");
                 }
                 let stopped = self
-                    .stop_pipeline(pipeline, index, segment_start_time)
+                    .stop_pipeline(
+                        pipeline,
+                        index,
+                        segment_start_time,
+                        #[cfg(windows)]
+                        None,
+                    )
                     .await
                     .context("stop_pipeline");
                 match stopped {
@@ -861,6 +1168,9 @@ struct ResumeAttempt {
     scope: crate::output_pipeline::PipelineBuildScope,
     directory: PathBuf,
     result: Arc<std::sync::Mutex<Option<Result<Pipeline, ResumeBuildError>>>>,
+    /// The segment is built on a copy of the factory, so the camera input it
+    /// made comes back here for the actor's factory to adopt on commit.
+    camera_input: Arc<std::sync::Mutex<Option<StudioCameraInput>>>,
     finished: ResumeCompletion,
     ready: ResumeCompletion,
     reply: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
@@ -991,6 +1301,7 @@ impl Message<ResumeFinished> for Actor {
                     && attempt.scope.commit()
                 {
                     let index = *next_index;
+                    self.segment_factory.live_camera = attempt.camera_input.lock().unwrap().take();
                     self.segment_factory.commit_next(&mut pipeline);
                     self.markers.segment_started(
                         index,
@@ -1079,6 +1390,7 @@ impl Message<Resume> for Actor {
         let scope = self.lifetime.lifecycle.0.scope.child_transaction();
         let lifetime_completion = self.lifetime.lifecycle.0.scope.task_completion();
         let result = Arc::new(std::sync::Mutex::new(None));
+        let camera_input = Arc::new(std::sync::Mutex::new(None));
         let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
         let (reply, ready) = tokio::sync::oneshot::channel();
         let attempt = ResumeAttempt {
@@ -1086,6 +1398,7 @@ impl Message<Resume> for Actor {
             scope: scope.clone(),
             directory: directory.clone(),
             result: result.clone(),
+            camera_input: camera_input.clone(),
             finished: async move {
                 finished_rx
                     .await
@@ -1126,6 +1439,7 @@ impl Message<Resume> for Actor {
                     quiescent: false,
                 })
             });
+            *camera_input.lock().unwrap() = factory.live_camera.take();
             *result.lock().unwrap() = Some(prepared);
             let _ = finished_tx.send(());
             let _ = notify_after_capture_publication(
@@ -1327,14 +1641,63 @@ impl Message<SetCameraFeed> for Actor {
         }
         match self.state.as_ref() {
             Some(ActorState::Recording { .. }) => {
-                bail!("Pause the recording before changing camera input")
+                let (Some(camera_feed), Some(input)) = (
+                    msg.camera_feed,
+                    self.segment_factory
+                        .live_camera
+                        .clone()
+                        .filter(|input| input.is_released()),
+                ) else {
+                    bail!("Pause the recording before changing camera input")
+                };
+                input.attach(camera_feed.clone()).await?;
+                self.segment_factory.set_camera_feed(Some(camera_feed));
+                Ok(())
             }
             Some(ActorState::Paused { .. }) => {
-                self.segment_factory.set_camera_feed(msg.camera_feed);
+                self.segment_factory
+                    .set_next_segment_camera(msg.camera_feed);
                 Ok(())
             }
             None => Err(anyhow!("Recording no longer active")),
         }
+    }
+}
+
+struct ReleaseCameraForSwitch;
+
+impl Message<ReleaseCameraForSwitch> for Actor {
+    type Reply = anyhow::Result<()>;
+
+    async fn handle(
+        &mut self,
+        _: ReleaseCameraForSwitch,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        #[cfg(target_os = "linux")]
+        if self.resume_attempt.is_some() || self.resume_cleanup_error.is_some() {
+            bail!("Recording resume or its cleanup is still pending");
+        }
+        // The Media Foundation camera encoder takes only the size and pixel
+        // format it was opened with, so Windows switches cameras at a
+        // segment boundary.
+        if cfg!(windows) {
+            bail!("Switching the camera within a segment is not supported here");
+        }
+        let Some(ActorState::Recording { pipeline, .. }) = self.state.as_ref() else {
+            bail!("The recording is not running");
+        };
+        if pipeline.camera.is_none() {
+            bail!("The running segment has no camera track");
+        }
+        let input = self
+            .segment_factory
+            .live_camera
+            .clone()
+            .ok_or_else(|| anyhow!("The running segment has no camera track"))?;
+        input.release().await?;
+        self.segment_factory.set_camera_feed(None);
+        Ok(())
     }
 }
 
@@ -1351,10 +1714,7 @@ impl Message<AddExcludedWindows> for Actor {
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         match self.state.as_ref() {
-            Some(ActorState::Recording { .. }) => {
-                bail!("Pause the recording before changing excluded windows")
-            }
-            Some(ActorState::Paused { .. }) => {
+            Some(ActorState::Recording { .. } | ActorState::Paused { .. }) => {
                 self.segment_factory.add_excluded_windows(msg.0);
                 Ok(())
             }
@@ -1404,6 +1764,11 @@ struct Pipeline {
     pub track_failures: SharedTrackFailures,
     pub watcher_task: Option<JoinHandle<()>>,
     stopping: Arc<std::sync::atomic::AtomicBool>,
+    /// Audio-only system audio is the recording. On macOS that stream is a
+    /// ScreenCaptureKit capture. On Linux it is the output monitor. Either
+    /// one ending has to end the take, instead of leaving the stand-in clock
+    /// running.
+    system_audio_required: bool,
 }
 
 struct FinishedPipeline {
@@ -1733,7 +2098,18 @@ impl Pipeline {
         })
     }
 
-    pub async fn stop(mut self) -> anyhow::Result<PipelineStopOutcome> {
+    pub async fn stop(self) -> anyhow::Result<PipelineStopOutcome> {
+        self.stop_with_late_stop(
+            #[cfg(windows)]
+            None,
+        )
+        .await
+    }
+
+    async fn stop_with_late_stop(
+        mut self,
+        #[cfg(windows)] late_stop: Option<(LateStop, PathBuf)>,
+    ) -> anyhow::Result<PipelineStopOutcome> {
         let stop_started = Instant::now();
         let epoch = self.epoch();
         self.stopping
@@ -1752,13 +2128,50 @@ impl Pipeline {
             );
             (screen, microphone, camera, system_audio)
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let (screen, microphone, camera, system_audio) = futures::join!(
             self.screen.stop_with_outcome(),
             OptionFuture::from(self.microphone.map(|s| s.stop_with_outcome())),
             OptionFuture::from(self.camera.map(|s| s.stop_with_outcome())),
             OptionFuture::from(self.system_audio.map(|s| s.stop_with_outcome()))
         );
+        #[cfg(windows)]
+        let (screen, microphone, camera, system_audio) = match &late_stop {
+            None => futures::join!(
+                self.screen.stop_with_outcome(),
+                OptionFuture::from(self.microphone.map(|s| s.stop_with_outcome())),
+                OptionFuture::from(self.camera.map(|s| s.stop_with_outcome())),
+                OptionFuture::from(self.system_audio.map(|s| s.stop_with_outcome()))
+            ),
+            Some((late_stop, recording_dir)) => {
+                let late = || late_stop.mark(recording_dir);
+                let progress = late_stop.progress();
+                let stop = |track: OutputPipeline| stop_track_or_late(track, late, progress);
+                let (screen, microphone, camera, system_audio) =
+                    (self.screen, self.microphone, self.camera, self.system_audio);
+                let stops = async {
+                    futures::join!(
+                        stop(screen),
+                        OptionFuture::from(microphone.map(stop)),
+                        OptionFuture::from(camera.map(stop)),
+                        OptionFuture::from(system_audio.map(stop))
+                    )
+                };
+                let mut stops = std::pin::pin!(stops);
+                let stopped = tokio::select! {
+                    biased;
+                    stopped = &mut stops => stopped,
+                    () = late_stop.wait() => {
+                        if let Some(cursor) = self.cursor.as_mut() {
+                            cursor.actor.stop();
+                        }
+                        stops.await
+                    }
+                };
+                progress.tracks_finished();
+                stopped
+            }
+        };
 
         tracing::info!(
             elapsed_ms = stop_started.elapsed().as_secs_f64() * 1000.0,
@@ -1928,9 +2341,10 @@ impl Pipeline {
         }
 
         if let Some(ref system_audio) = self.system_audio {
+            let required = self.system_audio_required;
             futures.push(Box::pin({
                 let done_fut = system_audio.done_fut();
-                async move { (RecordingTrackKind::SystemAudio, false, done_fut.await) }
+                async move { (RecordingTrackKind::SystemAudio, required, done_fut.await) }
             }));
         }
 
@@ -1990,6 +2404,23 @@ impl Pipeline {
                 #[cfg(target_os = "macos")]
                 if required && res.is_ok() && !stopping.load(std::sync::atomic::Ordering::Acquire) {
                     warn!(?track, "Studio screen capture ended before Stop");
+                    completion_tx.send_if_modified(|current| {
+                        if current.is_none() {
+                            *current = Some(Ok(()));
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    continue;
+                }
+                #[cfg(target_os = "linux")]
+                if matches!(track, RecordingTrackKind::SystemAudio)
+                    && required
+                    && res.is_ok()
+                    && !stopping.load(std::sync::atomic::Ordering::Acquire)
+                {
+                    warn!(?track, "Audio-only system audio ended before Stop");
                     completion_tx.send_if_modified(|current| {
                         if current.is_none() {
                             *current = Some(Ok(()));
@@ -2082,19 +2513,7 @@ impl ActorHandle {
         }
         #[cfg(any(target_os = "macos", windows))]
         {
-            let report = self.stop_with_intent(StudioStopIntent::Preserve).await;
-            let capture_stopped = report.accepted_intent && report.stop_acknowledged;
-            let result = if capture_stopped {
-                report.result
-            } else {
-                Err(report.result.err().unwrap_or_else(|| {
-                    "Studio stop is unconfirmed; terminal acknowledgement missing".into()
-                }))
-            };
-            StudioStopOutcome {
-                capture_stopped,
-                result,
-            }
+            studio_stop_outcome(self.stop_with_intent(StudioStopIntent::Preserve).await)
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
@@ -2204,8 +2623,18 @@ impl ActorHandle {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Marks the instant the user asked to stop; the first call counts.
+    /// Nothing captured after it is saved, however late the stop reaches the
+    /// pipelines. Call it as soon as the request is made.
+    #[cfg(windows)]
+    pub fn mark_stop_requested(&self) {
+        self.terminal.stop_cut.mark();
+    }
+
     #[cfg(any(target_os = "macos", windows))]
     pub async fn stop_with_intent(&self, intent: StudioStopIntent) -> WindowsStudioStopReport {
+        #[cfg(windows)]
+        self.mark_stop_requested();
         let terminal = self.terminal.clone();
         let actor = self.actor_ref.clone();
         let recording_dir = self.recording_dir.clone();
@@ -2218,6 +2647,8 @@ impl ActorHandle {
                     accepted_intent: false,
                     stop_acknowledged: report.stop_acknowledged,
                     result: Err("Another Studio terminal action owns this attempt".into()),
+                    #[cfg(windows)]
+                    finishing: None,
                 },
                 None => {
                     terminal
@@ -2249,7 +2680,11 @@ impl ActorHandle {
                         accepted_intent: true,
                         stop_acknowledged,
                         result,
+                        #[cfg(windows)]
+                        finishing: None,
                     };
+                    #[cfg(windows)]
+                    terminal.late_stop.release();
                     terminal.acknowledged.store(
                         report.stop_acknowledged,
                         std::sync::atomic::Ordering::Release,
@@ -2260,11 +2695,32 @@ impl ActorHandle {
             };
             let _ = sender.send(report);
         }));
-        receiver.await.unwrap_or_else(|_| WindowsStudioStopReport {
+        let lost = || WindowsStudioStopReport {
             accepted_intent: false,
             stop_acknowledged: false,
             result: Err("Studio terminal acknowledgement lost; local files preserved".into()),
-        })
+            #[cfg(windows)]
+            finishing: None,
+        };
+        #[cfg(windows)]
+        {
+            let late_stop = self.terminal.late_stop.clone();
+            tokio::select! {
+                biased;
+                report = receiver => report.unwrap_or_else(|_| lost()),
+                () = late_stop.wait() => WindowsStudioStopReport {
+                    accepted_intent: intent == StudioStopIntent::Preserve,
+                    stop_acknowledged: false,
+                    result: Err(STUDIO_STILL_FINISHING.into()),
+                    finishing: (intent == StudioStopIntent::Preserve).then(|| StudioFinishing {
+                        terminal: self.terminal.clone(),
+                        recording_dir: self.recording_dir.clone(),
+                    }),
+                },
+            }
+        }
+        #[cfg(not(windows))]
+        receiver.await.unwrap_or_else(|_| lost())
     }
 
     pub fn done_fut(&self) -> DoneFut {
@@ -2332,6 +2788,14 @@ impl ActorHandle {
         Ok(self.actor_ref.ask(SetCameraFeed { camera_feed }).await?)
     }
 
+    /// Gives the running segment's camera up for a switch while the segment
+    /// keeps recording: the camera track stays open without frames until
+    /// `set_camera_feed` hands it the next camera. Fails, changing nothing,
+    /// where the segment cannot switch in place; pause to switch there.
+    pub async fn release_camera_for_switch(&self) -> anyhow::Result<()> {
+        Ok(self.actor_ref.ask(ReleaseCameraForSwitch).await?)
+    }
+
     #[cfg(target_os = "macos")]
     /// Keeps windows opened mid-recording (a reopened camera bubble) out of
     /// the segments recorded after the next resume.
@@ -2372,6 +2836,8 @@ pub struct ActorBuilder {
     use_oop_muxer: bool,
     max_fps: u32,
     quality: crate::StudioQuality,
+    video_encoder: VideoEncoderChoice,
+    video_bitrate: Option<u32>,
     #[cfg(target_os = "macos")]
     excluded_windows: Vec<scap_targets::WindowId>,
     start_gate: Option<RecordingStartGate>,
@@ -2398,6 +2864,8 @@ impl ActorBuilder {
             use_oop_muxer: false,
             max_fps: 60,
             quality: crate::StudioQuality::Balanced,
+            video_encoder: VideoEncoderChoice::Automatic,
+            video_bitrate: None,
             #[cfg(target_os = "macos")]
             excluded_windows: Vec::new(),
             start_gate: None,
@@ -2455,12 +2923,27 @@ impl ActorBuilder {
     }
 
     pub fn with_max_fps(mut self, max_fps: u32) -> Self {
-        self.max_fps = max_fps.clamp(1, 120);
+        self.max_fps = max_fps.clamp(1, crate::defaults::MAX_STUDIO_FPS);
         self
     }
 
     pub fn with_quality(mut self, quality: crate::StudioQuality) -> Self {
         self.quality = quality;
+        self
+    }
+
+    pub fn with_video_encoder(mut self, video_encoder: VideoEncoderChoice) -> Self {
+        self.video_encoder = video_encoder;
+        self
+    }
+
+    pub fn with_video_bitrate(mut self, video_bitrate: Option<u32>) -> Self {
+        self.video_bitrate = video_bitrate.map(|bitrate| {
+            bitrate.clamp(
+                crate::defaults::MIN_STUDIO_VIDEO_BITRATE,
+                crate::defaults::MAX_STUDIO_VIDEO_BITRATE,
+            )
+        });
         self
     }
 
@@ -2486,6 +2969,10 @@ impl ActorBuilder {
         self,
         #[cfg(target_os = "macos")] shareable_content: Option<SendableShareableContent>,
     ) -> anyhow::Result<ActorHandle> {
+        let audio_only = self.capture_target.is_audio_only();
+        if audio_only && self.mic_feed.is_none() && !self.system_audio {
+            bail!("{AUDIO_ONLY_NEEDS_A_SOURCE}");
+        }
         let recording_dir = self.output_path.clone();
         #[cfg(target_os = "linux")]
         let lifecycle = self.lifetime.lifecycle.clone();
@@ -2493,6 +2980,10 @@ impl ActorBuilder {
         {
             *lifecycle.0.runtime.lock().unwrap() = Some(tokio::runtime::Handle::current());
         }
+        #[cfg(target_os = "linux")]
+        let recording_lock = lifecycle.0.recording_lock.clone();
+        #[cfg(not(target_os = "linux"))]
+        let recording_lock = crate::recovery::RecordingLockHolder::default();
         let startup = spawn_studio_recording_actor(
             #[cfg(target_os = "linux")]
             self.lifetime,
@@ -2502,20 +2993,23 @@ impl ActorBuilder {
                 window_only: self.window_only,
                 capture_system_audio: self.system_audio,
                 mic_feed: self.mic_feed,
-                camera_feed: self.camera_feed,
+                camera_feed: if audio_only { None } else { self.camera_feed },
                 start_gate: self.start_gate,
                 #[cfg(target_os = "macos")]
                 shareable_content,
                 #[cfg(target_os = "macos")]
                 excluded_windows: self.excluded_windows,
             },
-            self.custom_cursor,
-            self.keyboard_capture,
-            self.fragmented,
-            self.use_oop_muxer,
+            self.custom_cursor && !audio_only,
+            self.keyboard_capture && !audio_only,
+            self.fragmented || audio_only,
+            self.use_oop_muxer && !audio_only,
             self.max_fps,
             self.quality,
+            self.video_encoder,
+            self.video_bitrate,
             self.pretty_name,
+            recording_lock.clone(),
         );
         #[cfg(windows)]
         {
@@ -2575,7 +3069,10 @@ async fn spawn_studio_recording_actor(
     use_oop_muxer: bool,
     max_fps: u32,
     quality: crate::StudioQuality,
+    video_encoder: VideoEncoderChoice,
+    video_bitrate: Option<u32>,
     pretty_name: Option<String>,
+    recording_lock: crate::recovery::RecordingLockHolder,
 ) -> anyhow::Result<ActorHandle> {
     use cap_utils::operation_diagnostics::{Field, Operation};
     let mut diagnostic = Operation::start(
@@ -2586,6 +3083,7 @@ async fn spawn_studio_recording_actor(
                 cap_utils::operation_diagnostics::resource_id(&recording_dir),
             ),
             Field::number("requested_fps", max_fps as u64),
+            Field::number("video_bitrate", video_bitrate.unwrap_or(0) as u64),
             Field::flag("system_audio", base_inputs.capture_system_audio),
             Field::flag("microphone", base_inputs.mic_feed.is_some()),
             Field::flag("camera", base_inputs.camera_feed.is_some()),
@@ -2621,6 +3119,7 @@ async fn spawn_studio_recording_actor(
     }
     diagnostic.stage("initializing_capture");
     ensure_dir(&recording_dir)?;
+    recording_lock.hold(&recording_dir);
 
     trace!("creating recording actor");
 
@@ -2653,11 +3152,17 @@ async fn spawn_studio_recording_actor(
         use_oop_muxer,
         max_fps,
         quality,
+        video_bitrate,
         completion_tx.clone(),
     );
+    segment_pipeline_factory.video_encoder = video_encoder;
 
     if fragmented || cfg!(any(target_os = "linux", windows)) {
-        write_in_progress_meta(&recording_dir, pretty_name.as_deref())?;
+        write_in_progress_meta_for(
+            &recording_dir,
+            pretty_name.as_deref(),
+            base_inputs.capture_target.is_audio_only(),
+        )?;
     }
 
     let index = 0;
@@ -2677,6 +3182,10 @@ async fn spawn_studio_recording_actor(
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let actor_recording_dir = recording_dir.clone();
+    #[cfg(windows)]
+    let late_stop = LateStop::default();
+    #[cfg(windows)]
+    let stop_cut = segment_pipeline_factory.encoder_preferences.stop_cut();
     diagnostic.stage("recording");
     let actor_ref = Actor::spawn(Actor {
         diagnostic: Some(diagnostic),
@@ -2684,6 +3193,8 @@ async fn spawn_studio_recording_actor(
         lifetime,
         #[cfg(windows)]
         cancel_error: None,
+        #[cfg(windows)]
+        late_stop: late_stop.clone(),
         recording_dir,
         state: Some(ActorState::Recording {
             pipeline,
@@ -2714,8 +3225,18 @@ async fn spawn_studio_recording_actor(
         lifecycle,
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         recording_dir: actor_recording_dir,
-        #[cfg(any(target_os = "macos", windows))]
-        terminal: Arc::new(WindowsStudioTerminal::default()),
+        #[cfg(target_os = "macos")]
+        terminal: Arc::new(WindowsStudioTerminal {
+            _recording_lock: recording_lock,
+            ..Default::default()
+        }),
+        #[cfg(windows)]
+        terminal: Arc::new(WindowsStudioTerminal {
+            late_stop,
+            stop_cut,
+            _recording_lock: recording_lock,
+            ..Default::default()
+        }),
         actor_ref,
         capture_target: base_inputs.capture_target,
         done_fut,
@@ -2888,6 +3409,22 @@ pub struct CompletedRecording {
     pub meta: StudioRecordingMeta,
     pub cursor_data: cap_project::CursorImages,
     pub clean_stopped: Option<CleanStoppedStudio>,
+    pub screen_frames: Option<sources::screen_capture::frame_accounting::ScreenFrameTotals>,
+    /// Set when screen capture lost its device and the recording carried on
+    /// without it: where on the recording's timeline the picture stops
+    /// changing.
+    pub screen_stopped_updating_at: Option<Duration>,
+}
+
+/// The last segment's last captured frame, placed after every earlier
+/// segment. A segment that lost its device before a pause is not reported:
+/// the next segment captures with a new one, so the picture moves again.
+fn screen_stop_on_timeline(
+    in_last_segment: Option<Duration>,
+    earlier_segments: impl Iterator<Item = f64>,
+) -> Option<Duration> {
+    let earlier: f64 = earlier_segments.filter(|duration| *duration > 0.0).sum();
+    Some(in_last_segment? + Duration::from_secs_f64(earlier))
 }
 
 /// Tracks starting within one audio output buffer of each other are treated
@@ -2956,6 +3493,7 @@ fn snap_nearby_start_time(
 struct RecordingStartDetails<'a> {
     display_notch: Option<cap_project::DisplayNotch>,
     pretty_name: Option<&'a str>,
+    audio_only: bool,
 }
 
 async fn stop_recording(
@@ -2972,6 +3510,7 @@ async fn stop_recording(
     let RecordingStartDetails {
         display_notch,
         pretty_name,
+        audio_only,
     } = start;
 
     const DEFAULT_FPS: u32 = 30;
@@ -3006,6 +3545,9 @@ async fn stop_recording(
         }
     };
 
+    let stopped_updating_in_last_segment = segments
+        .last()
+        .and_then(|segment| segment.pipeline.screen.screen_stopped_updating_at);
     let segment_outputs: Vec<_> = segments
         .into_iter()
         .enumerate()
@@ -3065,6 +3607,10 @@ async fn stop_recording(
                 }
                 _ => 0.0,
             };
+            let display_media_duration = audio_only
+                .then(|| cap_enc_ffmpeg::remux::get_media_duration(&s.pipeline.screen.path))
+                .flatten()
+                .map_or(display_media_duration, |duration| duration.as_secs_f64());
 
             // Non-fragmented recordings have their final display file already;
             // verify the muxed container matches the timestamps we sent it.
@@ -3130,12 +3676,21 @@ async fn stop_recording(
                             .map(make_relative)
                     }),
                     display_notch,
+                    cursor_shape_version: None,
                 },
                 diagnostics,
                 duration: display_media_duration,
             }
         })
         .collect();
+    let screen_stopped_updating_at = screen_stop_on_timeline(
+        stopped_updating_in_last_segment,
+        segment_outputs
+            .iter()
+            .rev()
+            .skip(1)
+            .map(|segment| segment.duration),
+    );
     let timeline_segments: Vec<_> = segment_outputs
         .iter()
         .enumerate()
@@ -3231,6 +3786,8 @@ async fn stop_recording(
                     .collect(),
             ),
             status,
+            cursor_shape_version: cap_project::CURSOR_SHAPE_VERSION,
+            audio_only,
         },
     };
 
@@ -3252,7 +3809,7 @@ async fn stop_recording(
         None
     };
 
-    let mut project_config = cap_project::ProjectConfiguration::default();
+    let mut project_config = cap_project::ProjectConfiguration::for_new_project();
     if !timeline_segments.is_empty() {
         project_config.timeline = Some(TimelineConfiguration {
             segments: timeline_segments,
@@ -3289,6 +3846,8 @@ async fn stop_recording(
         meta,
         cursor_data: Default::default(),
         clean_stopped,
+        screen_frames: None,
+        screen_stopped_updating_at,
         // display_source: actor.options.capture_target,
         // segments: actor.segments,
     })
@@ -3314,11 +3873,23 @@ struct SegmentPipelineFactory {
     use_oop_muxer: bool,
     max_fps: u32,
     quality: crate::StudioQuality,
+    video_encoder: VideoEncoderChoice,
+    video_bitrate: Option<u32>,
     index: u32,
     completion_tx: watch::Sender<Option<Result<(), PipelineDoneError>>>,
     #[cfg(windows)]
     encoder_preferences: crate::capture_pipeline::EncoderPreferences,
+    /// The camera input of the segment built last, which a camera switch
+    /// moves to another camera while that segment records.
+    live_camera: Option<StudioCameraInput>,
+    #[cfg(target_os = "macos")]
+    screen_frames: sources::screen_capture::frame_accounting::ScreenFrameLedger,
 }
+
+#[cfg(target_os = "linux")]
+type StudioCameraInput = sources::CameraTrackInput<crate::ffmpeg::FFmpegVideoFrame>;
+#[cfg(not(target_os = "linux"))]
+type StudioCameraInput = sources::CameraTrackInput<crate::output_pipeline::NativeCameraFrame>;
 
 impl SegmentPipelineFactory {
     #[allow(clippy::too_many_arguments)]
@@ -3332,6 +3903,7 @@ impl SegmentPipelineFactory {
         use_oop_muxer: bool,
         max_fps: u32,
         quality: crate::StudioQuality,
+        video_bitrate: Option<u32>,
         completion_tx: watch::Sender<Option<Result<(), PipelineDoneError>>>,
     ) -> Self {
         Self {
@@ -3346,10 +3918,15 @@ impl SegmentPipelineFactory {
             use_oop_muxer,
             max_fps,
             quality,
+            video_encoder: VideoEncoderChoice::Automatic,
+            video_bitrate,
             index: 0,
             completion_tx,
             #[cfg(windows)]
             encoder_preferences: crate::capture_pipeline::EncoderPreferences::new(),
+            live_camera: None,
+            #[cfg(target_os = "macos")]
+            screen_frames: Default::default(),
         }
     }
 
@@ -3370,6 +3947,7 @@ impl SegmentPipelineFactory {
         cursors: Cursors,
         next_cursors_id: u32,
     ) -> anyhow::Result<Pipeline> {
+        let camera_input = self.next_camera_input();
         #[cfg(test)]
         if let Some(prepare) = &self.prepare_override {
             return prepare(cursors, next_cursors_id).await;
@@ -3380,6 +3958,7 @@ impl SegmentPipelineFactory {
             &self.cursors_dir,
             self.index,
             self.segment_base_inputs(),
+            camera_input,
             cursors,
             next_cursors_id,
             self.custom_cursor_capture,
@@ -3388,9 +3967,13 @@ impl SegmentPipelineFactory {
             self.use_oop_muxer,
             self.max_fps,
             self.quality,
+            self.video_encoder,
+            self.video_bitrate,
             segment_start_time,
             #[cfg(windows)]
             self.encoder_preferences.clone(),
+            #[cfg(target_os = "macos")]
+            &self.screen_frames,
         )
         .await
     }
@@ -3408,6 +3991,7 @@ impl SegmentPipelineFactory {
         cursors: Cursors,
         next_cursors_id: u32,
     ) -> anyhow::Result<Pipeline> {
+        let camera_input = self.next_camera_input();
         let startup = async {
             #[cfg(test)]
             if let Some(prepare) = &self.prepare_override {
@@ -3418,6 +4002,7 @@ impl SegmentPipelineFactory {
                 &self.cursors_dir,
                 self.index,
                 self.segment_base_inputs(),
+                camera_input,
                 cursors,
                 next_cursors_id,
                 self.custom_cursor_capture,
@@ -3426,12 +4011,20 @@ impl SegmentPipelineFactory {
                 self.use_oop_muxer,
                 self.max_fps,
                 self.quality,
+                self.video_encoder,
+                self.video_bitrate,
                 Timestamps::now(),
                 #[cfg(windows)]
                 self.encoder_preferences.clone(),
+                #[cfg(target_os = "macos")]
+                &self.screen_frames,
             )
             .await
         };
+        // Every pipeline of the segment keeps nothing captured after a stop
+        // request, however late the stop reaches it.
+        #[cfg(windows)]
+        let startup = self.encoder_preferences.stop_cut().scope(startup);
         let mut pipeline = if crate::output_pipeline::PipelineBuildScope::current().is_some() {
             startup.await?
         } else {
@@ -3472,6 +4065,23 @@ impl SegmentPipelineFactory {
 
     pub fn set_camera_feed(&mut self, camera_feed: Option<Arc<CameraFeedLock>>) {
         self.base_inputs.camera_feed = camera_feed;
+    }
+
+    /// The camera the next segment records. The stopped segment's input
+    /// still holds its camera's lock, so it goes too, or the app could not
+    /// open another camera on the same feed.
+    pub fn set_next_segment_camera(&mut self, camera_feed: Option<Arc<CameraFeedLock>>) {
+        self.live_camera = None;
+        self.set_camera_feed(camera_feed);
+    }
+
+    fn next_camera_input(&mut self) -> Option<StudioCameraInput> {
+        self.live_camera = self
+            .base_inputs
+            .camera_feed
+            .clone()
+            .map(sources::CameraTrackInput::new);
+        self.live_camera.clone()
     }
 
     #[cfg(target_os = "macos")]
@@ -3546,6 +4156,7 @@ async fn create_segment_pipeline(
     cursors_dir: &Path,
     index: u32,
     base_inputs: RecordingBaseInputs,
+    camera_input: Option<StudioCameraInput>,
     prev_cursors: Cursors,
     next_cursors_id: u32,
     custom_cursor_capture: bool,
@@ -3554,8 +4165,12 @@ async fn create_segment_pipeline(
     use_oop_muxer: bool,
     max_fps: u32,
     quality: crate::StudioQuality,
+    video_encoder: VideoEncoderChoice,
+    video_bitrate: Option<u32>,
     start_time: Timestamps,
     #[cfg(windows)] encoder_preferences: crate::capture_pipeline::EncoderPreferences,
+    #[cfg(target_os = "macos")]
+    screen_frames: &sources::screen_capture::frame_accounting::ScreenFrameLedger,
 ) -> anyhow::Result<Pipeline> {
     #[cfg(windows)]
     let d3d_device = crate::capture_pipeline::create_d3d_device()
@@ -3588,12 +4203,32 @@ async fn create_segment_pipeline(
         base_inputs.capture_target,
         screen_capture::ScreenCaptureTarget::CameraOnly
     );
+    let audio_only = base_inputs.capture_target.is_audio_only();
     #[cfg(target_os = "linux")]
     let custom_cursor_capture = custom_cursor_capture && !screen_capture::prefers_wayland_portal();
     #[cfg(target_os = "linux")]
     let mut start_time = start_time;
 
-    let (screen, system_audio, cursor_display) = if camera_only {
+    let (screen, system_audio, cursor_display, screen_frame_size) = if audio_only {
+        let screen = OutputPipeline::builder(dir.join("display.mp4"))
+            .with_video::<sources::AudioOnlyClock>(sources::AudioOnlyClockConfig)
+            .with_timestamps(start_time)
+            .with_start_gate(start_gate.clone())
+            .build::<sources::AudioOnlyStandinMuxer>(())
+            .instrument(error_span!("screen-out"))
+            .await
+            .context("audio-only display pipeline setup")?;
+        let system_audio = if base_inputs.capture_system_audio {
+            Some(
+                audio_only_system_audio(&base_inputs, start_time)
+                    .await
+                    .context("audio-only system audio setup")?,
+            )
+        } else {
+            None
+        };
+        (screen, system_audio, None, None)
+    } else if camera_only {
         #[cfg(target_os = "linux")]
         {
             let camera_feed = base_inputs.camera_feed.clone().ok_or_else(|| {
@@ -3610,7 +4245,7 @@ async fn create_segment_pipeline(
             } else {
                 OutputPipeline::builder(screen_output_path.clone())
             }
-            .with_video::<sources::Camera>(camera_feed)
+            .with_video::<sources::Camera>(sources::CameraTrackInput::new(camera_feed))
             .with_timestamps(start_time)
             .with_start_gate(start_gate.clone());
 
@@ -3634,7 +4269,7 @@ async fn create_segment_pipeline(
             }
             .context("camera-only screen pipeline setup")?;
 
-            (screen, None, None)
+            (screen, None, None, None)
         }
 
         #[cfg(any(target_os = "macos", windows))]
@@ -3650,7 +4285,9 @@ async fn create_segment_pipeline(
 
             #[cfg(target_os = "macos")]
             let screen = OutputPipeline::builder(screen_output_path.clone())
-                .with_video::<sources::NativeCamera>(camera_feed.clone())
+                .with_video::<sources::NativeCamera>(sources::CameraTrackInput::new(
+                    camera_feed.clone(),
+                ))
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .build::<AVFoundationCameraMuxer>(AVFoundationCameraMuxerConfig::default())
@@ -3660,7 +4297,9 @@ async fn create_segment_pipeline(
 
             #[cfg(windows)]
             let screen = OutputPipeline::builder(screen_output_path.clone())
-                .with_video::<sources::NativeCamera>(camera_feed.clone())
+                .with_video::<sources::NativeCamera>(sources::CameraTrackInput::new(
+                    camera_feed.clone(),
+                ))
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .build::<WindowsCameraMuxer>(WindowsCameraMuxerConfig {
@@ -3671,7 +4310,7 @@ async fn create_segment_pipeline(
                 .await
                 .context("camera-only screen pipeline setup")?;
 
-            (screen, None, None)
+            (screen, None, None, None)
         }
     } else {
         let capture_target = base_inputs.capture_target.clone();
@@ -3710,6 +4349,8 @@ async fn create_segment_pipeline(
                 .ok_or_else(|| anyhow!("Missing shareable content"))?,
             #[cfg(target_os = "macos")]
             base_inputs.excluded_windows.clone(),
+            #[cfg(target_os = "macos")]
+            true,
         )
         .await
         .context("screen capture init")?;
@@ -3726,6 +4367,14 @@ async fn create_segment_pipeline(
         {
             start_time = Timestamps::now();
         }
+        #[cfg(target_os = "macos")]
+        let video_encoder = if screen_frames.switched_to_software() {
+            VideoEncoderChoice::Automatic
+        } else {
+            video_encoder
+        };
+        #[cfg(target_os = "macos")]
+        screen_frames.register(capture_source.frame_accounting());
 
         let screen = ScreenCaptureMethod::make_studio_mode_pipeline(
             capture_source,
@@ -3737,6 +4386,8 @@ async fn create_segment_pipeline(
             shared_pause_state.clone(),
             output_size,
             quality,
+            video_encoder,
+            video_bitrate,
             #[cfg(windows)]
             encoder_preferences.clone(),
         )
@@ -3744,17 +4395,22 @@ async fn create_segment_pipeline(
         .await
         .context("screen pipeline setup")?;
 
-        (screen, system_audio, Some(display))
+        (
+            screen,
+            system_audio,
+            Some(display),
+            Some((screen_info.width, screen_info.height)),
+        )
     };
 
     #[cfg(target_os = "macos")]
-    let camera = if camera_only {
+    let camera = if camera_only || audio_only {
         None
-    } else if let Some(camera_feed) = base_inputs.camera_feed {
+    } else if let Some(camera_input) = camera_input {
         let pipeline = if segment_fragmented {
             let fragments_dir = dir.join("camera");
             OutputPipeline::builder(fragments_dir)
-                .with_video::<sources::NativeCamera>(camera_feed)
+                .with_video::<sources::NativeCamera>(camera_input)
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .build::<MacOSFragmentedM4SCameraMuxer>(MacOSFragmentedM4SCameraMuxerConfig {
@@ -3765,7 +4421,7 @@ async fn create_segment_pipeline(
                 .await
         } else {
             OutputPipeline::builder(dir.join("camera.mp4"))
-                .with_video::<sources::NativeCamera>(camera_feed)
+                .with_video::<sources::NativeCamera>(camera_input)
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .build::<AVFoundationCameraMuxer>(AVFoundationCameraMuxerConfig {
@@ -3781,24 +4437,26 @@ async fn create_segment_pipeline(
     };
 
     #[cfg(windows)]
-    let camera = if camera_only {
+    let camera = if camera_only || audio_only {
         None
-    } else if let Some(camera_feed) = base_inputs.camera_feed {
+    } else if let Some(camera_input) = camera_input {
         let pipeline = if segment_fragmented {
             let fragments_dir = dir.join("camera");
             OutputPipeline::builder(fragments_dir)
-                .with_video::<sources::NativeCamera>(camera_feed)
+                .with_video::<sources::NativeCamera>(camera_input)
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .build::<WindowsFragmentedM4SCameraMuxer>(WindowsFragmentedM4SCameraMuxerConfig {
                     shared_pause_state: shared_pause_state.clone(),
+                    finish_wait: Some(encoder_preferences.finish_wait()),
+                    offload_segment_bookkeeping: true,
                     ..Default::default()
                 })
                 .instrument(error_span!("camera-out"))
                 .await
         } else {
             OutputPipeline::builder(dir.join("camera.mp4"))
-                .with_video::<sources::NativeCamera>(camera_feed)
+                .with_video::<sources::NativeCamera>(camera_input)
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .build::<WindowsCameraMuxer>(WindowsCameraMuxerConfig {
@@ -3814,12 +4472,12 @@ async fn create_segment_pipeline(
     };
 
     #[cfg(target_os = "linux")]
-    let camera = if camera_only {
+    let camera = if camera_only || audio_only {
         None
-    } else if let Some(camera_feed) = base_inputs.camera_feed {
+    } else if let Some(camera_input) = camera_input {
         let pipeline = if segment_fragmented {
             OutputPipeline::builder(dir.join("camera"))
-                .with_video::<sources::Camera>(camera_feed)
+                .with_video::<sources::Camera>(camera_input)
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .build::<crate::ffmpeg::SegmentedVideoMuxer>(
@@ -3834,7 +4492,7 @@ async fn create_segment_pipeline(
                 .await
         } else {
             OutputPipeline::builder(dir.join("camera.mp4"))
-                .with_video::<sources::Camera>(camera_feed)
+                .with_video::<sources::Camera>(camera_input)
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .build::<crate::ffmpeg::Mp4Muxer>(())
@@ -3853,10 +4511,14 @@ async fn create_segment_pipeline(
                 .with_audio_source::<sources::Microphone>(mic_feed)
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
-                .build::<FragmentedAudioMuxer>(FragmentedAudioMuxerConfig {
-                    shared_pause_state: shared_pause_state.clone(),
-                    write_behind: cfg!(target_os = "macos"),
-                })
+                .build::<StudioAudioMuxer<FragmentedAudioMuxer>>(studio_audio_muxer_config(
+                    FragmentedAudioMuxerConfig {
+                        shared_pause_state: shared_pause_state.clone(),
+                        write_behind: cfg!(target_os = "macos"),
+                    },
+                    #[cfg(windows)]
+                    &encoder_preferences,
+                ))
                 .instrument(error_span!("mic-out"))
                 .await
         } else {
@@ -3888,10 +4550,14 @@ async fn create_segment_pipeline(
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .with_audio_anchor(AudioAnchor::PipelineEpoch)
-                .build::<FragmentedAudioMuxer>(FragmentedAudioMuxerConfig {
-                    shared_pause_state: shared_pause_state.clone(),
-                    write_behind: cfg!(target_os = "macos"),
-                })
+                .build::<StudioAudioMuxer<FragmentedAudioMuxer>>(studio_audio_muxer_config(
+                    FragmentedAudioMuxerConfig {
+                        shared_pause_state: shared_pause_state.clone(),
+                        write_behind: cfg!(target_os = "macos"),
+                    },
+                    #[cfg(windows)]
+                    &encoder_preferences,
+                ))
                 .instrument(error_span!("system-audio-out"))
                 .await
         } else {
@@ -3911,7 +4577,7 @@ async fn create_segment_pipeline(
         None
     };
 
-    let cursor = if camera_only {
+    let cursor = if camera_only || audio_only {
         None
     } else {
         (custom_cursor_capture || keyboard_capture)
@@ -3947,6 +4613,7 @@ async fn create_segment_pipeline(
                             &base_inputs.capture_target,
                             base_inputs.window_only,
                         ),
+                        frame_size: screen_frame_size,
                     },
                     cursors_dir.to_path_buf(),
                     prev_cursors,
@@ -3982,7 +4649,59 @@ async fn create_segment_pipeline(
         track_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
         watcher_task: None,
         stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        system_audio_required: audio_only && cfg!(any(target_os = "macos", target_os = "linux")),
     })
+}
+
+/// System audio for a recording with no screen capture. Windows and Linux read
+/// the output device directly. macOS only offers it through a ScreenCaptureKit
+/// stream, so this opens one on the main display at a token size and rate and
+/// keeps none of its frames.
+async fn audio_only_system_audio(
+    base_inputs: &RecordingBaseInputs,
+    start_time: Timestamps,
+) -> anyhow::Result<screen_capture::SystemAudioSourceConfig> {
+    #[cfg(windows)]
+    {
+        let _ = (base_inputs, start_time);
+        Ok(screen_capture::SystemAudioSourceConfig)
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (base_inputs, start_time);
+        screen_capture::create_system_audio_source_config()
+            .await
+            .map(screen_capture::SystemAudioSourceConfig::end_take_when_lost)
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        const TOKEN_CAPTURE_SIZE: (u32, u32) = (64, 64);
+        let config = ScreenCaptureConfig::<ScreenCaptureMethod>::init(
+            scap_targets::Display::primary(),
+            None,
+            false,
+            1,
+            Some(TOKEN_CAPTURE_SIZE),
+            start_time.system_time(),
+            true,
+            None,
+            base_inputs
+                .shareable_content
+                .clone()
+                .ok_or_else(|| anyhow!("Missing shareable content"))?,
+            Vec::new(),
+            false,
+        )
+        .await
+        .context("system audio capture init")?;
+        let (video, system_audio) = config.to_sources().await?;
+        drop(video);
+        system_audio
+            .map(screen_capture::SystemAudioSourceConfig::standalone)
+            .ok_or_else(|| anyhow!("System audio capture is unavailable"))
+    }
 }
 
 fn ensure_dir(path: &PathBuf) -> Result<PathBuf, MediaError> {
@@ -4077,7 +4796,16 @@ fn write_segment_start_times(segment_dir: &Path, times: &SegmentStartTimes) -> s
     Ok(())
 }
 
+#[cfg(test)]
 fn write_in_progress_meta(recording_dir: &Path, pretty_name: Option<&str>) -> anyhow::Result<()> {
+    write_in_progress_meta_for(recording_dir, pretty_name, false)
+}
+
+fn write_in_progress_meta_for(
+    recording_dir: &Path,
+    pretty_name: Option<&str>,
+    audio_only: bool,
+) -> anyhow::Result<()> {
     let meta = RecordingMeta {
         platform: Some(Platform::default()),
         project_path: recording_dir.to_path_buf(),
@@ -4088,6 +4816,8 @@ fn write_in_progress_meta(recording_dir: &Path, pretty_name: Option<&str>) -> an
                 segments: Vec::new(),
                 cursors: cap_project::Cursors::default(),
                 status: Some(StudioRecordingStatus::InProgress),
+                cursor_shape_version: cap_project::CURSOR_SHAPE_VERSION,
+                audio_only,
             },
         })),
         upload: None,
@@ -4129,14 +4859,16 @@ mod tests {
         let started = tempfile::tempdir().unwrap();
         write_in_progress_meta(started.path(), None).unwrap();
         preserve_failed_startup(started.path(), Ok(())).unwrap();
+        let started_meta = RecordingMeta::load_for_project(started.path()).unwrap();
+        let started_meta = started_meta.studio_meta().unwrap();
         assert!(matches!(
-            RecordingMeta::load_for_project(started.path())
-                .unwrap()
-                .studio_meta()
-                .unwrap()
-                .status(),
+            started_meta.status(),
             StudioRecordingStatus::InProgress
         ));
+        assert_eq!(
+            started_meta.cursor_shape_version(),
+            cap_project::CURSOR_SHAPE_VERSION
+        );
 
         let unwritten = tempfile::tempdir().unwrap();
         assert!(preserve_failed_startup::<()>(unwritten.path(), Err(anyhow!("no meta"))).is_err());
@@ -4336,6 +5068,7 @@ mod tests {
                     false,
                     30,
                     crate::StudioQuality::Balanced,
+                    None,
                     completion_tx.clone(),
                 );
                 let timestamps = Timestamps::now();
@@ -4380,6 +5113,8 @@ mod tests {
                     empty_segments: 0,
                     #[cfg(windows)]
                     cancel_error: None,
+                    #[cfg(windows)]
+                    late_stop: LateStop::default(),
                     segment_factory,
                     segments,
                     completion_tx,
@@ -4453,6 +5188,7 @@ mod tests {
             false,
             30,
             crate::StudioQuality::Balanced,
+            None,
             completion_tx.clone(),
         );
         let timestamps = Timestamps::now();
@@ -4491,6 +5227,8 @@ mod tests {
             empty_segments: 0,
             #[cfg(windows)]
             cancel_error: None,
+            #[cfg(windows)]
+            late_stop: LateStop::default(),
             segment_factory,
             segments: vec![segment],
             completion_tx,
@@ -4501,9 +5239,11 @@ mod tests {
 
         actor.ask(Stop).await.unwrap();
 
+        let meta = RecordingMeta::load_for_project(root).unwrap();
+        assert_eq!(meta.pretty_name, name);
         assert_eq!(
-            RecordingMeta::load_for_project(root).unwrap().pretty_name,
-            name
+            meta.studio_meta().unwrap().cursor_shape_version(),
+            cap_project::CURSOR_SHAPE_VERSION
         );
     }
 
@@ -4532,6 +5272,7 @@ mod tests {
             false,
             30,
             crate::StudioQuality::Balanced,
+            None,
             completion_tx.clone(),
         );
         let mut actor = Actor {
@@ -4543,6 +5284,8 @@ mod tests {
             empty_segments: 0,
             #[cfg(windows)]
             cancel_error: None,
+            #[cfg(windows)]
+            late_stop: LateStop::default(),
             segment_factory,
             segments: Vec::new(),
             completion_tx,
@@ -4718,6 +5461,7 @@ mod tests {
             false,
             30,
             crate::StudioQuality::Balanced,
+            None,
             completion_tx.clone(),
         );
         let actor_ref = Actor::spawn(Actor {
@@ -4735,6 +5479,7 @@ mod tests {
                     track_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
                     watcher_task: None,
                     stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    system_audio_required: false,
                 },
                 index: 0,
                 segment_start_time: 0.0,
@@ -4745,6 +5490,8 @@ mod tests {
             empty_segments: 0,
             #[cfg(windows)]
             cancel_error: None,
+            #[cfg(windows)]
+            late_stop: LateStop::default(),
             segment_factory,
             segments: Vec::new(),
             completion_tx,
@@ -4781,6 +5528,587 @@ mod tests {
         drop(screen_tx);
     }
 
+    #[cfg(windows)]
+    struct GatedFinishMuxer {
+        release: Option<std::sync::mpsc::Receiver<()>>,
+        sent: Arc<std::sync::Mutex<Vec<Duration>>>,
+    }
+
+    #[cfg(windows)]
+    impl Muxer for GatedFinishMuxer {
+        type Config = (
+            std::sync::mpsc::Receiver<()>,
+            Arc<std::sync::Mutex<Vec<Duration>>>,
+        );
+
+        async fn setup(
+            (release, sent): Self::Config,
+            _: PathBuf,
+            _: Option<VideoInfo>,
+            _: Option<cap_media_info::AudioInfo>,
+            _: Arc<std::sync::atomic::AtomicBool>,
+            _: &mut TaskPool,
+        ) -> anyhow::Result<Self> {
+            Ok(Self {
+                release: Some(release),
+                sent,
+            })
+        }
+
+        fn finish(&mut self, _: Duration) -> anyhow::Result<anyhow::Result<()>> {
+            if let Some(release) = self.release.take() {
+                release.recv().ok();
+            }
+            Ok(Ok(()))
+        }
+    }
+
+    #[cfg(windows)]
+    impl AudioMuxer for GatedFinishMuxer {
+        fn send_audio_frame(
+            &mut self,
+            _: crate::output_pipeline::AudioFrame,
+            _: Duration,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[cfg(windows)]
+    impl VideoMuxer for GatedFinishMuxer {
+        type VideoFrame = TestVideoFrame;
+
+        fn send_video_frame(
+            &mut self,
+            _: TestVideoFrame,
+            timestamp: Duration,
+        ) -> anyhow::Result<()> {
+            self.sent.lock().unwrap().push(timestamp);
+            Ok(())
+        }
+    }
+
+    /// A Studio recording whose screen muxer is still finishing when Stop
+    /// reaches its limit, with `release` deciding when that finish returns.
+    /// The screen is built under the recording's stop cut, as segments are,
+    /// and `sent` holds the timestamps the screen muxer received.
+    #[cfg(windows)]
+    async fn studio_with_slow_screen_finish(
+        path: &Path,
+    ) -> (
+        ActorHandle,
+        std::sync::mpsc::Sender<()>,
+        flume::Sender<TestVideoFrame>,
+        Arc<std::sync::Mutex<Vec<Duration>>>,
+    ) {
+        std::fs::create_dir_all(path.join("content")).unwrap();
+        write_in_progress_meta(path, None).unwrap();
+        let timestamps = Timestamps::now();
+        let (screen_tx, screen_rx) = flume::bounded(16);
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stop_cut = crate::output_pipeline::StopCut::default();
+        let scope = crate::output_pipeline::PipelineBuildScope::new();
+        let screen = crate::output_pipeline::finish_pipeline_startup(
+            &scope,
+            stop_cut.clone().scope(
+                OutputPipeline::builder(path.join("content/display.mp4"))
+                    .with_video::<ChannelVideoSource<TestVideoFrame>>(
+                        ChannelVideoSourceConfig::new(test_video_info(), screen_rx),
+                    )
+                    .with_timestamps(timestamps)
+                    .build::<GatedFinishMuxer>((release_rx, sent.clone())),
+            ),
+        )
+        .await
+        .unwrap();
+        screen_tx
+            .send_async(TestVideoFrame {
+                timestamp: Timestamp::Instant(timestamps.instant()),
+            })
+            .await
+            .unwrap();
+
+        let (completion_tx, completion_rx) = watch::channel(None);
+        let target = screen_capture::ScreenCaptureTarget::CameraOnly;
+        let segment_factory = SegmentPipelineFactory::new(
+            path.join("content/segments"),
+            path.join("content/cursors"),
+            RecordingBaseInputs {
+                capture_target: target.clone(),
+                window_only: false,
+                capture_system_audio: false,
+                mic_feed: None,
+                camera_feed: None,
+                start_gate: None,
+            },
+            false,
+            false,
+            false,
+            false,
+            30,
+            crate::StudioQuality::Balanced,
+            None,
+            completion_tx.clone(),
+        );
+        let late_stop = LateStop::default();
+        let actor_ref = Actor::spawn(Actor {
+            diagnostic: None,
+            recording_dir: path.to_path_buf(),
+            state: Some(ActorState::Recording {
+                pipeline: Pipeline {
+                    start_time: timestamps,
+                    start_gate: None,
+                    screen,
+                    microphone: None,
+                    camera: None,
+                    system_audio: None,
+                    cursor: None,
+                    track_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
+                    watcher_task: None,
+                    stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    system_audio_required: false,
+                },
+                index: 0,
+                segment_start_time: 0.0,
+                segment_start_instant: Instant::now().checked_sub(Duration::from_secs(2)).unwrap(),
+            }),
+            all_tracks_stopped: true,
+            terminal_stop_failure: None,
+            empty_segments: 0,
+            cancel_error: None,
+            late_stop: late_stop.clone(),
+            segment_factory,
+            segments: Vec::new(),
+            completion_tx,
+            display_notch: None,
+            pretty_name: None,
+            markers: crate::markers::RecordingMarkers::new(None),
+        });
+        let handle = ActorHandle {
+            recording_dir: path.to_path_buf(),
+            terminal: Arc::new(WindowsStudioTerminal {
+                late_stop,
+                stop_cut,
+                ..Default::default()
+            }),
+            actor_ref,
+            capture_target: target,
+            done_fut: completion_rx_to_done_fut(completion_rx),
+            markers: crate::markers::RecordingMarkers::new(None),
+        };
+        (handle, release_tx, screen_tx, sent)
+    }
+
+    #[cfg(windows)]
+    fn studio_status(path: &Path) -> StudioRecordingStatus {
+        RecordingMeta::load_for_project(path)
+            .unwrap()
+            .studio_meta()
+            .unwrap()
+            .status()
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_stop_keeps_a_recording_whose_screen_finishes_after_the_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("recording.cap");
+        let path = project.as_path();
+        let (handle, release, _screen_tx, _sent) = studio_with_slow_screen_finish(path).await;
+
+        let stop_started = Instant::now();
+        let outcome = tokio::time::timeout(Duration::from_secs(30), handle.stop_with_outcome())
+            .await
+            .expect("Stop must return at its limit while a track is still finishing");
+        assert!(stop_started.elapsed() < Duration::from_secs(20));
+        let finishing = outcome
+            .finishing
+            .clone()
+            .expect("a track still finishing must be reported as finishing");
+        assert!(!outcome.capture_stopped);
+        assert!(matches!(
+            studio_status(path),
+            StudioRecordingStatus::InProgress
+        ));
+        assert!(crate::recovery::finishing::contains(path));
+
+        release.send(()).unwrap();
+        let finished = tokio::time::timeout(Duration::from_secs(30), finishing.wait())
+            .await
+            .expect("the stop must complete once the track finishes");
+        assert!(finished.capture_stopped);
+        assert!(finished.finishing.is_none());
+        let completed = finished.result.expect("the recording must be saved");
+        assert!(matches!(
+            completed.meta.status(),
+            StudioRecordingStatus::Complete
+        ));
+        assert!(matches!(
+            studio_status(path),
+            StudioRecordingStatus::Complete
+        ));
+        assert!(!crate::recovery::finishing::contains(path));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_stop_that_never_finishes_leaves_a_recoverable_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("recording.cap");
+        let path = project.as_path();
+        let (handle, release, _screen_tx, _sent) = studio_with_slow_screen_finish(path).await;
+
+        let outcome = tokio::time::timeout(Duration::from_secs(30), handle.stop_with_outcome())
+            .await
+            .expect("Stop must return at its limit while a track is still finishing");
+        let finishing = outcome.finishing.clone().unwrap();
+        assert_eq!(
+            outcome.result.as_ref().err().map(String::as_str),
+            Some(STUDIO_STILL_FINISHING)
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), finishing.wait())
+                .await
+                .is_err()
+        );
+
+        assert!(matches!(
+            studio_status(path),
+            StudioRecordingStatus::InProgress
+        ));
+        assert!(crate::recovery::RecoveryManager::inspect_recording(path).is_none());
+        assert!(crate::recovery::RecoveryManager::remux_if_needed(path).is_err());
+        assert!(crate::recovery::RecoveryManager::find_incomplete(temp.path()).is_empty());
+        assert!(matches!(
+            studio_status(path),
+            StudioRecordingStatus::InProgress
+        ));
+
+        release.send(()).unwrap();
+        finishing.wait().await.result.unwrap();
+        assert!(!crate::recovery::finishing::contains(path));
+    }
+
+    /// A track that never moves is reported as stalled, and giving up on it
+    /// changes nothing: the project is as a stop still waiting leaves it, and
+    /// is saved normally if the track does finish.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_stop_reports_a_stall_when_its_tracks_show_no_progress() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("recording.cap");
+        let path = project.as_path();
+        let (handle, release, _screen_tx, _sent) = studio_with_slow_screen_finish(path).await;
+
+        let outcome = tokio::time::timeout(Duration::from_secs(30), handle.stop_with_outcome())
+            .await
+            .expect("Stop must return at its limit while a track is still finishing");
+        let finishing = outcome.finishing.clone().unwrap();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(6),
+                finishing.stalled_for(Duration::from_secs(2)),
+            )
+            .await
+            .is_err(),
+            "a recording whose muxers report nothing must never be reported as stalled"
+        );
+        handle
+            .terminal
+            .late_stop
+            .progress()
+            .watch_packets(Arc::new(std::sync::atomic::AtomicU64::new(0)));
+        let waiting = Instant::now();
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            finishing.stalled_for(Duration::from_secs(3)),
+        )
+        .await
+        .expect("a track that shows no progress must be reported as stalled");
+        assert!(waiting.elapsed() >= Duration::from_secs(3));
+
+        assert!(matches!(
+            studio_status(path),
+            StudioRecordingStatus::InProgress
+        ));
+        assert!(crate::recovery::finishing::contains(path));
+        assert!(crate::recovery::RecoveryManager::find_incomplete(temp.path()).is_empty());
+
+        release.send(()).unwrap();
+        let finished = finishing.wait().await;
+        assert!(matches!(
+            finished.result.unwrap().meta.status(),
+            StudioRecordingStatus::Complete
+        ));
+        assert!(!crate::recovery::finishing::contains(path));
+    }
+
+    /// A slow track is waited for as long as it reports progress, whichever
+    /// way it reports it, and nothing stalls once the tracks have finished and
+    /// the recording is being saved.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_stop_is_not_stalled_while_its_tracks_report_progress() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("recording.cap");
+        let path = project.as_path();
+        let (handle, release, _screen_tx, _sent) = studio_with_slow_screen_finish(path).await;
+
+        let outcome = tokio::time::timeout(Duration::from_secs(30), handle.stop_with_outcome())
+            .await
+            .expect("Stop must return at its limit while a track is still finishing");
+        let finishing = outcome.finishing.clone().unwrap();
+        let progress = handle.terminal.late_stop.progress().clone();
+        let window = Duration::from_secs(2);
+        let not_stalled = |what: &'static str| {
+            let finishing = finishing.clone();
+            async move {
+                assert!(
+                    tokio::time::timeout(Duration::from_secs(6), finishing.stalled_for(window))
+                        .await
+                        .is_err(),
+                    "{what} must keep the stop alive"
+                );
+            }
+        };
+        let feed = |feed: Box<dyn Fn() + Send>| {
+            let (stop, stopped) = std::sync::mpsc::channel::<()>();
+            let feeder = std::thread::spawn(move || {
+                loop {
+                    feed();
+                    if stopped.recv_timeout(Duration::from_millis(250))
+                        != Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    {
+                        break;
+                    }
+                }
+            });
+            (stop, feeder)
+        };
+
+        let written = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        progress.watch_packets(written.clone());
+        let (stop, feeder) = feed(Box::new(move || {
+            written.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }));
+        not_stalled("an encoder writing packets").await;
+        drop(stop);
+        feeder.join().unwrap();
+
+        let steps = progress.clone();
+        let (stop, feeder) = feed(Box::new(move || steps.step()));
+        not_stalled("a stop working through its stages").await;
+        drop(stop);
+        feeder.join().unwrap();
+
+        let media = path.join("content/display.mp4");
+        let (stop, feeder) = feed(Box::new(move || {
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&media)
+                .unwrap();
+            file.write_all(&[0u8; 512]).unwrap();
+        }));
+        not_stalled("a file that keeps growing").await;
+        drop(stop);
+        feeder.join().unwrap();
+
+        let stage = progress.storage_stage("test");
+        not_stalled("a finish waiting on storage").await;
+        drop(stage);
+
+        tokio::time::timeout(Duration::from_secs(20), finishing.stalled_for(window))
+            .await
+            .expect("the stop must stall once nothing reports progress any more");
+
+        release.send(()).unwrap();
+        finishing.wait().await.result.unwrap();
+        not_stalled("a stop whose tracks have finished").await;
+    }
+
+    /// The user asks to stop, but the Stop reaches the recording long after
+    /// (its runtime was busy): what the screen captured in between is not
+    /// saved, and the stop still goes late and finishes normally.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_stop_cut_drops_capture_after_a_stop_request_that_arrives_late() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("recording.cap");
+        let path = project.as_path();
+        // The fixture's clock and first frame are taken after this instant.
+        let before_recording = Instant::now();
+        let (handle, release, screen_tx, sent) = studio_with_slow_screen_finish(path).await;
+        assert!(handle.terminal.stop_cut.instant().is_none());
+
+        handle.mark_stop_requested();
+        let request = handle.terminal.stop_cut.instant().unwrap();
+        for _ in 0..6 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            screen_tx
+                .send_async(TestVideoFrame {
+                    timestamp: Timestamp::Instant(Instant::now()),
+                })
+                .await
+                .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let outcome = tokio::time::timeout(Duration::from_secs(30), handle.stop_with_outcome())
+            .await
+            .expect("Stop must return at its limit while a track is still finishing");
+        assert_eq!(handle.terminal.stop_cut.instant(), Some(request));
+        let finishing = outcome.finishing.clone().unwrap();
+        release.send(()).unwrap();
+        finishing.wait().await.result.unwrap();
+
+        // Without the cut the six later frames would be saved and the still
+        // screen would be carried out to Stop, more than 10 s later.
+        let muxed = sent.lock().unwrap().clone();
+        assert!(
+            !muxed.is_empty(),
+            "the frame captured before the request is kept"
+        );
+        let frame = Duration::from_nanos(33_333_334);
+        let limit = request.duration_since(before_recording) + frame;
+        assert!(
+            muxed.iter().all(|timestamp| *timestamp <= limit),
+            "nothing past the request plus one frame ({limit:?}): {muxed:?}"
+        );
+    }
+
+    /// A real Studio segment, built by the recording's factory, records its
+    /// input under the recording's stop cut: once the user asks to stop, its
+    /// input recorder ends on its own, before any Stop reaches the segment,
+    /// with no move, click or key press past the request plus one poll.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_stop_cut_reaches_the_input_recorder_of_a_real_segment() {
+        let temp = tempfile::tempdir().unwrap();
+        let input = crate::cursor::test_input::Injector::start_if_required();
+        let (completion_tx, _completion_rx) = watch::channel(None);
+        let mut factory = SegmentPipelineFactory::new(
+            temp.path().join("content/segments"),
+            temp.path().join("content/cursors"),
+            RecordingBaseInputs {
+                capture_target: screen_capture::ScreenCaptureTarget::Display {
+                    id: scap_targets::Display::primary().id(),
+                },
+                window_only: false,
+                capture_system_audio: false,
+                mic_feed: None,
+                camera_feed: None,
+                start_gate: None,
+            },
+            true,
+            true,
+            true,
+            false,
+            30,
+            crate::StudioQuality::Balanced,
+            None,
+            completion_tx,
+        );
+        let pipeline = factory
+            .create_next(Default::default(), 0)
+            .await
+            .expect("a real display segment");
+        let epoch = pipeline.epoch().instant();
+        let recorder = pipeline
+            .cursor
+            .as_ref()
+            .expect("the segment records input")
+            .actor
+            .rx
+            .clone();
+
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let shown = crate::cursor::test_input::cursor_shown();
+        let cut = factory.encoder_preferences.stop_cut();
+        assert!(cut.mark());
+        let request = cut.instant().unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(5), recorder)
+            .await
+            .expect(
+                "the segment's input recorder kept running after the stop request: it was not \
+                 built under the recording's stop cut",
+            )
+            .unwrap();
+        let ended = request.elapsed();
+        let sent = input.map(crate::cursor::test_input::Injector::stop);
+
+        let limit = request.checked_add(Duration::from_millis(16)).unwrap();
+        let limit_ms = limit.saturating_duration_since(epoch).as_secs_f64() * 1000.0;
+        crate::cursor::test_input::assert_response_recorded_by(&response, limit_ms);
+        eprintln!(
+            "segment input recorder: ended {ended:?} after the request at {:.1} ms; {}; injected \
+             {sent:?}; cursor shown {shown}",
+            request.saturating_duration_since(epoch).as_secs_f64() * 1000.0,
+            crate::cursor::test_input::summary(&response),
+        );
+        if let Some(sent) = sent {
+            crate::cursor::test_input::assert_injected_input_recorded(&response, shown, sent);
+        }
+        pipeline.stop().await.ok();
+    }
+
+    /// Stop while paused, with the Stop reaching the recording late: a
+    /// Studio pause already ended the segment, so nothing captured after the
+    /// pause, and so nothing after the request, is saved.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_stop_cut_while_paused_saves_nothing_after_the_pause() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("recording.cap");
+        let path = project.as_path();
+        let before_recording = Instant::now();
+        let (handle, release, screen_tx, sent) = studio_with_slow_screen_finish(path).await;
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        screen_tx
+            .send_async(TestVideoFrame {
+                timestamp: Timestamp::Instant(Instant::now()),
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The paused segment's finish returns at once.
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(30), handle.pause())
+            .await
+            .expect("pause must finish the segment")
+            .unwrap();
+        let paused = Instant::now();
+        assert!(handle.is_paused().await.unwrap());
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        screen_tx
+            .send_async(TestVideoFrame {
+                timestamp: Timestamp::Instant(Instant::now()),
+            })
+            .await
+            .ok();
+        handle.mark_stop_requested();
+        let request = handle.terminal.stop_cut.instant().unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let outcome = tokio::time::timeout(Duration::from_secs(30), handle.stop_with_outcome())
+            .await
+            .expect("Stop while paused has no track left to wait for");
+        assert!(outcome.finishing.is_none());
+        assert!(paused < request);
+
+        let muxed = sent.lock().unwrap().clone();
+        assert!(!muxed.is_empty(), "the frames before the pause are kept");
+        let limit = paused.duration_since(before_recording);
+        assert!(
+            muxed.iter().all(|timestamp| *timestamp <= limit),
+            "nothing past the pause ({limit:?}): {muxed:?}"
+        );
+    }
+
     #[cfg(target_os = "macos")]
     fn prior_unconfirmed_optional_stop_handle(path: &Path) -> ActorHandle {
         let (completion_tx, completion_rx) = watch::channel(None);
@@ -4804,6 +6132,7 @@ mod tests {
             false,
             30,
             crate::StudioQuality::Balanced,
+            None,
             completion_tx.clone(),
         );
         let timestamps = Timestamps::now();
@@ -4891,6 +6220,46 @@ mod tests {
         assert_eq!(replay.result.err().expect("cached unconfirmed stop"), error);
     }
 
+    /// A camera switch while paused hands the next segment another camera.
+    /// The stopped segment's camera input must let go of the old camera's
+    /// lock, or the app cannot open the new camera on the shared feed.
+    #[tokio::test]
+    async fn a_paused_camera_change_unlocks_the_stopped_segments_camera() {
+        let camera =
+            crate::feeds::camera::synthetic::SyntheticCamera::spawn("camera", test_video_info());
+        let dir = tempfile::tempdir().unwrap();
+        let (completion_tx, _completion_rx) = watch::channel(None);
+        let mut factory = SegmentPipelineFactory::new(
+            dir.path().join("content/segments"),
+            dir.path().join("content/cursors"),
+            RecordingBaseInputs {
+                capture_target: screen_capture::ScreenCaptureTarget::CameraOnly,
+                window_only: false,
+                capture_system_audio: false,
+                mic_feed: None,
+                camera_feed: Some(Arc::new(camera.lock().await.unwrap())),
+                start_gate: None,
+                #[cfg(target_os = "macos")]
+                shareable_content: None,
+                #[cfg(target_os = "macos")]
+                excluded_windows: Vec::new(),
+            },
+            false,
+            false,
+            false,
+            false,
+            30,
+            crate::StudioQuality::Balanced,
+            None,
+            completion_tx,
+        );
+        drop(factory.next_camera_input());
+        factory.set_camera_feed(None);
+        assert!(camera.lock().await.is_err(), "the segment's input holds it");
+        factory.set_next_segment_camera(None);
+        assert!(camera.lock().await.is_ok());
+    }
+
     #[cfg(any(target_os = "macos", windows))]
     mod failed_resume_tests {
         use super::*;
@@ -4948,6 +6317,7 @@ mod tests {
                 false,
                 30,
                 crate::StudioQuality::Balanced,
+                None,
                 completion_tx.clone(),
             );
             factory.prepare_override = Some(prepare);
@@ -4993,6 +6363,8 @@ mod tests {
                 empty_segments: 0,
                 #[cfg(windows)]
                 cancel_error: None,
+                #[cfg(windows)]
+                late_stop: LateStop::default(),
                 segment_factory: factory,
                 segments,
                 completion_tx,
@@ -5112,6 +6484,7 @@ mod tests {
                                 track_failures: Default::default(),
                                 watcher_task: None,
                                 stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                                system_audio_required: false,
                             })
                         }
                         .boxed()
@@ -5274,6 +6647,14 @@ mod tests {
         }
 
         fn paused_resume_actor(path: &Path, prepare: ResumeTestFactory) -> ActorHandle {
+            paused_resume_actor_with_camera(path, prepare, None)
+        }
+
+        fn paused_resume_actor_with_camera(
+            path: &Path,
+            prepare: ResumeTestFactory,
+            camera_feed: Option<Arc<CameraFeedLock>>,
+        ) -> ActorHandle {
             let (completion_tx, completion_rx) = watch::channel(None);
             let target = screen_capture::ScreenCaptureTarget::CameraOnly;
             let mut factory = SegmentPipelineFactory::new(
@@ -5284,7 +6665,7 @@ mod tests {
                     window_only: false,
                     capture_system_audio: false,
                     mic_feed: None,
-                    camera_feed: None,
+                    camera_feed,
                     start_gate: None,
                     #[cfg(target_os = "macos")]
                     shareable_content: None,
@@ -5297,6 +6678,7 @@ mod tests {
                 false,
                 30,
                 crate::StudioQuality::Balanced,
+                None,
                 completion_tx.clone(),
             );
             factory.index = 1;
@@ -5328,6 +6710,7 @@ mod tests {
                         video_timestamp_span: Some((Duration::ZERO, Duration::from_millis(967))),
                         audio_gap_summary: None,
                         digital_silence_ms: None,
+                        screen_stopped_updating_at: None,
                     },
                     microphone: None,
                     camera: None,
@@ -5784,6 +7167,82 @@ mod tests {
             }
         }
 
+        struct LiveCameraSnapshot;
+
+        impl Message<LiveCameraSnapshot> for Actor {
+            type Reply = Option<bool>;
+
+            async fn handle(
+                &mut self,
+                _: LiveCameraSnapshot,
+                _: &mut Context<Self, Self::Reply>,
+            ) -> Self::Reply {
+                self.segment_factory
+                    .live_camera
+                    .as_ref()
+                    .map(|input| input.lock().is_some())
+            }
+        }
+
+        /// Resume builds the segment on a copy of the factory. The camera
+        /// input that segment records through must reach the actor's factory,
+        /// or the next camera switch cannot find it and pauses instead.
+        #[tokio::test]
+        async fn a_resumed_segment_keeps_its_camera_switchable() {
+            let directory = tempfile::tempdir().unwrap();
+            let camera = crate::feeds::camera::synthetic::SyntheticCamera::spawn(
+                "camera",
+                test_video_info(),
+            );
+            let stop = Arc::new(std::sync::Mutex::new(None));
+            let next_path = directory
+                .path()
+                .join("content/segments/segment-1/display.mp4");
+            let handle = paused_resume_actor_with_camera(
+                directory.path(),
+                Arc::new(move |_, _| {
+                    let stop = stop.clone();
+                    let next_path = next_path.clone();
+                    async move {
+                        let start_time = Timestamps::now();
+                        let screen = OutputPipeline::builder(next_path)
+                            .with_video::<ResumeVideo>(stop)
+                            .with_timestamps(start_time)
+                            .build::<SuccessfulVideoMuxer>(())
+                            .await?;
+                        Ok(Pipeline {
+                            start_time,
+                            start_gate: None,
+                            screen,
+                            microphone: None,
+                            camera: None,
+                            system_audio: None,
+                            cursor: None,
+                            track_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
+                            watcher_task: None,
+                            stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                            system_audio_required: false,
+                        })
+                    }
+                    .boxed()
+                }),
+                Some(Arc::new(camera.lock().await.unwrap())),
+            );
+            assert_eq!(
+                handle.actor_ref.ask(LiveCameraSnapshot).await.unwrap(),
+                None
+            );
+            handle.resume().await.unwrap();
+            assert_eq!(
+                handle.actor_ref.ask(LiveCameraSnapshot).await.unwrap(),
+                Some(true)
+            );
+            tokio::time::timeout(Duration::from_secs(3), handle.stop())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
         #[tokio::test]
         async fn successful_resume_commits_once_and_stop_handles_the_committed_race() {
             let directory = tempfile::tempdir().unwrap();
@@ -5816,6 +7275,7 @@ mod tests {
                                 track_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
                                 watcher_task: None,
                                 stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                                system_audio_required: false,
                             })
                         }
                         .boxed()
@@ -5923,6 +7383,7 @@ mod tests {
             track_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
             watcher_task: None,
             stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            system_audio_required: false,
         };
 
         let stopping = tokio::spawn(pipeline.stop());
@@ -6045,6 +7506,7 @@ mod tests {
                 track_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
                 watcher_task: None,
                 stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                system_audio_required: false,
             };
 
             let stopping = tokio::spawn(pipeline.stop());
@@ -6143,6 +7605,7 @@ mod tests {
             track_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
             watcher_task: None,
             stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            system_audio_required: false,
         };
         pipeline.spawn_watcher(completion_tx.clone());
         (
@@ -6216,6 +7679,7 @@ mod tests {
             video_timestamp_span: None,
             audio_gap_summary: None,
             digital_silence_ms: None,
+            screen_stopped_updating_at: None,
         }
     }
 
@@ -6435,6 +7899,7 @@ mod tests {
             track_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
             watcher_task: None,
             stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            system_audio_required: false,
         };
         pipeline.spawn_start_time_persister();
         let persisted = || -> Option<SegmentStartTimes> {
@@ -6524,6 +7989,7 @@ mod tests {
             track_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
             watcher_task: None,
             stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            system_audio_required: false,
         };
         let pipeline = Pipeline {
             microphone: Some(microphone),
@@ -6576,6 +8042,20 @@ mod tests {
     #[test]
     fn snap_nearby_start_time_aligns_near_track_start() {
         assert_eq!(snap_nearby_start_time(0.02, Some(0.0), 0.04), 0.0);
+    }
+
+    #[test]
+    fn screen_stop_is_placed_after_the_earlier_segments() {
+        let at = Some(Duration::from_secs(20));
+        assert_eq!(
+            screen_stop_on_timeline(None, [30.0, 12.5].into_iter()),
+            None
+        );
+        assert_eq!(screen_stop_on_timeline(at, std::iter::empty()), at);
+        assert_eq!(
+            screen_stop_on_timeline(at, [30.0, 0.0, 12.5].into_iter()),
+            Some(Duration::from_millis(62_500))
+        );
     }
 
     #[tokio::test]
@@ -6634,6 +8114,96 @@ mod tests {
             segment.mic.as_ref().and_then(|mic| mic.start_time),
             Some(0.0)
         );
+    }
+
+    #[test]
+    fn studio_frame_rate_is_clamped_to_the_studio_ceiling() {
+        let builder = |fps| {
+            ActorBuilder::new(
+                PathBuf::from("unused.cap"),
+                screen_capture::ScreenCaptureTarget::CameraOnly,
+            )
+            .with_max_fps(fps)
+            .max_fps
+        };
+        let ceiling = if cfg!(target_os = "macos") { 240 } else { 120 };
+        assert_eq!(crate::defaults::MAX_STUDIO_FPS, ceiling);
+        assert_eq!(builder(0), 1);
+        for fps in [24, 25, 30, 60, 120, 144, 165, 240] {
+            assert_eq!(builder(fps), fps.min(ceiling));
+        }
+        assert_eq!(builder(241), ceiling);
+        assert_eq!(builder(u32::MAX), ceiling);
+    }
+
+    #[test]
+    fn camera_cap_still_applies_at_high_frame_rates() {
+        let defaults = crate::RecordingDefaults::default();
+        for fps in [60, 120, 144, 165, 240] {
+            assert_eq!(
+                defaults.studio_max_fps(true, Some(fps)),
+                crate::defaults::CAMERA_ACTIVE_STUDIO_MAX_FPS
+            );
+            assert_eq!(defaults.studio_max_fps(false, Some(fps)), fps);
+        }
+        assert_eq!(
+            defaults.studio_max_fps(false, None),
+            crate::defaults::DEFAULT_STUDIO_MAX_FPS
+        );
+    }
+
+    #[test]
+    fn video_bitrate_is_absent_by_default_and_clamped_when_set() {
+        let builder = || {
+            ActorBuilder::new(
+                PathBuf::from("unused.cap"),
+                screen_capture::ScreenCaptureTarget::CameraOnly,
+            )
+        };
+        assert_eq!(builder().video_bitrate, None);
+        let defaults = crate::RecordingDefaults::default();
+        assert_eq!(defaults.studio_video_bitrate, None);
+        for camera_active in [false, true] {
+            assert_eq!(
+                defaults
+                    .apply_to_studio_builder(builder(), camera_active, None)
+                    .video_bitrate,
+                None
+            );
+        }
+        let set = |bitrate| builder().with_video_bitrate(Some(bitrate)).video_bitrate;
+        assert_eq!(set(30_000_000), Some(30_000_000));
+        assert_eq!(set(1), Some(crate::defaults::MIN_STUDIO_VIDEO_BITRATE));
+        assert_eq!(
+            set(u32::MAX),
+            Some(crate::defaults::MAX_STUDIO_VIDEO_BITRATE)
+        );
+        assert_eq!(
+            builder()
+                .with_video_bitrate(Some(30_000_000))
+                .with_video_bitrate(None)
+                .video_bitrate,
+            None
+        );
+    }
+
+    #[test]
+    fn balanced_bitrate_matches_the_default_studio_encoder_target() {
+        for (width, height, fps, expected_mbps) in [
+            (1920, 1080, 60, 30),
+            (1920, 1080, 30, 19),
+            (1920, 1080, 240, 97),
+            (3840, 2160, 60, 119),
+            (5120, 2880, 60, 136),
+            (640, 480, 30, 3),
+            (320, 240, 24, 2),
+        ] {
+            assert_eq!(
+                crate::balanced_studio_video_bitrate(width, height, fps),
+                expected_mbps * 1_000_000,
+                "{width}x{height}@{fps}"
+            );
+        }
     }
 
     #[test]
@@ -7015,6 +8585,7 @@ mod tests {
                 track_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
                 watcher_task: None,
                 stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                system_audio_required: false,
             },
             index: 0,
             segment_start_time: 0.0,
@@ -7104,6 +8675,7 @@ mod tests {
             track_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
             watcher_task: None,
             stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            system_audio_required: false,
         };
         match role {
             RecordingTrackKind::Microphone => pipeline.microphone = Some(microphone),
@@ -7143,6 +8715,7 @@ mod tests {
             false,
             30,
             crate::StudioQuality::Balanced,
+            None,
             completion_tx.clone(),
         );
         (
@@ -7150,6 +8723,8 @@ mod tests {
                 diagnostic: None,
                 recording_dir: recording_dir.to_owned(),
                 cancel_error: None,
+                #[cfg(windows)]
+                late_stop: LateStop::default(),
                 state: Some(ActorState::Recording {
                     pipeline,
                     index: 0,
@@ -7297,6 +8872,7 @@ mod tests {
             track_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
             watcher_task: None,
             stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            system_audio_required: false,
         };
         pipeline.spawn_watcher(completion_tx);
 
@@ -7416,6 +8992,7 @@ mod tests {
                 track_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
                 watcher_task: None,
                 stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                system_audio_required: false,
             };
             pipeline.spawn_watcher(completion_tx);
             microphone_tx
@@ -7458,6 +9035,8 @@ mod tests {
                 segments: Vec::new(),
                 cursors: cap_project::Cursors::default(),
                 status: Some(StudioRecordingStatus::Complete),
+                cursor_shape_version: 0,
+                audio_only: false,
             },
         };
         let persisted =
@@ -7509,6 +9088,7 @@ mod windows_cancel_tests {
             false,
             30,
             crate::StudioQuality::Balanced,
+            None,
             completion_tx.clone(),
         );
         Actor {
@@ -7519,6 +9099,7 @@ mod windows_cancel_tests {
             terminal_stop_failure: None,
             empty_segments: 0,
             cancel_error: error,
+            late_stop: LateStop::default(),
             segment_factory,
             segments: Vec::new(),
             completion_tx,
@@ -7572,6 +9153,7 @@ mod clean_stop_receipt_tests {
             cursor: None,
             keyboard: None,
             display_notch: None,
+            cursor_shape_version: None,
         };
         RecordingMeta {
             platform: Some(Platform::default()),
@@ -7597,6 +9179,8 @@ mod clean_stop_receipt_tests {
                             .collect(),
                     ),
                     status: Some(StudioRecordingStatus::NeedsRemux),
+                    cursor_shape_version: 0,
+                    audio_only: false,
                 },
             })),
             upload: None,
@@ -7621,6 +9205,8 @@ mod clean_stop_receipt_tests {
             meta: studio.as_ref().clone(),
             cursor_data: Default::default(),
             clean_stopped: receipt(metadata),
+            screen_frames: None,
+            screen_stopped_updating_at: None,
         };
         let second = completed.clone();
         let first_receipt = completed.clean_stopped.as_ref().unwrap();
@@ -7667,6 +9253,8 @@ mod clean_stop_receipt_tests {
             meta: studio.as_ref().clone(),
             cursor_data: Default::default(),
             clean_stopped: receipt(oversized),
+            screen_frames: None,
+            screen_stopped_updating_at: None,
         };
         assert!(completed.clean_stopped.is_none());
         let StudioRecordingMeta::MultipleSegments { inner } = completed.meta else {
