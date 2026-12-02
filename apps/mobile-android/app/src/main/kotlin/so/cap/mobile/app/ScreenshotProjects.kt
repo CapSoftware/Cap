@@ -40,8 +40,6 @@ class ScreenshotProjects(
 
     fun create(width: Int, height: Int, writeSource: (OutputStream) -> Unit): ScreenshotProject {
         val project = ScreenshotProject(UUID.randomUUID().toString(), width, height)
-        root.listFiles().orEmpty().forEach { it.deleteRecursively() }
-        pending.clear()
         val directory = directory(project.id)
         if (!directory.mkdirs()) throw IOException("Couldn't create the screenshot")
         try {
@@ -51,6 +49,8 @@ class ScreenshotProjects(
             directory.deleteRecursively()
             throw error
         }
+        root.listFiles().orEmpty().filter { it != directory }.forEach { it.deleteRecursively() }
+        pending.clear()
         return project
     }
 

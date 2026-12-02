@@ -109,4 +109,28 @@ class ScreenshotProjectsTest {
         assertFalse(export.exists())
         assertNull(projects.load(created.id))
     }
+
+    @Test
+    fun aReplacementThatCannotBeWrittenKeepsThePreviousScreenshotAndItsEdits() = runTest {
+        val root = folder.newFolder("shots")
+        val projects =
+            ScreenshotProjects(
+                root,
+                folder.newFolder("exports"),
+                CoroutineScope(StandardTestDispatcher(testScheduler)),
+            )
+        val first = projects.create(100, 100) { it.write(7) }
+        val edited = arrow(first, 40.0)
+        projects.saveLater(edited) {}
+        runCurrent()
+
+        val failed = runCatching {
+            projects.create(10, 10) { throw java.io.IOException("disk full") }
+        }
+
+        assertEquals("disk full", failed.exceptionOrNull()?.message)
+        assertEquals(edited, ScreenshotProjects(root, folder.root).load(first.id))
+        assertEquals(listOf<Byte>(7), projects.source(first.id).readBytes().toList())
+        assertEquals(listOf(first.id), root.list()?.toList())
+    }
 }
