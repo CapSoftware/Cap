@@ -857,6 +857,63 @@ pub fn space_move_delta(
     )
 }
 
+// -- The window picker --------------------------------------------------------
+
+/// The windows on `display` the window picker can take, front to back, the
+/// way the picker's own hit test orders them. Taken once when the picker
+/// opens, so the tint switches with the pointer instead of a poll behind it.
+/// Empty where the window list has no stacking levels.
+pub fn window_stack(display: &DisplayId) -> Vec<crate::target_overlay::HoveredWindow> {
+    #[cfg(target_os = "macos")]
+    {
+        let own_pid = std::process::id() as i32;
+        let mut windows: Vec<_> = scap_targets::Window::list()
+            .into_iter()
+            .filter_map(|window| {
+                let level = window.raw_handle().level()?;
+                if level > 5 || window.raw_handle().owner_pid() == Some(own_pid) {
+                    return None;
+                }
+                let hovered = crate::target_overlay::HoveredWindow::from_window(&window)?;
+                (&hovered.display_id == display).then_some((hovered, level))
+            })
+            .collect();
+        windows.sort_by_key(|(_, level)| std::cmp::Reverse(*level));
+        windows.into_iter().map(|(window, _)| window).collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = display;
+        Vec::new()
+    }
+}
+
+/// The window picker's tint. One blend reproduces the reference's samples
+/// (page 243,239,233 -> 202,228,243; white -> 207,233,254) within 2 levels.
+pub fn window_tint() -> Hsla {
+    Hsla::from(gpui::Rgba {
+        r: 166. / 255.,
+        g: 218. / 255.,
+        b: 252. / 255.,
+        a: 0.53,
+    })
+}
+
+/// The frontmost window in `stack` under `point` (overlay points), with
+/// window bounds in capture coordinates `scale` times the overlay's.
+pub fn window_at<'a>(
+    stack: &'a [crate::target_overlay::HoveredWindow],
+    point: (f32, f32),
+    scale: f32,
+) -> Option<&'a crate::target_overlay::HoveredWindow> {
+    let scale = if scale > 0. { scale } else { 1. };
+    stack.iter().find(|window| {
+        let b = window.bounds;
+        let (x, y) = (point.0 * scale, point.1 * scale);
+        x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height
+    })
+}
+
 // -- Geometry for the readout and the magnifier -------------------------------
 
 /// A number of points as the readout shows it: whole points, thousands
@@ -1187,12 +1244,12 @@ pub fn loupe(
     )
 }
 
-pub const CAPSULE_SIZE: (f32, f32) = (110., 62.);
-const CAPSULE_GAP: f32 = 23.;
+pub const CAPSULE_SIZE: (f32, f32) = (112., 64.);
+const CAPSULE_GAP: f32 = 24.;
 const CAPSULE_STROKE: f32 = 3.;
 
 /// Where the self-timer's capsule goes: centred above the selection with a
-/// 23 pt gap, else just below it, else inside its top.
+/// 24 pt gap, else just below it, else inside its top.
 pub fn capsule_origin(region: (f32, f32, f32, f32), display: (f32, f32)) -> (f32, f32) {
     let (x, y, width, height) = region;
     let left = (x + width / 2. - CAPSULE_SIZE.0 / 2.)
@@ -1209,11 +1266,16 @@ pub fn capsule_origin(region: (f32, f32, f32, f32), display: (f32, f32)) -> (f32
     (left, top)
 }
 
-/// How much of the current second is left, 1 just after a tick and 0 at
-/// the next: the ring around the capsule empties once a second.
-pub fn second_left(elapsed: Duration) -> f32 {
-    let into = elapsed.subsec_nanos() as f32 / 1_000_000_000.;
-    1. - into
+/// How much of the countdown is left, from 1 at the start to 0 at the end:
+/// the ring around the capsule empties in one linear sweep.
+pub fn countdown_left(seconds: u32, elapsed: Duration) -> f32 {
+    let total = seconds.max(1) as f32;
+    (1. - elapsed.as_secs_f32() / total).clamp(0., 1.)
+}
+
+/// The capsule leaves half a second before the capture, so it is not in it.
+pub fn capsule_shown(seconds: u32, elapsed: Duration) -> bool {
+    elapsed.as_secs_f32() < seconds as f32 - 0.5
 }
 
 /// Points along a capsule's outline, from the top centre clockwise, as far
@@ -1263,13 +1325,15 @@ pub fn capsule_outline(origin: (f32, f32), size: (f32, f32), fraction: f32) -> V
 pub fn countdown_view(
     region: (f32, f32, f32, f32),
     display: (f32, f32),
-    remaining: u32,
+    seconds: u32,
     elapsed: Duration,
 ) -> impl IntoElement {
     let (x, y, width, height) = region;
     let dim = gpui::hsla(0., 0., 0., 0.5);
     let (left, top) = capsule_origin(region, display);
-    let fraction = second_left(elapsed);
+    let fraction = countdown_left(seconds, elapsed);
+    let remaining = remaining_seconds(seconds, elapsed);
+    let shown = capsule_shown(seconds, elapsed);
     div()
         .absolute()
         .inset_0()
@@ -1309,7 +1373,7 @@ pub fn countdown_view(
                 .h(px(height))
                 .bg(dim),
         )
-        .child(
+        .when(shown, |view| view.child(
             div()
                 .absolute()
                 .left(px(left))
@@ -1335,8 +1399,8 @@ pub fn countdown_view(
                         .text_color(gpui::white())
                         .child(remaining.max(1).to_string()),
                 ),
-        )
-        .child(
+        ))
+        .when(shown, |view| view.child(
             canvas(
                 |_, _, _| {},
                 move |_, _, window, _| {
@@ -1361,5 +1425,5 @@ pub fn countdown_view(
             )
             .absolute()
             .inset_0(),
-        )
+        ))
 }

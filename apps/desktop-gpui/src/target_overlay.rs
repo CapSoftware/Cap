@@ -1592,6 +1592,10 @@ pub struct OverlayWindow {
     space_move: Option<(f32, f32)>,
     /// Read once when the picker opens; it does not change under it.
     capture_settings: crate::capture_overlay::CaptureSettings,
+    /// The screenshot window picker's windows, front to back, and the one
+    /// under the pointer. `None` until listed.
+    window_stack: Option<Vec<HoveredWindow>>,
+    window_hover: Option<HoveredWindow>,
     _main_subscription: Option<gpui::Subscription>,
 }
 
@@ -1782,6 +1786,8 @@ impl OverlayWindow {
             pointer_modifiers: gpui::Modifiers::default(),
             space_move: None,
             capture_settings: crate::capture_overlay::CaptureSettings::load(),
+            window_stack: None,
+            window_hover: None,
             _main_subscription: main_subscription,
         }
     }
@@ -2234,7 +2240,7 @@ impl Render for OverlayWindow {
                     root.child(crate::capture_overlay::countdown_view(
                         countdown.region,
                         self.display_size,
-                        countdown.remaining(),
+                        countdown.seconds,
                         countdown.started.elapsed(),
                     ))
                 })
@@ -2960,39 +2966,107 @@ impl OverlayWindow {
     /// The reference's window picker: the window under the pointer under a
     /// flat blue tint, nothing else on screen, and a click takes it.
     fn render_screenshot_window_variant(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if self.window_stack.is_none() {
+            self.window_stack = Some(Vec::new());
+            let display = self.display_id.clone();
+            cx.spawn(async move |this, cx| {
+                let stack = cx
+                    .background_executor()
+                    .spawn(async move { crate::capture_overlay::window_stack(&display) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.window_stack = Some(stack);
+                    this.update_window_hover();
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        let listed = self.window_stack.as_ref().is_some_and(|stack| !stack.is_empty());
         let select = self.select.read(cx);
-        let hovered = select
-            .hovered_window
-            .as_ref()
-            .or(select.pinned_window.as_ref())
-            .filter(|window| window.display_id == self.display_id)
-            .cloned();
+        let hovered = if listed {
+            self.window_hover.clone()
+        } else {
+            select
+                .hovered_window
+                .as_ref()
+                .or(select.pinned_window.as_ref())
+                .filter(|window| window.display_id == self.display_id)
+                .cloned()
+        };
         self.window_drawn.set(None);
+        let tint = match &hovered {
+            Some(active) => active
+                .bounds
+                .scaled(1. / self.capture_scale)
+                .intersected(self.display_size),
+            // Over the desktop the whole display is what a click takes.
+            None if listed && self.pointer.is_some() => Some(AreaRect {
+                x: 0.,
+                y: 0.,
+                width: self.display_size.0,
+                height: self.display_size.1,
+            }),
+            None => None,
+        };
         div()
             .id("window-variant")
             .size_full()
             .relative()
-            .on_click(cx.listener(|this, _, window, cx| {
-                let modifiers = window.modifiers();
-                let picked = this.select.update(cx, |select, cx| {
-                    select.pin_hovered(cx);
-                    select.active_window().map(|window| window.id.clone())
-                });
-                if let Some(id) = picked {
-                    this.capture_screenshot(ScreenCaptureTarget::Window { id }, modifiers, cx);
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.pointer = Some((f32::from(event.position.x), f32::from(event.position.y)));
+                if this.update_window_hover() {
+                    repaint(window, cx);
                 }
             }))
-            .children(hovered.map(|active| {
-                let bounds = active.bounds.scaled(1. / self.capture_scale);
+            .on_click(cx.listener(|this, _, window, cx| {
+                let modifiers = window.modifiers();
+                let listed = this.window_stack.as_ref().is_some_and(|stack| !stack.is_empty());
+                let picked = if listed {
+                    this.window_hover.clone()
+                } else {
+                    this.select.read(cx).hovered_window.clone()
+                };
+                match picked {
+                    Some(picked) => {
+                        let id = picked.id.clone();
+                        this.select
+                            .update(cx, |select, cx| select.set_pinned(picked, cx));
+                        this.capture_screenshot(ScreenCaptureTarget::Window { id }, modifiers, cx);
+                    }
+                    None if listed => {
+                        let id = this.display_id.clone();
+                        this.capture_screenshot(ScreenCaptureTarget::Display { id }, modifiers, cx);
+                    }
+                    None => {}
+                }
+            }))
+            .children(tint.map(|bounds| {
                 div()
                     .absolute()
                     .left(px(bounds.x))
                     .top(px(bounds.y))
                     .w(px(bounds.width))
                     .h(px(bounds.height))
-                    .bg(gpui::hsla(211. / 360., 1., 0.5, 0.15))
+                    .bg(crate::capture_overlay::window_tint())
             }))
             .into_any_element()
+    }
+
+    /// The window under the pointer from the listed stack. True when it
+    /// changed.
+    fn update_window_hover(&mut self) -> bool {
+        let (Some(stack), Some(pointer)) = (self.window_stack.as_ref(), self.pointer) else {
+            return false;
+        };
+        let next = crate::capture_overlay::window_at(stack, pointer, self.capture_scale).cloned();
+        if next != self.window_hover {
+            self.window_hover = next;
+            true
+        } else {
+            false
+        }
     }
 
     /// Recorded pixels per logical point of this display.
@@ -5537,6 +5611,7 @@ impl OverlayWindow {
     }
 
     fn area_mouse_down(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        tracing::debug!(?position, locked = self.area_locked, "area mouse down");
         if self.recording_area {
             return;
         }
@@ -5788,6 +5863,7 @@ impl OverlayWindow {
     }
 
     fn area_mouse_up(&mut self, position: Point<Pixels>, free: bool, cx: &mut Context<Self>) {
+        tracing::debug!(?position, dragging = self.drag.is_some(), "area mouse up");
         if self.recording_area {
             return;
         }

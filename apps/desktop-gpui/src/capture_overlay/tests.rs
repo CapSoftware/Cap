@@ -174,9 +174,9 @@ fn the_timer_capsule_sits_above_the_selection_or_below_when_there_is_no_room() {
     let display = (1512., 982.);
     let (x, y) = capsule_origin((300., 300., 400., 200.), display);
     assert_eq!(x, 500. - CAPSULE_SIZE.0 / 2.);
-    assert_eq!(y + CAPSULE_SIZE.1, 300. - 23.);
+    assert_eq!(y + CAPSULE_SIZE.1, 300. - 24.);
     let (_, y) = capsule_origin((300., 20., 400., 200.), display);
-    assert_eq!(y, 220. + 23.);
+    assert_eq!(y, 220. + 24.);
     let (x, y) = capsule_origin((0., 0., 1512., 982.), display);
     assert!(x >= 0. && y >= 0. && y + CAPSULE_SIZE.1 <= 982.);
     let (x, _) = capsule_origin((0., 300., 20., 20.), display);
@@ -184,10 +184,14 @@ fn the_timer_capsule_sits_above_the_selection_or_below_when_there_is_no_room() {
 }
 
 #[test]
-fn the_ring_empties_once_a_second_from_the_top_centre() {
-    assert_eq!(second_left(Duration::ZERO), 1.);
-    assert!((second_left(Duration::from_millis(250)) - 0.75).abs() < 1e-4);
-    assert!((second_left(Duration::from_millis(2750)) - 0.25).abs() < 1e-4);
+fn the_ring_empties_in_one_sweep_and_the_capsule_leaves_before_the_capture() {
+    assert_eq!(countdown_left(5, Duration::ZERO), 1.);
+    assert!((countdown_left(5, Duration::from_millis(2500)) - 0.5).abs() < 1e-4);
+    assert!((countdown_left(5, Duration::from_millis(4000)) - 0.2).abs() < 1e-4);
+    assert_eq!(countdown_left(5, Duration::from_secs(9)), 0.);
+    assert!(capsule_shown(5, Duration::from_millis(4499)));
+    assert!(!capsule_shown(5, Duration::from_millis(4500)));
+    assert!(!capsule_shown(5, Duration::from_millis(4900)));
 
     let size = (110., 62.);
     let full = capsule_outline((0., 0.), size, 1.);
@@ -498,4 +502,50 @@ fn capture_strings_read_as_written_in_english() {
         tr::capture_overlay::settings::freeze_label(),
         "Freeze screen when taking a screenshot"
     );
+}
+
+fn hovered(id: &str, bounds: (f32, f32, f32, f32)) -> crate::target_overlay::HoveredWindow {
+    crate::target_overlay::HoveredWindow {
+        id: id.parse().unwrap(),
+        app_name: id.into(),
+        display_id: "1".parse().unwrap(),
+        bounds: crate::target_overlay::AreaRect {
+            x: bounds.0,
+            y: bounds.1,
+            width: bounds.2,
+            height: bounds.3,
+        },
+    }
+}
+
+#[test]
+fn the_window_picker_takes_the_frontmost_window_under_the_pointer() {
+    let stack = vec![
+        hovered("2", (1150., 640., 560., 380.)),
+        hovered("1", (0., 30., 1920., 1050.)),
+    ];
+    assert_eq!(window_at(&stack, (1300., 900.), 1.).map(|w| w.app_name.as_str()), Some("2"));
+    assert_eq!(window_at(&stack, (400., 900.), 1.).map(|w| w.app_name.as_str()), Some("1"));
+    assert_eq!(window_at(&stack, (400., 10.), 1.), None);
+    // X11 bounds are physical pixels.
+    assert_eq!(window_at(&stack, (650., 450.), 2.).map(|w| w.app_name.as_str()), Some("2"));
+}
+
+#[test]
+fn the_window_tint_matches_the_reference_samples() {
+    let tint: gpui::Rgba = window_tint().into();
+    let blend = |under: f32, over: f32| under * (1. - tint.a) + over * 255. * tint.a;
+    for (under, want) in [
+        ([243., 239., 233.], [202., 228., 243.]),
+        ([253., 253., 253.], [207., 233., 254.]),
+    ] {
+        let got = [
+            blend(under[0], tint.r),
+            blend(under[1], tint.g),
+            blend(under[2], tint.b),
+        ];
+        for channel in 0..3 {
+            assert!((got[channel] - want[channel]).abs() <= 3., "{got:?} vs {want:?}");
+        }
+    }
 }
