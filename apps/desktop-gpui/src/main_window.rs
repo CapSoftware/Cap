@@ -2917,7 +2917,7 @@ impl MainWindow {
 
     pub(crate) fn start_recording_config(
         &mut self,
-        config: recording::StartConfig,
+        mut config: recording::StartConfig,
         cx: &mut Context<Self>,
     ) {
         if self.enumerating
@@ -2934,15 +2934,6 @@ impl MainWindow {
         let Ok(permit) = self.prepare_deep_link_start(cx) else {
             return;
         };
-        self.start_after_microphone_check(config, permit, cx);
-    }
-
-    fn start_after_microphone_check(
-        &mut self,
-        mut config: recording::StartConfig,
-        permit: RecordingStartPermit,
-        cx: &mut Context<Self>,
-    ) {
         let previous_cameras = config
             .camera
             .is_some()
@@ -2969,23 +2960,38 @@ impl MainWindow {
                     fresh_inputs.into_iter().flatten(),
                 );
                 cx.notify();
-                if config.microphone.is_none()
-                    && crate::store::GeneralSettings::load().confirm_without_microphone
-                {
-                    this.microphone_warning = Some(MicrophoneWarning {
-                        config,
-                        permit,
-                        dont_show_again: false,
-                        error: None,
-                    });
-                    cx.defer(app_windows::show_main_window);
-                    return;
-                }
-                this.check_storage_before_start(config, false, permit, cx);
+                this.start_after_microphone_check(config, permit, cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    fn start_after_microphone_check(
+        &mut self,
+        config: recording::StartConfig,
+        permit: RecordingStartPermit,
+        cx: &mut Context<Self>,
+    ) {
+        let microphone_available = config.microphone.as_ref().is_some_and(|name| {
+            self.devices
+                .microphones
+                .iter()
+                .any(|device| &device.name == name)
+        });
+        if !microphone_available && crate::store::GeneralSettings::load().confirm_without_microphone
+        {
+            self.microphone_warning = Some(MicrophoneWarning {
+                config,
+                permit,
+                dont_show_again: false,
+                error: None,
+            });
+            cx.defer(app_windows::show_main_window);
+            cx.notify();
+            return;
+        }
+        self.check_storage_before_start(config, false, permit, cx);
     }
 
     pub(crate) fn prepare_deep_link_start(
