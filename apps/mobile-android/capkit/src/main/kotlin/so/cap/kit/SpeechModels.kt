@@ -57,7 +57,6 @@ object SpeechModelChoice {
     private const val MIB = 1L shl 20
     const val SMALL_PHONE = 3L shl 30
     val BASE_RUN = 300 * MIB
-    val TINY_RUN = 230 * MIB
 
     fun forDownload(totalMemory: Long, lowRam: Boolean): SpeechModel =
         if (lowRam || totalMemory < SMALL_PHONE) SpeechCatalogue.TINY_EN
@@ -74,15 +73,11 @@ object SpeechModelChoice {
 }
 
 sealed interface ModelState {
-    data object Absent : ModelState
-
     data class Downloading(val received: Long, val total: Long) : ModelState
 
     data object Verifying : ModelState
 
     data class Ready(val file: File) : ModelState
-
-    data class Failed(val failure: ModelFailure) : ModelState
 }
 
 enum class ModelFailure {
@@ -104,8 +99,6 @@ class ModelStore(private val directory: File, private val client: OkHttpClient) 
 
     fun installed(model: SpeechModel): File? =
         file(model).takeIf { it.isFile && it.length() == model.bytes }
-
-    fun partialBytes(model: SpeechModel): Long = part(model).takeIf { it.isFile }?.length() ?: 0
 
     suspend fun verified(model: SpeechModel): File? = lock.withLock {
         withContext(Dispatchers.IO) {

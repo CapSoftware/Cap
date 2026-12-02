@@ -4,7 +4,6 @@ import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
-import java.io.FileDescriptor
 import java.nio.ByteOrder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -17,18 +16,12 @@ class NoAudioTrackException : Exception("The file has no audio track")
 object AudioDecoder {
     private const val TIMEOUT_US = 10_000L
 
-    suspend fun decode(path: String): FloatArray = decode { setDataSource(path) }
-
-    suspend fun decode(descriptor: FileDescriptor): FloatArray = decode {
-        setDataSource(descriptor)
-    }
-
-    private suspend fun decode(open: MediaExtractor.() -> Unit): FloatArray =
+    suspend fun decode(path: String): FloatArray =
         withContext(Dispatchers.IO) {
             val extractor = MediaExtractor()
             var codec: MediaCodec? = null
             try {
-                extractor.open()
+                extractor.setDataSource(path)
                 val track =
                     (0 until extractor.trackCount).firstOrNull {
                         extractor

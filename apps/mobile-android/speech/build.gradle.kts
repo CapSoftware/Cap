@@ -11,7 +11,6 @@ android {
 
     defaultConfig {
         minSdk = 29
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         externalNativeBuild {
             cmake {
@@ -44,6 +43,4 @@ kotlin {
 dependencies {
     implementation(project(":capkit"))
     implementation(libs.kotlinx.coroutines.android)
-    androidTestImplementation(libs.androidx.test.runner)
-    androidTestImplementation(libs.junit)
 }

@@ -160,7 +160,7 @@ class SpeechModelsTest {
         val model = model(broken)
 
         assertEquals(ModelFailure.NETWORK, failure { store.download(model) })
-        val kept = store.partialBytes(model)
+        val kept = part.length()
         assertTrue(kept in 1..300_000)
         assertArrayEquals(content.copyOf(kept.toInt()), part.readBytes())
 
@@ -258,7 +258,7 @@ class SpeechModelsTest {
         } catch (_: CancellationException) {}
         release.countDown()
 
-        assertTrue(store.partialBytes(model(server)) > 0)
+        assertTrue(part.length() > 0)
         assertNull(store.installed(model(server)))
     }
 
