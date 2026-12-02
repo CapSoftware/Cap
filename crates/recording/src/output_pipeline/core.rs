@@ -4040,7 +4040,9 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
             })
             .await;
 
-        let was_cancelled = res.is_none();
+        // A frame channel that closes once a stop is requested ends the track as a requested stop.
+        let was_cancelled =
+            res.is_none() || (matches!(res, Some(Ok(()))) && stop_token.is_cancelled());
         let stop_instant = Instant::now();
         // A still screen is extended to Stop, or to the stop request when Stop
         // reached the pipeline after it.
