@@ -185,9 +185,12 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Install NDK and CMake
+        run: ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --install "ndk;30.0.16248370" "cmake;4.1.2"
+
       - name: Check, test and build
         working-directory: apps/mobile-android
-        run: ./gradlew spotlessCheck :capkit:test :app:testDebugUnitTest :app:lintDebug :app:assembleRelease :app:testReleaseShrunkUnitTest :media:testDebugUnitTest :media:lintDebug
+        run: ./gradlew spotlessCheck :capkit:test :app:testDebugUnitTest :app:lintDebug :app:assembleRelease :app:testReleaseShrunkUnitTest :media:testDebugUnitTest :media:lintDebug :speech:lintDebug
 
   format-biome:
     name: Format (Biome)

@@ -13,7 +13,7 @@ The directory has no `package.json`, so it is not a Bun workspace member and has
 
 ## Develop
 
-You need JDK 17 and an Android SDK with the API 37.2 platform (`platforms;android-37.2`). The Android Gradle plugin downloads its default Build Tools, 36.0.0, into the SDK on the first build if the SDK licences have been accepted.
+You need JDK 17 and an Android SDK with the API 37.2 platform (`platforms;android-37.2`). The Android Gradle plugin downloads its default Build Tools, 36.0.0, into the SDK on the first build if the SDK licences have been accepted. The `speech` module builds whisper.cpp from source, so it also needs NDK 30.0.16248370 and CMake 4.1.2 (`sdkmanager --install "ndk;30.0.16248370" "cmake;4.1.2"`), and downloads the pinned whisper.cpp release tarball on the first build.
 
 ```sh
 export JAVA_HOME=/path/to/jdk-17
@@ -23,7 +23,7 @@ export ANDROID_HOME=$HOME/Library/Android/sdk
 Run the checks from this directory. This is also what CI runs, apart from the debug build:
 
 ```sh
-./gradlew spotlessCheck :capkit:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease :media:testDebugUnitTest :media:lintDebug
+./gradlew spotlessCheck :capkit:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease :media:testDebugUnitTest :media:lintDebug :speech:lintDebug
 ```
 
 The `media` module's instrumented tests drive real encoders, so they need a running emulator or a connected device:
@@ -82,6 +82,8 @@ The instrumented tests need a running emulator or device. They render every gall
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
+`SpeechEngineTest` and `TranscriptionTest` run the real speech model, so on their first run they download the model the device would use (`base.en`, 60 MB, or `tiny.en`, 32 MB, on phones under 3 GB) and need network access.
+
 If the fixture listens somewhere else, say where:
 
 ```sh
@@ -118,6 +120,9 @@ Read from each artefact's published POM on 30 November 2026, and AndroidX Browse
 | Shipped in the app | The Google mark on "Continue with Google", the iOS app's `GoogleLogo` image as a vector drawable | From this repository; the mark is a trademark of Google |
 | Shipped in the app | The Apple mark on "Continue with Apple", the `apple` icon from [simple-icons](https://github.com/simple-icons/simple-icons) as a vector drawable | CC0 1.0 for the drawing, from that repository's LICENSE.md on 1 December 2026; the mark is a trademark of Apple |
 | Shipped in the app | Material Symbols icons (Rounded), copied from [google/material-design-icons](https://github.com/google/material-design-icons) as vector drawables in `app/src/main/res/drawable` | Apache 2.0, from that repository's LICENSE file |
+| Shipped in the app | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6 with the ggml it includes, built from the release tarball pinned by SHA-256 in `speech/src/main/cpp/CMakeLists.txt` and linked into `libcapspeech.so` | MIT, from that repository's LICENSE file |
+| Shipped in the app | LLVM libc++ from NDK 30.0.16248370, linked statically into `libcapspeech.so` | Apache 2.0 with LLVM exceptions |
+| Downloaded on demand | OpenAI's Whisper `base.en` model, or `tiny.en` on phones under 3 GB, in ggml format quantised to q5_1 (`ggml-base.en-q5_1.bin`, `ggml-tiny.en-q5_1.bin`), from [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) on Hugging Face at a pinned revision and checked against a pinned SHA-256; not part of the APK | MIT, from that model card on 2 December 2026 and OpenAI's whisper repository |
 | `capkit` | kotlinx.serialization JSON 1.13.0 and the kotlinx-serialization-core it brings in | Apache 2.0 |
 | `capkit` | OkHttp 5.5.1 and the Okio 3.18.1 it brings in | Apache 2.0 |
 | `capkit` | kotlinx.coroutines core 1.11.0 and the JetBrains annotations 23.0.0 it brings in | Apache 2.0 |
@@ -131,6 +136,7 @@ Read from each artefact's published POM on 30 November 2026, and AndroidX Browse
 | Build | Kotlin Gradle plugin, Compose compiler plugin and serialization plugin 2.4.21 | Apache 2.0 |
 | Build | Spotless Gradle plugin 8.12.0, ktfmt 0.64 | Apache 2.0 |
 | Build | Baseline Profile Gradle plugin 1.5.0 | Apache 2.0 |
+| Build | Android NDK 30.0.16248370 and CMake 4.1.2, from the Android SDK | Android Software Development Kit License; CMake is BSD 3-Clause |
 
 The build plugins' own dependencies were not surveyed; they run on the build machine and are not part of the app. To list what ships:
 
