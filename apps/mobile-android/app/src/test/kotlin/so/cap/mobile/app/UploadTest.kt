@@ -1,5 +1,9 @@
 package so.cap.mobile.app
 
+import androidx.work.Data
+import androidx.work.WorkInfo
+import androidx.work.workDataOf
+import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
 import org.junit.Assert.assertEquals
@@ -11,6 +15,7 @@ import org.junit.Test
 import so.cap.kit.PendingUpload
 import so.cap.mobile.features.home.loomImportUrl
 import so.cap.mobile.services.ProgressThrottle
+import so.cap.mobile.services.UploadWorker
 
 class UploadTest {
     @Test
@@ -56,6 +61,21 @@ class UploadTest {
         assertEquals(RestoredUpload.Follow, restoredUpload(sent, hasWork = true))
         assertEquals(RestoredUpload.Fail, restoredUpload(sending, hasWork = false))
         assertEquals(RestoredUpload.Finish, restoredUpload(sent, hasWork = false))
+    }
+
+    @Test
+    fun thePreparationNotificationStaysUntilTheWorkerShowsItsOwn() {
+        fun info(state: WorkInfo.State, progress: Data = Data.EMPTY) =
+            WorkInfo(UUID.randomUUID(), state, emptySet(), progress = progress)
+        val reported = workDataOf(UploadWorker.FRACTION to 0.0)
+
+        assertFalse(workerHasTakenOver(info(WorkInfo.State.ENQUEUED)))
+        assertFalse(workerHasTakenOver(info(WorkInfo.State.BLOCKED)))
+        assertFalse(workerHasTakenOver(info(WorkInfo.State.RUNNING)))
+        assertTrue(workerHasTakenOver(info(WorkInfo.State.RUNNING, reported)))
+        assertTrue(workerHasTakenOver(info(WorkInfo.State.SUCCEEDED)))
+        assertTrue(workerHasTakenOver(info(WorkInfo.State.FAILED)))
+        assertTrue(workerHasTakenOver(info(WorkInfo.State.CANCELLED)))
     }
 
     @Test

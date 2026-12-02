@@ -194,6 +194,9 @@ fun restoredUpload(record: PendingUpload, hasWork: Boolean): RestoredUpload =
         else -> RestoredUpload.Fail
     }
 
+fun workerHasTakenOver(info: WorkInfo): Boolean =
+    info.state.isFinished || info.progress.keyValueMap.isNotEmpty()
+
 class UploadCenter(private val services: AppServices, context: Context) {
     private val resolver = context.contentResolver
     private val notifications = services.notifications
@@ -335,7 +338,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
             failed(job, kind, NOT_SAVED)
         } finally {
             if (!handedOff) prepared?.file?.delete()
-            if (job.phase !is UploadPhase.Failed) notifications.cancel(job.id)
+            if (!handedOff && job.phase !is UploadPhase.Failed) notifications.cancel(job.id)
         }
     }
 
@@ -436,7 +439,10 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 services.workManager
                     .getWorkInfosForUniqueWorkFlow(UploadWorker.workName(capId))
                     .mapNotNull { it.lastOrNull() }
-                    .onEach { if (it.state == WorkInfo.State.RUNNING) progress(job, it.progress) }
+                    .onEach {
+                        if (it.state == WorkInfo.State.RUNNING) progress(job, it.progress)
+                        if (workerHasTakenOver(it)) notifications.cancel(job.id)
+                    }
                     .first { it.state.isFinished }
             when (finished.state) {
                 WorkInfo.State.SUCCEEDED -> done(job, capId)
