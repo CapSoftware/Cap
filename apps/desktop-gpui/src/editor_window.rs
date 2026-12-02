@@ -3601,6 +3601,8 @@ impl EditorWindow {
     }
 
     pub(crate) fn project_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A marquee group holds segment indices, which any edit can shift.
+        self.range.group.clear();
         self.project_changed_inner(true, window, cx);
     }
 
@@ -3880,6 +3882,7 @@ impl EditorWindow {
         self.text_menu = None;
         self.style_presets.close_menu();
         self.selection = None;
+        self.range.group.clear();
         self.sidebar.image_asset_status = None;
         self.canvas_selection = None;
         self.canvas_drag = None;
