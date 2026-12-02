@@ -129,27 +129,27 @@ async fn within_capture_timeout<T>(
 }
 
 #[cfg(any(target_os = "macos", test))]
-async fn capture_then_stop<T, E: std::fmt::Debug>(
-    what: &'static str,
+async fn finish_thumbnail_capture<T, E, Stop>(
+    captured: Option<Result<T, E>>,
     limit: Duration,
     pause: &CapturePause,
-    capture: impl std::future::Future<Output = Result<T, E>>,
-    stop: impl std::future::Future<Output = Result<(), E>>,
-) -> Option<Result<T, E>> {
-    let captured = within_capture_timeout(what, limit, pause, capture).await;
+    request_stop: impl FnOnce() -> Stop,
+) -> Option<Result<T, E>>
+where
+    Stop: std::future::Future<Output = anyhow::Result<()>>,
+{
     if matches!(captured, Some(Err(_))) {
         return captured;
     }
 
-    if let Err(error) =
-        within_capture_timeout("stopping thumbnail stream", limit, pause, stop).await?
+    if let Some(Err(error)) =
+        within_capture_timeout("stopping thumbnail stream", limit, pause, request_stop()).await
     {
         tracing::warn!(
             ?error,
             "could not stop thumbnail stream; pausing thumbnail captures"
         );
         pause.start_at(std::time::Instant::now());
-        return None;
     }
     captured
 }
@@ -870,7 +870,7 @@ mod platform {
             }
         };
 
-        let captured = super::capture_then_stop(
+        let captured = super::within_capture_timeout(
             what,
             super::CAPTURE_TIMEOUT,
             &super::CAPTURE_PAUSE,
@@ -878,7 +878,20 @@ mod platform {
                 capturer.start().await?;
                 receiver.recv_async().await.ok().transpose()
             },
-            capturer.stop(),
+        )
+        .await;
+        let captured = super::finish_thumbnail_capture(
+            captured,
+            super::CAPTURE_TIMEOUT,
+            &super::CAPTURE_PAUSE,
+            || {
+                let (completed, acknowledgement) = tokio::sync::oneshot::channel();
+                capturer.stop_with_completion(move |error| {
+                    let result = error.map_or(Ok(()), |error| Err(error.retained().into()));
+                    let _ = completed.send(result);
+                });
+                async move { acknowledgement.await? }
+            },
         )
         .await?;
         match captured {
@@ -1831,18 +1844,47 @@ mod tests {
             .unwrap();
         let pause = CapturePause::new();
         let stopped = std::cell::Cell::new(false);
-        let result = runtime.block_on(capture_then_stop(
+        let captured = runtime.block_on(within_capture_timeout(
             "test thumbnail",
             Duration::ZERO,
             &pause,
             std::future::pending::<Result<(), ()>>(),
-            async {
+        ));
+        let result = runtime.block_on(finish_thumbnail_capture(
+            captured,
+            Duration::ZERO,
+            &pause,
+            || {
                 stopped.set(true);
-                Ok(())
+                std::future::ready(Ok(()))
             },
         ));
         assert_eq!(result, None);
         assert!(stopped.get());
         assert!(pause.active_at(std::time::Instant::now()));
+    }
+
+    #[test]
+    fn thumbnail_frame_survives_stop_acknowledgement_timeout() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let pause = CapturePause::new();
+        let (completed, acknowledgement) = tokio::sync::oneshot::channel();
+        let stop_requested = std::cell::Cell::new(false);
+        let result = runtime.block_on(finish_thumbnail_capture(
+            Some(Ok::<_, ()>(42)),
+            Duration::ZERO,
+            &pause,
+            || {
+                stop_requested.set(true);
+                async move { acknowledgement.await? }
+            },
+        ));
+        assert!(stop_requested.get());
+        assert_eq!(result, Some(Ok(42)));
+        assert!(pause.active_at(std::time::Instant::now()));
+        assert!(completed.is_closed());
     }
 }
