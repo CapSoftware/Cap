@@ -839,14 +839,6 @@ fn main() {
         // recording in the library. Same reason as the other `CAP_GPUI_AUTO_*`
         // hooks -- unprivileged synthetic clicks are dropped, so the
         // screenshot harness needs a way in.
-        if std::env::var("CAP_GPUI_AUTO_RESOURCE_PROBE").is_ok_and(|value| value == "1") {
-            tracing::info!(
-                wallpaper = ?editor_sidebar::wallpaper_path("macOS/sequoia-dark"),
-                track = ?editor_audio::bundled_track_path("lofi-beats-mirostar"),
-                "bundled resources probe"
-            );
-        }
-
         if let Ok(target) = std::env::var("CAP_GPUI_AUTO_EDITOR")
             && !target.is_empty()
         {
