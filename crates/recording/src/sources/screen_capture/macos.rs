@@ -1,3 +1,4 @@
+use super::frame_accounting::{CaptureGapCounter, FrameLossCarry, ScreenFrameAccounting};
 use super::*;
 use crate::{
     ChannelAudioSourceConfig,
@@ -25,8 +26,27 @@ use tokio_util::{
 };
 use tracing::{debug, error, info, warn};
 
+mod hidden_sink;
+
 const MAX_CAPTURE_RESTARTS: u32 = 3;
 const RESTART_DELAY: Duration = Duration::from_secs(2);
+// Each check is a WindowServer round trip that measured several percent of an
+// Instant recording's CPU at 100 ms, so a still window is checked less often and
+// the fast interval only runs while the window is changing.
+const WINDOW_FOLLOW_INTERVAL: Duration = Duration::from_millis(100);
+const WINDOW_FOLLOW_IDLE_INTERVAL: Duration = Duration::from_millis(500);
+const WINDOW_FOLLOW_ACTIVE_FOR: Duration = Duration::from_secs(2);
+const WINDOW_WATCH_INTERVAL: Duration = Duration::from_secs(1);
+const WINDOW_GONE_CHECKS: u32 = 2;
+// How often a window excluded to leave out a hidden audio sink's app is
+// checked; once it is shown, the exclusion moves so the video stays complete.
+const HIDDEN_SINK_WATCH_INTERVAL: Duration = Duration::from_millis(250);
+
+/// The window server still lists a minimized, hidden or off-Space window; only
+/// a closed window (or one whose app quit) disappears.
+fn recorded_window_exists(window: &WindowId) -> bool {
+    Window::from_id_direct(window).is_some_and(|window| window.owner_name().is_some())
+}
 
 // The display filter is what hides excluded windows, so an excluded selection must stay on
 // the display-crop path instead of being captured on its own.
@@ -47,6 +67,12 @@ fn capturable_window<'a>(
     }
 
     Some(window_id)
+}
+
+/// Only a stream with a window filter loses its source when the window closes.
+/// An excluded window is recorded as a display crop, which keeps capturing.
+fn window_to_watch(config: &Config, excluded_windows: &[WindowId]) -> Option<WindowId> {
+    capturable_window(config, excluded_windows, "watch").cloned()
 }
 
 fn window_content_filter(
@@ -87,12 +113,59 @@ fn configure_window_capture(settings: &mut sc::StreamCfg) {
     }
 }
 
-/// What the stream reads. A display capture crops to `crop_bounds`; a window
-/// capture reads the window itself, inside its rounded corners, where
-/// `crop_bounds` is the window already trimmed by `WINDOW_CORNER_TRIM`.
+fn stream_settings(
+    config: &Config,
+    video_info: &VideoInfo,
+    system_audio: bool,
+    captures_window: bool,
+    crop_bounds: Option<super::CropBounds>,
+) -> arc::R<sc::StreamCfg> {
+    let max_queue_depth = get_max_queue_depth();
+    let queue_depth = ((config.fps as f32 / 30.0 * 5.0).ceil() as isize).clamp(3, max_queue_depth);
+    debug!(
+        queue_depth,
+        max_queue_depth,
+        ?crop_bounds,
+        "Screen capture queue depth"
+    );
+
+    let mut settings = scap_screencapturekit::StreamCfgBuilder::default()
+        .with_width(video_info.width as usize)
+        .with_height(video_info.height as usize)
+        .with_fps(config.fps as f32)
+        .with_shows_cursor(config.show_cursor)
+        .with_captures_audio(system_audio)
+        .with_queue_depth(queue_depth)
+        .build();
+
+    settings.set_pixel_format(cv::PixelFormat::_420V);
+    settings.set_color_space_name(cg::color_space::names::srgb());
+    if captures_window {
+        configure_window_capture(&mut settings);
+    }
+    if let Some(crop_bounds) = crop_bounds {
+        settings.set_src_rect(source_rect(captures_window, crop_bounds));
+    }
+    settings
+}
+
+/// What a window-only capture of `window` reads now: the whole window, sized
+/// as the recording's own crop is when it starts. The window can be resized
+/// while it is recorded, and a source rect left at its first size would cut
+/// off whatever grew past it.
+fn current_window_crop(window: &WindowId, scale: f64) -> Option<super::CropBounds> {
+    let bounds = scap_targets::Window::from_id_direct(window)?
+        .raw_handle()
+        .logical_bounds()?;
+    Some(super::even_pixel_crop(bounds, scale))
+}
+
+/// What the stream reads. A display capture crops to `crop_bounds` on the
+/// display; a window capture reads the same size from the window's own
+/// top-left corner, so Focus records every pixel a screen region would.
 fn source_rect(captures_window: bool, crop_bounds: super::CropBounds) -> cg::Rect {
     let (x, y) = if captures_window {
-        (super::WINDOW_CORNER_TRIM, super::WINDOW_CORNER_TRIM)
+        (0.0, 0.0)
     } else {
         (crop_bounds.position().x(), crop_bounds.position().y())
     };
@@ -143,24 +216,44 @@ fn excluded_shareable_windows(
     collected
 }
 
-struct FrameScaler {
+pub(crate) struct FrameScaler {
     session: arc::R<cidre::vt::PixelTransferSession>,
     pool: arc::R<cv::PixelBufPool>,
 }
 
 unsafe impl Send for FrameScaler {}
 
+/// Buffers a frame copier keeps between frames. It allocates more while the
+/// writer is behind and lets the extra ones age out afterwards.
+const FRAME_COPY_POOL_MIN_BUFFERS: usize = 4;
+
 impl FrameScaler {
     fn new(expected_width: usize, expected_height: usize) -> Option<Self> {
+        Self::with_pool(
+            expected_width,
+            expected_height,
+            get_pixel_buffer_pool_size(),
+        )
+    }
+
+    /// Copies frames at their own size into a pool this process owns.
+    pub(crate) fn copier(width: usize, height: usize) -> Option<Self> {
+        Self::with_pool(width, height, FRAME_COPY_POOL_MIN_BUFFERS)
+    }
+
+    fn with_pool(width: usize, height: usize, min_buffers: usize) -> Option<Self> {
         let mut session = cidre::vt::PixelTransferSession::new().ok()?;
         session.set_scaling_letter_box().ok()?;
         session.set_realtime(true).ok()?;
-        let pool = create_pixel_buffer_pool(expected_width, expected_height)?;
+        let pool = create_pixel_buffer_pool(width, height, min_buffers)?;
 
         Some(Self { session, pool })
     }
 
-    fn scale_frame(&self, src_sample_buf: &cm::SampleBuf) -> Option<arc::R<cm::SampleBuf>> {
+    pub(crate) fn scale_frame(
+        &self,
+        src_sample_buf: &cm::SampleBuf,
+    ) -> Option<arc::R<cm::SampleBuf>> {
         let src_image_buf = src_sample_buf.image_buf()?;
         let dst_buf = self.pool.pixel_buf().ok()?;
 
@@ -180,9 +273,11 @@ fn get_pixel_buffer_pool_size() -> usize {
         .unwrap_or(20)
 }
 
-fn create_pixel_buffer_pool(width: usize, height: usize) -> Option<arc::R<cv::PixelBufPool>> {
-    let min_count = get_pixel_buffer_pool_size();
-
+fn create_pixel_buffer_pool(
+    width: usize,
+    height: usize,
+    min_count: usize,
+) -> Option<arc::R<cv::PixelBufPool>> {
     let min_count_num = cf::Number::from_usize(min_count);
     let width_num = cf::Number::from_usize(width);
     let height_num = cf::Number::from_usize(height);
@@ -263,6 +358,7 @@ pub enum SourceError {
 pub struct VideoFrame {
     pub sample_buf: arc::R<cm::SampleBuf>,
     pub timestamp: Timestamp,
+    pub capture: Option<FrameLossCarry>,
 }
 
 impl output_pipeline::VideoFrame for VideoFrame {
@@ -274,7 +370,75 @@ impl output_pipeline::VideoFrame for VideoFrame {
         Some(Self {
             sample_buf: self.sample_buf.clone(),
             timestamp: self.timestamp,
+            capture: None,
         })
+    }
+}
+
+struct CaptureLossTracker {
+    gaps: CaptureGapCounter,
+    display: Display,
+    accounting: Arc<ScreenFrameAccounting>,
+    tick_numer: u64,
+    tick_denom: u64,
+}
+
+impl CaptureLossTracker {
+    fn new(fps: u32, display: Display, accounting: Arc<ScreenFrameAccounting>) -> Self {
+        let timebase = cidre::mach::TimeBaseInfo::new();
+        Self {
+            gaps: CaptureGapCounter::for_display(fps, display.raw_handle().refresh_rate()),
+            display,
+            accounting,
+            tick_numer: u64::from(timebase.numer.max(1)),
+            tick_denom: u64::from(timebase.denom.max(1)),
+        }
+    }
+
+    fn status(&mut self, frame: &scap_screencapturekit::VideoFrame) {
+        self.skipped_before(frame, false);
+    }
+
+    fn frame(&mut self, frame: &scap_screencapturekit::VideoFrame) -> FrameLossCarry {
+        FrameLossCarry {
+            capture_skipped: self.skipped_before(frame, true),
+        }
+    }
+
+    fn skipped_before(
+        &mut self,
+        frame: &scap_screencapturekit::VideoFrame,
+        has_image: bool,
+    ) -> u64 {
+        let info = frame.info();
+        match (info.status, info.display_time) {
+            (Some(sc::FrameStatus::Complete), Some(ticks)) if has_image => {
+                let display_time_ns = ticks.saturating_mul(self.tick_numer) / self.tick_denom;
+                let display = self.display;
+                let skipped = self
+                    .gaps
+                    .complete_on_display(display_time_ns, || display.raw_handle().refresh_rate());
+                if skipped > 0 {
+                    debug!(
+                        display_time_ns,
+                        skipped, "Screen capture skipped display frames"
+                    );
+                }
+                skipped
+            }
+            (Some(sc::FrameStatus::Idle), _) => {
+                self.gaps.idle();
+                0
+            }
+            _ => {
+                self.gaps.interrupted();
+                0
+            }
+        }
+    }
+
+    fn dropped(&self, carry: FrameLossCarry) {
+        self.accounting.record_callback_dropped(carry);
     }
 }
 
@@ -307,14 +471,31 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
             .transpose()?;
         let captures_window = window_filter.is_some();
 
+        let mut hidden_sink = HiddenSinkExclusion::default();
         let content_filter = match window_filter {
             Some(filter) => filter,
             None => {
-                let excluded_sc_windows = excluded_shareable_windows(
+                let mut excluded_sc_windows = excluded_shareable_windows(
                     &self.excluded_windows,
                     &self.shareable_content,
                     "initial",
                 );
+                if self.system_audio && self.leave_out_hidden_sinks {
+                    let writers = hidden_sink::writers();
+                    let windows =
+                        hidden_sink::off_screen_windows(&self.shareable_content, &writers, true);
+                    hidden_sink = HiddenSinkExclusion::new(writers, &windows);
+                    if !windows.is_empty() {
+                        hidden_sink.fallback = display
+                            .raw_handle()
+                            .as_content_filter_excluding_windows(
+                                self.shareable_content.clone(),
+                                excluded_sc_windows.clone(),
+                            )
+                            .map(FallbackFilter);
+                    }
+                    excluded_sc_windows.extend(windows);
+                }
 
                 display
                     .raw_handle()
@@ -328,38 +509,13 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
 
         debug!("SCK content filter: {:?}", content_filter);
 
-        let size = PhysicalSize::new(self.video_info.width as f64, self.video_info.height as f64);
-
-        debug!("size: {:?}", size);
-
-        let max_queue_depth = get_max_queue_depth();
-        let queue_depth =
-            ((self.config.fps as f32 / 30.0 * 5.0).ceil() as isize).clamp(3, max_queue_depth);
-        debug!(
-            queue_depth = queue_depth,
-            max_queue_depth = max_queue_depth,
-            "Screen capture queue depth"
+        let settings = stream_settings(
+            &self.config,
+            &self.video_info,
+            self.system_audio,
+            captures_window,
+            self.config.crop_bounds,
         );
-
-        let mut settings = scap_screencapturekit::StreamCfgBuilder::default()
-            .with_width(size.width() as usize)
-            .with_height(size.height() as usize)
-            .with_fps(self.config.fps as f32)
-            .with_shows_cursor(self.config.show_cursor)
-            .with_captures_audio(self.system_audio)
-            .with_queue_depth(queue_depth)
-            .build();
-
-        settings.set_pixel_format(cv::PixelFormat::_420V);
-        settings.set_color_space_name(cg::color_space::names::srgb());
-        if captures_window {
-            configure_window_capture(&mut settings);
-        }
-
-        if let Some(crop_bounds) = self.config.crop_bounds {
-            debug!("crop bounds: {:?}", crop_bounds);
-            settings.set_src_rect(source_rect(captures_window, crop_bounds));
-        }
         cap_fail::fail_err!(
             "macos::ScreenCaptureActor::new",
             ns::Error::with_domain(ns::ErrorDomain::os_status(), 69420, None)
@@ -375,11 +531,15 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
 
         let (stall_health_tx, stall_health_rx) =
             tokio::sync::mpsc::channel::<output_pipeline::PipelineHealthEvent>(32);
+        let frame_accounting = Arc::new(ScreenFrameAccounting::with_capture_buffers(
+            settings.queue_depth().max(0) as u64,
+        ));
 
         let rebuild_params = Arc::new(CapturerRebuildParams {
             display_id: self.config.display.clone(),
             config: self.config.clone(),
             system_audio: self.system_audio,
+            leave_out_hidden_sinks: self.leave_out_hidden_sinks,
             excluded_windows: self.excluded_windows.clone(),
             video_info: self.video_info,
             video_tx: video_tx.clone(),
@@ -393,15 +553,19 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
             scaling_logged: scaling_logged.clone(),
             scaled_frame_count: scaled_frame_count.clone(),
             stall_health_tx: stall_health_tx.clone(),
+            frame_accounting: frame_accounting.clone(),
         });
 
         let builder = scap_screencapturekit::Capturer::builder(content_filter, settings)
+            .with_screen_status_samples()
             .with_output_sample_buf_cb({
                 let video_frame_count = video_frame_counter.clone();
                 let drop_counter = drop_counter.clone();
                 let sys_audio_drop_counter = system_audio_drop_counter.clone();
                 let sys_audio_frame_counter = system_audio_frame_counter.clone();
                 let stall_health_tx = stall_health_tx.clone();
+                let mut loss =
+                    CaptureLossTracker::new(self.config.fps, display, frame_accounting.clone());
                 move |frame| {
                     let sample_buffer = frame.sample_buf();
 
@@ -412,11 +576,17 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                     );
 
                     match &frame {
+                        scap_screencapturekit::Frame::ScreenStatus(frame) => {
+                            loss.status(frame);
+                        }
                         scap_screencapturekit::Frame::Screen(frame) => {
+                            let carry = loss.frame(frame);
                             let Some(image_buf) = frame.image_buf() else {
+                                loss.dropped(carry);
                                 return;
                             };
                             if image_buf.height() == 0 || image_buf.width() == 0 {
+                                loss.dropped(carry);
                                 return;
                             }
 
@@ -428,6 +598,7 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                                 {
                                     let Ok(mut scaler_guard) = frame_scaler.lock() else {
                                         drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                        loss.dropped(carry);
                                         return;
                                     };
 
@@ -453,11 +624,13 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
 
                                     let Some(scaler) = scaler_guard.as_ref() else {
                                         drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                        loss.dropped(carry);
                                         return;
                                     };
 
                                     let Some(scaled) = scaler.scale_frame(sample_buffer) else {
                                         drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                        loss.dropped(carry);
                                         return;
                                     };
 
@@ -494,13 +667,17 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                                 VideoFrame {
                                     sample_buf: final_sample_buf,
                                     timestamp,
+                                    capture: Some(carry),
                                 },
                                 "screen-video",
                                 &stall_health_tx,
                             ) {
                                 output_pipeline::StallSendOutcome::Sent => {}
-                                output_pipeline::StallSendOutcome::StalledAndDropped { .. }
-                                | output_pipeline::StallSendOutcome::Disconnected => {
+                                output_pipeline::StallSendOutcome::StalledAndDropped { .. } => {
+                                    drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                    loss.dropped(carry);
+                                }
+                                output_pipeline::StallSendOutcome::Disconnected => {
                                     drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
                                 }
                             }
@@ -581,7 +758,7 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
             });
 
         let cancel_token = CancellationToken::new();
-        let capturer = Capturer::new(Arc::new(builder.build()?));
+        let capturer = Capturer::new(Arc::new(builder.build()?), self.config.crop_bounds);
 
         Ok((
             VideoSourceConfig {
@@ -594,6 +771,8 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                 drop_guard: cancel_token.drop_guard(),
                 rebuild_params: rebuild_params.clone(),
                 stall_health_rx: Some(stall_health_rx),
+                frame_accounting,
+                hidden_sink,
             },
             audio_rx.map(|rx| {
                 SystemAudioSourceConfig(
@@ -603,6 +782,7 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                     system_audio_frame_counter,
                     system_audio_drop_counter,
                     rebuild_params,
+                    false,
                 )
             }),
         ))
@@ -624,6 +804,10 @@ pub struct CaptureError(pub arc::R<ns::Error>);
 struct Capturer {
     started: Arc<AtomicBool>,
     capturer: Arc<scap_screencapturekit::Capturer>,
+    /// The size of the source rect this stream reads now. A restart builds
+    /// a new stream for the window's size at that moment, so this is kept
+    /// per stream rather than per recording.
+    source_size: Arc<Mutex<Option<LogicalSize>>>,
 }
 
 impl Clone for Capturer {
@@ -631,17 +815,26 @@ impl Clone for Capturer {
         Self {
             started: self.started.clone(),
             capturer: self.capturer.clone(),
+            source_size: self.source_size.clone(),
             // error_rx: self.error_rx.resubscribe(),
         }
     }
 }
 
 impl Capturer {
-    fn new(capturer: Arc<scap_screencapturekit::Capturer>) -> Self {
+    fn new(
+        capturer: Arc<scap_screencapturekit::Capturer>,
+        crop_bounds: Option<super::CropBounds>,
+    ) -> Self {
         Self {
             started: Arc::new(AtomicBool::new(false)),
             capturer,
+            source_size: Arc::new(Mutex::new(crop_bounds.map(|bounds| bounds.size()))),
         }
+    }
+
+    fn source_size(&self) -> Option<LogicalSize> {
+        self.source_size.lock().ok().and_then(|size| *size)
     }
 
     fn mark_stopped(&self) {
@@ -696,7 +889,16 @@ pub struct VideoSourceConfig {
     drop_counter: Arc<AtomicU64>,
     rebuild_params: Arc<CapturerRebuildParams>,
     stall_health_rx: Option<tokio::sync::mpsc::Receiver<output_pipeline::PipelineHealthEvent>>,
+    frame_accounting: Arc<ScreenFrameAccounting>,
+    hidden_sink: HiddenSinkExclusion,
 }
+
+impl VideoSourceConfig {
+    pub fn frame_accounting(&self) -> Arc<ScreenFrameAccounting> {
+        self.frame_accounting.clone()
+    }
+}
+
 pub struct VideoSource {
     inner: ChannelVideoSource<VideoFrame>,
     capturer: Capturer,
@@ -730,6 +932,8 @@ impl output_pipeline::VideoSource for VideoSource {
             drop_counter,
             rebuild_params,
             stall_health_rx,
+            frame_accounting: _,
+            hidden_sink,
         } = config;
 
         let monitor_cancel = cancel_token.clone();
@@ -756,12 +960,173 @@ impl output_pipeline::VideoSource for VideoSource {
         let active_capturer: Arc<Mutex<Option<Capturer>>> = Arc::new(Mutex::new(None));
         let active_capturer_for_stop = active_capturer.clone();
         let original_capturer = capturer.clone();
+
+        if let Some(window) = capturable_window(
+            &rebuild_params.config,
+            &rebuild_params.excluded_windows,
+            "follow",
+        )
+        .cloned()
+        {
+            let follow_cancel = cancel_token.clone();
+            let params = rebuild_params.clone();
+            let active_capturer = active_capturer.clone();
+            let original_capturer = capturer.clone();
+            ctx.tasks()
+                .spawn("screen-capture-window-follow", async move {
+                    let mut display_scale: Option<f64> = None;
+                    let mut last_change: Option<Instant> = None;
+                    loop {
+                        let interval = if last_change
+                            .is_some_and(|at| at.elapsed() < WINDOW_FOLLOW_ACTIVE_FOR)
+                        {
+                            WINDOW_FOLLOW_INTERVAL
+                        } else {
+                            WINDOW_FOLLOW_IDLE_INTERVAL
+                        };
+                        select! {
+                            _ = follow_cancel.cancelled() => break Ok(()),
+                            _ = tokio::time::sleep(interval) => {}
+                        }
+                        let capturer = active_capturer
+                            .lock()
+                            .ok()
+                            .and_then(|active| active.clone())
+                            .unwrap_or_else(|| original_capturer.clone());
+                        // A stopped stream, paused or waiting on a restart, takes
+                        // the window's size when it is rebuilt.
+                        if !capturer.started.load(atomic::Ordering::Relaxed) {
+                            continue;
+                        }
+                        if display_scale.is_none() {
+                            display_scale = Display::from_id(&params.display_id)
+                                .map(|display| display.raw_handle().scale().unwrap_or(1.0));
+                        }
+                        let Some(scale) = display_scale else {
+                            continue;
+                        };
+                        let Some(crop) = current_window_crop(&window, scale) else {
+                            continue;
+                        };
+                        if capturer.source_size() == Some(crop.size()) {
+                            continue;
+                        }
+                        last_change = Some(Instant::now());
+                        let update = capturer.capturer.update_cfg(&stream_settings(
+                            &params.config,
+                            &params.video_info,
+                            params.system_audio,
+                            true,
+                            Some(crop),
+                        ));
+                        match update.await {
+                            Ok(()) => {
+                                debug!(?crop, "Window capture follows the window's new size");
+                                if let Ok(mut size) = capturer.source_size.lock() {
+                                    *size = Some(crop.size());
+                                }
+                            }
+                            Err(error) => warn!(%error, "Could not resize the window capture"),
+                        }
+                    }
+                });
+        }
+
         ctx.tasks().spawn("screen-capture-monitor", async move {
             let mut restart_count = 0u32;
+            let mut window_watch =
+                window_to_watch(&rebuild_params.config, &rebuild_params.excluded_windows)
+                    .map(|window| (window, tokio::time::interval(WINDOW_WATCH_INTERVAL), 0u32));
+            let mut hidden_sink_watch = hidden_sink.watch();
 
             loop {
                 select! {
                     _ = monitor_cancel.cancelled() => break Ok(()),
+                    _ = async {
+                        match hidden_sink_watch.as_mut() {
+                            Some(watch) => watch.interval.tick().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        let Some(watch) = hidden_sink_watch.as_mut() else {
+                            continue;
+                        };
+                        if !hidden_sink::any_shown_or_closed(&watch.exclusion.windows) {
+                            watch.retry.reset();
+                            continue;
+                        }
+                        let capturer = active_capturer
+                            .lock()
+                            .ok()
+                            .and_then(|guard| guard.clone())
+                            .unwrap_or_else(|| original_capturer.clone());
+                        let released = match move_hidden_sink_exclusion(
+                            &rebuild_params,
+                            &capturer,
+                            watch,
+                        )
+                        .await
+                        {
+                            HiddenSinkMove::Moved => {
+                                info!(
+                                    excluded = watch.exclusion.windows.len(),
+                                    "Moved the hidden audio sink exclusion off a window that is now shown"
+                                );
+                                watch.retry.reset();
+                                false
+                            }
+                            HiddenSinkMove::Released => {
+                                info!(
+                                    "Hidden audio sink exclusion released; no window is left out of the video"
+                                );
+                                true
+                            }
+                            HiddenSinkMove::Waiting | HiddenSinkMove::NeedsFallback => false,
+                            HiddenSinkMove::Failed(error) => {
+                                if watch.retry.failed() {
+                                    warn!(%error, "Could not move the hidden audio sink exclusion; retrying");
+                                }
+                                false
+                            }
+                        };
+                        if released {
+                            hidden_sink_watch = None;
+                        }
+                    }
+                    _ = async {
+                        match window_watch.as_mut() {
+                            Some((_, interval, _)) => interval.tick().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        let Some((window, _, missed)) = window_watch.as_mut() else {
+                            continue;
+                        };
+                        if recorded_window_exists(window) {
+                            *missed = 0;
+                            continue;
+                        }
+                        *missed += 1;
+                        if *missed < WINDOW_GONE_CHECKS {
+                            continue;
+                        }
+                        // A window filter keeps its stream running after the window closes or
+                        // its app quits; ScreenCaptureKit just stops sending frames. The stream
+                        // is alive, so it is stopped normally with the pipeline.
+                        warn!(
+                            %window,
+                            "Screen capture source disappeared (recorded window closed); keeping what was recorded"
+                        );
+                        output_pipeline::emit_health(
+                            &health_tx,
+                            output_pipeline::PipelineHealthEvent::CaptureTargetLost {
+                                target: "window".to_string(),
+                            },
+                        );
+                        stop_signal.mark_user_stopped();
+                        pipeline_cancel.cancel();
+                        break Ok(());
+                    }
                     recv = error_rx.recv() => {
                         let err = match recv {
                             Ok(err) => err,
@@ -772,7 +1137,8 @@ impl output_pipeline::VideoSource for VideoSource {
                             }
                         };
 
-                        if is_user_stop_error(err.as_ref()) {
+                        let user_stopped = is_user_stop_error(err.as_ref());
+                        if user_stopped || is_capture_source_gone_error(err.as_ref()) {
                             if let Ok(guard) = active_capturer.lock() {
                                 match guard.as_ref() {
                                     Some(c) => c.mark_stopped(),
@@ -782,9 +1148,29 @@ impl output_pipeline::VideoSource for VideoSource {
                                 original_capturer.mark_stopped();
                             }
 
-                            info!(
-                                "Screen capture stream stopped from macOS sharing controls"
-                            );
+                            if user_stopped {
+                                info!(
+                                    "Screen capture stream stopped from macOS sharing controls"
+                                );
+                            } else {
+                                // The stream is already dead, so failing here would leave Stop
+                                // and Quit waiting on a capture that can never confirm cleanup.
+                                warn!(
+                                    captures_window = rebuild_params.config.window.is_some(),
+                                    "Screen capture source disappeared (window closed or display unavailable); keeping what was recorded"
+                                );
+                                output_pipeline::emit_health(
+                                    &health_tx,
+                                    output_pipeline::PipelineHealthEvent::CaptureTargetLost {
+                                        target: if rebuild_params.config.window.is_some() {
+                                            "window"
+                                        } else {
+                                            "display"
+                                        }
+                                        .to_string(),
+                                    },
+                                );
+                            }
                             stop_signal.mark_user_stopped();
                             pipeline_cancel.cancel();
                             break Ok(());
@@ -848,11 +1234,16 @@ impl output_pipeline::VideoSource for VideoSource {
                                 ));
                             }
 
-                            match rebuild_capturer(&rebuild_params).await {
-                                Ok(new_capturer) => {
+                            let writers = hidden_sink_watch
+                                .take()
+                                .map(|watch| watch.exclusion.writers)
+                                .unwrap_or_default();
+                            match rebuild_capturer(&rebuild_params, writers).await {
+                                Ok((new_capturer, exclusion)) => {
                                     if let Ok(mut guard) = active_capturer.lock() {
                                         *guard = Some(new_capturer);
                                     }
+                                    hidden_sink_watch = exclusion.watch();
                                     info!(
                                         restart_count,
                                         "macOS screen capture restarted successfully"
@@ -877,6 +1268,17 @@ impl output_pipeline::VideoSource for VideoSource {
                             }
                         }
 
+                        // didStopWithError means the stream has already stopped, so Stop must
+                        // not wait on it, or it can never confirm cleanup.
+                        if let Ok(guard) = active_capturer.lock() {
+                            match guard.as_ref() {
+                                Some(c) => c.mark_stopped(),
+                                None => original_capturer.mark_stopped(),
+                            }
+                        } else {
+                            original_capturer.mark_stopped();
+                        }
+                        error!(error = %err, "Screen capture stream stopped with an error");
                         return Err(anyhow!(format!("{err}")));
                     }
                 }
@@ -1008,6 +1410,17 @@ fn is_user_stop_error(err: &ns::Error) -> bool {
         && err.domain().to_string() == sc::error::domain().to_string()
 }
 
+/// `SCStreamErrorNoCaptureSource`: the recorded window closed, or the display went away or
+/// slept. Nothing can be captured, but everything recorded so far is intact.
+fn is_capture_source_gone_error(err: &ns::Error) -> bool {
+    is_capture_source_gone(err.domain().to_string(), err.code())
+}
+
+fn is_capture_source_gone(domain: String, code: ns::Integer) -> bool {
+    code == sc::error::code::NO_CAPTURE_SOURCE as ns::Integer
+        && domain == sc::error::domain().to_string()
+}
+
 fn system_stop_message() -> &'static str {
     "Screen capture stopped because macOS made the display unavailable. This commonly happens when the lid is closed or the display sleeps."
 }
@@ -1016,6 +1429,7 @@ struct CapturerRebuildParams {
     display_id: DisplayId,
     config: Config,
     system_audio: bool,
+    leave_out_hidden_sinks: bool,
     excluded_windows: Vec<WindowId>,
     video_info: VideoInfo,
     video_tx: flume::Sender<VideoFrame>,
@@ -1029,12 +1443,143 @@ struct CapturerRebuildParams {
     scaling_logged: Arc<AtomicBool>,
     scaled_frame_count: Arc<AtomicU64>,
     stall_health_tx: output_pipeline::HealthSender,
+    frame_accounting: Arc<ScreenFrameAccounting>,
 }
 
 unsafe impl Send for CapturerRebuildParams {}
 unsafe impl Sync for CapturerRebuildParams {}
 
-async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capturer> {
+/// The display filter without hidden-sink exclusions, as `main` builds it.
+/// Applying it needs no fresh shareable content, so it still works when a
+/// refresh cannot get one.
+struct FallbackFilter(arc::R<sc::ContentFilter>);
+
+// Only handed to ScreenCaptureKit from the monitor task, never mutated.
+unsafe impl Send for FallbackFilter {}
+unsafe impl Sync for FallbackFilter {}
+
+#[derive(Default)]
+struct HiddenSinkExclusion {
+    writers: Vec<sys::Pid>,
+    windows: Vec<u32>,
+    fallback: Option<FallbackFilter>,
+}
+
+impl HiddenSinkExclusion {
+    fn new(writers: Vec<sys::Pid>, windows: &[arc::R<sc::Window>]) -> Self {
+        Self {
+            writers,
+            windows: windows.iter().map(|window| window.id()).collect(),
+            fallback: None,
+        }
+    }
+
+    /// Watched while a window is excluded, so the exclusion can move off it
+    /// once it is shown.
+    fn watch(self) -> Option<HiddenSinkWatch> {
+        (!self.windows.is_empty()).then(|| {
+            let mut interval = tokio::time::interval(HIDDEN_SINK_WATCH_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            HiddenSinkWatch {
+                exclusion: self,
+                interval,
+                retry: hidden_sink::Retry::default(),
+            }
+        })
+    }
+}
+
+struct HiddenSinkWatch {
+    exclusion: HiddenSinkExclusion,
+    interval: tokio::time::Interval,
+    retry: hidden_sink::Retry,
+}
+
+enum HiddenSinkMove {
+    Waiting,
+    Moved,
+    /// A filter without hidden-sink exclusions is in place; nothing to watch.
+    Released,
+    NeedsFallback,
+    Failed(anyhow::Error),
+}
+
+/// One watcher tick while an excluded window is shown or closed.
+async fn move_hidden_sink_exclusion(
+    params: &CapturerRebuildParams,
+    capturer: &Capturer,
+    watch: &mut HiddenSinkWatch,
+) -> HiddenSinkMove {
+    let attempt = match watch.retry.step() {
+        hidden_sink::Step::Wait => return HiddenSinkMove::Waiting,
+        hidden_sink::Step::Refresh => {
+            match refresh_hidden_sink_filter(params, capturer, watch.exclusion.writers.clone())
+                .await
+            {
+                Ok(next) if next.windows.is_empty() => HiddenSinkMove::Released,
+                Ok(next) => {
+                    // The filter excluding these windows is applied now, so they
+                    // are what the watcher checks even if the fallback fails.
+                    watch.exclusion.windows = next.windows;
+                    if hidden_sink::any_shown_or_closed(&watch.exclusion.windows) {
+                        // The window server and ScreenCaptureKit disagree on
+                        // what is shown; never leave a shown window excluded.
+                        HiddenSinkMove::NeedsFallback
+                    } else {
+                        HiddenSinkMove::Moved
+                    }
+                }
+                Err(error) => HiddenSinkMove::Failed(error),
+            }
+        }
+        hidden_sink::Step::Fallback => HiddenSinkMove::NeedsFallback,
+    };
+    let HiddenSinkMove::NeedsFallback = attempt else {
+        return attempt;
+    };
+    let Some(fallback) = watch.exclusion.fallback.as_ref() else {
+        return HiddenSinkMove::Failed(anyhow!("No filter without the hidden-sink exclusion"));
+    };
+    let update = capturer.capturer.update_content_filter(&fallback.0);
+    match update.await {
+        Ok(()) => HiddenSinkMove::Released,
+        Err(e) => HiddenSinkMove::Failed(anyhow!("Failed to update content filter: {e}")),
+    }
+}
+
+async fn refresh_hidden_sink_filter(
+    params: &CapturerRebuildParams,
+    capturer: &Capturer,
+    writers: Vec<sys::Pid>,
+) -> anyhow::Result<HiddenSinkExclusion> {
+    let shareable_content = sc::ShareableContent::current()
+        .await
+        .map_err(|e| anyhow!("Failed to get shareable content: {e}"))?;
+    let (exclusion, update) = {
+        let display = Display::from_id(&params.display_id)
+            .ok_or_else(|| anyhow!("Display not found: {:?}", params.display_id))?;
+        let windows = hidden_sink::off_screen_windows(&shareable_content, &writers, false);
+        let exclusion = HiddenSinkExclusion::new(writers, &windows);
+        let mut excluded_sc_windows =
+            excluded_shareable_windows(&params.excluded_windows, &shareable_content, "hidden-sink");
+        excluded_sc_windows.extend(windows);
+        let filter = display
+            .raw_handle()
+            .as_content_filter_excluding_windows(shareable_content, excluded_sc_windows)
+            .ok_or_else(|| anyhow!("Failed to create content filter"))?;
+        (exclusion, capturer.capturer.update_content_filter(&filter))
+    };
+    update
+        .await
+        .map_err(|e| anyhow!("Failed to update content filter: {e}"))?;
+    Ok(exclusion)
+}
+
+/// `writers` are the apps already left out of System Audio; they stay left out.
+async fn rebuild_capturer(
+    params: &CapturerRebuildParams,
+    mut writers: Vec<sys::Pid>,
+) -> anyhow::Result<(Capturer, HiddenSinkExclusion)> {
     let shareable_content = sc::ShareableContent::current()
         .await
         .map_err(|e| anyhow!("Failed to get shareable content during restart: {e}"))?;
@@ -1042,7 +1587,8 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
     let display = Display::from_id(&params.display_id)
         .ok_or_else(|| anyhow!("Display not found during restart: {:?}", params.display_id))?;
 
-    let window_filter = capturable_window(&params.config, &params.excluded_windows, "restart")
+    let window = capturable_window(&params.config, &params.excluded_windows, "restart");
+    let window_filter = window
         .map(|id| {
             window_content_filter(id, &shareable_content, "restart").ok_or_else(|| {
                 anyhow!("Capture window {id} is gone; not falling back to the display")
@@ -1050,12 +1596,35 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
         })
         .transpose()?;
     let captures_window = window_filter.is_some();
+    let crop_bounds = window
+        .and_then(|id| current_window_crop(id, display.raw_handle().scale().unwrap_or(1.0)))
+        .or(params.config.crop_bounds);
 
+    let mut hidden_sink = HiddenSinkExclusion::default();
     let content_filter = match window_filter {
         Some(filter) => filter,
         None => {
-            let excluded_sc_windows =
+            let mut excluded_sc_windows =
                 excluded_shareable_windows(&params.excluded_windows, &shareable_content, "restart");
+            if params.system_audio && params.leave_out_hidden_sinks {
+                for pid in hidden_sink::writers() {
+                    if !writers.contains(&pid) {
+                        writers.push(pid);
+                    }
+                }
+                let windows = hidden_sink::off_screen_windows(&shareable_content, &writers, true);
+                hidden_sink = HiddenSinkExclusion::new(writers, &windows);
+                if !windows.is_empty() {
+                    hidden_sink.fallback = display
+                        .raw_handle()
+                        .as_content_filter_excluding_windows(
+                            shareable_content.clone(),
+                            excluded_sc_windows.clone(),
+                        )
+                        .map(FallbackFilter);
+                }
+                excluded_sc_windows.extend(windows);
+            }
 
             display
                 .raw_handle()
@@ -1064,33 +1633,13 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
         }
     };
 
-    let size = PhysicalSize::new(
-        params.video_info.width as f64,
-        params.video_info.height as f64,
+    let settings = stream_settings(
+        &params.config,
+        &params.video_info,
+        params.system_audio,
+        captures_window,
+        crop_bounds,
     );
-
-    let max_queue_depth = get_max_queue_depth();
-    let queue_depth =
-        ((params.config.fps as f32 / 30.0 * 5.0).ceil() as isize).clamp(3, max_queue_depth);
-
-    let mut settings = scap_screencapturekit::StreamCfgBuilder::default()
-        .with_width(size.width() as usize)
-        .with_height(size.height() as usize)
-        .with_fps(params.config.fps as f32)
-        .with_shows_cursor(params.config.show_cursor)
-        .with_captures_audio(params.system_audio)
-        .with_queue_depth(queue_depth)
-        .build();
-
-    settings.set_pixel_format(cv::PixelFormat::_420V);
-    settings.set_color_space_name(cg::color_space::names::srgb());
-    if captures_window {
-        configure_window_capture(&mut settings);
-    }
-
-    if let Some(crop_bounds) = params.config.crop_bounds {
-        settings.set_src_rect(source_rect(captures_window, crop_bounds));
-    }
 
     let expected_width = params.video_info.width as usize;
     let expected_height = params.video_info.height as usize;
@@ -1100,6 +1649,7 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
     let error_tx = params.error_tx.clone();
 
     let builder = scap_screencapturekit::Capturer::builder(content_filter, settings)
+        .with_screen_status_samples()
         .with_output_sample_buf_cb({
             let video_frame_count = params.video_frame_counter.clone();
             let drop_counter = params.drop_counter.clone();
@@ -1109,6 +1659,8 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
             let sys_audio_drop_counter = params.system_audio_drop_counter.clone();
             let sys_audio_frame_counter = params.system_audio_frame_counter.clone();
             let stall_health_tx = params.stall_health_tx.clone();
+            let mut loss =
+                CaptureLossTracker::new(params.config.fps, display, params.frame_accounting.clone());
             move |frame| {
                 let sample_buffer = frame.sample_buf();
 
@@ -1119,11 +1671,17 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
                 );
 
                 match &frame {
+                    scap_screencapturekit::Frame::ScreenStatus(frame) => {
+                        loss.status(frame);
+                    }
                     scap_screencapturekit::Frame::Screen(frame) => {
+                        let carry = loss.frame(frame);
                         let Some(image_buf) = frame.image_buf() else {
+                            loss.dropped(carry);
                             return;
                         };
                         if image_buf.height() == 0 || image_buf.width() == 0 {
+                            loss.dropped(carry);
                             return;
                         }
 
@@ -1134,6 +1692,7 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
                             if frame_width != expected_width || frame_height != expected_height {
                                 let Ok(mut scaler_guard) = frame_scaler.lock() else {
                                     drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                    loss.dropped(carry);
                                     return;
                                 };
 
@@ -1159,11 +1718,13 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
 
                                 let Some(scaler) = scaler_guard.as_ref() else {
                                     drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                    loss.dropped(carry);
                                     return;
                                 };
 
                                 let Some(scaled) = scaler.scale_frame(sample_buffer) else {
                                     drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                    loss.dropped(carry);
                                     return;
                                 };
 
@@ -1199,13 +1760,17 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
                             VideoFrame {
                                 sample_buf: final_sample_buf,
                                 timestamp,
+                                capture: Some(carry),
                             },
                             "screen-video",
                             &stall_health_tx,
                         ) {
                             output_pipeline::StallSendOutcome::Sent => {}
-                            output_pipeline::StallSendOutcome::StalledAndDropped { .. }
-                            | output_pipeline::StallSendOutcome::Disconnected => {
+                            output_pipeline::StallSendOutcome::StalledAndDropped { .. } => {
+                                drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                loss.dropped(carry);
+                            }
+                            output_pipeline::StallSendOutcome::Disconnected => {
                                 drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
                             }
                         }
@@ -1274,9 +1839,9 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
             }
         });
 
-    let capturer = Capturer::new(Arc::new(builder.build()?));
+    let capturer = Capturer::new(Arc::new(builder.build()?), crop_bounds);
     capturer.start().await?;
-    Ok(capturer)
+    Ok((capturer, hidden_sink))
 }
 
 pub struct SystemAudioSourceConfig(
@@ -1286,7 +1851,18 @@ pub struct SystemAudioSourceConfig(
     Arc<AtomicU64>,
     Arc<AtomicU64>,
     Arc<CapturerRebuildParams>,
+    bool,
 );
+
+impl SystemAudioSourceConfig {
+    /// The stream exists only for its audio, so no video source is there to
+    /// rebuild it after a system stop: the track ends instead of waiting for a
+    /// restart that never comes.
+    pub fn standalone(mut self) -> Self {
+        self.6 = true;
+        self
+    }
+}
 
 pub struct SystemAudioSource {
     inner: ChannelAudioSource,
@@ -1312,6 +1888,7 @@ impl output_pipeline::AudioSource for SystemAudioSource {
             frame_counter,
             drop_counter,
             _rebuild_params,
+            standalone,
         ) = config;
 
         let cancel_token = CancellationToken::new();
@@ -1331,11 +1908,25 @@ impl output_pipeline::AudioSource for SystemAudioSource {
                         result = error_rx.recv() => {
                             match result {
                                 Ok(err) => {
-                                    if is_user_stop_error(err.as_ref()) {
+                                    let user_stopped = is_user_stop_error(err.as_ref());
+                                    if user_stopped || is_capture_source_gone_error(err.as_ref()) {
                                         capturer_for_monitor.mark_stopped();
-                                        info!(
-                                            "Screen capture audio stream stopped from macOS sharing controls"
-                                        );
+                                        if user_stopped {
+                                            info!(
+                                                "Screen capture audio stream stopped from macOS sharing controls"
+                                            );
+                                        } else {
+                                            warn!(
+                                                "Screen capture audio stream ended because its capture source disappeared"
+                                            );
+                                        }
+                                        stop_signal.mark_user_stopped();
+                                        pipeline_cancel.cancel();
+                                        break;
+                                    }
+                                    if is_system_stop_error(err.as_ref()) && standalone {
+                                        capturer_for_monitor.mark_stopped();
+                                        warn!("System audio stream stopped by the system; ending the audio-only recording");
                                         stop_signal.mark_user_stopped();
                                         pipeline_cancel.cancel();
                                         break;
@@ -1343,6 +1934,7 @@ impl output_pipeline::AudioSource for SystemAudioSource {
                                     if is_system_stop_error(err.as_ref()) {
                                         system_stop_count += 1;
                                         if system_stop_count > MAX_CAPTURE_RESTARTS {
+                                            capturer_for_monitor.mark_stopped();
                                             warn!("Screen capture audio stream stopped by the system (exhausted restarts)");
                                             return Err(anyhow!(system_stop_message()));
                                         }
@@ -1353,6 +1945,7 @@ impl output_pipeline::AudioSource for SystemAudioSource {
                                         tokio::time::sleep(RESTART_DELAY + Duration::from_secs(1)).await;
                                         continue;
                                     }
+                                    capturer_for_monitor.mark_stopped();
                                     return Err(anyhow!("{err}"));
                                 }
                                 Err(broadcast::error::RecvError::Closed) => break,
@@ -1449,6 +2042,61 @@ mod tests {
         }
     }
 
+    fn window_crop(
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        scale: f64,
+    ) -> super::super::CropBounds {
+        super::super::even_pixel_crop(
+            LogicalBounds::new(LogicalPosition::new(x, y), LogicalSize::new(width, height)),
+            scale,
+        )
+    }
+
+    fn rect(rect: cg::Rect) -> (f64, f64, f64, f64) {
+        (
+            rect.origin.x,
+            rect.origin.y,
+            rect.size.width,
+            rect.size.height,
+        )
+    }
+
+    #[test]
+    fn focus_reads_the_whole_window_from_its_top_left() {
+        let crop = window_crop(100., 50., 920., 436., 1.0);
+        assert_eq!(rect(source_rect(true, crop)), (0., 0., 920., 436.));
+        assert_eq!(rect(source_rect(false, crop)), (100., 50., 920., 436.));
+    }
+
+    #[test]
+    fn focus_reads_as_many_pixels_as_a_screen_region_at_every_scale() {
+        for (scale, width, height) in [
+            (1.0, 701., 461.),
+            (2.0, 845., 753.5),
+            (1.5, 1280., 800.),
+            (2.0, 1512., 949.),
+        ] {
+            let crop = window_crop(37., 25., width, height, scale);
+            let (_, _, focus_width, focus_height) = rect(source_rect(true, crop));
+            let (_, _, region_width, region_height) = rect(source_rect(false, crop));
+            assert_eq!((focus_width, focus_height), (region_width, region_height));
+            assert!(width - focus_width < 2. / scale, "{scale}x {width} pt wide");
+            assert!(
+                height - focus_height < 2. / scale,
+                "{scale}x {height} pt tall"
+            );
+        }
+    }
+
+    #[test]
+    fn focus_reads_a_partly_offscreen_window_from_its_top_left() {
+        let crop = window_crop(-1440., -120., 1440., 900., 2.0);
+        assert_eq!(rect(source_rect(true, crop)), (0., 0., 1440., 900.));
+    }
+
     #[test]
     fn initial_capture_uses_window_filter_for_non_excluded_window() {
         let config = window_config(Some(window_id("247")));
@@ -1490,6 +2138,39 @@ mod tests {
             capturable_window(&restart_config, &restart_excluded, "restart"),
             Some(&window_id("247"))
         );
+    }
+
+    #[test]
+    fn only_a_window_filter_is_watched_for_its_window_closing() {
+        let config = window_config(Some(window_id("247")));
+
+        assert_eq!(
+            window_to_watch(&config, &[window_id("12")]),
+            Some(window_id("247"))
+        );
+        assert_eq!(window_to_watch(&config, &[window_id("247")]), None);
+        assert_eq!(window_to_watch(&window_config(None), &[]), None);
+    }
+
+    /// A window filter never reports that its window closed, so the monitor
+    /// polls for it; an id the window server does not know counts as closed.
+    #[test]
+    fn a_window_the_window_server_does_not_list_counts_as_closed() {
+        assert!(!recorded_window_exists(&window_id("4294967294")));
+    }
+
+    #[test]
+    fn only_no_capture_source_counts_as_the_source_disappearing() {
+        let sc_domain = || sc::error::domain().to_string();
+
+        assert!(is_capture_source_gone(sc_domain(), -3815));
+        assert!(!is_capture_source_gone(sc_domain(), -3817));
+        assert!(!is_capture_source_gone(sc_domain(), -3821));
+        assert!(!is_capture_source_gone(sc_domain(), -3811));
+        assert!(!is_capture_source_gone(
+            "NSCocoaErrorDomain".to_string(),
+            -3815
+        ));
     }
 
     #[test]

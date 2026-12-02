@@ -6,11 +6,20 @@ const mocks = vi.hoisted(() => ({ isCap: "true" as string | undefined }));
 
 vi.mock("@cap/database", () => ({
 	db: () => ({
-		select: () => ({ from: () => ({ where: async () => [] }) }),
+		select: () => ({
+			from: () => ({
+				where: async () => [],
+				innerJoin: () => ({ where: async () => [] }),
+			}),
+		}),
 	}),
 }));
 
-vi.mock("@cap/database/schema", () => ({ organizations: {} }));
+vi.mock("@cap/database/schema", () => ({
+	organizations: {},
+	developerAppDomains: {},
+	developerVideos: {},
+}));
 
 vi.mock("@cap/env", () => ({
 	buildEnv: {
@@ -75,6 +84,8 @@ describe("proxy frame headers", () => {
 		"/",
 		"/s/video-id",
 		"/embed/video-id",
+		"/dev/playback-id-0123456789ab",
+		"/dev/playback-id-0123456789ab/embed",
 		"/c/collection-id",
 		"/pricing",
 		"/blog/some-post",
