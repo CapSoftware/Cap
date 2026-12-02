@@ -21,11 +21,13 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +65,7 @@ enum class ExportAction {
 @Composable
 fun StudioRoute(
     projectId: String,
+    suggestZooms: Boolean,
     projects: StudioProjects,
     client: OkHttpClient,
     uploads: UploadCenter,
@@ -86,7 +89,7 @@ fun StudioRoute(
         }
         return
     }
-    StudioSession(loaded, projects, client, uploads, toasts, onClose)
+    StudioSession(loaded, suggestZooms, projects, client, uploads, toasts, onClose)
 }
 
 @OptIn(UnstableApi::class)
@@ -94,6 +97,7 @@ fun StudioRoute(
 @Composable
 private fun StudioSession(
     initial: StudioProject,
+    suggestZooms: Boolean,
     projects: StudioProjects,
     client: OkHttpClient,
     uploads: UploadCenter,
@@ -132,6 +136,17 @@ private fun StudioSession(
             model.playback = null
             preview.release()
         }
+    }
+    val suggest = {
+        model.suggestZooms { report ->
+            findZooms(projects.screen(initial.id), initial.recording.duration, report)
+        }
+    }
+    var suggested by rememberSaveable { mutableStateOf(!suggestZooms) }
+    LaunchedEffect(Unit) {
+        if (suggested) return@LaunchedEffect
+        suggested = true
+        suggest()
     }
     var exportOpen by remember { mutableStateOf(false) }
     var quality by remember { mutableStateOf(ExportQuality.FULL_HD) }
@@ -173,6 +188,7 @@ private fun StudioSession(
         model = model,
         filmstrip = preview.filmstrip,
         onClose = onClose,
+        onSuggestZooms = suggest,
         onExport = {
             model.pause()
             exportOpen = true

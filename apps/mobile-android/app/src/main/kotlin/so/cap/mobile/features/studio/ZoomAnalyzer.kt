@@ -1,0 +1,129 @@
+package so.cap.mobile.features.studio
+
+import android.media.Image
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import java.io.File
+import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import so.cap.kit.LumaFrame
+import so.cap.kit.ZoomDetector
+import so.cap.kit.ZoomSegment
+
+suspend fun findZooms(
+    screen: File,
+    duration: Double,
+    report: (Float) -> Unit,
+): List<ZoomSegment> =
+    withContext(Dispatchers.Default) {
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        try {
+            extractor.setDataSource(screen.path)
+            val track =
+                (0 until extractor.trackCount).firstOrNull {
+                    val mime = extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)
+                    mime?.startsWith("video/") == true
+                } ?: throw IOException("No video track in ${screen.name}")
+            extractor.selectTrack(track)
+            val format = extractor.getTrackFormat(track)
+            format.setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
+            )
+            val codec =
+                MediaCodec.createDecoderByType(checkNotNull(format.getString(MediaFormat.KEY_MIME)))
+            decoder = codec
+            codec.configure(format, null, null, 0)
+            codec.start()
+            val detector = ZoomDetector()
+            val info = MediaCodec.BufferInfo()
+            var sent = false
+            var finished = false
+            var next = 0.0
+            while (!finished) {
+                ensureActive()
+                if (!sent) {
+                    val input = codec.dequeueInputBuffer(WAIT_MICROS)
+                    if (input >= 0) {
+                        val size =
+                            extractor.readSampleData(checkNotNull(codec.getInputBuffer(input)), 0)
+                        if (size < 0) {
+                            codec.queueInputBuffer(
+                                input,
+                                0,
+                                0,
+                                0,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                            )
+                            sent = true
+                        } else {
+                            codec.queueInputBuffer(input, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val output = codec.dequeueOutputBuffer(info, WAIT_MICROS)
+                if (output < 0) continue
+                val time = info.presentationTimeUs / 1_000_000.0
+                if (info.size > 0 && time >= next) {
+                    val image =
+                        codec.getOutputImage(output)
+                            ?: throw IOException("Unreadable frame at $time")
+                    image.use { detector.add(luma(it, time)) }
+                    next = time + SAMPLE_INTERVAL
+                    report((time / duration).toFloat().coerceIn(0f, 1f))
+                }
+                codec.releaseOutputBuffer(output, false)
+                finished = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+            }
+            report(1f)
+            detector.suggestions(duration)
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: IllegalStateException) {
+            throw IOException(failure)
+        } catch (failure: IllegalArgumentException) {
+            throw IOException(failure)
+        } finally {
+            decoder?.release()
+            extractor.release()
+        }
+    }
+
+private fun luma(image: Image, time: Double): LumaFrame {
+    val crop = image.cropRect
+    val plane = image.planes[0]
+    val buffer = plane.buffer
+    val pixel = plane.pixelStride
+    val step = (crop.width() + SAMPLE_WIDTH - 1) / SAMPLE_WIDTH
+    val width = crop.width() / step
+    val height = crop.height() / step
+    val span = (width * step - 1) * pixel + 1
+    val row = ByteArray(span)
+    val sums = IntArray(width)
+    val luma = ByteArray(width * height)
+    for (y in 0 until height) {
+        sums.fill(0)
+        for (line in 0 until step) {
+            buffer.position((crop.top + y * step + line) * plane.rowStride + crop.left * pixel)
+            buffer.get(row, 0, span)
+            for (x in 0 until width) {
+                for (offset in 0 until step) {
+                    sums[x] += row[(x * step + offset) * pixel].toInt() and 0xFF
+                }
+            }
+        }
+        for (x in 0 until width) luma[y * width + x] = (sums[x] / (step * step)).toByte()
+    }
+    return LumaFrame(time, width, height, luma)
+}
+
+private const val SAMPLE_WIDTH = 180
+private const val SAMPLE_INTERVAL = 0.2
+private const val WAIT_MICROS = 10_000L

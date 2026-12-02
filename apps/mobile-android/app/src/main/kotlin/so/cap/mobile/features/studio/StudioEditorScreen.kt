@@ -72,6 +72,7 @@ fun StudioEditorScreen(
     model: StudioEditorModel,
     filmstrip: Filmstrip?,
     onClose: () -> Unit,
+    onSuggestZooms: () -> Unit,
     onExport: () -> Unit,
     camera: (@Composable (Modifier) -> Unit)?,
     screen: @Composable (Modifier) -> Unit,
@@ -139,7 +140,8 @@ fun StudioEditorScreen(
                             onAdjusted = model::finishAdjusting,
                             modifier = scroll,
                         )
-                    StudioEditorModel.Tool.ZOOM -> ZoomPanel(model, filmstrip, aspect, scroll)
+                    StudioEditorModel.Tool.ZOOM ->
+                        ZoomPanel(model, filmstrip, aspect, onSuggestZooms, scroll)
                 }
             }
             ToolBar(model)

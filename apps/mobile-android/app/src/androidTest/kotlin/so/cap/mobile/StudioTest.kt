@@ -7,6 +7,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -262,6 +263,25 @@ class StudioTest {
         compose.waitUntil(WAIT_MILLIS) {
             compose.onAllNodes(hasText("My Caps")).fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    @Test
+    fun aNewRecordingIsAnalysedForZoomsWhenTheEditorOpens() {
+        record()
+        compose.onNode(hasTestTag("studio-tool-zoom")).performClick()
+        val idle = app.getString(R.string.zoom_empty_hint)
+        compose.waitUntil(SAVE_MILLIS) {
+            compose.onAllNodes(hasTestTag("zoom-hint")).fetchSemanticsNodes().any { node ->
+                node.config[SemanticsProperties.Text].joinToString() != idle
+            }
+        }
+        val hint =
+            compose
+                .onNode(hasTestTag("zoom-hint"))
+                .fetchSemanticsNode()
+                .config[SemanticsProperties.Text]
+                .joinToString()
+        assertNotEquals(app.getString(R.string.zoom_analysis_failed), hint)
     }
 
     private fun record(): StudioProject {

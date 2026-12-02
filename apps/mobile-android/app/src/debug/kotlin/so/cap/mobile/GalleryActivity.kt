@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.awaitCancellation
 import so.cap.kit.AnalyticsPoint
 import so.cap.kit.AnalyticsRange
 import so.cap.kit.CapApiError
@@ -53,6 +54,7 @@ import so.cap.kit.CapEnvironment
 import so.cap.kit.CapSummary
 import so.cap.kit.UploadPhase
 import so.cap.kit.UploadProgress
+import so.cap.kit.ZoomSegment
 import so.cap.mobile.app.ImageRequestInterceptor
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
@@ -208,6 +210,69 @@ enum class GallerySection(
             }
         },
     ),
+    StudioZoomAnalysing(
+        "Studio editor, finding zooms",
+        true,
+        {
+            StudioEditorSample(StudioEditorModel.Tool.ZOOM) { model ->
+                model.suggestZooms { report ->
+                    report(0.42f)
+                    awaitCancellation()
+                }
+            }
+        },
+    ),
+    StudioZoomSuggested(
+        "Studio editor, suggested zooms",
+        true,
+        { StudioEditorSample(StudioEditorModel.Tool.ZOOM) { model -> suggestSampleZooms(model) } },
+    ),
+    StudioZoomSuggestion(
+        "Studio editor, a suggested zoom",
+        true,
+        {
+            StudioEditorSample(StudioEditorModel.Tool.ZOOM) { model ->
+                suggestSampleZooms(model)
+                model.selectZoom(1)
+            }
+        },
+    ),
+    StudioZoomKept(
+        "Studio editor, a kept suggestion",
+        true,
+        {
+            StudioEditorSample(StudioEditorModel.Tool.ZOOM) { model ->
+                suggestSampleZooms(model)
+                model.selectZoom(1)
+                model.keepZoom()
+            }
+        },
+    ),
+    StudioZoomDeleted(
+        "Studio editor, a deleted suggestion",
+        true,
+        {
+            StudioEditorSample(StudioEditorModel.Tool.ZOOM) { model ->
+                suggestSampleZooms(model)
+                model.selectZoom(1)
+                model.deleteZoom()
+            }
+        },
+    ),
+}
+
+private fun suggestSampleZooms(model: StudioEditorModel) {
+    model.change(
+        model.project
+            .copy(zoomSegments = listOf(ZoomSegment(6.0, 8.0, amount = 2.0, x = 0.3, y = 0.25)))
+            .suggestingZooms(
+                listOf(
+                    ZoomSegment(11.0, 14.5, amount = 1.8, x = 0.5, y = 0.3, suggested = true),
+                    ZoomSegment(20.0, 24.0, amount = 1.6, x = 0.45, y = 0.62, suggested = true),
+                    ZoomSegment(31.0, 34.5, amount = 2.2, x = 0.3, y = 0.2, suggested = true),
+                )
+            )
+    )
 }
 
 @Composable
