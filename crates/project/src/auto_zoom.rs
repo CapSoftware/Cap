@@ -105,19 +105,13 @@ fn free_range_at(
     length: f64,
     duration_ms: f64,
 ) -> Option<(f64, f64)> {
-    if placed.iter().any(|&(start, end)| start < at && end > at) {
+    let split = placed.partition_point(|range| range.1 <= at);
+    let (before, after) = placed.split_at(split);
+    let floor = before.last().map_or(0.0, |range| range.1);
+    let ceiling = after.first().map_or(duration_ms, |range| range.0);
+    if after.first().is_some_and(|range| range.0 < at) {
         return None;
     }
-    let ending = placed.partition_point(|range| range.1 < at);
-    let floor = match placed.get(ending) {
-        Some(range) if range.1 == at => range.1,
-        _ => ending
-            .checked_sub(1)
-            .map_or(0.0, |previous| placed[previous].1),
-    };
-    let ceiling = placed
-        .get(placed.partition_point(|range| range.0 < at))
-        .map_or(duration_ms, |next| next.0);
     if ceiling - floor < MIN_SEGMENT_MS {
         return None;
     }
