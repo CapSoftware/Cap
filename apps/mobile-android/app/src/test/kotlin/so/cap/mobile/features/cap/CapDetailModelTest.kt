@@ -3,9 +3,19 @@ package so.cap.mobile.features.cap
 import androidx.media3.common.MimeTypes
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Delay
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -50,13 +60,14 @@ class CapDetailModelTest {
 
     private fun model(
         target: ShareTarget = ShareTarget(checkNotNull(CapId.parse("cap_a"))),
+        scope: CoroutineScope = clock.scope,
         handler: (RecordedRequest) -> Reply,
     ): CapDetailModel {
         val started = ApiServer(handler)
         server = started
         val api = CapApi(started.environment, "Cap-Android/test", credentials = { Samples.richie })
         session = SessionModel(api, SnapshotCache(folder.root), Samples.richie, clock.scope)
-        return CapDetailModel(target, api, OkHttpClient(), session, clock.scope)
+        return CapDetailModel(target, api, OkHttpClient(), session, scope)
     }
 
     private fun requests(method: String, path: String) = checkNotNull(server).count(method, path)
@@ -209,28 +220,50 @@ class CapDetailModelTest {
     @Test
     fun aProcessingCapIsFetchedAgainUntilItIsReady() = runBlocking {
         val fetches = AtomicInteger()
-        val model = model { request ->
-            when {
-                request.path.endsWith("/playback") -> json("{}", status = 403)
-                fetches.getAndIncrement() < 2 ->
-                    json(detail(Samples.cap("cap_a", upload = Samples.processing(40))))
-                else -> json(detail(Samples.cap("cap_a", title = "Ready")))
+        val delays = DelayLog(clock)
+        val model =
+            model(scope = CoroutineScope(delays)) { request ->
+                when {
+                    request.path.endsWith("/playback") -> json("{}", status = 403)
+                    fetches.getAndIncrement() < 2 ->
+                        json(detail(Samples.cap("cap_a", upload = Samples.processing(40))))
+                    else -> json(detail(Samples.cap("cap_a", title = "Ready")))
+                }
             }
-        }
         model.load().join()
-        val first = checkNotNull(model.poll)
+        val poll = checkNotNull(model.poll)
+        assertEquals(6_000L, delays.next())
 
         clock.advance(6.seconds - 1.milliseconds)
         assertEquals(1, requests("GET", "/api/mobile/caps/cap_a"))
         clock.advance(1.milliseconds)
-        first.join()
-        val second = checkNotNull(model.poll)
-        clock.advance(6.seconds)
-        second.join()
+        assertEquals(12_000L, delays.next())
+        assertSame(poll, model.poll)
+        clock.advance(12.seconds)
+        poll.join()
 
         assertEquals("Ready", model.detail?.cap?.title)
         assertNull(model.poll)
         assertEquals(3, requests("GET", "/api/mobile/caps/cap_a"))
+    }
+
+    @Test
+    fun aCapThatStaysProcessingIsPolledLessOftenAndThenLeftAlone() = runBlocking {
+        val delays = DelayLog(clock)
+        val model =
+            model(
+                scope = CoroutineScope(delays),
+                handler = serving(Samples.cap("cap_a", upload = Samples.processing(40))),
+            )
+        model.load().join()
+        val poll = checkNotNull(model.poll)
+
+        val waits = List(34) { delays.next().also { clock.advance(it.milliseconds) } }
+        poll.join()
+
+        assertEquals(listOf(6_000L, 12_000L, 24_000L) + List(31) { 30_000L }, waits)
+        assertEquals(35, requests("GET", "/api/mobile/caps/cap_a"))
+        assertNull(model.poll)
     }
 
     @Test
@@ -741,5 +774,28 @@ class CapDetailModelTest {
             """{"cap":$cap,"summary":null,"chapters":$chapters,""" +
                 """"transcriptionStatus":${transcriptionStatus?.let { "\"$it\"" }},""" +
                 """"comments":$comments,"shareUrl":"https://cap.so/s/cap_a","viewer":$viewer}"""
+    }
+}
+
+@OptIn(InternalCoroutinesApi::class, ExperimentalCoroutinesApi::class)
+private class DelayLog(clock: ModelClock) : CoroutineDispatcher(), Delay {
+    private val inner = UnconfinedTestDispatcher(clock.scheduler)
+    private val scheduled = Channel<Long>(Channel.UNLIMITED)
+
+    suspend fun next(): Long = scheduled.receive()
+
+    override fun isDispatchNeeded(context: CoroutineContext): Boolean =
+        inner.isDispatchNeeded(context)
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        inner.dispatch(context, block)
+    }
+
+    override fun scheduleResumeAfterDelay(
+        timeMillis: Long,
+        continuation: CancellableContinuation<Unit>,
+    ) {
+        inner.scheduleResumeAfterDelay(timeMillis, continuation)
+        scheduled.trySend(timeMillis)
     }
 }
