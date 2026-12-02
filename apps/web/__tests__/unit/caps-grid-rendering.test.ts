@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 
 import { createHash } from "node:crypto";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	notifyManager,
+	QueryClient,
+	QueryClientProvider,
+} from "@tanstack/react-query";
 import { Effect, Layer, ManagedRuntime, Option } from "effect";
 import {
 	act,
@@ -491,7 +495,7 @@ async function updateUpload(uploaded: number) {
 			["getUploadProgress", "video-0"],
 			uploadSnapshot(uploaded),
 		);
-		await new Promise((resolve) => setTimeout(resolve, 0));
+		await new Promise<void>((resolve) => notifyManager.schedule(resolve));
 	});
 }
 
