@@ -6083,19 +6083,25 @@ mod tests {
 
         #[gpui::test]
         fn a_closing_menu_ignores_clicks(cx: &mut gpui::TestAppContext) {
+            fn draw(cx: &mut gpui::VisualTestContext) {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear();
+                });
+            }
             for closing in [false, true] {
                 let (editor, cx) = fixture(cx, Vec::new());
                 editor.update(cx, |editor, cx| {
+                    editor.ready = true;
                     editor.select_tool(Tool::Arrow, cx);
                     editor.annotation_state.tool_popover = Some(tool_bar::ToolPopover::Size);
-                    cx.notify();
                 });
-                cx.run_until_parked();
+                draw(cx);
                 let (before, last_row) = editor.read_with(cx, |editor, _| {
                     let anchor = editor.annotation_state.tool_anchors
                         [&crate::screenshot_tools::Control::Size]
                         .get()
-                        .unwrap();
+                        .expect("the size control is laid out");
                     (
                         editor.annotation_state.tools.size_for(Tool::Arrow),
                         point(anchor.center().x, anchor.origin.y + px(6. + 36. * 5. + 18.)),
@@ -6103,7 +6109,7 @@ mod tests {
                 });
                 if closing {
                     editor.update(cx, |editor, cx| editor.fade_out_tool_popover(cx));
-                    cx.run_until_parked();
+                    draw(cx);
                 }
                 cx.simulate_click(last_row, gpui::Modifiers::default());
                 editor.read_with(cx, |editor, _| {
