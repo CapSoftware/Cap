@@ -131,6 +131,10 @@ class CapMenuTest {
 
     private fun body(request: String) = relay.bodies[request]
 
+    private val passwordFooter =
+        "Viewers will need this password to watch. " +
+            "You and your organization can still open it in Cap."
+
     private val CapDetailModel.cap
         get() = checkNotNull(detail).cap
 
@@ -186,14 +190,7 @@ class CapMenuTest {
 
         choose("Add password")
         compose.onNode(hasText("Add password")).assertIsDisplayed()
-        compose
-            .onNode(
-                hasText(
-                    "Viewers will need this password to watch. " +
-                        "You and your organization can still open it in Cap."
-                )
-            )
-            .assertIsDisplayed()
+        compose.onNode(hasText(passwordFooter)).assertIsDisplayed()
         compose
             .onNode(hasContentDescription("Password") and hasSetTextAction())
             .performTextInput("hunter2")
@@ -212,6 +209,26 @@ class CapMenuTest {
             """{"password":null}""",
             body("PATCH /api/mobile/caps/cap_london/password"),
         )
+    }
+
+    @Test
+    fun aPasswordSavedWhileTheScreenIsRecreatedClosesTheSheet() {
+        val hold = FixtureRelay.Hold()
+        relay.passwordHold = hold
+        val model = open("cap_london")
+
+        choose("Add password")
+        compose
+            .onNode(hasContentDescription("Password") and hasSetTextAction())
+            .performTextInput("hunter2")
+        compose.onNode(hasContentDescription("Save") and hasClickAction()).performClick()
+        await { hold.isHolding }
+        checkNotNull(scenario).recreate()
+        compose.onNode(hasText(passwordFooter)).assertExists()
+        hold.release()
+        await { model.cap.isProtected && !model.management.savingPassword }
+
+        compose.onNode(hasText(passwordFooter)).assertDoesNotExist()
     }
 
     @Test

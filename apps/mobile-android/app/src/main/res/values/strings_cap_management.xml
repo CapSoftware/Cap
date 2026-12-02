@@ -20,6 +20,10 @@
     <string name="cap_more">More</string>
     <string name="cap_password_footer">Viewers will need this password to watch. You and your organization can still open it in Cap.</string>
     <string name="cap_password_new">New password</string>
+    <plurals name="cap_password_too_long">
+        <item quantity="one">Passwords can be up to %1$d character.</item>
+        <item quantity="other">Passwords can be up to %1$d characters.</item>
+    </plurals>
     <string name="cap_password_remove">Remove password</string>
     <string name="cap_password_sheet_title">Password</string>
     <string name="cap_rename_field">Title</string>

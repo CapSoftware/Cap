@@ -67,6 +67,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var commentHold: Hold? = null
 
+    @Volatile var passwordHold: Hold? = null
+
     @Volatile var refusesComments = false
 
     @Volatile var extraReplies: Map<String, Int> = emptyMap()
@@ -186,6 +188,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
             return success()
         }
         if (method == "PATCH" && target.endsWith("/password")) {
+            passwordHold?.await()
             val id = target.removePrefix("/api/mobile/caps/").removeSuffix("/password")
             val detail =
                 Request.Builder()
@@ -289,6 +292,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
         refusal?.release()
         folderHold?.release()
         commentHold?.release()
+        passwordHold?.release()
         socket.close()
     }
 }

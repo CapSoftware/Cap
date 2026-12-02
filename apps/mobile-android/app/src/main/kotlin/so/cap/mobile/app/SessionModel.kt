@@ -259,7 +259,13 @@ class SessionModel(
                         return@withLock SharingResult.Superseded(edits.latestVisibility(cap.id))
                     }
                     libraries.values.toList().forEach { library ->
-                        library.update(cap.id) { updated }
+                        library.update(cap.id) {
+                            it.copy(
+                                isPublic = updated.isPublic,
+                                linkAccess = updated.linkAccess,
+                                linkRestricted = updated.linkRestricted,
+                            )
+                        }
                         library.saveSnapshot()
                     }
                     val restricted = updated.isPublic && updated.linkRestricted == true
@@ -267,11 +273,6 @@ class SessionModel(
                         if (restricted) {
                             toasts.show("Only your organization's emails can view", R.drawable.ic_group)
                         } else if (updated.isPublic) {
-                            toasts.show("Anyone with the link can view", R.drawable.ic_public)
-                        }
-                    } else if (restricted) {
-                        toasts.show("Only your organization's emails can view", R.drawable.ic_public)
-                    } else if (isPublic) {
                         toasts.show("Anyone with the link can view", R.drawable.ic_public)
                     } else {
                         toasts.show("Only you and your team can view", R.drawable.ic_lock)
@@ -300,8 +301,8 @@ class SessionModel(
         libraries.values.forEach { it.refresh() }
     }
 
-    fun capChanged(cap: CapSummary) {
-        libraries.values.forEach { library -> library.update(cap.id) { cap } }
+    fun capChanged(id: String, change: (CapSummary) -> CapSummary) {
+        libraries.values.forEach { library -> library.update(id, change) }
     }
 
     fun delete(cap: CapSummary): Deferred<Boolean>? {

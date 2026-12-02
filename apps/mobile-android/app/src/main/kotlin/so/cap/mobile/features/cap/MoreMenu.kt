@@ -69,13 +69,20 @@ internal fun CapMoreActions(
                 },
                 onDismiss = { dialog = null },
             )
-        MoreDialog.Password ->
+        MoreDialog.Password -> {
+            LaunchedEffect(management.passwordSaved) {
+                if (management.passwordSaved) {
+                    management.forgetPasswordSaved()
+                    dialog = null
+                }
+            }
             PasswordSheet(
                 isProtected = cap.isProtected,
                 isSaving = management.savingPassword,
-                onSave = { management.setPassword(it)?.await() == true },
+                onSave = { management.setPassword(it) },
                 onDismiss = { dialog = null },
             )
+        }
         MoreDialog.Delete ->
             DeleteCapDialog(
                 cap = cap,
@@ -198,7 +205,11 @@ internal fun CapMoreActions(
                         else R.string.cap_action_add_password
                     ),
                     R.drawable.ic_key,
-                    onClick = pick { dialog = MoreDialog.Password },
+                    onClick =
+                        pick {
+                            management.forgetPasswordSaved()
+                            dialog = MoreDialog.Password
+                        },
                 )
                 MoreItem(
                     stringResource(R.string.cap_action_analytics),

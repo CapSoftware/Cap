@@ -17,14 +17,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -36,13 +35,13 @@ import so.cap.mobile.features.home.rememberSheetFocus
 internal fun PasswordSheet(
     isProtected: Boolean,
     isSaving: Boolean,
-    onSave: suspend (String?) -> Boolean,
+    onSave: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val password = rememberTextFieldState()
-    val scope = rememberCoroutineScope()
+    val tooLong = password.text.trim().length > CapManagement.MAX_PASSWORD
     val save: (String?) -> Unit = { value ->
-        if (!isSaving) scope.launch { if (onSave(value?.trim()?.ifEmpty { null })) onDismiss() }
+        if (!isSaving) onSave(value?.trim()?.ifEmpty { null })
     }
     val sheetState =
         rememberBottomSheetState(
@@ -64,7 +63,7 @@ internal fun PasswordSheet(
                     ),
                 confirmLabel = stringResource(R.string.action_save),
                 confirmIcon = R.drawable.ic_check,
-                confirmEnabled = password.text.isNotBlank(),
+                confirmEnabled = password.text.isNotBlank() && !tooLong,
                 isWorking = isSaving,
                 onCancel = onDismiss,
                 onConfirm = { save(password.text.toString()) },
@@ -88,9 +87,21 @@ internal fun PasswordSheet(
                     imeAction = ImeAction.Done,
                     modifier = Modifier.focusRequester(focus),
                     onSubmit = {
-                        if (password.text.isNotBlank()) save(password.text.toString())
+                        if (password.text.isNotBlank() && !tooLong) save(password.text.toString())
                     },
                 )
+                if (tooLong) {
+                    Text(
+                        text =
+                            pluralStringResource(
+                                R.plurals.cap_password_too_long,
+                                CapManagement.MAX_PASSWORD,
+                                CapManagement.MAX_PASSWORD,
+                            ),
+                        color = MaterialTheme.colorScheme.error,
+                        style = CapType.footnote,
+                    )
+                }
                 Text(
                     text = stringResource(R.string.cap_password_footer),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
