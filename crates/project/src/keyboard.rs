@@ -809,7 +809,17 @@ pub fn group_key_events(
             continue;
         }
 
-        if event.key == "Space" {
+        let active_mods = active_modifiers_at(event.time_ms);
+        let command_combo = !is_modifier
+            && show_modifiers
+            && active_mods.iter().any(|m| {
+                matches!(
+                    m.as_str(),
+                    "LMeta" | "RMeta" | "Meta" | "Command" | "RCommand" | "LControl" | "RControl"
+                )
+            });
+
+        if event.key == "Space" && !command_combo {
             let typing_active = current_group_start.is_some()
                 && !current_display.is_empty()
                 && (event.time_ms - last_key_time) <= grouping_threshold_ms;
@@ -911,8 +921,7 @@ pub fn group_key_events(
         }
 
         if is_modifier {
-            let modifiers = active_modifiers_at(event.time_ms);
-            let prefix = modifier_prefix(&modifiers);
+            let prefix = modifier_prefix(&active_mods);
             if !prefix.is_empty() {
                 current_group_start = Some(event.time_ms);
                 current_display = prefix;
@@ -925,7 +934,7 @@ pub fn group_key_events(
             continue;
         }
 
-        if event.key == "Backspace" && !current_display.is_empty() {
+        if event.key == "Backspace" && !command_combo && !current_display.is_empty() {
             current_display.pop();
             let _ = current_keys.pop();
             if current_display.is_empty() {
@@ -935,15 +944,7 @@ pub fn group_key_events(
             continue;
         }
 
-        let active_mods = active_modifiers_at(event.time_ms);
-        let has_command_mod = active_mods.iter().any(|m| {
-            matches!(
-                m.as_str(),
-                "LMeta" | "RMeta" | "Meta" | "Command" | "RCommand" | "LControl" | "RControl"
-            )
-        });
-
-        if has_command_mod && show_modifiers {
+        if command_combo {
             let prefix = modifier_prefix(&active_mods);
             let key_display = display_char_for_key(&event.key).unwrap_or_else(|| event.key.clone());
             let combo = format!("{prefix}{}", key_display.to_uppercase());
@@ -1491,6 +1492,20 @@ mod tests {
 
         let loaded = KeyboardEvents::load_from_file(&path).unwrap();
         assert_eq!(loaded.presses, events.presses);
+    }
+
+    #[test]
+    fn command_space_and_control_backspace_show_the_whole_shortcut() {
+        for (modifier, key, expected) in [("Meta", "Space", "⌘␣"), ("LControl", "Backspace", "⌃⌫")]
+        {
+            let events = KeyboardEvents {
+                presses: vec![key_down(modifier, 100.0), key_down(key, 150.0)],
+            };
+            let segments = group_key_events(&events, 300.0, 500.0, true, true);
+            assert_eq!(segments.len(), 1);
+            assert_eq!(segments[0].display_text, expected);
+            assert_eq!(segments[0].keys[0].key, key);
+        }
     }
 
     #[test]
