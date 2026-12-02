@@ -1354,6 +1354,8 @@ pub struct AnnotationState {
     tool_slider_tracks: HashMap<tool_bar::ToolSlider, ui::SliderTrack>,
     /// The emoji button's window-space rect while text is being edited.
     emoji_button: BoundsCell,
+    /// The tool group's window-space rect, for the held-key hint.
+    tool_group: BoundsCell,
 }
 
 #[path = "screenshot_annotations/tool_bar.rs"]

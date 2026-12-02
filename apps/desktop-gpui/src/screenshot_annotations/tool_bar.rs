@@ -91,6 +91,9 @@ const ALL_CONTROLS: [Control; 12] = [
     Control::Lock,
 ];
 
+/// One tool button plus the hairline after it.
+const TOOL_PITCH: f32 = 33.;
+
 /// The widest control set (highlighter: colour, size, opacity, lock).
 const CONTROLS_WIDTH: f32 = 220.;
 
@@ -587,7 +590,6 @@ impl ScreenshotEditorWindow {
 
     pub(crate) fn render_tool_group(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let held = self.annotation_state.held_tool;
         let mut group = div()
             .flex()
             .flex_row()
@@ -601,7 +603,6 @@ impl ScreenshotEditorWindow {
                 group = group.child(div().w(px(1.)).h(px(14.)).mx(px(1.)).bg(theme.gray_5));
             }
             let active = self.tool == tool;
-            let hint = held.is_some_and(|(held, shown)| held == tool && shown);
             let label = tool.label();
             let key = tool.shortcut();
             group = group.child(
@@ -653,29 +654,50 @@ impl ScreenshotEditorWindow {
                                 this.select_tool(tool, cx);
                             })),
                     )
-                    .when(hint, |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .top(px(30.))
-                                .left(px(5.))
-                                .min_w(px(20.))
-                                .h(px(18.))
-                                .px(px(5.))
-                                .rounded(px(5.))
-                                .bg(theme.gray_12)
-                                .text_color(theme.gray_1)
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(key),
-                        )
-                    }),
             );
         }
-        group.into_any_element()
+        let cell = self.annotation_state.tool_group.clone();
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(
+                canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(group)
+            .into_any_element()
+    }
+
+    /// The key a held tool button answers to, under the button. It hangs off
+    /// the window root: the toolbar row clips anything below itself.
+    fn render_held_hint(&self) -> Option<AnyElement> {
+        let (tool, shown) = self.annotation_state.held_tool?;
+        let group = self.annotation_state.tool_group.get()?;
+        if !shown {
+            return None;
+        }
+        let index = Tool::ALL.iter().position(|entry| *entry == tool)? as f32;
+        let theme = self.theme;
+        Some(
+            div()
+                .absolute()
+                .left(group.origin.x + px(2. + index * TOOL_PITCH + 5.))
+                .top(group.origin.y + group.size.height + px(4.))
+                .min_w(px(20.))
+                .h(px(18.))
+                .px(px(5.))
+                .rounded(px(5.))
+                .bg(theme.gray_12)
+                .text_color(theme.gray_1)
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(tool.shortcut())
+                .into_any_element(),
+        )
     }
 
     fn begin_tool_hold(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1035,7 +1057,7 @@ impl ScreenshotEditorWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let mut layers = Vec::new();
+        let mut layers: Vec<AnyElement> = self.render_held_hint().into_iter().collect();
         if let Some(slider) = self.annotation_state.tool_slider {
             layers.push(
                 ui::Slider::drag_layer(
