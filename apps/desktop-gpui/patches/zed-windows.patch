@@ -139,7 +139,7 @@ index bb75bf7..edaa793 100644
          self.physical_bounds
      }
 diff --git a/crates/gpui_windows/src/events.rs b/crates/gpui_windows/src/events.rs
-index b293763..44f5505 100644
+index b293763..436c2a3 100644
 --- a/crates/gpui_windows/src/events.rs
 +++ b/crates/gpui_windows/src/events.rs
 @@ -129,25 +129,13 @@ impl WindowsWindowInner {
@@ -251,7 +251,9 @@ index b293763..44f5505 100644
          Some(0)
      }
  
-@@ -1650,6 +1672,32 @@ pub(crate) fn current_capslock() -> Capslock {
+@@ -1470,0 +1493 @@ fn parse_immutable(vkey: VIRTUAL_KEY) -> Option<String> {
++            VK_SNAPSHOT => "printscreen",
+@@ -1650,6 +1673,32 @@ pub(crate) fn current_capslock() -> Capslock {
      Capslock { on }
  }
  
@@ -284,7 +286,7 @@ index b293763..44f5505 100644
  // there is some additional non-visible space when talking about window
  // borders on Windows:
  // - SM_CXSIZEFRAME: The resize handle.
-@@ -1688,3 +1736,40 @@ fn notify_frame_changed(handle: HWND) {
+@@ -1688,3 +1737,40 @@ fn notify_frame_changed(handle: HWND) {
          .log_err();
      }
  }
