@@ -4664,3 +4664,39 @@ editor = "Im Editor öffnen"
 heading = "Nach einem Bildschirmfoto"
 set_up = "Einrichten"
 shortcuts = "Tastenkürzel"
+
+[capture_overlay.action]
+previous_area = "Vorherigen Bereich aufnehmen"
+self_timer = "Selbstauslöser"
+
+[capture_overlay.shortcut]
+previous_area_phrase = "den letzten Bereich erneut aufzunehmen"
+previous_area_sentence = "Nimmt den letzten Bereich erneut auf, ohne Auswahl."
+self_timer_phrase = "einen Bereich zu wählen und nach dem Selbstauslöser aufzunehmen"
+self_timer_sentence = "Wählen Sie einen Bereich, er wird nach Ablauf des Selbstauslösers aufgenommen."
+
+[capture_overlay.crosshair]
+disabled = "Aus"
+always = "Immer"
+hold_command = "⌘ halten"
+hold_windows = "Win halten"
+hold_super = "Super halten"
+
+[capture_overlay.timer]
+hint_title = "Selbstauslöser"
+hint_body = "Nach der Auswahl einige Sekunden warten, bevor der Screenshot entsteht."
+
+[capture_overlay.settings]
+capture_title = "Aufnahme"
+crosshair_title = "Fadenkreuz"
+timer_label = "Selbstauslöser-Intervall"
+timer_description = "Wie lange der Selbstauslöser wartet, bevor er den Screenshot aufnimmt."
+timer_value = "{seconds} s"
+cursor_label = "Mauszeiger in Screenshots zeigen"
+cursor_description = "Nur Vollbild- und Selbstauslöser-Screenshots enthalten ihn."
+freeze_label = "Bildschirm bei Screenshots einfrieren"
+freeze_description = "Auf einem Standbild auswählen, um Hover-Zustände, Menüs oder Bewegung festzuhalten."
+crosshair_label = "Fadenkreuz"
+crosshair_description = "Linien durch den Zeiger, während Sie einen Bereich wählen."
+magnifier_label = "Lupe zeigen"
+magnifier_description = "Eine Nahaufnahme der Pixel unter dem Zeiger. Zuerst das Fadenkreuz einschalten."

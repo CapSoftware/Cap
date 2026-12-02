@@ -1,0 +1,1037 @@
+//! What the screenshot picker adds on top of the area overlay: the crosshair
+//! and its coordinate readout, the magnifier, a frozen screen, the
+//! self-timer, capturing the previous area again, and the keys held when a
+//! screenshot is taken.
+//!
+//! The settings live in their own store section ([`STORE`]) so a recording
+//! never reads them, and only Screenshot mode draws any of this.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use cap_recording::sources::screen_capture::ScreenCaptureTarget;
+use gpui::{
+    App, Corners, FontWeight, Global, Hsla, IntoElement, ParentElement as _, RenderImage,
+    Styled as _, canvas, div, prelude::FluentBuilder as _, px,
+};
+use scap_targets::{
+    DisplayId,
+    bounds::{LogicalBounds, LogicalPosition, LogicalSize},
+};
+use serde_json::{Map, Value};
+
+use crate::i18n::tr;
+use crate::main_window::{Mode, TargetType};
+
+pub mod cursor;
+#[cfg(test)]
+mod tests;
+
+/// The store section the capture settings and the previous area live in.
+pub const STORE: &str = "screenshotCapture";
+
+const CROSSHAIR_KEY: &str = "crosshairMode";
+const MAGNIFIER_KEY: &str = "showMagnifier";
+const FREEZE_KEY: &str = "freezeScreen";
+const TIMER_KEY: &str = "selfTimerSeconds";
+const CURSOR_KEY: &str = "showCursor";
+const PREVIOUS_KEY: &str = "previousArea";
+
+pub const TIMER_MIN: u32 = 1;
+pub const TIMER_MAX: u32 = 99;
+pub const TIMER_DEFAULT: u32 = 5;
+
+/// Freezing grabs the display before the picker covers it, which needs a
+/// capture the overlay is not in yet: the same capture the picker's glass
+/// reads on macOS and Windows. Linux has no such capture.
+pub const FREEZE_SUPPORTED: bool = crate::overlay_backdrop::SUPPORTED;
+
+/// The cursor is drawn into the image from the system's own cursor, which
+/// only macOS hands over here.
+pub const CURSOR_SUPPORTED: bool = cfg!(target_os = "macos");
+
+/// The magnifier reads the same still of the desktop as the picker's glass,
+/// or the frozen frame.
+pub const MAGNIFIER_SUPPORTED: bool = crate::overlay_backdrop::SUPPORTED;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CrosshairMode {
+    #[default]
+    Disabled,
+    Always,
+    /// Shown while the platform key (⌘ on macOS) is held.
+    HoldPlatformKey,
+}
+
+impl CrosshairMode {
+    pub const ALL: [Self; 3] = [Self::Disabled, Self::Always, Self::HoldPlatformKey];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Always => "always",
+            Self::HoldPlatformKey => "holdPlatformKey",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.key() == key)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Disabled => tr::capture_overlay::crosshair::disabled(),
+            Self::Always => tr::capture_overlay::crosshair::always(),
+            Self::HoldPlatformKey => {
+                if cfg!(target_os = "macos") {
+                    tr::capture_overlay::crosshair::hold_command()
+                } else if cfg!(windows) {
+                    tr::capture_overlay::crosshair::hold_windows()
+                } else {
+                    tr::capture_overlay::crosshair::hold_super()
+                }
+            }
+        }
+    }
+
+    /// Whether the hairlines (and the magnifier) show with `held` the
+    /// platform key's state.
+    pub fn shows(self, held: bool) -> bool {
+        match self {
+            Self::Disabled => false,
+            Self::Always => true,
+            Self::HoldPlatformKey => held,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureSettings {
+    pub crosshair: CrosshairMode,
+    pub magnifier: bool,
+    pub freeze: bool,
+    pub timer_seconds: u32,
+    pub show_cursor: bool,
+}
+
+impl Default for CaptureSettings {
+    fn default() -> Self {
+        Self {
+            crosshair: CrosshairMode::Disabled,
+            magnifier: false,
+            freeze: false,
+            timer_seconds: TIMER_DEFAULT,
+            show_cursor: false,
+        }
+    }
+}
+
+impl CaptureSettings {
+    pub fn load() -> Self {
+        Self::from_section(&crate::store::store_section(STORE))
+    }
+
+    pub fn from_section(section: &Map<String, Value>) -> Self {
+        let defaults = Self::default();
+        let flag = |key: &str| section.get(key).and_then(Value::as_bool);
+        Self {
+            crosshair: section
+                .get(CROSSHAIR_KEY)
+                .and_then(Value::as_str)
+                .and_then(CrosshairMode::from_key)
+                .unwrap_or(defaults.crosshair),
+            magnifier: flag(MAGNIFIER_KEY).unwrap_or(defaults.magnifier),
+            freeze: flag(FREEZE_KEY).unwrap_or(defaults.freeze),
+            timer_seconds: section
+                .get(TIMER_KEY)
+                .and_then(Value::as_u64)
+                .map(|seconds| clamp_timer(seconds.min(u32::MAX as u64) as u32))
+                .unwrap_or(defaults.timer_seconds),
+            show_cursor: flag(CURSOR_KEY).unwrap_or(defaults.show_cursor),
+        }
+    }
+
+    /// The magnifier needs the crosshair, the way the setting says.
+    pub fn magnifier_enabled(&self) -> bool {
+        MAGNIFIER_SUPPORTED && self.magnifier && self.crosshair != CrosshairMode::Disabled
+    }
+
+    pub fn freeze_enabled(&self) -> bool {
+        FREEZE_SUPPORTED && self.freeze
+    }
+
+    pub fn cursor_enabled(&self) -> bool {
+        CURSOR_SUPPORTED && self.show_cursor
+    }
+}
+
+pub fn clamp_timer(seconds: u32) -> u32 {
+    seconds.clamp(TIMER_MIN, TIMER_MAX)
+}
+
+fn write(key: &str, value: Value) {
+    if !crate::store::update_store_section(STORE, |section| {
+        section.insert(key.to_string(), value);
+        true
+    }) {
+        tracing::warn!(key, "could not save a screenshot capture setting");
+    }
+}
+
+pub fn set_crosshair(mode: CrosshairMode) {
+    write(CROSSHAIR_KEY, mode.key().into());
+}
+
+pub fn set_magnifier(enabled: bool) {
+    write(MAGNIFIER_KEY, enabled.into());
+}
+
+pub fn set_freeze(enabled: bool) {
+    write(FREEZE_KEY, enabled.into());
+}
+
+pub fn set_timer_seconds(seconds: u32) {
+    write(TIMER_KEY, clamp_timer(seconds).into());
+}
+
+pub fn set_show_cursor(enabled: bool) {
+    write(CURSOR_KEY, enabled.into());
+}
+
+// -- Per-capture options ------------------------------------------------------
+
+/// What one screenshot does beyond its target. Built from the keys held when
+/// it is taken and from where it was taken.
+#[derive(Clone, Default)]
+pub struct CaptureOptions {
+    /// ⌃ held: copy to the clipboard whatever the after-capture setting says.
+    pub force_copy: bool,
+    /// ⇧ held: leave the automatic background preset off this capture.
+    pub skip_preset: bool,
+    /// Draw the cursor in. `None` lets the setting decide by target.
+    pub cursor: Option<bool>,
+    /// Crop the frozen frame instead of grabbing the screen again.
+    pub frozen: Option<FrozenCrop>,
+    /// Remember this area for Capture Previous Area.
+    pub remember_area: bool,
+}
+
+impl CaptureOptions {
+    pub fn from_modifiers(modifiers: &gpui::Modifiers) -> Self {
+        Self {
+            force_copy: modifiers.control,
+            skip_preset: modifiers.shift,
+            ..Self::default()
+        }
+    }
+
+    /// Whether this capture of `target` draws the cursor: only full-display
+    /// and self-timer captures can, and never one cut from a frozen frame.
+    pub fn draws_cursor(&self, target: &ScreenCaptureTarget, settings: &CaptureSettings) -> bool {
+        if self.frozen.is_some() || !settings.cursor_enabled() {
+            return false;
+        }
+        self.cursor
+            .unwrap_or(matches!(target, ScreenCaptureTarget::Display { .. }))
+    }
+}
+
+/// A rectangle of a frozen frame, in its pixels.
+#[derive(Clone)]
+pub struct FrozenCrop {
+    pub image: Arc<RenderImage>,
+    pub rect: PixelRect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PixelRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// `rect` (logical points on a display `display` points wide and tall) in
+/// the pixels of a `image`-sized capture of that display, clipped to it.
+pub fn pixel_rect(
+    rect: (f32, f32, f32, f32),
+    display: (f32, f32),
+    image: (u32, u32),
+) -> Option<PixelRect> {
+    if display.0 <= 0. || display.1 <= 0. || image.0 == 0 || image.1 == 0 {
+        return None;
+    }
+    let scale_x = image.0 as f32 / display.0;
+    let scale_y = image.1 as f32 / display.1;
+    let left = (rect.0 * scale_x).round().clamp(0., image.0 as f32) as u32;
+    let top = (rect.1 * scale_y).round().clamp(0., image.1 as f32) as u32;
+    let right = ((rect.0 + rect.2) * scale_x)
+        .round()
+        .clamp(0., image.0 as f32) as u32;
+    let bottom = ((rect.1 + rect.3) * scale_y)
+        .round()
+        .clamp(0., image.1 as f32) as u32;
+    (right > left && bottom > top).then_some(PixelRect {
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+    })
+}
+
+/// The frozen crop as an RGB image, the shape a fresh capture has.
+pub fn crop_frozen(crop: &FrozenCrop) -> Option<image::DynamicImage> {
+    let size = crop.image.size(0);
+    let (width, height) = (size.width.0 as u32, size.height.0 as u32);
+    let bytes = crop.image.as_bytes(0)?;
+    let rect = crop.rect;
+    if rect.x + rect.width > width || rect.y + rect.height > height {
+        return None;
+    }
+    let stride = width as usize * 4;
+    let mut out = Vec::with_capacity(rect.width as usize * rect.height as usize * 3);
+    for row in rect.y..rect.y + rect.height {
+        let start = row as usize * stride + rect.x as usize * 4;
+        let line = bytes.get(start..start + rect.width as usize * 4)?;
+        for pixel in line.chunks_exact(4) {
+            // gpui keeps images BGRA.
+            out.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+        }
+    }
+    image::RgbImage::from_raw(rect.width, rect.height, out).map(image::DynamicImage::ImageRgb8)
+}
+
+// -- Frozen frames, the armed timer and the running countdown -----------------
+
+#[derive(Default)]
+struct CaptureState {
+    /// Display id -> the still the picker shows instead of the live screen.
+    frozen: HashMap<String, Arc<RenderImage>>,
+    /// A freeze is being taken; the picker opens once it is done.
+    freezing: bool,
+    /// The next screenshot from this picker waits this many seconds.
+    timer: Option<u32>,
+    countdown: Option<Countdown>,
+}
+
+impl Global for CaptureState {}
+
+#[derive(Clone)]
+pub struct Countdown {
+    pub display: DisplayId,
+    /// What the number sits in, in the overlay's points.
+    pub region: (f32, f32, f32, f32),
+    pub started: Instant,
+    pub seconds: u32,
+    /// Keeps the tick running; dropped with the countdown.
+    _tick: Arc<gpui::Task<()>>,
+}
+
+impl Countdown {
+    pub fn remaining(&self) -> u32 {
+        remaining_seconds(self.seconds, self.started.elapsed())
+    }
+}
+
+/// Whole seconds left on a `seconds` countdown after `elapsed`, rounded up
+/// so it reads 5, 4, 3, 2, 1 and then fires.
+pub fn remaining_seconds(seconds: u32, elapsed: Duration) -> u32 {
+    let total = Duration::from_secs(seconds as u64);
+    let left = total.saturating_sub(elapsed);
+    let whole = left.as_secs() as u32;
+    if left.subsec_nanos() > 0 {
+        whole + 1
+    } else {
+        whole
+    }
+}
+
+fn state(cx: &mut App) -> &mut CaptureState {
+    if !cx.has_global::<CaptureState>() {
+        cx.set_global(CaptureState::default());
+    }
+    cx.global_mut::<CaptureState>()
+}
+
+pub fn frozen_frame(display: &DisplayId, cx: &App) -> Option<Arc<RenderImage>> {
+    cx.try_global::<CaptureState>()?
+        .frozen
+        .get(&display.to_string())
+        .cloned()
+}
+
+pub fn armed_timer(cx: &App) -> Option<u32> {
+    cx.try_global::<CaptureState>()?.timer
+}
+
+pub fn arm_timer(seconds: Option<u32>, cx: &mut App) {
+    state(cx).timer = seconds.filter(|seconds| *seconds > 0).map(clamp_timer);
+}
+
+pub fn countdown(cx: &App) -> Option<Countdown> {
+    cx.try_global::<CaptureState>()?.countdown.clone()
+}
+
+/// The picker closed (cancelled, or handed its capture off): what it froze,
+/// its armed timer and any countdown go with it.
+pub fn picker_closed(cx: &mut App) {
+    if !cx.has_global::<CaptureState>() {
+        return;
+    }
+    let current = state(cx);
+    current.frozen.clear();
+    current.timer = None;
+    current.countdown = None;
+}
+
+/// Freeze the screen before a Screenshot picker opens over it, when the
+/// setting asks. True when a freeze is under way: the picker opens once it
+/// is done, through `reopen`. `clear_screen` runs first and hides Cap's own
+/// windows; it answers whether any was on screen, which then gets a moment
+/// to leave before the grab.
+pub fn freeze_first(
+    mode: TargetType,
+    recording_mode: Mode,
+    clear_screen: impl FnOnce(&mut App) -> bool,
+    reopen: impl FnOnce(&mut App) + 'static,
+    cx: &mut App,
+) -> bool {
+    let wanted = recording_mode == Mode::Screenshot
+        && matches!(mode, TargetType::Area | TargetType::Window)
+        && armed_timer(cx).is_none()
+        && cx.global::<crate::app_windows::AppWindows>().overlays.is_empty()
+        && CaptureSettings::load().freeze_enabled();
+    if !wanted {
+        return false;
+    }
+    let current = state(cx);
+    if current.freezing || !current.frozen.is_empty() {
+        return current.freezing;
+    }
+    current.freezing = true;
+    let settle = clear_screen(cx);
+    let displays = scap_targets::Display::list();
+    let started = Instant::now();
+    cx.spawn(async move |cx| {
+        if settle {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+        }
+        let mut frozen = HashMap::new();
+        for display in displays {
+            let id = display.id();
+            if let Some(image) = crate::overlay_backdrop::capture_display_bgra(id.clone(), cx).await
+            {
+                frozen.insert(
+                    id.to_string(),
+                    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+                        image
+                    )])),
+                );
+            }
+        }
+        tracing::info!(
+            displays = frozen.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "screen frozen for the screenshot picker"
+        );
+        cx.update(|cx| {
+            let current = state(cx);
+            current.freezing = false;
+            current.frozen = frozen;
+            reopen(cx);
+        });
+    })
+    .detach();
+    true
+}
+
+/// Start the self-timer over the picker: the overlays stop taking clicks
+/// so the user can set up what they want captured, and the capture runs at
+/// zero. Escape still cancels through the picker's global Escape.
+pub fn start_countdown(
+    target: ScreenCaptureTarget,
+    options: CaptureOptions,
+    display: DisplayId,
+    region: (f32, f32, f32, f32),
+    seconds: u32,
+    cx: &mut App,
+) {
+    let seconds = clamp_timer(seconds);
+    let started = Instant::now();
+    let tick = cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let done = cx.update(|cx| {
+                let Some(countdown) = countdown(cx) else {
+                    return None;
+                };
+                if countdown.started != started {
+                    return None;
+                }
+                crate::app_windows::refresh_target_overlays(cx);
+                Some(countdown.remaining() == 0)
+            });
+            match done {
+                Some(true) => break,
+                Some(false) => continue,
+                None => return,
+            }
+        }
+        cx.update(|cx| {
+            state(cx).countdown = None;
+            tracing::info!(seconds, "self-timer fired");
+            crate::screenshot::take_screenshot_with(target, options, cx);
+        });
+    });
+    state(cx).countdown = Some(Countdown {
+        display,
+        region,
+        started,
+        seconds,
+        _tick: Arc::new(tick),
+    });
+    set_overlays_click_through(true, cx);
+    crate::app_windows::refresh_target_overlays(cx);
+}
+
+fn set_overlays_click_through(click_through: bool, cx: &mut App) {
+    let handles: Vec<_> = cx
+        .global::<crate::app_windows::AppWindows>()
+        .overlays
+        .iter()
+        .map(|(_, handle)| *handle)
+        .collect();
+    cx.defer(move |cx| {
+        for handle in handles {
+            let native = handle
+                .update(cx, |_, window, _| crate::platform::native_window(window))
+                .ok()
+                .flatten();
+            if let Some(native) = native
+                && !crate::platform::set_window_click_through(&native, click_through)
+            {
+                tracing::debug!("this platform keeps the countdown overlay clickable");
+            }
+        }
+    });
+}
+
+// -- Entry points: hotkeys and the tray ---------------------------------------
+
+/// The Self-Timer hotkey and tray item: select an area, then the countdown
+/// runs. The interval comes from the setting.
+pub fn start_self_timer(cx: &mut App) {
+    arm_timer(Some(CaptureSettings::load().timer_seconds), cx);
+    crate::app_windows::arm_screenshot_picker(TargetType::Area, cx);
+}
+
+// -- Capture Previous Area ----------------------------------------------------
+
+/// The last area screenshot: the display it was on and its bounds, in the
+/// coordinates `ScreenCaptureTarget::Area` takes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviousArea {
+    pub screen_id: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl PreviousArea {
+    pub fn of(target: &ScreenCaptureTarget) -> Option<Self> {
+        let ScreenCaptureTarget::Area { screen, bounds } = target else {
+            return None;
+        };
+        let area = Self {
+            screen_id: screen.to_string(),
+            x: bounds.position().x(),
+            y: bounds.position().y(),
+            width: bounds.size().width(),
+            height: bounds.size().height(),
+        };
+        area.is_valid().then_some(area)
+    }
+
+    fn is_valid(&self) -> bool {
+        [self.x, self.y, self.width, self.height]
+            .iter()
+            .all(|value| value.is_finite())
+            && self.width >= 1.
+            && self.height >= 1.
+    }
+
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "screenId": self.screen_id,
+            "x": self.x,
+            "y": self.y,
+            "width": self.width,
+            "height": self.height,
+        })
+    }
+
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let number = |key: &str| value.get(key)?.as_f64();
+        let area = Self {
+            screen_id: value.get("screenId")?.as_str()?.to_string(),
+            x: number("x")?,
+            y: number("y")?,
+            width: number("width")?,
+            height: number("height")?,
+        };
+        area.is_valid().then_some(area)
+    }
+
+    /// The target, when its display is still connected.
+    pub fn target(&self, displays: &[DisplayId]) -> Option<ScreenCaptureTarget> {
+        let screen = displays
+            .iter()
+            .find(|display| display.to_string() == self.screen_id)?
+            .clone();
+        Some(ScreenCaptureTarget::Area {
+            screen,
+            bounds: LogicalBounds::new(
+                LogicalPosition::new(self.x, self.y),
+                LogicalSize::new(self.width, self.height),
+            ),
+        })
+    }
+}
+
+pub fn previous_area() -> Option<PreviousArea> {
+    PreviousArea::from_json(crate::store::store_section(STORE).get(PREVIOUS_KEY)?)
+}
+
+pub fn remember_previous_area(target: &ScreenCaptureTarget) {
+    if let Some(area) = PreviousArea::of(target) {
+        write(PREVIOUS_KEY, area.to_json());
+    }
+}
+
+/// Capture Previous Area: the last area again, at once, with no picker. With
+/// none yet (or its display gone) the area picker opens instead.
+pub fn capture_previous_area(cx: &mut App) {
+    let displays: Vec<DisplayId> = scap_targets::Display::list()
+        .iter()
+        .map(|display| display.id())
+        .collect();
+    match previous_area().and_then(|area| area.target(&displays)) {
+        Some(target) => crate::screenshot::take_screenshot_with(
+            target,
+            CaptureOptions {
+                remember_area: true,
+                ..CaptureOptions::default()
+            },
+            cx,
+        ),
+        None => {
+            tracing::info!("no previous area to capture; opening the area picker");
+            crate::app_windows::arm_screenshot_picker(TargetType::Area, cx);
+        }
+    }
+}
+
+// -- Keys ---------------------------------------------------------------------
+
+/// What a key does in the Screenshot area picker, before Cap's own area keys.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PickerKey {
+    /// Space: switch to picking a window.
+    WindowMode,
+    /// An arrow with nothing selected yet, or while drawing: move the
+    /// pointer this many points.
+    MovePointer(f32, f32),
+    /// Not ours: Cap's area keys (nudge, Return, Escape) handle it.
+    Pass,
+}
+
+pub fn picker_key(
+    key: &str,
+    modifiers: &gpui::Modifiers,
+    has_selection: bool,
+    drawing: bool,
+    dragging: bool,
+) -> PickerKey {
+    if key == "space" && !dragging && !modifiers.modified() {
+        return PickerKey::WindowMode;
+    }
+    let step = if modifiers.shift { 10. } else { 1. };
+    let delta = match key {
+        "left" => (-step, 0.),
+        "right" => (step, 0.),
+        "up" => (0., -step),
+        "down" => (0., step),
+        _ => return PickerKey::Pass,
+    };
+    if drawing || (!has_selection && !dragging) {
+        PickerKey::MovePointer(delta.0, delta.1)
+    } else {
+        PickerKey::Pass
+    }
+}
+
+/// Move the system pointer by `delta` points from where it is now.
+pub fn move_pointer_by(delta: (f32, f32)) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac_pointer::move_by(delta)
+    }
+    #[cfg(windows)]
+    {
+        windows_pointer::move_by(delta)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = delta;
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac_pointer {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreate(source: *const c_void) -> *const c_void;
+        fn CGEventGetLocation(event: *const c_void) -> CGPoint;
+        fn CGWarpMouseCursorPosition(point: CGPoint) -> i32;
+        fn CGAssociateMouseAndMouseCursorPosition(connected: u8) -> i32;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(value: *const c_void);
+    }
+
+    pub fn location() -> Option<(f64, f64)> {
+        unsafe {
+            let event = CGEventCreate(std::ptr::null());
+            if event.is_null() {
+                return None;
+            }
+            let point = CGEventGetLocation(event);
+            CFRelease(event);
+            Some((point.x, point.y))
+        }
+    }
+
+    pub fn move_by(delta: (f32, f32)) -> bool {
+        let Some((x, y)) = location() else {
+            return false;
+        };
+        unsafe {
+            let moved = CGWarpMouseCursorPosition(CGPoint {
+                x: x + delta.0 as f64,
+                y: y + delta.1 as f64,
+            }) == 0;
+            // A warp holds the pointer still for a moment unless it is
+            // reattached to the mouse straight away.
+            CGAssociateMouseAndMouseCursorPosition(1);
+            moved
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn pointer_location() -> Option<(f64, f64)> {
+    mac_pointer::location()
+}
+
+#[cfg(windows)]
+mod windows_pointer {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
+
+    pub fn move_by(delta: (f32, f32)) -> bool {
+        let mut point = POINT { x: 0, y: 0 };
+        unsafe {
+            if GetCursorPos(&mut point) == 0 {
+                return false;
+            }
+            SetCursorPos(
+                point.x + delta.0.round() as i32,
+                point.y + delta.1.round() as i32,
+            ) != 0
+        }
+    }
+}
+
+// -- Geometry for the readout and the magnifier -------------------------------
+
+/// A number of points as the readout shows it: whole points, thousands
+/// split by a narrow space (`1 044`).
+pub fn format_points(value: f32) -> String {
+    let rounded = value.round().max(0.) as u64;
+    let digits = rounded.to_string();
+    let mut out = String::with_capacity(digits.len() + 4);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push('\u{202F}');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// The two lines beside the pointer: where it is before a drag, the
+/// selection's width and height during one.
+pub fn readout_lines(pointer: (f32, f32), drawn: Option<(f32, f32)>) -> (String, String) {
+    match drawn {
+        Some((width, height)) => (format_points(width), format_points(height)),
+        None => (format_points(pointer.0), format_points(pointer.1)),
+    }
+}
+
+pub const READOUT_OFFSET: (f32, f32) = (12., 10.);
+pub const READOUT_SIZE: (f32, f32) = (52., 30.);
+
+/// Where the readout's top-left goes: below right of the pointer, flipped
+/// to the other side at the display's right or bottom edge.
+pub fn readout_origin(pointer: (f32, f32), display: (f32, f32)) -> (f32, f32) {
+    flip_beside(pointer, READOUT_OFFSET, READOUT_SIZE, display)
+}
+
+pub const LOUPE_CELLS: u32 = 13;
+pub const LOUPE_CELL: f32 = 10.;
+pub const LOUPE_SIZE: f32 = LOUPE_CELLS as f32 * LOUPE_CELL;
+pub const LOUPE_OFFSET: (f32, f32) = (16., 44.);
+
+/// Where the magnifier's top-left goes: below right of the pointer, under
+/// the readout, flipped at the display's edges.
+pub fn loupe_origin(pointer: (f32, f32), display: (f32, f32)) -> (f32, f32) {
+    flip_beside(pointer, LOUPE_OFFSET, (LOUPE_SIZE, LOUPE_SIZE), display)
+}
+
+fn flip_beside(
+    pointer: (f32, f32),
+    offset: (f32, f32),
+    size: (f32, f32),
+    display: (f32, f32),
+) -> (f32, f32) {
+    let x = if pointer.0 + offset.0 + size.0 <= display.0 {
+        pointer.0 + offset.0
+    } else {
+        pointer.0 - offset.0 - size.0
+    };
+    let y = if pointer.1 + offset.1 + size.1 <= display.1 {
+        pointer.1 + offset.1
+    } else {
+        pointer.1 - offset.1 - size.1
+    };
+    (x.max(0.), y.max(0.))
+}
+
+/// The pixels the magnifier shows, row by row: `cells` across, centred on
+/// `center` (a pixel of a `image`-sized frame). `None` past the frame's
+/// edge, which the magnifier leaves empty.
+pub fn loupe_pixels(center: (i64, i64), image: (u32, u32), cells: u32) -> Vec<Option<(u32, u32)>> {
+    let half = (cells / 2) as i64;
+    let mut out = Vec::with_capacity((cells * cells) as usize);
+    for row in 0..cells as i64 {
+        for column in 0..cells as i64 {
+            let x = center.0 - half + column;
+            let y = center.1 - half + row;
+            out.push(
+                (x >= 0 && y >= 0 && x < image.0 as i64 && y < image.1 as i64)
+                    .then_some((x as u32, y as u32)),
+            );
+        }
+    }
+    out
+}
+
+/// The frame pixel under `pointer` (points on a `display`-sized overlay).
+pub fn pixel_under(pointer: (f32, f32), display: (f32, f32), image: (u32, u32)) -> (i64, i64) {
+    let scale_x = if display.0 > 0. {
+        image.0 as f32 / display.0
+    } else {
+        1.
+    };
+    let scale_y = if display.1 > 0. {
+        image.1 as f32 / display.1
+    } else {
+        1.
+    };
+    (
+        (pointer.0 * scale_x).floor() as i64,
+        (pointer.1 * scale_y).floor() as i64,
+    )
+}
+
+// -- Rendering ----------------------------------------------------------------
+
+/// The frozen frame, painted under everything else on the overlay.
+pub fn frozen_layer(image: Arc<RenderImage>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let _ = window.paint_image(bounds, Corners::default(), image.clone(), 0, false);
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+const HAIRLINE: Hsla = Hsla {
+    h: 0.,
+    s: 0.,
+    l: 0.35,
+    a: 0.75,
+};
+
+/// Full-length hairlines through the pointer.
+pub fn crosshair(pointer: (f32, f32), display: (f32, f32)) -> impl IntoElement {
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            div()
+                .absolute()
+                .left(px(pointer.0.floor()))
+                .top_0()
+                .w(px(1.))
+                .h(px(display.1))
+                .bg(HAIRLINE),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(pointer.1.floor()))
+                .left_0()
+                .h(px(1.))
+                .w(px(display.0))
+                .bg(HAIRLINE),
+        )
+}
+
+/// The two-line readout beside the pointer: dark figures on a light halo so
+/// they read on any background.
+pub fn readout(pointer: (f32, f32), display: (f32, f32), lines: (String, String)) -> impl IntoElement {
+    let (x, y) = readout_origin(pointer, display);
+    div()
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .flex()
+        .flex_col()
+        .px(px(3.))
+        .py(px(1.))
+        .rounded(px(3.))
+        .bg(gpui::hsla(0., 0., 1., 0.72))
+        .text_size(px(11.))
+        .line_height(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(gpui::hsla(0., 0., 0.08, 1.))
+        .child(lines.0)
+        .child(lines.1)
+}
+
+/// The magnifier: `LOUPE_CELLS` square pixels of `image` around the pixel
+/// under the pointer, a darker cross through the middle, and the centre
+/// pixel outlined.
+pub fn loupe(
+    pointer: (f32, f32),
+    display: (f32, f32),
+    image: &RenderImage,
+) -> Option<gpui::Div> {
+    let size = image.size(0);
+    let frame = (size.width.0 as u32, size.height.0 as u32);
+    let bytes = image.as_bytes(0)?;
+    let center = pixel_under(pointer, display, frame);
+    let (x, y) = loupe_origin(pointer, display);
+    let middle = LOUPE_CELLS / 2;
+    let mut grid = div()
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .size(px(LOUPE_SIZE + 4.))
+        .rounded(px(12.))
+        .border_2()
+        .border_color(gpui::hsla(0., 0., 0.1, 0.75))
+        .bg(gpui::hsla(0., 0., 0., 0.85))
+        .shadow_md()
+        .overflow_hidden()
+        .flex()
+        .flex_wrap();
+    for (index, pixel) in loupe_pixels(center, frame, LOUPE_CELLS)
+        .into_iter()
+        .enumerate()
+    {
+        let (column, row) = (index as u32 % LOUPE_CELLS, index as u32 / LOUPE_CELLS);
+        let color = pixel.and_then(|(px_x, px_y)| {
+            let at = (px_y as usize * frame.0 as usize + px_x as usize) * 4;
+            let bgra = bytes.get(at..at + 4)?;
+            Some(Hsla::from(gpui::Rgba {
+                r: bgra[2] as f32 / 255.,
+                g: bgra[1] as f32 / 255.,
+                b: bgra[0] as f32 / 255.,
+                a: 1.,
+            }))
+        });
+        let on_cross = column == middle || row == middle;
+        let centre = column == middle && row == middle;
+        grid = grid.child(
+            div()
+                .size(px(LOUPE_CELL))
+                .when_some(color, |cell, color| cell.bg(color))
+                .child(
+                    div()
+                        .size_full()
+                        .when(on_cross && !centre, |cell| {
+                            cell.bg(gpui::hsla(0., 0., 0., 0.4))
+                        })
+                        .when(centre, |cell| {
+                            cell.border_1().border_color(gpui::hsla(0., 0., 1., 0.95))
+                        }),
+                ),
+        );
+    }
+    Some(grid)
+}
+
+/// The self-timer's number, large, in the middle of what it will capture,
+/// with that region outlined. Nothing else is drawn, so the screen being
+/// set up shows as it is.
+pub fn countdown_view(region: (f32, f32, f32, f32), remaining: u32) -> impl IntoElement {
+    let (x, y, width, height) = region;
+    div()
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .w(px(width))
+        .h(px(height))
+        .border_1()
+        .border_color(gpui::hsla(0., 0., 1., 0.9))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .size(px(112.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::hsla(0., 0., 0., 0.6))
+                .text_size(px(56.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(gpui::white())
+                .child(remaining.max(1).to_string()),
+        )
+}

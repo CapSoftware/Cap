@@ -4664,3 +4664,39 @@ editor = "एडिटर में खोलें"
 heading = "स्क्रीनशॉट के बाद"
 set_up = "सेट करें"
 shortcuts = "कीबोर्ड शॉर्टकट"
+
+[capture_overlay.action]
+previous_area = "पिछला क्षेत्र कैप्चर करें"
+self_timer = "सेल्फ़-टाइमर"
+
+[capture_overlay.shortcut]
+previous_area_phrase = "पिछला क्षेत्र फिर से कैप्चर करने"
+previous_area_sentence = "पिछला क्षेत्र बिना पिकर के फिर से कैप्चर करता है।"
+self_timer_phrase = "क्षेत्र चुनकर सेल्फ़-टाइमर के बाद कैप्चर करने"
+self_timer_sentence = "क्षेत्र चुनें, सेल्फ़-टाइमर खत्म होने पर वह कैप्चर होगा।"
+
+[capture_overlay.crosshair]
+disabled = "बंद"
+always = "हमेशा"
+hold_command = "⌘ दबाए रखें"
+hold_windows = "Win दबाए रखें"
+hold_super = "Super दबाए रखें"
+
+[capture_overlay.timer]
+hint_title = "सेल्फ़-टाइमर"
+hint_body = "चुनने के बाद स्क्रीनशॉट से पहले कुछ सेकंड रुकें।"
+
+[capture_overlay.settings]
+capture_title = "कैप्चर"
+crosshair_title = "क्रॉसहेयर"
+timer_label = "सेल्फ़-टाइमर अंतराल"
+timer_description = "स्क्रीनशॉट लेने से पहले सेल्फ़-टाइमर कितनी देर रुकता है।"
+timer_value = "{seconds} से"
+cursor_label = "स्क्रीनशॉट में कर्सर दिखाएँ"
+cursor_description = "केवल फ़ुल-स्क्रीन और सेल्फ़-टाइमर स्क्रीनशॉट में शामिल होता है।"
+freeze_label = "स्क्रीनशॉट लेते समय स्क्रीन रोकें"
+freeze_description = "होवर, मेन्यू या चलती सामग्री पकड़ने के लिए स्थिर स्क्रीन पर चुनें।"
+crosshair_label = "क्रॉसहेयर"
+crosshair_description = "क्षेत्र चुनते समय पॉइंटर से गुजरती रेखाएँ।"
+magnifier_label = "मैग्निफ़ायर दिखाएँ"
+magnifier_description = "पॉइंटर के नीचे के पिक्सेल का क्लोज़-अप। पहले क्रॉसहेयर चालू करें।"

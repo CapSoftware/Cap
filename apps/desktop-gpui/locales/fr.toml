@@ -4664,3 +4664,39 @@ editor = "Ouvrir dans l'éditeur"
 heading = "Après une capture"
 set_up = "Configurer"
 shortcuts = "Raccourcis clavier"
+
+[capture_overlay.action]
+previous_area = "Capturer la zone précédente"
+self_timer = "Retardateur"
+
+[capture_overlay.shortcut]
+previous_area_phrase = "capturer à nouveau la dernière zone"
+previous_area_sentence = "Capture à nouveau la dernière zone, sans sélecteur."
+self_timer_phrase = "sélectionner une zone et la capturer après le retardateur"
+self_timer_sentence = "Sélectionnez une zone, elle est capturée à la fin du retardateur."
+
+[capture_overlay.crosshair]
+disabled = "Non"
+always = "Toujours"
+hold_command = "Maintenir ⌘"
+hold_windows = "Maintenir Win"
+hold_super = "Maintenir Super"
+
+[capture_overlay.timer]
+hint_title = "Retardateur"
+hint_body = "Attendre quelques secondes après la sélection avant la capture."
+
+[capture_overlay.settings]
+capture_title = "Capture"
+crosshair_title = "Réticule"
+timer_label = "Délai du retardateur"
+timer_description = "Durée d’attente du retardateur avant la capture."
+timer_value = "{seconds} s"
+cursor_label = "Afficher le curseur sur les captures"
+cursor_description = "Seules les captures plein écran et avec retardateur l’incluent."
+freeze_label = "Figer l’écran pendant une capture"
+freeze_description = "Sélectionnez sur une image figée pour saisir les survols, les menus ou le mouvement."
+crosshair_label = "Réticule"
+crosshair_description = "Des lignes passant par le pointeur pendant la sélection d’une zone."
+magnifier_label = "Afficher la loupe"
+magnifier_description = "Un gros plan des pixels sous le pointeur. Activez d’abord le réticule."

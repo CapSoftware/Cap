@@ -1,0 +1,422 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use cap_recording::sources::screen_capture::ScreenCaptureTarget;
+use gpui::{Modifiers, RenderImage};
+use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+use serde_json::json;
+
+use super::*;
+
+fn section(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+    value.as_object().cloned().unwrap()
+}
+
+#[test]
+fn nothing_saved_means_every_capture_setting_is_off_and_the_timer_is_five_seconds() {
+    let settings = CaptureSettings::from_section(&serde_json::Map::new());
+    assert_eq!(settings, CaptureSettings::default());
+    assert_eq!(settings.crosshair, CrosshairMode::Disabled);
+    assert!(!settings.magnifier && !settings.freeze && !settings.show_cursor);
+    assert_eq!(settings.timer_seconds, 5);
+    assert!(!settings.magnifier_enabled());
+    assert!(!settings.freeze_enabled());
+    assert!(!settings.cursor_enabled());
+}
+
+#[test]
+fn saved_capture_settings_read_back_and_bad_values_fall_back() {
+    let settings = CaptureSettings::from_section(&section(json!({
+        "crosshairMode": "holdPlatformKey",
+        "showMagnifier": true,
+        "freezeScreen": true,
+        "selfTimerSeconds": 12,
+        "showCursor": true,
+    })));
+    assert_eq!(settings.crosshair, CrosshairMode::HoldPlatformKey);
+    assert!(settings.magnifier && settings.freeze && settings.show_cursor);
+    assert_eq!(settings.timer_seconds, 12);
+    assert_eq!(settings.magnifier_enabled(), MAGNIFIER_SUPPORTED);
+    assert_eq!(settings.freeze_enabled(), FREEZE_SUPPORTED);
+    assert_eq!(settings.cursor_enabled(), CURSOR_SUPPORTED);
+
+    let bad = CaptureSettings::from_section(&section(json!({
+        "crosshairMode": "sometimes",
+        "showMagnifier": "yes",
+        "selfTimerSeconds": 0,
+    })));
+    assert_eq!(bad.crosshair, CrosshairMode::Disabled);
+    assert!(!bad.magnifier);
+    assert_eq!(bad.timer_seconds, TIMER_MIN);
+    let long = CaptureSettings::from_section(&section(json!({ "selfTimerSeconds": 5000 })));
+    assert_eq!(long.timer_seconds, TIMER_MAX);
+}
+
+#[test]
+fn the_magnifier_needs_the_crosshair() {
+    let settings = CaptureSettings {
+        magnifier: true,
+        ..CaptureSettings::default()
+    };
+    assert!(!settings.magnifier_enabled());
+    for crosshair in [CrosshairMode::Always, CrosshairMode::HoldPlatformKey] {
+        let settings = CaptureSettings {
+            crosshair,
+            ..settings
+        };
+        assert_eq!(settings.magnifier_enabled(), MAGNIFIER_SUPPORTED);
+    }
+}
+
+#[test]
+fn crosshair_modes_round_trip_and_show_when_they_should() {
+    for mode in CrosshairMode::ALL {
+        assert_eq!(CrosshairMode::from_key(mode.key()), Some(mode));
+        assert!(!mode.label().is_empty());
+    }
+    assert!(!CrosshairMode::Disabled.shows(true));
+    assert!(CrosshairMode::Always.shows(false));
+    assert!(CrosshairMode::HoldPlatformKey.shows(true));
+    assert!(!CrosshairMode::HoldPlatformKey.shows(false));
+}
+
+#[test]
+fn the_timer_interval_stays_between_one_and_ninety_nine_seconds() {
+    assert_eq!(clamp_timer(0), 1);
+    assert_eq!(clamp_timer(1), 1);
+    assert_eq!(clamp_timer(5), 5);
+    assert_eq!(clamp_timer(99), 99);
+    assert_eq!(clamp_timer(100), 99);
+}
+
+#[test]
+fn the_countdown_reads_whole_seconds_down_to_zero() {
+    assert_eq!(remaining_seconds(5, Duration::ZERO), 5);
+    assert_eq!(remaining_seconds(5, Duration::from_millis(1)), 5);
+    assert_eq!(remaining_seconds(5, Duration::from_millis(999)), 5);
+    assert_eq!(remaining_seconds(5, Duration::from_millis(1000)), 4);
+    assert_eq!(remaining_seconds(5, Duration::from_millis(4001)), 1);
+    assert_eq!(remaining_seconds(5, Duration::from_millis(5000)), 0);
+    assert_eq!(remaining_seconds(5, Duration::from_secs(60)), 0);
+    assert_eq!(remaining_seconds(1, Duration::from_millis(500)), 1);
+}
+
+#[test]
+fn readout_numbers_group_thousands_with_a_narrow_space() {
+    assert_eq!(format_points(0.), "0");
+    assert_eq!(format_points(320.4), "320");
+    assert_eq!(format_points(999.6), "1\u{202F}000");
+    assert_eq!(format_points(1044.), "1\u{202F}044");
+    assert_eq!(format_points(1_234_567.), "1\u{202F}234\u{202F}567");
+    assert_eq!(format_points(-3.), "0");
+}
+
+#[test]
+fn the_readout_shows_the_pointer_then_the_selection_size() {
+    assert_eq!(
+        readout_lines((1044., 320.), None),
+        ("1\u{202F}044".to_string(), "320".to_string())
+    );
+    assert_eq!(
+        readout_lines((1044., 320.), Some((91.2, 55.))),
+        ("91".to_string(), "55".to_string())
+    );
+}
+
+#[test]
+fn the_readout_sits_below_right_and_flips_at_the_edges() {
+    let display = (1512., 982.);
+    assert_eq!(readout_origin((100., 100.), display), (112., 110.));
+    let (x, y) = readout_origin((1500., 970.), display);
+    assert_eq!(x, 1500. - READOUT_OFFSET.0 - READOUT_SIZE.0);
+    assert_eq!(y, 970. - READOUT_OFFSET.1 - READOUT_SIZE.1);
+    // Never off the top-left either.
+    assert_eq!(readout_origin((0., 0.), (40., 30.)), (0., 0.));
+}
+
+#[test]
+fn the_magnifier_sits_below_right_and_flips_at_the_edges() {
+    let display = (1512., 982.);
+    assert_eq!(loupe_origin((100., 100.), display), (116., 144.));
+    let (x, y) = loupe_origin((1450., 900.), display);
+    assert!(x + LOUPE_SIZE <= 1450.);
+    assert!(y + LOUPE_SIZE <= 900.);
+    let (x, y) = loupe_origin((1450., 100.), display);
+    assert!(x + LOUPE_SIZE <= 1450.);
+    assert_eq!(y, 144.);
+}
+
+#[test]
+fn magnifier_pixels_stay_inside_the_frame() {
+    let cells = LOUPE_CELLS;
+    let middle = (cells / 2) as usize;
+    let inside = loupe_pixels((50, 40), (100, 80), cells);
+    assert_eq!(inside.len(), (cells * cells) as usize);
+    assert_eq!(inside[middle * cells as usize + middle], Some((50, 40)));
+    assert_eq!(inside[0], Some((44, 34)));
+    assert!(inside.iter().all(Option::is_some));
+
+    // The top-left corner: the cells before the frame are empty.
+    let corner = loupe_pixels((0, 0), (100, 80), cells);
+    assert_eq!(corner[middle * cells as usize + middle], Some((0, 0)));
+    assert_eq!(corner[0], None);
+    assert_eq!(corner.iter().filter(|pixel| pixel.is_some()).count(), 7 * 7);
+
+    // The bottom-right corner.
+    let corner = loupe_pixels((99, 79), (100, 80), cells);
+    assert_eq!(corner[middle * cells as usize + middle], Some((99, 79)));
+    assert_eq!(corner.iter().filter(|pixel| pixel.is_some()).count(), 7 * 7);
+    assert!(corner
+        .iter()
+        .flatten()
+        .all(|(x, y)| *x < 100 && *y < 80));
+
+    // Wholly outside, nothing.
+    assert!(loupe_pixels((500, 500), (100, 80), cells)
+        .iter()
+        .all(Option::is_none));
+}
+
+#[test]
+fn the_pixel_under_the_pointer_follows_the_frame_scale() {
+    assert_eq!(pixel_under((10.4, 20.9), (1512., 982.), (3024, 1964)), (20, 41));
+    assert_eq!(pixel_under((10.4, 20.9), (1920., 1080.), (1920, 1080)), (10, 20));
+    assert_eq!(pixel_under((5., 5.), (0., 0.), (10, 10)), (5, 5));
+}
+
+#[test]
+fn a_selection_maps_onto_frozen_pixels_and_is_clipped() {
+    assert_eq!(
+        pixel_rect((10., 20., 100., 50.), (1512., 982.), (3024, 1964)),
+        Some(PixelRect {
+            x: 20,
+            y: 40,
+            width: 200,
+            height: 100
+        })
+    );
+    assert_eq!(
+        pixel_rect((1500., 970., 100., 100.), (1512., 982.), (3024, 1964)),
+        Some(PixelRect {
+            x: 3000,
+            y: 1940,
+            width: 24,
+            height: 24
+        })
+    );
+    assert_eq!(pixel_rect((2000., 0., 10., 10.), (1512., 982.), (3024, 1964)), None);
+    assert_eq!(pixel_rect((0., 0., 10., 10.), (0., 982.), (3024, 1964)), None);
+}
+
+#[test]
+fn a_frozen_crop_is_cut_from_bgra_into_rgb() {
+    // 3x2 frame, BGRA, each pixel's blue byte its index.
+    let mut bytes = Vec::new();
+    for index in 0..6u8 {
+        bytes.extend_from_slice(&[index, 100, 200, 255]);
+    }
+    let frame = image::RgbaImage::from_raw(3, 2, bytes).unwrap();
+    let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+        frame
+    )]));
+    let crop = FrozenCrop {
+        image: image.clone(),
+        rect: PixelRect {
+            x: 1,
+            y: 1,
+            width: 2,
+            height: 1,
+        },
+    };
+    let rgb = crop_frozen(&crop).unwrap().into_rgb8();
+    assert_eq!(rgb.dimensions(), (2, 1));
+    assert_eq!(rgb.get_pixel(0, 0).0, [200, 100, 4]);
+    assert_eq!(rgb.get_pixel(1, 0).0, [200, 100, 5]);
+
+    let outside = FrozenCrop {
+        image,
+        rect: PixelRect {
+            x: 2,
+            y: 0,
+            width: 2,
+            height: 1,
+        },
+    };
+    assert!(crop_frozen(&outside).is_none());
+}
+
+fn area(x: f64, y: f64, width: f64, height: f64) -> ScreenCaptureTarget {
+    ScreenCaptureTarget::Area {
+        screen: "7".parse().unwrap(),
+        bounds: LogicalBounds::new(LogicalPosition::new(x, y), LogicalSize::new(width, height)),
+    }
+}
+
+#[test]
+fn the_previous_area_survives_the_store_and_returns_to_its_display() {
+    let target = area(10., 20., 300., 200.);
+    let previous = PreviousArea::of(&target).unwrap();
+    let stored = previous.to_json();
+    let read = PreviousArea::from_json(&stored).unwrap();
+    assert_eq!(read, previous);
+
+    let displays: Vec<DisplayId> = vec!["3".parse().unwrap(), "7".parse().unwrap()];
+    let Some(ScreenCaptureTarget::Area { screen, bounds }) = read.target(&displays) else {
+        panic!("the area should come back");
+    };
+    assert_eq!(screen.to_string(), "7");
+    assert_eq!(bounds.position().x(), 10.);
+    assert_eq!(bounds.position().y(), 20.);
+    assert_eq!(bounds.size().width(), 300.);
+    assert_eq!(bounds.size().height(), 200.);
+
+    // Its display was unplugged.
+    assert!(read.target(&["3".parse::<DisplayId>().unwrap()]).is_none());
+}
+
+#[test]
+fn only_real_areas_are_remembered() {
+    assert!(PreviousArea::of(&ScreenCaptureTarget::Display { id: "1".parse().unwrap() }).is_none());
+    assert!(PreviousArea::of(&area(0., 0., 0.5, 10.)).is_none());
+    assert!(PreviousArea::from_json(&json!({ "screenId": "1", "x": 0, "y": 0 })).is_none());
+    assert!(
+        PreviousArea::from_json(&json!({
+            "screenId": "1", "x": 0, "y": 0, "width": 0, "height": 10
+        }))
+        .is_none()
+    );
+}
+
+fn mods(shift: bool, control: bool, alt: bool) -> Modifiers {
+    Modifiers {
+        shift,
+        control,
+        alt,
+        ..Modifiers::default()
+    }
+}
+
+#[test]
+fn space_switches_to_window_picking_unless_dragging() {
+    let none = Modifiers::default();
+    assert_eq!(
+        picker_key("space", &none, false, false, false),
+        PickerKey::WindowMode
+    );
+    assert_eq!(
+        picker_key("space", &none, true, false, false),
+        PickerKey::WindowMode
+    );
+    assert_eq!(picker_key("space", &none, true, true, true), PickerKey::Pass);
+    assert_eq!(
+        picker_key("space", &mods(true, false, false), false, false, false),
+        PickerKey::Pass
+    );
+}
+
+#[test]
+fn arrows_move_the_pointer_until_there_is_a_selection_to_nudge() {
+    let none = Modifiers::default();
+    assert_eq!(
+        picker_key("left", &none, false, false, false),
+        PickerKey::MovePointer(-1., 0.)
+    );
+    assert_eq!(
+        picker_key("down", &mods(true, false, false), false, false, false),
+        PickerKey::MovePointer(0., 10.)
+    );
+    // Drawing: the arrows move the corner being drawn.
+    assert_eq!(
+        picker_key("right", &none, true, true, true),
+        PickerKey::MovePointer(1., 0.)
+    );
+    // A finished selection keeps Cap's nudge.
+    assert_eq!(picker_key("up", &none, true, false, false), PickerKey::Pass);
+    // A move or resize drag is left alone.
+    assert_eq!(picker_key("up", &none, true, false, true), PickerKey::Pass);
+    for key in ["enter", "escape", "a"] {
+        assert_eq!(picker_key(key, &none, false, false, false), PickerKey::Pass);
+    }
+}
+
+#[test]
+fn held_keys_become_capture_options() {
+    let plain = CaptureOptions::from_modifiers(&Modifiers::default());
+    assert!(!plain.force_copy && !plain.skip_preset);
+    let control = CaptureOptions::from_modifiers(&mods(false, true, false));
+    assert!(control.force_copy && !control.skip_preset);
+    let shift = CaptureOptions::from_modifiers(&mods(true, false, false));
+    assert!(shift.skip_preset && !shift.force_copy);
+}
+
+#[test]
+fn the_cursor_goes_in_full_display_and_timer_captures_only() {
+    let on = CaptureSettings {
+        show_cursor: true,
+        ..CaptureSettings::default()
+    };
+    let display = ScreenCaptureTarget::Display { id: "1".parse().unwrap() };
+    let region = area(0., 0., 10., 10.);
+    let plain = CaptureOptions::default();
+    assert_eq!(plain.draws_cursor(&display, &on), CURSOR_SUPPORTED);
+    assert!(!plain.draws_cursor(&region, &on));
+    let timer = CaptureOptions {
+        cursor: Some(true),
+        ..CaptureOptions::default()
+    };
+    assert_eq!(timer.draws_cursor(&region, &on), CURSOR_SUPPORTED);
+    assert!(!timer.draws_cursor(&region, &CaptureSettings::default()));
+}
+
+#[test]
+fn the_cursor_is_drawn_at_its_hotspot_at_capture_scale() {
+    // A 2x2 opaque red cursor (premultiplied), hotspot at its top-left, 1pt
+    // on screen, drawn into a 2x-scale capture whose top-left is at (100, 50).
+    let pixels = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+    let shot = cursor::CursorShot {
+        pixels,
+        size: (1., 1.),
+        hotspot: (0., 0.),
+        location: (103., 52.),
+    };
+    let capture = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+        20,
+        20,
+        image::Rgb([0, 0, 255]),
+    ));
+    let drawn = cursor::composite(capture, &shot, (100., 50.), 2.).into_rgb8();
+    assert_eq!(drawn.get_pixel(6, 4).0, [255, 0, 0]);
+    assert_eq!(drawn.get_pixel(7, 5).0, [255, 0, 0]);
+    assert_eq!(drawn.get_pixel(5, 4).0, [0, 0, 255]);
+    assert_eq!(drawn.get_pixel(8, 5).0, [0, 0, 255]);
+
+    // Half transparent over blue, and partly off the capture.
+    let pixels = image::RgbaImage::from_pixel(2, 2, image::Rgba([128, 0, 0, 128]));
+    let shot = cursor::CursorShot {
+        pixels,
+        size: (2., 2.),
+        hotspot: (0., 0.),
+        location: (119., 119.),
+    };
+    let capture = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+        20,
+        20,
+        image::Rgb([0, 0, 255]),
+    ));
+    let drawn = cursor::composite(capture, &shot, (100., 100.), 1.).into_rgb8();
+    let pixel = drawn.get_pixel(19, 19).0;
+    assert_eq!(pixel[0], 128);
+    assert!(pixel[2] > 120 && pixel[2] < 130);
+}
+
+#[test]
+fn capture_strings_read_as_written_in_english() {
+    assert_eq!(tr::capture_overlay::action::previous_area(), "Capture Previous Area");
+    assert_eq!(tr::capture_overlay::action::self_timer(), "Self-Timer");
+    assert_eq!(tr::capture_overlay::crosshair::hold_command(), "Hold ⌘");
+    assert_eq!(tr::capture_overlay::settings::timer_value(5), "5 s");
+    assert_eq!(
+        tr::capture_overlay::settings::freeze_label(),
+        "Freeze screen when taking a screenshot"
+    );
+}

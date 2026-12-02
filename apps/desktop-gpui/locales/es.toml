@@ -4664,3 +4664,39 @@ editor = "Abrir en el editor"
 heading = "Después de una captura"
 set_up = "Configurar"
 shortcuts = "Atajos de teclado"
+
+[capture_overlay.action]
+previous_area = "Capturar área anterior"
+self_timer = "Temporizador"
+
+[capture_overlay.shortcut]
+previous_area_phrase = "capturar de nuevo la última área"
+previous_area_sentence = "Captura de nuevo la última área, sin selector."
+self_timer_phrase = "seleccionar un área y capturarla al terminar el temporizador"
+self_timer_sentence = "Selecciona un área y se captura cuando termina el temporizador."
+
+[capture_overlay.crosshair]
+disabled = "No"
+always = "Siempre"
+hold_command = "Mantener ⌘"
+hold_windows = "Mantener Win"
+hold_super = "Mantener Super"
+
+[capture_overlay.timer]
+hint_title = "Temporizador"
+hint_body = "Espera unos segundos después de seleccionar antes de tomar la captura."
+
+[capture_overlay.settings]
+capture_title = "Captura"
+crosshair_title = "Cruz"
+timer_label = "Intervalo del temporizador"
+timer_description = "Cuánto espera el temporizador antes de tomar la captura."
+timer_value = "{seconds} s"
+cursor_label = "Mostrar el cursor en las capturas"
+cursor_description = "Solo las capturas de pantalla completa y con temporizador lo incluyen."
+freeze_label = "Congelar la pantalla al hacer una captura"
+freeze_description = "Selecciona sobre una imagen fija para captar estados al pasar el ratón, menús o movimiento."
+crosshair_label = "Cruz"
+crosshair_description = "Líneas que cruzan el puntero mientras seleccionas un área."
+magnifier_label = "Mostrar lupa"
+magnifier_description = "Un primer plano de los píxeles bajo el puntero. Activa antes la cruz."

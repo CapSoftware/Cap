@@ -104,6 +104,7 @@ mod presets;
 mod project_save;
 mod recording;
 mod recordings_overlay;
+mod capture_overlay;
 mod screenshot;
 mod screenshot_annotations;
 mod screenshot_crop;

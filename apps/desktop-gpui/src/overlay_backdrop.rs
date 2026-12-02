@@ -134,6 +134,23 @@ pub async fn capture(
     }
 }
 
+/// `display` as it is now, in gpui's BGRA order, for a picker that has not
+/// opened yet (the frozen screen). `None` where there is no such capture.
+pub async fn capture_display_bgra(
+    display: DisplayId,
+    cx: &mut AsyncApp,
+) -> Option<image::RgbaImage> {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        capture_bgra(display, cx).await
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (display, cx);
+        None
+    }
+}
+
 /// The display's pixels in gpui's BGRA order. macOS hands them over in
 /// that order already; elsewhere the shared screenshot path is RGB.
 #[cfg(target_os = "macos")]
