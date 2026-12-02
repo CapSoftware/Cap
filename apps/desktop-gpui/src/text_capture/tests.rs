@@ -339,3 +339,74 @@ fn vision_reads_rendered_text_from_an_image_file() {
         clip.text()
     );
 }
+
+#[test]
+fn english_strings_read_as_written() {
+    use crate::i18n::tr::text_capture as t;
+    for (actual, expected) in [
+        (t::capture_text(), "Capture Text"),
+        (t::overlay_pill(), "OCR"),
+        (t::link::title(), "Do you want to open this link?"),
+        (t::link::open(), "Open Link in Browser"),
+        (t::link::copy(), "Copy to Clipboard"),
+        (t::toast::copied(), "Text has been copied"),
+        (t::toast::link_copied(), "Link has been copied"),
+        (t::toast::no_text(), "No text detected"),
+        (t::toast::failed(), "Couldn't read the text"),
+        (t::settings::title(), "Text recognition"),
+        (
+            t::settings::description(),
+            "How Capture Text reads a selection. Recognition runs on this device.",
+        ),
+        (t::settings::language(), "Language"),
+        (
+            t::settings::automatic_language(),
+            "Automatically detect language",
+        ),
+        (t::settings::keep_line_breaks(), "Keep line breaks"),
+        (
+            t::settings::keep_line_breaks_description(),
+            "Copy each line as it appears. When off, lines join into paragraphs.",
+        ),
+        (t::settings::detect_links(), "Detect links"),
+        (
+            t::settings::detect_links_description(),
+            "When the text is a single link, copy it as a link.",
+        ),
+        (t::shortcuts::capture_text(), "Capture text"),
+        (
+            t::shortcuts::with_line_breaks(),
+            "Capture text with line breaks",
+        ),
+        (
+            t::shortcuts::without_line_breaks(),
+            "Capture text without line breaks",
+        ),
+        (
+            t::shortcuts::capture_text_effect(),
+            "copy the text in an area",
+        ),
+        (
+            t::shortcuts::capture_text_sentence(),
+            "Copy the text in an area.",
+        ),
+        (
+            t::shortcuts::with_line_breaks_effect(),
+            "copy the text in an area, keeping its line breaks",
+        ),
+        (
+            t::shortcuts::with_line_breaks_sentence(),
+            "Copy the text in an area, keeping its line breaks.",
+        ),
+        (
+            t::shortcuts::without_line_breaks_effect(),
+            "copy the text in an area as joined paragraphs",
+        ),
+        (
+            t::shortcuts::without_line_breaks_sentence(),
+            "Copy the text in an area as joined paragraphs.",
+        ),
+    ] {
+        assert_eq!(actual, expected);
+    }
+}

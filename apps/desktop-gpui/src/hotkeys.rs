@@ -1425,23 +1425,33 @@ mod tests {
             drawing: true,
         };
         for (_, action) in ACTION_KEYS {
-            assert!(registers_now(action, both));
+            // Capture Text registers only where Cap can read text, recording
+            // or not.
+            let available = crate::text_capture::SUPPORTED
+                || !matches!(
+                    action,
+                    HotkeyAction::CaptureText
+                        | HotkeyAction::CaptureTextWithLineBreaks
+                        | HotkeyAction::CaptureTextWithoutLineBreaks
+                );
+            assert_eq!(registers_now(action, both), available, "{action:?}");
             assert_eq!(
                 registers_now(action, RecordingScopes::default()),
-                !matches!(
-                    action,
-                    HotkeyAction::AddRecordingMarker | HotkeyAction::ToggleDrawing
-                ),
+                available
+                    && !matches!(
+                        action,
+                        HotkeyAction::AddRecordingMarker | HotkeyAction::ToggleDrawing
+                    ),
                 "{action:?}"
             );
             assert_eq!(
                 registers_now(action, markers),
-                action != HotkeyAction::ToggleDrawing,
+                available && action != HotkeyAction::ToggleDrawing,
                 "{action:?}"
             );
             assert_eq!(
                 registers_now(action, drawing),
-                action != HotkeyAction::AddRecordingMarker,
+                available && action != HotkeyAction::AddRecordingMarker,
                 "{action:?}"
             );
         }

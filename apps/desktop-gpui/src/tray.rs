@@ -2506,6 +2506,11 @@ mod tests {
             "Record Window",
             "Record Area",
             "Take a Screenshot",
+        ]);
+        if crate::text_capture::SUPPORTED {
+            expected.push("Capture Text");
+        }
+        expected.extend([
             "-",
             "Previous",
             "View all recordings",
