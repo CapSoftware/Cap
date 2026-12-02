@@ -475,6 +475,7 @@ private data class BarLook(val insets: ScreenInsets, val barColor: Rgb?)
 private fun InsetSpan.look(withColor: Boolean): BarLook =
     BarLook(insets, barColor.takeIf { withColor })
 
+@OptIn(UnstableApi::class)
 private class PlacedBitmap(val bitmap: Bitmap, val settings: OverlaySettings)
 
 @OptIn(UnstableApi::class)
