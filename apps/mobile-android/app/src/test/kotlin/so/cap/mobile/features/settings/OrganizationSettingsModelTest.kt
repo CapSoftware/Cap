@@ -165,6 +165,47 @@ class OrganizationSettingsModelTest {
     }
 
     @Test
+    fun aSaveQueuedBehindAnIconChangeReachesItsOrganizationBeforeASwitch() = runBlocking {
+        stored = stored + ("org_acme" to organization("org_acme", "Acme Studio"))
+        val icon = HeldReply(json(organization("org_cap", "Cap", icon = null)))
+        val session = session { request ->
+            when {
+                request.method == "DELETE" -> icon.answer()
+                request.method == "PATCH" && request.path == "/api/mobile/organization/settings" ->
+                    json(organization("org_cap", "Renamed", icon = null))
+                else -> null
+            }
+        }
+        val model = session.organizationModel()
+        val acme = checkNotNull(session.bootstrap).organizations.first { it.id == "org_acme" }
+
+        val removing =
+            checkNotNull(model.changeIcon({ session.api.removeOrganizationIcon() }, "Removed"))
+        icon.arrived.await()
+        model.name.setTextAndPlaceCursorAtEnd("Renamed")
+        val saving = checkNotNull(model.save("Saved"))
+        val switch = checkNotNull(session.switchOrganization(acme))
+        session.api.plan()
+        icon.release.complete(Unit)
+        removing.join()
+        saving.join()
+        switch.join()
+
+        assertEquals(
+            listOf(
+                "DELETE /api/mobile/organization/settings/icon",
+                "PATCH /api/mobile/organization/settings",
+                "PATCH /api/mobile/user/active-organization",
+            ),
+            checkNotNull(server)
+                .requests
+                .filter { it.method != "GET" && it.path != "/api/desktop/plan" }
+                .map { "${it.method} ${it.path}" },
+        )
+        assertEquals("org_acme", session.organizationId)
+    }
+
+    @Test
     fun changingTheIconOrRefreshingKeepsTheDrafts() = runBlocking {
         val session = session { request ->
             if (request.method == "DELETE") {

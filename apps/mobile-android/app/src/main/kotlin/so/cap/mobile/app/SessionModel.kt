@@ -71,6 +71,7 @@ class SessionModel(
     private val deleting = mutableSetOf<String>()
     private val visibilityWrites = mutableMapOf<String, Mutex>()
     internal val profileWrites = Mutex()
+    internal val organizationWrites = Mutex()
 
     val organizationId: String?
         get() = bootstrap?.let { it.activeOrganizationId ?: it.user.activeOrganizationId }
@@ -195,17 +196,19 @@ class SessionModel(
         if (organization.id == organizationId || isSwitchingOrganization) return null
         isSwitchingOrganization = true
         return scope.launch {
-            try {
-                val fresh = api.setActiveOrganization(organization.id)
-                bootstrapGeneration += 1
-                apply(fresh, bootstrapGeneration)
-                bootstrapError = null
-                toasts.show("Switched to ${organization.name}", icon = R.drawable.ic_domain)
-                cache.write(Bootstrap.serializer(), fresh, credentials.userId, BOOTSTRAP_KEY)
-            } catch (failure: CapApiException) {
-                toasts.show(failure.error)
-            } finally {
-                isSwitchingOrganization = false
+            organizationWrites.withLock {
+                try {
+                    val fresh = api.setActiveOrganization(organization.id)
+                    bootstrapGeneration += 1
+                    apply(fresh, bootstrapGeneration)
+                    bootstrapError = null
+                    toasts.show("Switched to ${organization.name}", icon = R.drawable.ic_domain)
+                    cache.write(Bootstrap.serializer(), fresh, credentials.userId, BOOTSTRAP_KEY)
+                } catch (failure: CapApiException) {
+                    toasts.show(failure.error)
+                } finally {
+                    isSwitchingOrganization = false
+                }
             }
         }
     }

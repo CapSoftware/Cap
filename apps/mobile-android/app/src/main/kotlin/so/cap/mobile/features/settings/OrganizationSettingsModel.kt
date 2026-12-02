@@ -7,7 +7,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
@@ -35,7 +34,6 @@ class OrganizationSettingsModel(private val session: SessionModel) {
     val domain = TextFieldState()
 
     private var loadedFor: String? = null
-    private val writes = Mutex()
 
     private val isCurrent: Boolean
         get() = !session.isSwitchingOrganization && loadedFor == session.organizationId
@@ -93,12 +91,16 @@ class OrganizationSettingsModel(private val session: SessionModel) {
         if (!isCurrent || trimmedName.isEmpty() || trimmedName.length > 255 || !domainIsValid) {
             return null
         }
+        val organization = loadedFor
+        val newName = trimmedName
+        val restriction = normalizedDomain
         isSaving = true
         error = null
         return session.scope.launch {
-            writes.withLock {
+            session.organizationWrites.withLock {
                 try {
-                    apply(session.api.updateOrganizationSettings(trimmedName, normalizedDomain))
+                    if (session.organizationId != organization) return@withLock
+                    apply(session.api.updateOrganizationSettings(newName, restriction))
                     session.refreshBootstrap().join()
                     session.toasts.show(done, R.drawable.ic_domain)
                 } catch (failure: CapApiException) {
@@ -112,10 +114,12 @@ class OrganizationSettingsModel(private val session: SessionModel) {
 
     fun changeIcon(change: suspend () -> OrganizationSettings, done: String): Job? {
         if (!isCurrent) return null
+        val organization = loadedFor
         isUpdatingIcon = true
         return session.scope.launch {
-            writes.withLock {
+            session.organizationWrites.withLock {
                 try {
+                    if (session.organizationId != organization) return@withLock
                     apply(change(), keepEdits = true)
                     session.refreshBootstrap().join()
                     session.toasts.show(done, R.drawable.ic_photo_library)
