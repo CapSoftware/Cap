@@ -26,6 +26,7 @@ import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.CapId
+import so.cap.kit.CredentialSnapshot
 import so.cap.kit.PendingUpload
 import so.cap.kit.UploadPhase as ServerPhase
 import so.cap.kit.UploadRequest
@@ -76,24 +77,23 @@ class UploadJob(val fileName: String) {
             }
 }
 
-class UploadQueue(private val scope: CoroutineScope) {
+class UploadQueue(private val scope: CoroutineScope, vault: CredentialVault) {
     private val tasks = mutableMapOf<UploadJob, Job>()
     private val watches = mutableMapOf<String, Pair<Job, () -> Unit>>()
     private var userId: String? = null
 
     val jobs = mutableStateListOf<UploadJob>()
 
-    fun switchTo(userId: String): Boolean {
-        if (this.userId == userId) return false
-        clear()
-        this.userId = userId
-        return true
+    init {
+        vault.observe(::credentialsChanged)
     }
 
-    fun end() {
-        clear()
-        userId = null
-    }
+    fun switchTo(userId: String): Boolean =
+        synchronized(watches) {
+            if (this.userId == userId) return false
+            this.userId = userId
+            true
+        }
 
     fun launch(job: UploadJob, work: suspend () -> Unit) {
         jobs += job
@@ -102,35 +102,43 @@ class UploadQueue(private val scope: CoroutineScope) {
                 try {
                     work()
                 } finally {
-                    tasks.remove(job)
+                    synchronized(watches) { tasks.remove(job) }
                 }
             }
-        tasks[job] = task
+        synchronized(watches) { tasks[job] = task }
         task.start()
     }
 
     fun watch(capId: String, onEnd: () -> Unit, work: suspend () -> Unit): Job {
-        watches.remove(capId)?.first?.cancel()
         lateinit var task: Job
         task =
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     work()
                 } finally {
-                    if (watches[capId]?.first === task) watches.remove(capId)
+                    synchronized(watches) {
+                        if (watches[capId]?.first === task) watches.remove(capId)
+                    }
                 }
             }
-        watches[capId] = task to onEnd
+        synchronized(watches) { watches.put(capId, task to onEnd) }?.first?.cancel()
         task.start()
         return task
     }
 
-    private fun clear() {
-        tasks.values.toList().forEach { it.cancel() }
-        tasks.clear()
+    private fun credentialsChanged(credentials: CredentialSnapshot?) {
+        val preparing: List<Job>
+        val ended: List<Pair<Job, () -> Unit>>
+        synchronized(watches) {
+            if (credentials?.userId == userId) return
+            userId = null
+            preparing = tasks.values.toList()
+            tasks.clear()
+            ended = watches.values.toList()
+            watches.clear()
+        }
         jobs.clear()
-        val ended = watches.values.toList()
-        watches.clear()
+        preparing.forEach { it.cancel() }
         for ((task, onEnd) in ended) {
             task.cancel()
             onEnd()
@@ -187,8 +195,10 @@ class UploadCenter(private val services: AppServices, context: Context) {
     private val resolver = context.contentResolver
     private val notifications = UploadNotifications(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val queue = UploadQueue(scope)
-    private var session: SessionModel? = null
+    private val queue = UploadQueue(scope, services.vault)
+    private var attached: SessionModel? = null
+    private val session: SessionModel?
+        get() = attached?.takeIf { it.credentials == services.vault.credentials }
 
     val jobs: SnapshotStateList<UploadJob>
         get() = queue.jobs
@@ -213,12 +223,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 restore(job, record)
             }
         }
-        this.session = session
-    }
-
-    fun signedOut() {
-        queue.end()
-        session = null
+        attached = session
     }
 
     fun dismiss(job: UploadJob) {
