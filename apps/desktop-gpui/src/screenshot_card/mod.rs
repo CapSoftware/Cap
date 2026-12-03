@@ -340,7 +340,8 @@ pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
 /// prove each action without synthetic clicks (unprivileged sessions drop
 /// them). Steps: `hover`, `unhover`, `copy`, `save`, `save_as:<path>`,
 /// `upload`, `annotate`, `close`, `restore`, `fold`, `unfold`, `preview`,
-/// `swipe:<dx>:<dy>`, `key:<copy|save|annotate|upload|close|preview>`
+/// `swipe:<dx>:<dy>`, `toggle_overlays`, `save_all`, `close_all`,
+/// `key:<copy|save|annotate|upload|close|preview>`
 /// (through the held keys, as a press would arrive), `drag_end`,
 /// `drag_end_keep`, `wait` to let a second go by, and `after:<path>` to hold
 /// the next step until that file exists.
@@ -384,6 +385,9 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
                 };
                 match (step.as_str(), newest) {
                     ("restore", _) => restore_last(cx),
+                    ("toggle_overlays", _) => toggle_overlays(cx),
+                    ("save_all", _) => save_all(cx),
+                    ("close_all", _) => close_all(cx),
                     ("unfold", _) => model.update(cx, |stack, cx| stack.set_folded(false, cx)),
                     ("hover", Some(id)) => model.update(cx, |stack, cx| {
                         stack.set_hovered(id, true, cx);
