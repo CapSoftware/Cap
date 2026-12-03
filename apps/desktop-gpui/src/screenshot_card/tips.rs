@@ -211,16 +211,35 @@ pub fn bounds_above(
             size: size(card.size.width, px(height)),
         };
     }
+    // Beside the stack, as wide as the card or the room there, whichever is
+    // less; with too little room for a readable note it comes down over the
+    // top card, still whole on screen.
+    let room = match side {
+        super::settings::Side::Left => {
+            work_area.origin.x + work_area.size.width - (card.origin.x + card.size.width + gap)
+        }
+        super::settings::Side::Right => card.origin.x - gap - work_area.origin.x,
+    };
+    let width = card.size.width.min(room);
+    if width < px(MIN_BESIDE_WIDTH) {
+        return Bounds {
+            origin: point(card.origin.x, work_area.origin.y),
+            size: size(card.size.width, px(height)),
+        };
+    }
     let x = match side {
         super::settings::Side::Left => card.origin.x + card.size.width + gap,
-        super::settings::Side::Right => card.origin.x - gap - card.size.width,
+        super::settings::Side::Right => card.origin.x - gap - width,
     };
     let lowest = work_area.origin.y + work_area.size.height - px(height);
     Bounds {
         origin: point(x, card.origin.y.min(lowest).max(work_area.origin.y)),
-        size: size(card.size.width, px(height)),
+        size: size(width, px(height)),
     }
 }
+
+/// The narrowest a note beside the stack may be and still read well.
+const MIN_BESIDE_WIDTH: f32 = 140.;
 
 pub fn open(
     tip: Tip,
@@ -415,6 +434,40 @@ mod tests {
                         assert_eq!(bounds.size.height, px(note));
                     }
                 }
+            }
+        }
+    }
+
+    /// A narrow screen with big cards: the note beside a full stack narrows to
+    /// the room there and never leaves the screen; with no room at all it
+    /// stays whole on screen over the top card.
+    #[test]
+    fn the_note_beside_a_full_stack_fits_a_narrow_screen() {
+        for (screen_width, card_width) in [(720., 350.), (600., 350.), (560., 350.)] {
+            let work_area = Bounds {
+                origin: point(px(0.), px(25.)),
+                size: size(px(screen_width), px(875.)),
+            };
+            for side in [Side::Left, Side::Right] {
+                let left = match side {
+                    Side::Left => 40.,
+                    Side::Right => screen_width - 40. - card_width,
+                };
+                let top_card = Bounds {
+                    origin: point(px(left), px(30.)),
+                    size: size(px(card_width), px(250.)),
+                };
+                let bounds = bounds_above(top_card, work_area, HEIGHT, side);
+                assert!(
+                    bounds.origin.x >= work_area.origin.x,
+                    "{screen_width} {side:?}"
+                );
+                assert!(
+                    bounds.origin.x + bounds.size.width
+                        <= work_area.origin.x + work_area.size.width,
+                    "{screen_width} {side:?}"
+                );
+                assert!(bounds.origin.y >= work_area.origin.y);
             }
         }
     }
