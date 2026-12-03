@@ -61,14 +61,48 @@ pub fn remember_answer(allow: bool) {
 /// a task with no borrow held.
 pub fn ask(command: &str) -> bool {
     crate::platform::activate_app();
-    let denied = crate::platform::confirm_dialog(
+    !deny_first_dialog(&tr::url_api::prompt::message(command))
+}
+
+/// The critical alert style draws the caution icon with Cap's badge, as the
+/// reference's prompt does. Returns whether "Don't Allow" was chosen.
+#[cfg(target_os = "macos")]
+fn deny_first_dialog(message: &str) -> bool {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    /// `NSAlertStyleCritical`, an `NSUInteger`.
+    const CRITICAL: usize = 2;
+    /// `NSAlertFirstButtonReturn`.
+    const FIRST: isize = 1000;
+
+    unsafe {
+        let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+        let title = NSString::from_str(tr::url_api::prompt::title());
+        let message = NSString::from_str(message);
+        let _: () = msg_send![&*alert, setMessageText: &*title];
+        let _: () = msg_send![&*alert, setInformativeText: &*message];
+        let _: () = msg_send![&*alert, setAlertStyle: CRITICAL];
+        for label in [tr::url_api::prompt::deny(), tr::url_api::prompt::allow()] {
+            let _: *mut AnyObject =
+                msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(label)];
+        }
+        let response: isize = msg_send![&*alert, runModal];
+        response == FIRST
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn deny_first_dialog(message: &str) -> bool {
+    crate::platform::confirm_dialog(
         tr::url_api::prompt::title(),
-        &tr::url_api::prompt::message(command),
+        message,
         tr::url_api::prompt::deny(),
         tr::url_api::prompt::allow(),
         true,
-    );
-    !denied
+    )
 }
 
 #[cfg(test)]
