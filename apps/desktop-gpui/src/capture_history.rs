@@ -2787,6 +2787,7 @@ mod tests {
             keep: Keep::OneMonth,
             cleared_at: Some(NOW - 3. * HOUR),
             hidden: Vec::new(),
+            skip_remove_confirm: false,
         };
         assert_eq!(names(&visible(sample(), &prefs, NOW)), ["shot-1h"]);
     }
@@ -2797,6 +2798,7 @@ mod tests {
             keep: Keep::OneDay,
             cleared_at: Some(NOW - 1000. * HOUR),
             hidden: Vec::new(),
+            skip_remove_confirm: false,
         };
         assert_eq!(
             names(&visible(sample(), &prefs, NOW)),
