@@ -40,6 +40,7 @@ pub fn controls(tool: Tool) -> &'static [Control] {
         Tool::Spotlight => &[SpotlightShape, Dim],
         Tool::Counter => &[Color, Size, CounterStyle],
         Tool::Draw => &[Color, Size, Lock],
+        // No opacity control: the reference highlighter has none; it keeps the default alpha.
         Tool::Highlighter => &[Color, Size, Lock],
     }
 }
