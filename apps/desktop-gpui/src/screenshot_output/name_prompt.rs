@@ -62,10 +62,27 @@ pub fn ask(png: PathBuf, cx: &mut App) -> Task<Option<PathBuf>> {
             move |window, cx| cx.new(|cx| NamePrompt::new(suggested, sender, window, cx))
         },
     );
-    if let Err(error) = opened {
-        tracing::error!("the name prompt failed to open: {error:#}");
-        return Task::ready(Some(png));
-    }
+    let handle = match opened {
+        Ok(handle) => handle,
+        Err(error) => {
+            tracing::error!("the name prompt failed to open: {error:#}");
+            return Task::ready(Some(png));
+        }
+    };
+    // Above the main window (`MAIN_WINDOW_LEVEL`), which a capture can bring
+    // back in front of everything else.
+    handle
+        .update(cx, |_, window, _| {
+            crate::platform::apply_panel_behavior(
+                window,
+                crate::platform::PanelBehavior {
+                    level: crate::platform::MAIN_WINDOW_LEVEL + 1,
+                    join_all_spaces: true,
+                    shadow: true,
+                },
+            );
+        })
+        .ok();
     cx.activate(true);
 
     cx.spawn(async move |cx| {
