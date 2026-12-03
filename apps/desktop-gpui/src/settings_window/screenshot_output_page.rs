@@ -43,6 +43,9 @@ pub(crate) struct OutputPageState {
     /// When the caret last became solid; the blink phase counts from here.
     caret_origin: std::time::Instant,
     blink: Option<gpui::Task<()>>,
+    /// When the sheet was asked to open; its fade-in counts from here.
+    sheet_opened: std::time::Instant,
+    fade: Option<gpui::Task<()>>,
     _subscriptions: [gpui::Subscription; 1],
 }
 
@@ -122,6 +125,8 @@ impl OutputPageState {
             drop_at: None,
             caret_origin: std::time::Instant::now(),
             blink: None,
+            sheet_opened: std::time::Instant::now(),
+            fade: None,
             _subscriptions: subscriptions,
         }
     }
@@ -212,6 +217,51 @@ pub(crate) fn token_label(token: Token) -> &'static str {
     }
 }
 
+/// The sheet fades in place: the reference's first frame lands ~204 ms after
+/// mouse-down and the fade takes ~230 ms on an ease-in curve (retake 7,
+/// SET-FN-026). The delay covers what Cap's click path does not already take.
+const SHEET_FADE_DELAY_MS: u64 = 50;
+const SHEET_FADE_MS: u64 = 230;
+const SHEET_FADE_EASE: (f32, f32, f32, f32) = (0.68, 0.85, 0.60, 0.09);
+
+fn sheet_opacity(since_open: std::time::Duration) -> f32 {
+    let delay = std::time::Duration::from_millis(SHEET_FADE_DELAY_MS);
+    let Some(running) = since_open.checked_sub(delay) else {
+        return 0.;
+    };
+    let t = running.as_secs_f32() / (SHEET_FADE_MS as f32 / 1000.);
+    if t >= 1. {
+        return 1.;
+    }
+    let (x1, y1, x2, y2) = SHEET_FADE_EASE;
+    cubic_bezier(x1, y1, x2, y2, t).clamp(0., 1.)
+}
+
+fn bezier(a: f32, b: f32, s: f32) -> f32 {
+    let inv = 1. - s;
+    3. * inv * inv * s * a + 3. * inv * s * s * b + s * s * s
+}
+
+/// CSS `cubic-bezier`: solve x(s) = t by bisection, then return y(s).
+fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    let (mut low, mut high) = (0f32, 1f32);
+    let mut s = t;
+    for _ in 0..32 {
+        let x = bezier(x1, x2, s);
+        if (x - t).abs() < 1e-5 {
+            break;
+        }
+        if x < t {
+            low = s;
+        } else {
+            high = s;
+        }
+        s = (low + high) / 2.;
+    }
+    bezier(y1, y2, s)
+}
+
 /// The system text caret: 600 ms on, 400 ms off (MOTION-SPEC row 118).
 const CARET_ON_MS: u128 = 600;
 const CARET_PERIOD_MS: u128 = 1000;
@@ -257,7 +307,30 @@ impl SettingsWindow {
             .update(cx, |input, cx| input.set_text(start, cx));
         window.focus(&self.output.field_focus, cx);
         self.start_caret_blink(cx);
+        self.start_sheet_fade(cx);
         cx.notify();
+    }
+
+    /// Repaints every few milliseconds until the sheet's fade-in settles.
+    fn start_sheet_fade(&mut self, cx: &mut Context<Self>) {
+        self.output.sheet_opened = std::time::Instant::now();
+        let end = std::time::Duration::from_millis(SHEET_FADE_DELAY_MS + SHEET_FADE_MS + 20);
+        self.output.fade = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(8))
+                    .await;
+                let Ok(done) = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.output.sheet.is_none() || this.output.sheet_opened.elapsed() >= end
+                }) else {
+                    break;
+                };
+                if done {
+                    break;
+                }
+            }
+        }));
     }
 
     fn close_name_sheet(&mut self, commit: bool, cx: &mut Context<Self>) {
@@ -265,6 +338,7 @@ impl SettingsWindow {
             return;
         };
         self.output.blink = None;
+        self.output.fade = None;
         if commit {
             let template = if sheet.edit.text.trim().is_empty() {
                 naming::DEFAULT_TEMPLATE.to_string()
@@ -911,6 +985,7 @@ impl SettingsWindow {
             .pt(px(15.))
             .pb(px(17.))
             .rounded(px(12.))
+            .opacity(sheet_opacity(self.output.sheet_opened.elapsed()))
             .bg(Hsla::from(theme.gray_2))
             .border_1()
             .border_color(theme.settings_border())
@@ -949,6 +1024,7 @@ impl SettingsWindow {
             )
             .child(div().mt(px(26.)).child(buttons));
 
+        let opacity = sheet_opacity(self.output.sheet_opened.elapsed());
         div()
             .id("output-name-backdrop")
             .absolute()
@@ -956,7 +1032,7 @@ impl SettingsWindow {
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::black().opacity(0.35))
+            .bg(gpui::black().opacity(0.35 * opacity))
             .occlude()
             .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
@@ -1448,6 +1524,23 @@ mod tests {
             assert_eq!(offset_from_utf16(text, offset_to_utf16(text, offset)), offset);
         }
         assert_eq!(offset_to_utf16(text, 5), 3);
+    }
+
+    #[test]
+    fn the_sheet_fades_in_after_its_delay_on_an_ease_in_curve() {
+        use std::time::Duration;
+        let ms = |n| Duration::from_millis(n);
+        assert_eq!(sheet_opacity(ms(0)), 0.);
+        assert_eq!(sheet_opacity(ms(SHEET_FADE_DELAY_MS)), 0.);
+        assert_eq!(sheet_opacity(ms(SHEET_FADE_DELAY_MS + SHEET_FADE_MS)), 1.);
+        let mut last = 0.;
+        for step in 0..=SHEET_FADE_MS {
+            let o = sheet_opacity(ms(SHEET_FADE_DELAY_MS + step));
+            assert!((0. ..=1.).contains(&o));
+            last = o;
+        }
+        assert_eq!(last, 1.);
+        assert!((cubic_bezier(0.42, 0., 0.58, 1., 0.5) - 0.5).abs() < 1e-3);
     }
 
     #[test]
