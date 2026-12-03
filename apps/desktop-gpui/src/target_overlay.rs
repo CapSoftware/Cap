@@ -1722,13 +1722,6 @@ fn repaint(window: &mut Window, cx: &mut Context<OverlayWindow>) {
 
 
 impl OverlayWindow {
-    /// What this picker is for: a screenshot or a recording.
-    pub(crate) fn recording_mode(&self, cx: &App) -> crate::main_window::Mode {
-        self.select.read(cx).recording_mode
-    }
-}
-
-impl OverlayWindow {
     pub fn new(
         display: &scap_targets::Display,
         select: Entity<TargetSelect>,
@@ -2018,7 +2011,7 @@ impl OverlayWindow {
 
     /// The mode Start records in. Audio Only is always a Studio recording,
     /// whatever the pill says.
-    fn recording_mode(&self, cx: &App) -> Mode {
+    pub(crate) fn recording_mode(&self, cx: &App) -> Mode {
         let select = self.select.read(cx);
         if select.mode == Some(TargetType::AudioOnly) {
             Mode::Studio
