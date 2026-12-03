@@ -63,7 +63,9 @@ const OVERLAY_FADE: Duration = Duration::from_millis(155);
 const PICKER_HANDOFF: Duration = Duration::from_millis(250);
 /// The longest the fade waits for the picker to be placed on screen.
 const PICKER_PLACEMENT: Duration = Duration::from_millis(150);
-const PREVIEW_FADE: Duration = Duration::from_millis(330);
+/// The preview fades in on the curve fitted to the reference clip.
+const PREVIEW_FADE: Duration = Duration::from_millis(387);
+const PREVIEW_EASE: (f32, f32, f32, f32) = (0.68, 0.08, 0.33, 1.);
 const PREVIEW_WIDTH: f32 = 300.;
 const PREVIEW_GAP: f32 = 10.;
 const PREVIEW_MIN_HEIGHT: f32 = 120.;
@@ -1980,7 +1982,7 @@ impl Render for Preview {
             if t < 1. {
                 window.request_animation_frame();
             }
-            ease(t, (0.72, 0., 0.38, 0.92))
+            ease(t, PREVIEW_EASE)
         });
         let element = image.map(|image| {
             let size = image.size(0);
