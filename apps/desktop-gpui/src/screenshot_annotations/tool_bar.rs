@@ -1283,6 +1283,20 @@ impl ScreenshotEditorWindow {
         }));
     }
 
+    /// For the window's Esc: closes a tool popover at once, no fade.
+    pub(crate) fn dismiss_tool_popover(&mut self, cx: &mut Context<Self>) {
+        self.annotation_state.own_button_close = false;
+        self.annotation_state.popover_fade = None;
+        if self.annotation_state.tool_popover.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The canvas colour pick is armed; Esc cancels it instead of closing.
+    pub(crate) fn tool_picking(&self) -> bool {
+        self.annotation_state.picking
+    }
+
     pub(super) fn fade_out_tool_popover(&mut self, cx: &mut Context<Self>) {
         self.annotation_state.own_button_close = false;
         if let Some(popover) = self.annotation_state.tool_popover.take() {
