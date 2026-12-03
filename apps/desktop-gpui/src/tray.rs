@@ -184,6 +184,10 @@ const ROW_ICON_SOURCES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/clock.svg") as &[u8],
     ),
     (
+        "previous-area",
+        include_bytes!("../assets/icons/previous-area.svg") as &[u8],
+    ),
+    (
         "mode-instant",
         include_bytes!("../assets/icons/instant.svg") as &[u8],
     ),
@@ -258,10 +262,7 @@ fn row_symbol(item: &TrayItem) -> Option<&'static str> {
         TrayItem::TakeScreenshot => Some("camera.on.rectangle"),
         TrayItem::ImportMedia => Some("square.and.arrow.down"),
         TrayItem::OpenSettings => Some("gear"),
-        TrayItem::Shot(action) => Some(screenshots::symbol(
-            *action,
-            screenshots::desktop_icons_hidden(),
-        )),
+        TrayItem::Shot(action) => screenshots::symbol(*action, screenshots::desktop_icons_hidden()),
         TrayItem::PinLastScreenshot => Some("pin"),
         _ => None,
     }
@@ -651,11 +652,7 @@ pub fn build_menu(mode: Mode, previous: &[PreviousItem], version: &str) -> Vec<E
         TrayItem::ImportMedia,
         "import",
     ));
-    entries.push(Entry::icon_item(
-        tr::tray::settings(),
-        TrayItem::OpenSettings,
-        "settings",
-    ));
+    entries.push(Entry::item(tr::tray::settings(), TrayItem::OpenSettings));
     entries.push(Entry::item(
         tr::tray::streaming_mode(),
         TrayItem::StreamingMode,
@@ -1247,6 +1244,8 @@ mod mac {
     /// The point height tray-icon and muda both scale a status-item image and a
     /// menu-item icon to.
     const ICON_HEIGHT: f64 = 18.0;
+    /// A menu row glyph drawn from Cap's own art, the size of an SF Symbol row.
+    const ROW_IMAGE_HEIGHT: f64 = 16.0;
     /// Not a menu item: the status button itself, clicked mid-recording.
     const STOP_TAG: isize = -1;
     const REBUILD_TAG: isize = -2;
@@ -1644,6 +1643,17 @@ mod mac {
             MainThreadMarker::new().expect("tray menu construction must run on the main thread");
         menu.removeAllItems();
         ROWS.with(|rows| rows.borrow_mut().clear());
+        // With the screenshot block in the menu the capture rows always
+        // record, and holding Option shows no alternates, as in the reference.
+        let swaps = !entries.iter().any(|entry| {
+            matches!(
+                entry,
+                Entry::Item {
+                    item: Some(TrayItem::Shot(_)),
+                    ..
+                }
+            )
+        });
 
         for entry in entries {
             if let Entry::ModePicker { mode } = entry {
@@ -1662,6 +1672,7 @@ mod mac {
                 enabled,
                 ..
             } = entry
+                && swaps
                 && let Some((target_type, record_item, screenshot_item)) = capture_pair(tray_item)
             {
                 let menu_item = new_menu_item(title, Some(sel!(capTrayItem:)), mtm);
@@ -1951,6 +1962,13 @@ mod mac {
                         tracing::warn!(%title, symbol, "SF Symbol not resolved");
                     }
                     image
+                } else if let Some(bytes) = icon
+                    .as_deref()
+                    .filter(|_| matches!(item, Some(TrayItem::Shot(_))))
+                {
+                    // Cap's own glyph where no SF Symbol fits (Capture
+                    // Previous Area's dashed arrow).
+                    ns_image(bytes, ROW_IMAGE_HEIGHT)
                 } else {
                     None
                 };
@@ -2608,7 +2626,7 @@ mod tests {
             "View all screenshots",
             "-",
             "Import Media...",
-            "Settings",
+            "Settings...",
             "Streaming Mode",
             "Upload Logs",
             "-",
@@ -2912,7 +2930,6 @@ mod tests {
             TrayItem::ScreenshotArea,
             TrayItem::TakeScreenshot,
             TrayItem::ImportMedia,
-            TrayItem::OpenSettings,
         ] {
             let symbol = row_symbol(&item).unwrap();
             assert!(mac::row_image(symbol).is_some(), "{symbol} has no image");

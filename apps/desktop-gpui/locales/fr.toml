@@ -84,7 +84,7 @@ screenshot_area = "Capturer une zone"
 screenshot_display = "Capturer l'écran"
 screenshot_window = "Capturer une fenêtre"
 select_mode = "Choisir le mode"
-settings = "Paramètres"
+settings = "Paramètres..."
 streaming_mode = "Mode streaming"
 take_screenshot = "Prendre une capture d'écran"
 tooltip_recording = "Cap - Arrêter l'enregistrement"
@@ -4754,6 +4754,17 @@ two = "2.  Ouvrez le panneau **Clavier** et cliquez sur **Raccourcis clavier…*
 description = "Utiliser ⇧⌘3 et ⇧⌘4 pour les captures Cap au lieu de celles de macOS."
 set_up = "Configurer"
 title = "Faire de Cap votre outil de capture ?"
+
+[url_api.prompt]
+allow = "Lancer et autoriser"
+deny = "Ne pas autoriser"
+message = "Cap a reçu une demande de commande d’une app externe :\n\n« {command} »\n\nVoulez-vous autoriser des apps tierces à exécuter des commandes et à accéder à votre écran ?"
+title = "Une app externe veut contrôler Cap"
+
+[url_api.settings]
+description = "Désactivez cette option pour empêcher les apps externes de contrôler Cap via l’API de schéma d’URL."
+label = "Autoriser l’API de schéma d’URL"
+title = "API"
 
 [screenshot_output.output]
 background = "Fond prédéfini"

@@ -84,7 +84,7 @@ screenshot_area = "क्षेत्र का स्क्रीनशॉट �
 screenshot_display = "डिस्प्ले का स्क्रीनशॉट लें"
 screenshot_window = "विंडो का स्क्रीनशॉट लें"
 select_mode = "मोड चुनें"
-settings = "सेटिंग्स"
+settings = "सेटिंग्स..."
 streaming_mode = "स्ट्रीमिंग मोड"
 take_screenshot = "स्क्रीनशॉट लें"
 tooltip_recording = "Cap - रिकॉर्डिंग रोकें"
@@ -4754,6 +4754,17 @@ two = "2.  **कीबोर्ड** पैनल खोलें और **क�
 description = "macOS के बजाय Cap स्क्रीनशॉट के लिए ⇧⌘3 और ⇧⌘4 इस्तेमाल करें।"
 set_up = "सेट अप करें"
 title = "Cap को अपना स्क्रीनशॉट टूल बनाएँ?"
+
+[url_api.prompt]
+allow = "खोलें और अनुमति दें"
+deny = "अनुमति न दें"
+message = "Cap को एक बाहरी ऐप से कमांड अनुरोध मिला है:\n\n“{command}”\n\nक्या आप तृतीय-पक्ष ऐप्स को कमांड चलाने और आपकी स्क्रीन तक पहुँचने की अनुमति देना चाहते हैं?"
+title = "एक बाहरी ऐप Cap को नियंत्रित करना चाहता है"
+
+[url_api.settings]
+description = "बाहरी ऐप्स को URL स्कीम API के ज़रिए Cap नियंत्रित करने से रोकने के लिए यह विकल्प बंद करें।"
+label = "URL स्कीम API की अनुमति दें"
+title = "API"
 
 [screenshot_output.output]
 background = "बैकग्राउंड प्रीसेट"

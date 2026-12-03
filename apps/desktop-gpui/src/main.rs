@@ -154,6 +154,7 @@ mod ui;
 mod unused_media;
 mod updates;
 mod upload;
+mod url_api;
 mod window_arrange;
 mod window_shot;
 
@@ -543,6 +544,7 @@ fn main() {
         crate::meetings_ui::documents::bind_keys(cx);
         let general_settings = crate::store::GeneralSettings::load();
         crate::i18n::init(general_settings.ui_language.as_deref());
+        crate::url_api::seed_install_state();
         crate::streaming_mode::init(general_settings.streaming_mode);
         crate::theme::init(general_settings.theme, cx);
         platform::follow_system_reduce_motion(cx);

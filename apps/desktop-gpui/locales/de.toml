@@ -84,7 +84,7 @@ screenshot_area = "Bildschirmfoto: Bereich"
 screenshot_display = "Bildschirmfoto: Bildschirm"
 screenshot_window = "Bildschirmfoto: Fenster"
 select_mode = "Modus wählen"
-settings = "Einstellungen"
+settings = "Einstellungen..."
 streaming_mode = "Streaming-Modus"
 take_screenshot = "Bildschirmfoto aufnehmen"
 tooltip_recording = "Cap - Aufnahme beenden"
@@ -4754,6 +4754,17 @@ two = "2.  Öffne **Tastatur** und klicke auf **Tastaturkurzbefehle …**."
 description = "⇧⌘3 und ⇧⌘4 für Bildschirmfotos mit Cap statt mit macOS verwenden."
 set_up = "Einrichten"
 title = "Cap als Bildschirmfoto-Tool festlegen?"
+
+[url_api.prompt]
+allow = "Starten & erlauben"
+deny = "Nicht erlauben"
+message = "Cap hat eine Befehlsanfrage von einer externen App erhalten:\n\n„{command}“\n\nMöchtest du Apps von Drittanbietern erlauben, Befehle auszuführen und auf deinen Bildschirm zuzugreifen?"
+title = "Eine externe App möchte Cap steuern"
+
+[url_api.settings]
+description = "Deaktiviere diese Option, damit externe Apps Cap nicht über die URL-Schema-API steuern können."
+label = "URL-Schema-API erlauben"
+title = "API"
 
 [screenshot_output.output]
 background = "Hintergrund-Vorlage"

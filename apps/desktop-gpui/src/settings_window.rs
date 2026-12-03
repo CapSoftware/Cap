@@ -3591,6 +3591,7 @@ impl SettingsWindow {
             self.render_updates(cx).into_any_element(),
             self.render_self_host(window, cx).into_any_element(),
             self.render_privacy(cx).into_any_element(),
+            self.render_url_api(cx),
             self.render_other(cx).into_any_element(),
         ]);
         sections
