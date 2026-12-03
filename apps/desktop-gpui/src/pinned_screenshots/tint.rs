@@ -8,24 +8,21 @@ use std::path::Path;
 const SAMPLE_SIDE: u32 = 128;
 /// Half the side, in points, of the square averaged around each control.
 pub const AREA_HALF: f32 = 20.;
-/// The fill over a neutral image, in the reference's display space (0 to 255).
-pub const BASE: [f32; 3] = [223., 224., 228.];
+/// The fill over a neutral image (sRGB, 0 to 255). All the values here are
+/// the reference's display-space readings converted to sRGB.
+pub const BASE: [f32; 3] = [222.7, 221.4, 230.];
 /// Over a saturated image the fill keeps the image's own hue: each channel
 /// moves from [`CEILING`] (where the image is strong) to [`FLOOR`] (where it
 /// is weakest).
-const CEILING: [f32; 3] = [223., 225., 225.];
-const FLOOR: [f32; 3] = [207., 208., 204.];
+const CEILING: [f32; 3] = [224., 224., 224.];
+const FLOOR: [f32; 3] = [198., 203., 204.];
 /// How sharply a channel falls toward [`FLOOR`] as it weakens relative to
 /// the image's strongest channel.
-const WEAKNESS_POWER: i32 = 4;
+const WEAKNESS_POWER: i32 = 3;
 /// Saturation (HSV) below which the fill stays at [`BASE`], and at which it
 /// reaches the full tint.
 const SATURATION_NONE: f32 = 0.04;
 const SATURATION_FULL: f32 = 0.2;
-/// What Cap adds so its drawn colour lands on the reference's display-space
-/// value after macOS colour matching.
-const CALIBRATION: [f32; 3] = [0., 1., 2.];
-
 /// Running sums of a small averaged copy of the pin's image.
 pub struct Backdrop {
     width: usize,
@@ -107,15 +104,10 @@ impl Backdrop {
 /// The fill for a control over an image whose average around it is `mean`
 /// (sRGB, 0 to 255), or the neutral fill while the image is still being read.
 pub fn fill(mean: Option<[f32; 3]>) -> [f32; 3] {
-    let target = mean.map_or(BASE, target);
-    [
-        (target[0] + CALIBRATION[0]).clamp(0., 255.),
-        (target[1] + CALIBRATION[1]).clamp(0., 255.),
-        (target[2] + CALIBRATION[2]).clamp(0., 255.),
-    ]
+    mean.map_or(BASE, target).map(|value| value.clamp(0., 255.))
 }
 
-/// The reference's fill over `mean`, before calibration.
+/// The reference's fill over `mean`.
 pub fn target(mean: [f32; 3]) -> [f32; 3] {
     let max = mean[0].max(mean[1]).max(mean[2]);
     let min = mean[0].min(mean[1]).min(mean[2]);

@@ -2340,10 +2340,10 @@ impl Render for PinView {
                                 // A white lift over the image, not the
                                 // buttons' material; the text lets a little of
                                 // the image through too.
-                                .bg(gpui::hsla(0., 0., 1., 0.11))
+                                .bg(gpui::hsla(0., 0., 1., 0.12))
                                 .text_size(px(13.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(gpui::hsla(0., 0., 1., 0.865))
+                                .text_color(gpui::hsla(0., 0., 1., 0.875))
                                 .child(tr::pinned_screenshots::zoom_badge(percent)),
                         ),
                 )
