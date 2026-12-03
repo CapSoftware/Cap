@@ -10,11 +10,14 @@ use std::{
 
 use gpui::Window;
 use objc2::{
-    ClassType as _, class, msg_send,
+    ClassType as _, class, msg_send, rc::Retained,
     runtime::{AnyClass, AnyObject, AnyProtocol, ClassBuilder, NSObject, Sel},
     sel,
 };
+use objc2_app_kit::NSColor;
+use objc2_core_graphics::CGMutablePath;
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_quartz_core::{CALayer, CAShapeLayer, CATransaction, kCAFillRuleEvenOdd};
 
 use super::MenuRow;
 
@@ -122,17 +125,141 @@ pub fn show_menu(rows: &[MenuRow]) -> Option<u32> {
     (picked > 0).then_some(picked as u32)
 }
 
-/// Recompute the window's shadow from what it draws now, or drop it.
-pub fn refresh_shadow(window: &Window, shadow: bool) {
-    let Some(ns_window) = crate::platform::ns_window(window) else {
-        return;
-    };
-    unsafe {
-        let _: () = msg_send![&*ns_window, setHasShadow: shadow];
-        if shadow {
-            let _: () = msg_send![&*ns_window, invalidateShadow];
+/// Room around the pin for its shadow to fall off.
+const SHADOW_MARGIN: f64 = 28.;
+/// Fitted to the reference pin's edge profile: a Gaussian edge at 24 %, sigma
+/// 7 pt, 4 pt down.
+const SHADOW_OPACITY: f32 = 0.24;
+const SHADOW_RADIUS: f64 = 7.;
+const SHADOW_OFFSET_Y: f64 = -4.;
+
+/// The pin's shadow, drawn by a click-through child window behind it. AppKit
+/// gives a key window a heavier shadow than an idle one, and a pin is key so
+/// it can take its keys; the reference keeps the light one, so the shadow is
+/// drawn here instead of by the window server. AppKit moves a child window with
+/// its parent, so window drags need nothing.
+pub struct ShadowWindow {
+    child: Retained<AnyObject>,
+    parent: Retained<objc2_app_kit::NSWindow>,
+    shadow: Retained<CALayer>,
+    mask: Retained<CAShapeLayer>,
+    last: Option<(f64, f64, f64, f64, f32, bool)>,
+}
+
+impl ShadowWindow {
+    pub fn attach(window: &Window) -> Option<Self> {
+        let parent = crate::platform::ns_window(window)?;
+        let frame = parent.frame();
+        let shadow = CALayer::new();
+        let mask = CAShapeLayer::new();
+        shadow.setShadowColor(Some(&NSColor::blackColor().CGColor()));
+        shadow.setShadowOpacity(SHADOW_OPACITY);
+        shadow.setShadowRadius(SHADOW_RADIUS);
+        shadow.setShadowOffset(NSSize::new(0., SHADOW_OFFSET_Y));
+        mask.setFillRule(unsafe { kCAFillRuleEvenOdd });
+        unsafe { shadow.setMask(Some(&mask)) };
+        unsafe {
+            let child: *mut AnyObject = msg_send![class!(NSWindow), alloc];
+            const BORDERLESS: usize = 0;
+            const BUFFERED: usize = 2;
+            let child: *mut AnyObject = msg_send![
+                child,
+                initWithContentRect: outset(frame),
+                styleMask: BORDERLESS,
+                backing: BUFFERED,
+                defer: false
+            ];
+            let child = Retained::from_raw(child)?;
+            let clear: *mut AnyObject = msg_send![class!(NSColor), clearColor];
+            let _: () = msg_send![&*child, setReleasedWhenClosed: false];
+            let _: () = msg_send![&*child, setOpaque: false];
+            let _: () = msg_send![&*child, setBackgroundColor: clear];
+            let _: () = msg_send![&*child, setHasShadow: false];
+            let _: () = msg_send![&*child, setIgnoresMouseEvents: true];
+            let _: () = msg_send![&*child, setLevel: parent.level()];
+            let behavior: usize = msg_send![&*parent, collectionBehavior];
+            let _: () = msg_send![&*child, setCollectionBehavior: behavior];
+            const ANIMATION_NONE: isize = 2;
+            let _: () = msg_send![&*child, setAnimationBehavior: ANIMATION_NONE];
+            let view: *mut AnyObject = msg_send![&*child, contentView];
+            let _: () = msg_send![view, setWantsLayer: true];
+            let root: *mut AnyObject = msg_send![view, layer];
+            if root.is_null() {
+                return None;
+            }
+            let _: () = msg_send![root, addSublayer: &*shadow];
+            const BELOW: isize = -1;
+            let _: () = msg_send![&*parent, addChildWindow: &*child, ordered: BELOW];
+            Some(Self {
+                child,
+                parent,
+                shadow,
+                mask,
+                last: None,
+            })
         }
     }
+
+    /// Follow the pin: its frame, the drawn image's scale about its centre
+    /// (appear and close), the corner radius, and the pin's opacity.
+    pub fn update(&mut self, scale: f64, radius: f64, opacity: f32, visible: bool) {
+        let frame = self.parent.frame();
+        let wanted = outset(frame);
+        let key = (frame.size.width, frame.size.height, scale, radius, opacity, visible);
+        let child_frame: NSRect = unsafe { msg_send![&*self.child, frame] };
+        let placed = child_frame.origin.x == wanted.origin.x && child_frame.origin.y == wanted.origin.y;
+        if self.last == Some(key) && placed {
+            return;
+        }
+        self.last = Some(key);
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        unsafe {
+            let _: () = msg_send![&*self.child, setFrame: wanted, display: false];
+        }
+        let (w, h) = (frame.size.width * scale, frame.size.height * scale);
+        let shape = NSRect::new(
+            NSPoint::new(
+                SHADOW_MARGIN + (frame.size.width - w) / 2.,
+                SHADOW_MARGIN + (frame.size.height - h) / 2.,
+            ),
+            NSSize::new(w, h),
+        );
+        let bounds = NSRect::new(NSPoint::new(0., 0.), wanted.size);
+        self.shadow.setFrame(bounds);
+        self.mask.setFrame(bounds);
+        let r = radius.min(w / 2.).min(h / 2.).max(0.);
+        let rounded = CGMutablePath::new();
+        let outside = CGMutablePath::new();
+        unsafe {
+            CGMutablePath::add_rounded_rect(Some(&rounded), std::ptr::null(), shape, r, r);
+            CGMutablePath::add_rect(Some(&outside), std::ptr::null(), bounds);
+            CGMutablePath::add_rounded_rect(Some(&outside), std::ptr::null(), shape, r, r);
+        }
+        self.shadow.setShadowPath(Some(&rounded));
+        // Only what lies outside the pin: under a faded pin the shadow must
+        // not show through.
+        self.mask.setPath(Some(&outside));
+        self.shadow.setOpacity(if visible { opacity } else { 0. });
+        CATransaction::commit();
+    }
+}
+
+impl Drop for ShadowWindow {
+    fn drop(&mut self) {
+        unsafe {
+            let _: () = msg_send![&*self.parent, removeChildWindow: &*self.child];
+            let _: () = msg_send![&*self.child, orderOut: std::ptr::null_mut::<AnyObject>()];
+            let _: () = msg_send![&*self.child, close];
+        }
+    }
+}
+
+fn outset(frame: NSRect) -> NSRect {
+    NSRect::new(
+        NSPoint::new(frame.origin.x - SHADOW_MARGIN, frame.origin.y - SHADOW_MARGIN),
+        NSSize::new(frame.size.width + 2. * SHADOW_MARGIN, frame.size.height + 2. * SHADOW_MARGIN),
+    )
 }
 
 /// The pointer in gpui's global space: the primary display's top-left, y down.

@@ -98,8 +98,11 @@ mod curves {
 
     const CSS_EASE: Easing = Easing::CubicBezier(0.25, 0.1, 0.25, 1.);
     pub const APPEAR_FROM_SCALE: f32 = 0.7;
-    pub const APPEAR_SCALE: Curve = Curve::new(225, Easing::CubicBezier(0., 0.8, 0.05, 0.9));
-    pub const APPEAR_ALPHA: Curve = Curve::new(250, Easing::CubicBezier(0., 0.5, 0.07, 0.84));
+    // A new window reaches the screen about two frames after its first draw.
+    pub const APPEAR_SCALE: Curve =
+        Curve::new(225, Easing::CubicBezier(0., 0.8, 0.05, 0.9)).delayed(30);
+    pub const APPEAR_ALPHA: Curve =
+        Curve::new(250, Easing::CubicBezier(0., 0.5, 0.07, 0.84)).delayed(30);
     pub const CHROME_IN: Curve = Curve::new(211, CSS_EASE);
     pub const CHROME_OUT: Curve = Curve::new(164, Easing::CubicBezier(0.4, 0.43, 0.29, 0.89));
     pub const LOCKED_FADE: Curve = Curve::new(188, CSS_EASE);
@@ -726,9 +729,14 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
                 platform::PanelBehavior {
                     level: pin_level(),
                     join_all_spaces: true,
-                    shadow: view.settings.shadow,
+                    // macOS: drawn by the pin's shadow window instead.
+                    shadow: view.settings.shadow && !cfg!(target_os = "macos"),
                 },
             );
+            #[cfg(target_os = "macos")]
+            {
+                view.shadow_window = mac::ShadowWindow::attach(window);
+            }
             let _ = cx;
             platform::native_window(window)
         })
@@ -1138,9 +1146,8 @@ pub struct PinView {
     alpha: crate::motion::Tween,
     closing: bool,
     driver: crate::motion::Driver,
-    /// One more shadow refresh is owed after the last animated frame.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    shadow_stale: bool,
+    #[cfg(target_os = "macos")]
+    shadow_window: Option<mac::ShadowWindow>,
 }
 
 impl PinView {
@@ -1195,7 +1202,8 @@ impl PinView {
             alpha: appear_tween(0., curves::APPEAR_ALPHA),
             closing: false,
             driver: crate::motion::Driver::default(),
-            shadow_stale: true,
+            #[cfg(target_os = "macos")]
+            shadow_window: None,
         };
         view.drive(cx);
         view
@@ -1529,14 +1537,18 @@ impl PinView {
     }
 
     fn apply_shadow(&self, window: &Window, _cx: &mut Context<Self>) {
-        platform::apply_panel_behavior(
-            window,
-            platform::PanelBehavior {
-                level: pin_level(),
-                join_all_spaces: true,
-                shadow: self.settings.shadow,
-            },
-        );
+        // macOS draws it with the shadow window, which follows the setting on
+        // the next frame.
+        if !cfg!(target_os = "macos") {
+            platform::apply_panel_behavior(
+                window,
+                platform::PanelBehavior {
+                    level: pin_level(),
+                    join_all_spaces: true,
+                    shadow: self.settings.shadow,
+                },
+            );
+        }
     }
 
     fn run_menu_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -1893,19 +1905,19 @@ impl Render for PinView {
         let dim = crate::motion::frame_value(&mut self.locked_dim, cx);
         let scale = crate::motion::frame_value(&mut self.scale, cx);
         let alpha = crate::motion::frame_value(&mut self.alpha, cx);
-        // AppKit keeps a borderless window's shadow from when it was last
-        // computed, so a fading or shrinking pin would keep a full-strength
-        // outline; recompute it on every frame the content changes.
         #[cfg(target_os = "macos")]
-        {
-            let now = std::time::Instant::now();
-            let moving = [&self.locked_dim, &self.scale, &self.alpha]
-                .iter()
-                .any(|tween| tween.sample(now).1);
-            if moving || self.shadow_stale {
-                self.shadow_stale = moving;
-                mac::refresh_shadow(window, self.settings.shadow);
-            }
+        if let Some(shadow) = &mut self.shadow_window {
+            let radius = if self.settings.rounded_corners {
+                f64::from(CORNER_RADIUS)
+            } else {
+                0.
+            };
+            shadow.update(
+                f64::from(scale),
+                radius,
+                alpha * self.opacity.min(dim),
+                self.settings.shadow,
+            );
         }
         let locked = self.locked;
         let chrome_visible = chrome > 0.001;
