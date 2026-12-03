@@ -69,6 +69,7 @@ fn register_entry_points(cx: &mut App) {
         );
         screenshot_entry::register_pin_capture(crate::pinned_screenshots::pin_screenshot, cx);
     }
+    screenshot_entry::register(ShotAction::OpenFile, Hook::new(open_file), cx);
     screenshot_entry::register(
         ShotAction::CaptureHistory,
         Hook::new(crate::capture_history::toggle),
@@ -210,4 +211,24 @@ fn held_control_shift() -> (bool, bool) {
     {
         (false, false)
     }
+}
+
+/// The menu's Open...: choose an image; it is imported as a screenshot and
+/// opens in the editor once its bundle is written.
+fn open_file(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let Some(path) = crate::import::pick_import_file(
+            &[(
+                crate::i18n::tr::import::filter::image(),
+                crate::import::IMAGE_IMPORT_EXTENSIONS,
+            )],
+            cx,
+        )
+        .await
+        else {
+            return;
+        };
+        cx.update(|cx| crate::import::import_image_from_path(path, cx));
+    })
+    .detach();
 }
