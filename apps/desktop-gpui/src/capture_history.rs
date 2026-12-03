@@ -718,9 +718,9 @@ fn display_frame(display: &scap_targets::Display, cx: &App) -> Option<Frame> {
     }
 }
 
-/// A borderless panel above other windows, left out of recordings and
-/// screenshots the way the teleprompter is, including a recording that
-/// started before it opened.
+/// A borderless panel above other windows. It stays in screen captures and
+/// recordings, as the reference's band does (it shows in every reference
+/// screen recording).
 fn open_panel<V: 'static + Render>(
     display: &scap_targets::Display,
     frame: Frame,
@@ -769,16 +769,8 @@ fn open_panel<V: 'static + Render>(
         .update(cx, |_, window, _| platform::native_window(window))
         .ok()
         .flatten();
-    let hidden = !shows_in_captures();
     #[cfg(not(target_os = "macos"))]
-    {
-        if let Some(native) = &native
-            && hidden
-        {
-            platform::set_window_capture_hidden(native, true);
-        }
-        crate::app_windows::remove_popup_window_chrome(native, cx);
-    }
+    crate::app_windows::remove_popup_window_chrome(native, cx);
     #[cfg(target_os = "macos")]
     {
         let ns_window = handle
@@ -791,9 +783,6 @@ fn open_panel<V: 'static + Render>(
             let Some(native) = &native else {
                 return;
             };
-            if hidden {
-                platform::set_window_capture_hidden(native, true);
-            }
             if let Some(ns_window) = &ns_window
                 && animate
             {
@@ -829,13 +818,6 @@ fn open_panel<V: 'static + Render>(
     }
     let _ = band;
     Some(handle)
-}
-
-/// `CAP_GPUI_CAPTURE_HISTORY_VISIBLE=1` leaves the windows in screen
-/// captures, so a real-app run can film them. Debug builds only.
-fn shows_in_captures() -> bool {
-    cfg!(debug_assertions)
-        && std::env::var("CAP_GPUI_CAPTURE_HISTORY_VISIBLE").is_ok_and(|value| value == "1")
 }
 
 pub fn open(cx: &mut App) {
