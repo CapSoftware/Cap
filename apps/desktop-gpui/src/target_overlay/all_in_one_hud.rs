@@ -21,6 +21,7 @@ pub(super) struct Hud {
     before_fullscreen: Option<AreaRect>,
     closing_menu: Option<(crate::ui::MenuState, Instant)>,
     handed_off: bool,
+    area: Option<AreaRect>,
 }
 
 fn mode_id(mode: HudMode) -> &'static str {
@@ -143,6 +144,19 @@ impl OverlayWindow {
             )
             .children(bars.iter().map(|&b| bar(b, 1.).bg(gpui::white())));
         region.children(AreaHandle::ALL.into_iter().map(area_handle_zone))
+    }
+
+    /// Whether `point` is on the HUD as last drawn: the picker shows the arrow
+    /// there instead of its crosshair.
+    #[allow(dead_code)]
+    pub(super) fn over_all_in_one_hud(&self, point: (f32, f32), cx: &App) -> bool {
+        self.all_in_one_shown(cx)
+            && self.hud.area.is_some_and(|area| {
+                point.0 >= area.x
+                    && point.0 < area.right()
+                    && point.1 >= area.y
+                    && point.1 < area.bottom()
+            })
     }
 
     pub(super) fn all_in_one_shown(&self, cx: &App) -> bool {
@@ -453,6 +467,7 @@ impl OverlayWindow {
             }
             None => false,
         };
+        self.hud.area = None;
         if drawing || self.hud.handed_off {
             self.hud.edit = None;
             self.hud.ratio_menu = None;
@@ -469,6 +484,12 @@ impl OverlayWindow {
             (HUD_WIDTH, PILL_HEIGHT)
         };
         let (x, y) = all_in_one::hud_position(shown, size, work, self.display_size);
+        self.hud.area = Some(AreaRect {
+            x,
+            y,
+            width: size.0,
+            height: size.1,
+        });
         Some(
             div()
                 .absolute()
