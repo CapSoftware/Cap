@@ -1160,6 +1160,10 @@ pub struct PinView {
     /// What the native window was last told about click-through.
     click_through: bool,
     lock_poll: Option<Task<()>>,
+    /// Follows the pointer while the pin is not the key window, where gpui
+    /// reports no hover.
+    hover_poll: Option<Task<()>>,
+    hover_polling: bool,
     /// Hover controls, 0 hidden to 1 shown.
     chrome: crate::motion::Tween,
     /// The locked-hover dim, 1 normal to 0.2 under the pointer.
@@ -1199,6 +1203,22 @@ impl PinView {
             cx.notify();
         })
         .detach();
+        // Another app being clicked leaves the pin unfocused, and gpui then
+        // reports no hover: the pin follows the pointer itself until it is
+        // the key window again.
+        cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            if window.is_window_active() {
+                let inside = pointer_inside(window);
+                if !this.locked && inside != this.hovered {
+                    this.hovered = inside;
+                    this.sync_transitions(cx);
+                    cx.notify();
+                }
+            } else {
+                this.follow_pointer_while_inactive(window, cx);
+            }
+        })
+        .detach();
         let mut view = Self {
             id,
             png,
@@ -1224,6 +1244,8 @@ impl PinView {
             dim_armed: false,
             click_through: false,
             lock_poll: None,
+            hover_poll: None,
+            hover_polling: false,
             chrome: crate::motion::Tween::at(0.),
             locked_dim: crate::motion::Tween::at(1.),
             scale: appear_tween(curves::APPEAR_FROM_SCALE, curves::APPEAR_SCALE),
@@ -1556,11 +1578,44 @@ impl PinView {
             // lock button leaves the pointer on the pin: show the controls
             // without waiting for it to leave and come back.
             self.hovered = pointer_on_pin;
+            self.follow_pointer_while_inactive(window, cx);
         }
         self.sync_transitions(cx);
         cx.defer(move |cx| mark_locked(id, locked, cx));
         tracing::info!(id, locked, "pin lock changed");
         cx.notify();
+    }
+
+    fn follow_pointer_while_inactive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hover_polling || self.locked || self.closing || window.is_window_active() {
+            return;
+        }
+        self.hover_polling = true;
+        self.hover_poll = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LOCK_POLL).await;
+                let polling = this
+                    .update_in(cx, |this, window, cx| this.poll_hover(window, cx))
+                    .unwrap_or(false);
+                if !polling {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn poll_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.locked || self.closing || window.is_window_active() {
+            self.hover_polling = false;
+            return false;
+        }
+        let inside = pointer_inside(window);
+        if inside != self.hovered {
+            self.hovered = inside;
+            self.sync_transitions(cx);
+            cx.notify();
+        }
+        true
     }
 
     /// A locked pin under the pointer fades and lets clicks through, except
