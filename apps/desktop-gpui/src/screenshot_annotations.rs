@@ -5786,6 +5786,60 @@ mod tests {
         assert!(geometry_changed(&before, &after));
     }
 
+    /// At the default window width (990 pt for a 600 x 300 capture) the
+    /// toolbar keeps the current tool's controls in view, ahead of More,
+    /// Save as and Done: colour, thickness and style for the Arrow tool.
+    /// Windows gives that width to its caption buttons instead.
+    #[cfg(not(target_os = "windows"))]
+    #[gpui::test]
+    fn the_toolbar_shows_the_tool_controls_at_the_default_width(cx: &mut gpui::TestAppContext) {
+        use crate::screenshot_tools::Control;
+        use gpui::{AppContext as _, Render, size};
+
+        struct Shell(Entity<ScreenshotEditorWindow>, tempfile::TempDir);
+
+        impl Render for Shell {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path().to_path_buf();
+        let (shell, cx) = cx.add_window_view(move |window, cx| {
+            let editor = cx.new(|cx| ScreenshotEditorWindow::new(path.clone(), window, cx));
+            Shell(editor, project)
+        });
+        cx.simulate_resize(size(px(990.), px(503.)));
+        let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+        editor.update(cx, |editor, cx| {
+            editor.ready = true;
+            editor.select_tool(Tool::Arrow, cx);
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+
+        editor.read_with(cx, |editor, _| {
+            let more = editor
+                .anchor(crate::screenshot_editor::Anchor::More)
+                .get()
+                .expect("More is laid out");
+            for control in [Control::Color, Control::Size, Control::ArrowStyle] {
+                let bounds = editor.annotation_state.tool_anchors[&control]
+                    .get()
+                    .unwrap_or_else(|| panic!("{control:?} is laid out"));
+                assert!(
+                    bounds.right() <= more.left(),
+                    "{control:?} ends at {:?}, past More at {:?}",
+                    bounds.right(),
+                    more.left()
+                );
+            }
+        });
+    }
+
     #[cfg(target_os = "linux")]
     mod history_interruption {
         use super::*;

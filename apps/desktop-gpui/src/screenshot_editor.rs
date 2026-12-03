@@ -560,16 +560,6 @@ impl Popover {
         }
     }
 
-    fn icon(self) -> &'static str {
-        match self {
-            Self::Background => "icons/image.svg",
-            Self::Padding => "icons/padding.svg",
-            Self::Rounding => "icons/corners.svg",
-            Self::Shadow => "icons/shadow.svg",
-            Self::Border => "icons/square.svg",
-        }
-    }
-
     fn tooltip(self) -> &'static str {
         match self {
             Self::Background => tr::screenshot_editor::style::background(),
@@ -577,23 +567,6 @@ impl Popover {
             Self::Rounding => tr::screenshot_editor::style::corner_rounding(),
             Self::Shadow => tr::screenshot_editor::style::shadow(),
             Self::Border => tr::screenshot_editor::style::border(),
-        }
-    }
-
-    fn keys(self) -> &'static [&'static str] {
-        match self {
-            Self::Background => &["B"],
-            Self::Padding | Self::Rounding | Self::Shadow | Self::Border => &[],
-        }
-    }
-
-    fn id(self) -> &'static str {
-        match self {
-            Self::Background => "screenshot-popover-background",
-            Self::Padding => "screenshot-popover-padding",
-            Self::Rounding => "screenshot-popover-rounding",
-            Self::Shadow => "screenshot-popover-shadow",
-            Self::Border => "screenshot-popover-border",
         }
     }
 }
@@ -2501,16 +2474,6 @@ impl ScreenshotEditorWindow {
 
     /// `KSelect.Value` (`AspectRatioSelect.tsx:78-88`) -- the trigger shows the
     /// bare ratio, not the option's name.
-    fn aspect_label(&self) -> &'static str {
-        match &self.project.aspect_ratio {
-            None => tr::screenshot_editor::aspect::auto(),
-            Some(cap_project::AspectRatio::Wide) => "16:9",
-            Some(cap_project::AspectRatio::Vertical) => "9:16",
-            Some(cap_project::AspectRatio::Square) => "1:1",
-            Some(cap_project::AspectRatio::Classic) => "4:3",
-            Some(cap_project::AspectRatio::Tall) => "3:4",
-        }
-    }
 
     fn aspect_menu_items(&self) -> Vec<ui::MenuItem> {
         Self::ASPECT_OPTIONS
@@ -2562,6 +2525,9 @@ impl ScreenshotEditorWindow {
             MenuKind::More => vec![
                 ui::MenuItem::new(tr::screenshot_editor::menu::open_folder(), false),
                 ui::MenuItem::new(tr::screenshot_editor::menu::delete(), false),
+                ui::MenuItem::new(tr::screenshot_editor::header::aspect_ratio(), false),
+                ui::MenuItem::new(tr::screenshot_editor::layers::title(), self.layers_panel_open),
+                ui::MenuItem::new(Popover::Border.tooltip(), self.active_popover == Some(Popover::Border)),
             ],
             MenuKind::CornerStyle => Self::CORNER_STYLES
                 .iter()
@@ -2586,6 +2552,13 @@ impl ScreenshotEditorWindow {
                 match index {
                     0 => crate::library::reveal_path(&self.bundle.join("original.png"), cx),
                     1 => self.delete_screenshot(window, cx),
+                    2 => self.toggle_menu(MenuKind::Aspect, Anchor::More, window, cx),
+                    3 => self.toggle_layers_panel(cx),
+                    4 => {
+                        // Opens under More, where Border now lives.
+                        self.anchor(Anchor::Border).set(self.anchor(Anchor::More).get());
+                        self.toggle_popover(Popover::Border, window, cx);
+                    }
                     _ => {}
                 }
                 cx.notify();
@@ -2834,27 +2807,11 @@ impl ScreenshotEditorWindow {
     /// `AnnotationTools.tsx:20-75`: the layers toggle, a divider, then the
     /// seven tool buttons.
     fn render_annotation_tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let layers_open = self.layers_panel_open;
-
         div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(4.))
-            .child(tool_button(
-                &theme,
-                "screenshot-layers-toggle",
-                "icons/layers.svg",
-                tr::screenshot_editor::layers::title(),
-                "",
-                layers_open,
-                cx.listener(|this, _, _window, cx| {
-                    cx.stop_propagation();
-                    this.toggle_layers_panel(cx);
-                }),
-            ))
-            .child(divider(&theme, 16.))
             .child(self.render_tool_group(cx))
             .children(self.render_tool_controls(cx))
     }
@@ -2865,34 +2822,15 @@ impl ScreenshotEditorWindow {
         let crop_enabled = self.image_size.is_some();
         let exporting = self.exporting;
 
+        // The reference's toolbar, left to right: Crop & Resize, Add
+        // screenshot, Add background, the tools and the current tool's
+        // controls. It flows from the left so the controls stay in view at
+        // the default window width; Cap's Layers and Border sit in More.
         let tools = div()
             .flex()
             .flex_row()
             .items_center()
-            .justify_center()
             .gap(px(8.))
-            .child(
-                self.anchored(
-                    Anchor::Aspect,
-                    ui::EditorButton::plain(&theme, "screenshot-aspect")
-                        .width(px(80.))
-                        .left_icon("icons/layout.svg")
-                        .icon_size(px(16.))
-                        .label(self.aspect_label())
-                        .right_icon("icons/chevron-down.svg")
-                        .right_icon_end(true)
-                        .pressed(
-                            self.menu
-                                .as_ref()
-                                .is_some_and(|(kind, _)| *kind == MenuKind::Aspect),
-                        )
-                        .tooltip(&theme, tr::screenshot_editor::header::aspect_ratio())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.toggle_menu(MenuKind::Aspect, Anchor::Aspect, window, cx);
-                        })),
-                ),
-            )
             .child(
                 ui::EditorButton::plain(&theme, "screenshot-crop")
                     .left_icon("icons/crop.svg")
@@ -2906,29 +2844,7 @@ impl ScreenshotEditorWindow {
                     })),
             )
             .children(self.render_canvas_header_buttons(cx))
-            .child(divider(&theme, 24.))
-            .child(self.render_annotation_tools(cx))
-            .child(divider(&theme, 24.))
-            .children(
-                [Popover::Border].map(|popover| {
-                    let button = ui::EditorButton::plain(&theme, popover.id())
-                        .left_icon(popover.icon())
-                        .icon_size(px(16.))
-                        .pressed(self.active_popover == Some(popover))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.toggle_popover(popover, window, cx);
-                        }));
-                    // The `kbd` prop rides the tooltip, which
-                    // `ui::EditorButton` does not carry, so the wrapper the
-                    // popover anchors against owns it instead.
-                    self.anchored(
-                        popover.anchor(),
-                        kbd_tooltip(&theme, popover.tooltip(), popover.keys(), button),
-                    )
-                    .into_any_element()
-                }),
-            );
+            .child(self.render_annotation_tools(cx));
         let tools = div()
             .id("screenshot-header-tools")
             .flex()
@@ -2937,7 +2853,7 @@ impl ScreenshotEditorWindow {
             .h(px(32.))
             .overflow_x_scroll()
             .when(cfg!(target_os = "windows"), |row| row.occlude())
-            .child(tools.flex_shrink_0().mx_auto());
+            .child(tools.flex_shrink_0());
 
         let header = div()
             .relative()
@@ -4667,44 +4583,6 @@ fn kbd_tooltip(
         .tooltip(move |_window, cx| ui::Tooltip::new(&theme, label).keys(keys).view(cx))
 }
 
-/// `AnnotationTools.tsx`'s `size-8 rounded-lg` button: `bg-blue-3 text-blue-11`
-/// when it is the active tool, a `hover:bg-gray-3` wash otherwise.
-fn tool_button(
-    theme: &Theme,
-    id: impl Into<gpui::ElementId>,
-    icon: &'static str,
-    label: &'static str,
-    shortcut: &'static str,
-    active: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let theme = *theme;
-    let label: gpui::SharedString = label.into();
-    let shortcut: gpui::SharedString = shortcut.into();
-    div()
-        .id(id.into())
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(32.))
-        .flex_shrink_0()
-        .rounded(px(8.))
-        .cursor_pointer()
-        .when(active, |this| this.bg(theme.blue_3))
-        .when(!active, |this| this.hover(|style| style.bg(theme.gray_3)))
-        .child(svg().path(icon).size(px(16.)).text_color(if active {
-            theme.blue_11
-        } else {
-            theme.gray_11
-        }))
-        .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
-        .tooltip(move |_window, cx| {
-            ui::Tooltip::new(&theme, label.clone())
-                .keys([shortcut.clone()])
-                .view(cx)
-        })
-        .on_click(on_click)
-}
 
 /// The transparent swatch's mini checkerboard -- four 16px quarters, which is
 /// what the CSS pattern reduces to at `size-8`.
