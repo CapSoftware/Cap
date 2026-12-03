@@ -1,8 +1,12 @@
 //! Space over a card: a larger look at the capture in a popover beside the
-//! card, pointing at it. Space again, a click on it, or the card going away
-//! closes it.
+//! card, pointing at it. It pops in with a slight overshoot and fades out
+//! quickly. Space again, Esc, a click on it or elsewhere, or the card going
+//! away closes it.
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     App, AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement, ObjectFit,
@@ -11,8 +15,13 @@ use gpui::{
     point, px, size,
 };
 
-use super::settings::Side;
+use super::{anim, settings::Side};
 use crate::platform;
+
+/// The reference's open: a fast rise that passes full and settles.
+const OPEN: anim::Bezier = anim::Bezier::new(0.31, 1.44, 0.13, 0.73);
+const OPEN_TIME: Duration = Duration::from_millis(290);
+const CLOSE_TIME: Duration = Duration::from_millis(75);
 
 pub const WIDTH: f32 = 386.;
 pub const HEIGHT: f32 = 276.;
@@ -45,14 +54,40 @@ pub struct PreviewView {
     /// The card's centre, from the top of this window, for the arrow.
     arrow_y: f32,
     on_close: Box<dyn Fn(&mut App)>,
+    shown_at: Instant,
+    closing: Option<Instant>,
     /// Drawn empty for a Wayland screenshot, before the window closes.
     pub empty: bool,
 }
 
+impl PreviewView {
+    /// How opaque it is at `now`, and whether that is still changing.
+    fn level(&self, now: Instant) -> (f32, bool) {
+        match self.closing {
+            Some(since) => {
+                let p = anim::progress(since, now, CLOSE_TIME);
+                (1. - anim::EASE_OUT.at(p), p < 1.)
+            }
+            None => {
+                let p = anim::progress(self.shown_at, now, OPEN_TIME);
+                (OPEN.at(p).clamp(0., 1.), p < 1.)
+            }
+        }
+    }
+}
+
 impl Render for PreviewView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.empty {
             return div().id("screenshot-card-preview").size_full();
+        }
+        let (level, moving) = if cx.reduce_motion() {
+            (if self.closing.is_some() { 0. } else { 1. }, false)
+        } else {
+            self.level(Instant::now())
+        };
+        if moving {
+            window.request_animation_frame();
         }
         let arrow_top = (self.arrow_y - ARROW).clamp(RADIUS, HEIGHT - RADIUS - ARROW * 2.);
         let arrow = div()
@@ -102,6 +137,7 @@ impl Render for PreviewView {
             .size_full()
             .relative()
             .cursor_pointer()
+            .opacity(level)
             .child(panel)
             .child(arrow)
             .on_click(cx.listener(|this, _, _, cx| (this.on_close)(cx)))
@@ -140,6 +176,8 @@ pub fn open(
                     side,
                     arrow_y,
                     on_close: Box::new(on_close),
+                    shown_at: Instant::now(),
+                    closing: None,
                     empty: false,
                 })
             },
@@ -163,6 +201,26 @@ pub fn open(
         .flatten();
     crate::app_windows::remove_popup_window_chrome(native, cx);
     Some(handle)
+}
+
+/// Fades it out, then closes it.
+pub fn fade_close(handle: WindowHandle<PreviewView>, cx: &mut App) {
+    let fading = handle
+        .update(cx, |view, _, cx| {
+            if view.closing.is_none() {
+                view.closing = Some(Instant::now());
+                cx.notify();
+            }
+        })
+        .is_ok();
+    if !fading {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(CLOSE_TIME).await;
+        cx.update(|cx| close(handle, cx));
+    })
+    .detach();
 }
 
 pub fn close(handle: WindowHandle<PreviewView>, cx: &mut App) {

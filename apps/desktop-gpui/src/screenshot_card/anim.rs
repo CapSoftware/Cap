@@ -108,6 +108,22 @@ pub fn spring(elapsed: Duration, omega: f32) -> f32 {
 /// The drag dim's spring, fitted at ω 33.7 (ζ ≈ 1).
 pub const DRAG_SPRING_OMEGA: f32 = 33.7;
 
+/// Cards dropping into the slot a card left: an underdamped spring that
+/// passes its rest by about 2.5 % before settling.
+pub const DROP_OMEGA: f32 = 18.5;
+pub const DROP_ZETA: f32 = 0.77;
+/// By then the drop is within a fraction of a point of its rest.
+pub const DROP_SETTLE: Duration = Duration::from_millis(600);
+
+/// How much of a spring's starting displacement is left after `elapsed`:
+/// 1 at the start, 0 at rest, below 0 while it overshoots.
+pub fn damped(elapsed: Duration, omega: f32, zeta: f32) -> f32 {
+    let t = elapsed.as_secs_f32();
+    let damped_omega = omega * (1. - zeta * zeta).sqrt();
+    (-zeta * omega * t).exp()
+        * ((damped_omega * t).cos() + zeta * omega / damped_omega * (damped_omega * t).sin())
+}
+
 /// The newest card's outline: in, held, then a slow fade. Zero once done.
 pub fn outline(elapsed: Duration) -> f32 {
     if elapsed < OUTLINE_IN {
@@ -177,6 +193,15 @@ impl Toggle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_drop_overshoots_about_two_and_a_half_percent_then_settles() {
+        let at = |ms: u64| damped(Duration::from_millis(ms), DROP_OMEGA, DROP_ZETA);
+        assert_eq!(at(0), 1.);
+        let lowest = (0..600).map(at).fold(f32::MAX, f32::min);
+        assert!((-0.03..=-0.02).contains(&lowest), "{lowest}");
+        assert!(at(DROP_SETTLE.as_millis() as u64).abs() < 0.005);
+    }
 
     #[test]
     fn named_curves_hit_known_points() {
