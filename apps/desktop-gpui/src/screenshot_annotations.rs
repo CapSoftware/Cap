@@ -266,13 +266,38 @@ fn base_size(
 ///
 /// `frame` is the rendered frame's size, `image` the original PNG's. `padding`
 /// is the config's 0..100 slider, not a pixel count.
+/// A background's padding: the amount, and whether it is even (the same
+/// margin on every side) or proportional to each side. A bare number is
+/// proportional, as projects saved before even padding are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Padding {
+    pub amount: f64,
+    pub even: bool,
+}
+
+impl Padding {
+    pub fn of(background: &cap_project::BackgroundConfiguration) -> Self {
+        Self {
+            amount: background.padding,
+            even: background.padding_mode == cap_project::PaddingMode::Even,
+        }
+    }
+}
+
+impl From<f64> for Padding {
+    fn from(amount: f64) -> Self {
+        Self { amount, even: false }
+    }
+}
+
 pub fn calculate_image_transform(
     frame: (f64, f64),
     image: (f64, f64),
-    padding: f64,
+    padding: impl Into<Padding>,
     crop: Option<&Crop>,
     aspect: Option<&AspectRatio>,
 ) -> ImageTransform {
+    let padding = padding.into();
     let crop_width = crop.map_or(image.0, |crop| crop.size.x as f64);
     let crop_height = crop.map_or(image.1, |crop| crop.size.y as f64);
 
@@ -282,6 +307,16 @@ pub fn calculate_image_transform(
             size: (frame.0.max(0.), frame.1.max(0.)),
         };
     }
+
+    let even_ratio = if padding.amount.is_finite() {
+        padding.amount.clamp(0., 100.) / 100.
+    } else {
+        0.
+    };
+    if padding.even && even_ratio > 0. {
+        return even_image_transform(frame, (crop_width, crop_height), aspect, even_ratio);
+    }
+    let padding = padding.amount;
 
     let cropped_aspect = crop_width / crop_height;
     let output_aspect = frame.0 / frame.1;
@@ -336,12 +371,51 @@ pub fn calculate_image_transform(
     }
 }
 
+/// The renderer's even-padding layout (`even_base_size` and
+/// `even_display_offset` in cap-rendering): centred, the same margin on every
+/// side, never stretched.
+fn even_image_transform(
+    frame: (f64, f64),
+    crop: (f64, f64),
+    aspect: Option<&AspectRatio>,
+    ratio: f64,
+) -> ImageTransform {
+    let size = match aspect {
+        None => {
+            let margin = crop.0.min(crop.1) * ratio;
+            let base = (
+                f64::from(((crop.0 + 2. * margin) as u32).saturating_add(1) & !1),
+                f64::from(((crop.1 + 2. * margin) as u32).saturating_add(1) & !1),
+            );
+            let scale = (frame.0 / base.0.max(1.))
+                .min(frame.1 / base.1.max(1.))
+                .min(frame.0 / crop.0.max(1.))
+                .min(frame.1 / crop.1.max(1.));
+            (crop.0 * scale, crop.1 * scale)
+        }
+        Some(_) => {
+            let margin = frame.0.min(frame.1) * ratio / (1. + 2. * ratio);
+            let available = ((frame.0 - 2. * margin).max(1.), (frame.1 - 2. * margin).max(1.));
+            let cropped_aspect = crop.0 / crop.1;
+            if cropped_aspect <= available.0 / available.1 {
+                (available.1 * cropped_aspect, available.1)
+            } else {
+                (available.0, available.0 / cropped_aspect)
+            }
+        }
+    };
+    ImageTransform {
+        offset: ((frame.0 - size.0) / 2., (frame.1 - size.1) / 2.),
+        size,
+    }
+}
+
 /// `getImageRect` (`layout.ts:150-180`): the transform as a rectangle, with the
 /// whole frame as the fallback when the image's size is not known yet.
 pub fn image_rect(
     frame: (f64, f64),
     image: Option<(f64, f64)>,
-    padding: f64,
+    padding: impl Into<Padding>,
     crop: Option<&Crop>,
     aspect: Option<&AspectRatio>,
 ) -> Rect {
@@ -1400,7 +1474,7 @@ impl ScreenshotEditorWindow {
             (self.frame_size.0 as f64, self.frame_size.1 as f64),
             self.image_size
                 .map(|(width, height)| (width as f64, height as f64)),
-            self.project.background.padding,
+            Padding::of(&self.project.background),
             self.project.background.crop.as_ref(),
             self.project.aspect_ratio.as_ref(),
         )
@@ -4105,6 +4179,48 @@ fn mask_region(mask: &Annotation, rect: Rect, frame: (u32, u32)) -> Option<(u32,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn even_padding_places_the_image_where_the_renderer_draws_it() {
+        use cap_project::{BackgroundConfiguration, PaddingMode, ProjectConfiguration, XY};
+        use cap_rendering::{ProjectUniforms, RenderOptions};
+        for aspect in [None, Some(AspectRatio::Wide), Some(AspectRatio::Square)] {
+            for (width, height, padding) in [(600, 300, 29.34), (1440, 900, 12.), (300, 800, 40.)] {
+                let mut project = ProjectConfiguration::default();
+                project.background = BackgroundConfiguration {
+                    padding,
+                    padding_mode: PaddingMode::Even,
+                    ..project.background
+                };
+                project.aspect_ratio = aspect.clone();
+                let options = RenderOptions {
+                    camera_size: None,
+                    screen_size: XY::new(width, height),
+                    preserve_screen_alpha: true,
+                };
+                let (base_w, base_h) = ProjectUniforms::get_base_size(&options, &project);
+                let base = XY::new(base_w, base_h);
+                let (frame_w, frame_h) = ProjectUniforms::get_output_size(&options, &project, base);
+                let offset = ProjectUniforms::display_offset(&options, &project, base).coord;
+                let size = ProjectUniforms::display_size(&options, &project, base).coord;
+                let ours = calculate_image_transform(
+                    (f64::from(frame_w), f64::from(frame_h)),
+                    (f64::from(width), f64::from(height)),
+                    Padding::of(&project.background),
+                    None,
+                    aspect.as_ref(),
+                );
+                for (got, want) in [
+                    (ours.offset.0, offset.x),
+                    (ours.offset.1, offset.y),
+                    (ours.size.0, size.x),
+                    (ours.size.1, size.y),
+                ] {
+                    assert!((got - want).abs() < 0.51, "{aspect:?} {width}x{height} {padding}: {got} vs {want}");
+                }
+            }
+        }
+    }
 
     fn transform(
         frame: (f64, f64),

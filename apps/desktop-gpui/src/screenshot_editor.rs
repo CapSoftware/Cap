@@ -1217,7 +1217,7 @@ impl ScreenshotEditorWindow {
         let current = annotations::calculate_image_transform(
             (frame_size.0 as f64, frame_size.1 as f64),
             (image_size.0 as f64, image_size.1 as f64),
-            self.project.background.padding,
+            annotations::Padding::of(&self.project.background),
             self.project.background.crop.as_ref(),
             self.project.aspect_ratio.as_ref(),
         );
@@ -3945,7 +3945,7 @@ impl ScreenshotEditorWindow {
             (self.frame_size.0 as f64, self.frame_size.1 as f64),
             self.image_size
                 .map(|(width, height)| (width as f64, height as f64)),
-            self.project.background.padding,
+            annotations::Padding::of(&self.project.background),
             self.project.background.crop.as_ref(),
             self.project.aspect_ratio.as_ref(),
         );

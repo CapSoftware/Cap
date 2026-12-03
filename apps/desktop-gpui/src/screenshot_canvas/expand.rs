@@ -84,7 +84,7 @@ impl ScreenshotEditorWindow {
         let rect = annotations::image_rect(
             (f64::from(self.frame_size.0), f64::from(self.frame_size.1)),
             Some((f64::from(image_size.0), f64::from(image_size.1))),
-            self.project.background.padding,
+            annotations::Padding::of(&self.project.background),
             self.project.background.crop.as_ref(),
             self.project.aspect_ratio.as_ref(),
         );

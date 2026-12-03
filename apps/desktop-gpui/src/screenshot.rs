@@ -192,6 +192,7 @@ async fn capture_and_write(target: ScreenCaptureTarget) -> anyhow::Result<PathBu
         alpha: 0,
     };
     config.background.shadow = 0.0;
+    crate::screenshot_canvas::background::apply_default_preset(&mut config);
     config
         .write(&bundle)
         .map_err(|e| anyhow!("saving screenshot project config: {e}"))?;

@@ -83,7 +83,7 @@ pub fn frame_layout(
     let transform = annotations::calculate_image_transform(
         (f64::from(frame_w), f64::from(frame_h)),
         (f64::from(image_size.0), f64::from(image_size.1)),
-        project.background.padding,
+        annotations::Padding::of(&project.background),
         project.background.crop.as_ref(),
         project.aspect_ratio.as_ref(),
     );
@@ -143,6 +143,30 @@ impl ScreenshotEditorWindow {
         background.notch = None;
         background.display_position = None;
         config.aspect_ratio = None;
+        // The annotations sit in the padded frame; move them into the
+        // background-free one so they land on the same pixels.
+        if let Some(image_size) = self.image_size {
+            if let Some(position) = self.project.background.display_position.as_ref() {
+                let delta = (
+                    (position.x.clamp(0., 1.) - 0.5) * f64::from(self.frame_size.0),
+                    (position.y.clamp(0., 1.) - 0.5) * f64::from(self.frame_size.1),
+                );
+                for annotation in &mut config.annotations {
+                    annotation.x -= delta.0;
+                    annotation.y -= delta.1;
+                }
+            }
+            let (_, from) = frame_layout(image_size, &self.project);
+            let (_, to) = frame_layout(image_size, &config);
+            let map = Affine::translate(to.offset.0, to.offset.1)
+                .after(&Affine::scale(
+                    to.size.0 / from.size.0.max(f64::EPSILON),
+                    to.size.1 / from.size.1.max(f64::EPSILON),
+                ))
+                .after(&Affine::translate(-from.offset.0, -from.offset.1));
+            remap_annotations(&mut config.annotations, &map);
+        }
+        let started = state_key(&self.project);
         let bundle = self.bundle.clone();
         self.canvas.output.busy = true;
         cx.notify();
@@ -161,6 +185,15 @@ impl ScreenshotEditorWindow {
             };
             this.update_in(cx, |this, window, cx| {
                 this.canvas.output.busy = false;
+                // Edits made while it rendered are not in the image: keep them
+                // and drop this result rather than clearing them.
+                if let Ok(name) = &written
+                    && state_key(&this.project) != started
+                {
+                    let _ = std::fs::remove_file(this.bundle.join(name));
+                    cx.notify();
+                    return;
+                }
                 match written {
                     Ok(name) => {
                         let next = CanvasEdit {
@@ -335,7 +368,7 @@ impl ScreenshotEditorWindow {
                 let frame_transform = annotations::calculate_image_transform(
                     (f64::from(self.frame_size.0), f64::from(self.frame_size.1)),
                     old_size,
-                    self.project.background.padding,
+                    annotations::Padding::of(&self.project.background),
                     crop.as_ref(),
                     self.project.aspect_ratio.as_ref(),
                 );

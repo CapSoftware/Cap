@@ -628,27 +628,32 @@ impl ScreenshotEditorWindow {
         else {
             return;
         };
-        let value = input
+        let typed = input
             .read(cx)
             .text()
             .trim()
             .parse::<f64>()
             .ok()
-            .filter(|value| value.is_finite() && *value >= 1.)
-            .map(|value| (value.round() as u32).min(model::MAX_CANVAS));
+            .filter(|value| value.is_finite() && *value > 0.);
+        let percent = mode.size_percent
+            && matches!(field, SizeField::ImageWidth | SizeField::ImageHeight);
+        let value = typed
+            .filter(|value| percent || *value >= 1.)
+            .map(|value| if percent { value.min(f64::from(model::MAX_CANVAS)) } else { value });
         if let Some(value) = value {
+            let whole = (value.round() as u32).clamp(1, model::MAX_CANVAS);
             mode.touched = true;
             match field {
                 SizeField::CropWidth | SizeField::CropHeight => {
                     let (mut w, mut h) = (mode.rect.width, mode.rect.height);
                     let ratio = mode.ratio.value(mode.composed_size);
                     if field == SizeField::CropWidth {
-                        w = value;
+                        w = whole;
                         if let Some(ratio) = ratio {
                             h = ((f64::from(w) / ratio).round() as u32).max(1);
                         }
                     } else {
-                        h = value;
+                        h = whole;
                         if let Some(ratio) = ratio {
                             w = ((f64::from(h) * ratio).round() as u32).max(1);
                         }
@@ -661,10 +666,10 @@ impl ScreenshotEditorWindow {
                 SizeField::ImageWidth | SizeField::ImageHeight => {
                     let width = field == SizeField::ImageWidth;
                     let base = if width { mode.rect.width } else { mode.rect.height };
-                    let pixels = if mode.size_percent {
-                        ((f64::from(base) * f64::from(value) / 100.).round() as u32).clamp(1, model::MAX_CANVAS)
+                    let pixels = if percent {
+                        ((f64::from(base) * value / 100.).round() as u32).clamp(1, model::MAX_CANVAS)
                     } else {
-                        value
+                        whole
                     };
                     let (out_w, out_h) = mode.output_size();
                     mode.resize = Some(match (mode.size_locked, width) {
