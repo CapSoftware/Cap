@@ -40,19 +40,27 @@ pub mod settings;
 mod tests;
 mod tint;
 #[cfg(target_os = "windows")]
+mod shadow_windows;
+#[cfg(target_os = "windows")]
 mod win;
+
+#[cfg(target_os = "macos")]
+use mac::ShadowWindow;
+#[cfg(target_os = "windows")]
+use shadow_windows::ShadowWindow;
 
 /// Pins float, move and resize their own windows, which Wayland does not
 /// allow and the Linux build has not been proven on, so they are macOS and
 /// Windows only. Everywhere else the entry points are hidden.
 pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
-/// Dragging an image out into another app is an AppKit drag session.
+/// Dragging an image out into another app: an AppKit drag session on macOS,
+/// an OLE drag on Windows.
 const DRAG_OUT_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
 
-/// Only AppKit draws a shadow for a borderless window; the option is hidden
-/// elsewhere.
-pub const SHADOW_SUPPORTED: bool = cfg!(target_os = "macos");
+/// The shadow is a click-through window under the pin, on macOS and Windows;
+/// the option is hidden elsewhere.
+pub const SHADOW_SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 pub const PIN_LAST_HOTKEY: &str = "pinLastScreenshot";
 pub const TOGGLE_PINS_HOTKEY: &str = "togglePinsVisibility";
@@ -833,9 +841,9 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
                     shadow: view.settings.shadow && !cfg!(target_os = "macos"),
                 },
             );
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             {
-                view.shadow_window = mac::ShadowWindow::attach(window);
+                view.shadow_window = ShadowWindow::attach(window);
             }
             let _ = cx;
             platform::native_window(window)
@@ -1274,8 +1282,8 @@ pub struct PinView {
     alpha: crate::motion::Tween,
     closing: bool,
     driver: crate::motion::Driver,
-    #[cfg(target_os = "macos")]
-    shadow_window: Option<mac::ShadowWindow>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    shadow_window: Option<ShadowWindow>,
     /// What the last frame had room for.
     controls_fit: ControlsFit,
     /// The image, averaged, for the controls' tint; `None` until it is read.
@@ -1354,7 +1362,7 @@ impl PinView {
             alpha: appear_tween(0., curves::APPEAR_ALPHA),
             closing: false,
             driver: crate::motion::Driver::default(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             shadow_window: None,
             controls_fit: controls_fit((
                 f32::from(frame.size.width),
@@ -2266,7 +2274,7 @@ impl Render for PinView {
         let dim = crate::motion::frame_value(&mut self.locked_dim, cx);
         let scale = crate::motion::frame_value(&mut self.scale, cx);
         let alpha = crate::motion::frame_value(&mut self.alpha, cx);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(shadow) = &mut self.shadow_window {
             let radius = if self.settings.rounded_corners {
                 f64::from(CORNER_RADIUS)
