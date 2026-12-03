@@ -5082,7 +5082,6 @@ keep_one_month = "1 mois"
 
 [scrolling_capture]
 menu = "Capture défilante"
-drag_prompt = "Faites glisser pour capturer la partie défilante de l'écran."
 scroll_slowly = "Faites défiler lentement le contenu vers le bas"
 move_cursor_here = "Placez le pointeur ici pour commencer à défiler"
 slow_down = "Plus lentement, s'il vous plaît..."

@@ -4234,19 +4234,14 @@ impl OverlayWindow {
             self.show_picker_cursor(cx);
             root = root.children(self.render_capture_aids(window, cx));
         }
-        if crop.is_none() && !interacting && (scrolling || !shot) {
-            root = if scrolling {
-                root.child(crate::scrolling_capture::picker_prompt())
-            } else {
-                root.child(self.render_selection_hint(hint_started, window, cx))
-            };
+        if crop.is_none() && !interacting && !scrolling && !shot {
+            root = root.child(self.render_selection_hint(hint_started, window, cx));
         }
         if scrolling {
             if let Some(shown) = shown.filter(|_| !interacting) {
                 root = root.child(crate::scrolling_capture::picker_controls(
                     (shown.x, shown.y, shown.width, shown.height),
                     self.display_size,
-                    self.display_id.clone(),
                     cx.listener(|this, _, window, cx| this.start_recording(window, cx)),
                 ));
             }

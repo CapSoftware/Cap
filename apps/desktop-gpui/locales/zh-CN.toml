@@ -5082,7 +5082,6 @@ keep_one_month = "1 个月"
 
 [scrolling_capture]
 menu = "滚动截图"
-drag_prompt = "拖动以截取屏幕上滚动的部分。"
 scroll_slowly = "请缓慢向下滚动内容"
 move_cursor_here = "将指针移到这里以开始滚动"
 slow_down = "请慢一点..."
