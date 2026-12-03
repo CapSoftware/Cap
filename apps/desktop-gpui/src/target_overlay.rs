@@ -3899,9 +3899,19 @@ impl OverlayWindow {
                     )
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                         this.area_hover_at(event.position, window, cx);
+                        if this.drag.is_some() && event.pressed_button != Some(MouseButton::Left) {
+                            this.area_mouse_up(event.position, snap_off(&event.modifiers), cx);
+                            return;
+                        }
                         this.area_mouse_move(event.position, snap_off(&event.modifiers), cx);
                     }))
                     .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseUpEvent, _window, cx| {
+                            this.area_mouse_up(event.position, snap_off(&event.modifiers), cx);
+                        }),
+                    )
+                    .on_mouse_up_out(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseUpEvent, _window, cx| {
                             this.area_mouse_up(event.position, snap_off(&event.modifiers), cx);
