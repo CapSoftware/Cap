@@ -44,6 +44,10 @@ type CommentWithAuthor = typeof commentsSchema.$inferSelect & {
 	authorImage: ImageUpload.ImageUrl | null;
 };
 
+type VideoSourceWithHlsMaster = VideoData["source"] & {
+	hlsMasterKey?: unknown;
+};
+
 // Code-split the two players: a given share page only ever renders one of
 // them (the source type is fixed per video), and the HLS player carries
 // hls.js, which MP4 (instant) recordings never need. SSR still renders the
@@ -379,6 +383,13 @@ export const ShareVideo = forwardRef<
 		const isMp4Source =
 			data.source.type === "desktopMP4" || data.source.type === "webMP4";
 		const isSegmentsSource = data.source.type === "desktopSegments";
+		const hlsMasterKey = (data.source as VideoSourceWithHlsMaster | undefined)
+			?.hlsMasterKey;
+		const useLadderHls =
+			!isSegmentsSource &&
+			typeof hlsMasterKey === "string" &&
+			hlsMasterKey.length > 0;
+		const useProgressiveMp4Player = isMp4Source && !useLadderHls;
 		const isOverShareLimit = data.ownerIsOverShareLimit === true;
 		const isOverDurationLimit = data.ownerIsOverDurationLimit === true;
 		const isPlaybackPending = data.playbackPending === true;
@@ -530,6 +541,8 @@ export const ShareVideo = forwardRef<
 					: "&requireComplete=1"
 				: "";
 			videoSrc = `/api/playlist?userId=${data.owner.id}&videoId=${data.id}&videoType=segments-master${stoppedMode}`;
+		} else if (useLadderHls) {
+			videoSrc = `/api/playlist?userId=${data.owner.id}&videoId=${data.id}&videoType=ladder-master`;
 		} else if (isMp4Source) {
 			videoSrc = `/api/playlist?userId=${data.owner.id}&videoId=${data.id}&videoType=mp4`;
 			enableCrossOrigin = true;
@@ -595,7 +608,7 @@ export const ShareVideo = forwardRef<
 							}}
 							className="h-full"
 						/>
-					) : isMp4Source ? (
+					) : useProgressiveMp4Player ? (
 						<CapVideoPlayer
 							videoId={data.id}
 							mediaPlayerClassName={clsx(
