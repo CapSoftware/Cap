@@ -270,45 +270,165 @@ pub fn prime_shutter() {
     let until = now + PRIMED_FOR;
     let spawned = std::thread::Builder::new()
         .name("shutter-output".into())
-        .spawn(move || {
-            // The output, its sink and the decoded sound are all ready before
-            // the capture, so playing is only handing over samples.
-            let ready = crate::app_sounds::open_output()
-                .map_err(anyhow::Error::from)
-                .and_then(|(stream, handle)| {
-                    let sink = rodio::Sink::try_new(&handle)?;
-                    Ok((stream, sink, clip(expected)?))
-                });
-            let (_stream, sink, prepared) = match ready {
-                Ok(ready) => ready,
-                Err(error) => {
-                    tracing::warn!(%error, "could not open the shutter's output");
-                    return;
-                }
-            };
-            tracing::info!(shutter = ?expected, "shutter output primed");
-            // Released or expired pickers drop the sender and end the wait.
-            let Ok(sound) =
-                waiting.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
-            else {
-                return;
-            };
-            let clip = if sound == expected {
-                Ok(prepared)
-            } else {
-                clip(sound)
-            };
-            match clip {
-                Ok(clip) => {
-                    tracing::info!(?sound, "shutter plays through the primed output");
-                    play_clip(&sink, clip);
-                }
-                Err(error) => tracing::warn!(?sound, %error, "shutter sound unavailable"),
-            }
-        });
+        .spawn(move || primed_output(expected, waiting, until));
     match spawned {
         Ok(_) => *primed = Some(Primed { play, until }),
         Err(error) => tracing::warn!(%error, "could not open the shutter's output"),
+    }
+}
+
+/// Waits for the shutter on an output that is already running, with the
+/// expected sound decoded, so playing is only starting samples.
+fn primed_output(
+    expected: ShutterSound,
+    waiting: std::sync::mpsc::Receiver<ShutterSound>,
+    until: std::time::Instant,
+) {
+    let wait = || waiting.recv_timeout(until.saturating_duration_since(std::time::Instant::now()));
+
+    // AVAudioEngine starts a scheduled buffer within the device's own
+    // latency; rodio's output took over 100 ms longer.
+    #[cfg(target_os = "macos")]
+    match clip(expected)
+        .map_err(|error| error.to_string())
+        .and_then(|clip| native::Output::prepare(&clip))
+    {
+        Ok(mut output) => {
+            tracing::info!(shutter = ?expected, "shutter output primed");
+            // Released or expired pickers drop the sender and end the wait.
+            let Ok(sound) = wait() else {
+                return;
+            };
+            if sound == expected {
+                tracing::info!(?sound, "shutter plays through the primed output");
+                if let Err(error) = output.play() {
+                    tracing::warn!(?sound, %error, "shutter sound unavailable");
+                }
+            } else {
+                drop(output);
+                play(sound);
+            }
+            return;
+        }
+        Err(error) => tracing::warn!(%error, "native shutter output unavailable"),
+    }
+
+    let ready = crate::app_sounds::open_output()
+        .map_err(anyhow::Error::from)
+        .and_then(|(stream, handle)| {
+            let sink = rodio::Sink::try_new(&handle)?;
+            Ok((stream, sink, clip(expected)?))
+        });
+    let (_stream, sink, prepared) = match ready {
+        Ok(ready) => ready,
+        Err(error) => {
+            tracing::warn!(%error, "could not open the shutter's output");
+            return;
+        }
+    };
+    tracing::info!(shutter = ?expected, "shutter output primed");
+    // Released or expired pickers drop the sender and end the wait.
+    let Ok(sound) = wait() else {
+        return;
+    };
+    let clip = if sound == expected {
+        Ok(prepared)
+    } else {
+        clip(sound)
+    };
+    match clip {
+        Ok(clip) => {
+            tracing::info!(?sound, "shutter plays through the primed output");
+            play_clip(&sink, clip);
+        }
+        Err(error) => tracing::warn!(?sound, %error, "shutter sound unavailable"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod native {
+    use cidre::{av, objc};
+
+    /// A running engine with the shutter already in a buffer.
+    pub struct Output {
+        engine: cidre::arc::R<av::AudioEngine>,
+        player: cidre::arc::R<av::AudioPlayerNode>,
+        buffer: cidre::arc::R<av::AudioPcmBuf>,
+        duration: std::time::Duration,
+    }
+
+    impl Drop for Output {
+        fn drop(&mut self) {
+            let _ = objc::try_catch(|| {
+                self.player.stop();
+                self.engine.stop();
+            });
+        }
+    }
+
+    impl Output {
+        pub fn prepare(clip: &super::Clip) -> Result<Self, String> {
+            objc::try_catch(|| Self::prepare_inner(clip))
+                .map_err(|error| format!("shutter output exception: {error:?}"))?
+        }
+
+        fn prepare_inner(clip: &super::Clip) -> Result<Self, String> {
+            let channels = usize::from(clip.channels);
+            if channels == 0 || clip.rate == 0 || clip.samples.is_empty() {
+                return Err("empty shutter sound".into());
+            }
+            let frames =
+                u32::try_from(clip.samples.len() / channels).map_err(|error| error.to_string())?;
+            let format = av::AudioFormat::standard_with_sample_rate_and_channels(
+                f64::from(clip.rate),
+                u32::from(clip.channels),
+            )
+            .ok_or("could not describe the shutter's format")?;
+            let mut buffer = av::AudioPcmBuf::with_format(&format, frames)
+                .ok_or("could not allocate the shutter's buffer")?;
+            buffer
+                .set_frame_len(frames)
+                .map_err(|error| format!("{error:?}"))?;
+            for channel in 0..channels {
+                let target = buffer
+                    .data_f32_mut_at(channel)
+                    .ok_or("could not write the shutter's samples")?;
+                for (frame, sample) in target.iter_mut().enumerate() {
+                    *sample = clip.samples[frame * channels + channel];
+                }
+            }
+            let output = Output {
+                engine: av::AudioEngine::new(),
+                player: av::AudioPlayerNode::new(),
+                buffer,
+                duration: std::time::Duration::from_secs_f64(
+                    f64::from(frames) / f64::from(clip.rate),
+                ),
+            };
+            output.engine.attach_node(&output.player);
+            let mixer = output.engine.main_mixer_node().retained();
+            output
+                .engine
+                .connect_node_to_node(&output.player, &mixer, Some(&format));
+            output.engine.prepare();
+            output
+                .engine
+                .start()
+                .map_err(|error| format!("{error:?}"))?;
+            Ok(output)
+        }
+
+        /// Starts the shutter and returns once it has played out.
+        pub fn play(&mut self) -> Result<(), String> {
+            let Self { player, buffer, .. } = self;
+            objc::try_catch(|| {
+                player.schedule_buf_ch_block(buffer, None);
+                player.play();
+            })
+            .map_err(|error| format!("shutter playback exception: {error:?}"))?;
+            std::thread::sleep(self.duration + std::time::Duration::from_millis(200));
+            Ok(())
+        }
     }
 }
 
