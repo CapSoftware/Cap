@@ -27,6 +27,9 @@ pub const TAB_TUCK: f32 = 7.;
 pub const SWIPE_DISTANCE: f32 = 70.;
 /// A swipe down hides the stack as soon as it has gone this far.
 pub const HIDE_START: f32 = 12.;
+/// A sideways swipe towards the edge closes the card once it has gone this
+/// far; the card then finishes the slide on its own.
+pub const CLOSE_START: f32 = 24.;
 /// How many closed captures Restore Last Capture can bring back.
 pub const HISTORY: usize = 20;
 
@@ -175,6 +178,12 @@ pub fn swipe(dx: f32, dy: f32, side: Side) -> Option<Swipe> {
 /// hides at once, without waiting for the fingers to lift.
 pub fn hides_early(dx: f32, dy: f32) -> bool {
     -dy >= HIDE_START && -dy > dx.abs()
+}
+
+/// Whether a swipe still under way already reads as a close: towards the
+/// screen edge, mostly sideways, and far enough.
+pub fn closes_early(dx: f32, dy: f32, side: Side) -> bool {
+    closing_distance(dx, side) >= CLOSE_START && dx.abs() > dy.abs()
 }
 
 /// How far the card has slid towards the screen edge while a closing swipe
@@ -336,6 +345,25 @@ mod tests {
         // A larger card starts higher, so it travels further.
         let big = stack_bounds(full, px(1440.), Side::Left, 270., 193., 1, 0.);
         assert_eq!(fold_distance(full, big.origin.y + px(PADDING)), 256.);
+    }
+
+    #[test]
+    fn a_swipe_down_hides_as_soon_as_it_reads_as_one() {
+        assert!(!hides_early(0., -8.));
+        assert!(hides_early(0., -12.));
+        assert!(hides_early(5., -15.));
+        assert!(!hides_early(20., -15.));
+        assert!(!hides_early(0., 30.));
+    }
+
+    #[test]
+    fn a_sideways_swipe_closes_once_it_has_gone_far_enough_towards_the_edge() {
+        assert!(!closes_early(20., 0., Side::Left));
+        assert!(closes_early(24., 0., Side::Left));
+        assert!(closes_early(30., 10., Side::Left));
+        assert!(!closes_early(-30., 0., Side::Left));
+        assert!(closes_early(-30., 0., Side::Right));
+        assert!(!closes_early(30., 40., Side::Left));
     }
 
     #[test]

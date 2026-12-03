@@ -94,10 +94,15 @@ pub enum Exit {
     Copied,
     /// After Save's ✓: ~390 ms on Copy's curve.
     Saved,
+    /// A sideways swipe: the card is already moving with the fingers, so it
+    /// carries on and speeds up, gone ~320 ms after the swipe starts.
+    Swiped,
 }
 
 const CLOSE_CURVE: Bezier = Bezier::new(0.76, 0.46, 1.0, 0.53);
 const DONE_CURVE: Bezier = Bezier::new(0.93, 0.38, 1.0, 0.73);
+/// Starts at the fingers' pace and speeds up to the edge.
+const SWIPE_CURVE: Bezier = Bezier::new(0.35, 0.2, 0.95, 1.0);
 
 impl Exit {
     pub fn length(self) -> Duration {
@@ -105,6 +110,7 @@ impl Exit {
             Self::Close => LEAVE,
             Self::Copied => Duration::from_millis(300),
             Self::Saved => Duration::from_millis(390),
+            Self::Swiped => Duration::from_millis(240),
         }
     }
 
@@ -112,6 +118,7 @@ impl Exit {
         match self {
             Self::Close => CLOSE_CURVE,
             Self::Copied | Self::Saved => DONE_CURVE,
+            Self::Swiped => SWIPE_CURVE,
         }
     }
 }
@@ -273,6 +280,9 @@ mod tests {
 
     #[test]
     fn exits_start_slow_and_save_takes_longest() {
+        // A swiped card is already moving, so its curve does not start slow.
+        let swipe = Exit::Swiped.curve();
+        assert!(swipe.at(0.5) < 0.5 && swipe.at(1.) == 1.);
         for exit in [Exit::Close, Exit::Copied, Exit::Saved] {
             let curve = exit.curve();
             assert!(curve.at(0.3) < 0.3, "{exit:?}");
