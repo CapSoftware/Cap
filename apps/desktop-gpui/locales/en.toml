@@ -5048,19 +5048,20 @@ clear_history = "Clear History..."
 clear_title = "Clear capture history?"
 copy = "Copy"
 days_ago = { one = "{count} day ago", other = "{count} days ago" }
-empty = "Nothing here yet"
-empty_hint = "Screenshots and recordings you take show up here."
+dont_ask = "Don't ask for confirmation"
 hours_ago = { one = "{count} hour ago", other = "{count} hours ago" }
 just_now = "Just now"
 keep_history = "Keep History"
 minutes_ago = { one = "{count} minute ago", other = "{count} minutes ago" }
-off = "Capture history is off"
-off_hint = "Choose how long to keep history from the menu at the top right."
+nothing_to_restore = "No files to restore..."
 open_editor = "Open in Editor..."
 pin = "Pin to the Screen"
 preview = "Preview"
 recordings = "Recordings"
 remove = "Remove from History"
+remove_body = "It stays in your library."
+remove_confirm = "Remove"
+remove_title = { text = "Are you sure you want to remove \"{name}\" from history?", context = "Confirm before hiding one capture from history. {name} is the capture name, for example Cap 2026-12-02 at 23.40.35." }
 restore = "Restore"
 screenshots = "Screenshots"
 shortcut_effect = { text = "open your recent screenshots and recordings", context = "Completes settings.shortcuts.saved: Press the keys in any app to ..." }

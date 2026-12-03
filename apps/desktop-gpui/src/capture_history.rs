@@ -30,6 +30,7 @@ pub const STORE_SECTION: &str = "captureHistory";
 const KEEP_KEY: &str = "keep";
 const CLEARED_AT_KEY: &str = "clearedAt";
 const HIDDEN_KEY: &str = "hidden";
+const SKIP_REMOVE_CONFIRM_KEY: &str = "skipRemoveConfirm";
 
 pub const MAX_ITEMS: usize = 200;
 
@@ -134,9 +135,20 @@ pub struct HistoryItem {
     pub path: PathBuf,
     pub created_millis: f64,
     pub thumbnail: Option<PathBuf>,
+    pub name: String,
 }
 
 impl HistoryItem {
+    /// The name the remove confirm quotes, hidden in streaming mode.
+    fn shown_name(&self) -> String {
+        let kind = if self.kind == Kind::Screenshot {
+            crate::streaming_mode::TitleKind::Screenshot
+        } else {
+            crate::streaming_mode::TitleKind::Recording
+        };
+        crate::streaming_mode::title(kind, &self.name).into_owned()
+    }
+
     /// The file a drag out of the band hands to another app, when the item
     /// has one: the PNG, or an Instant recording's MP4. A Studio recording is
     /// a project, not a file another app can open.
@@ -157,6 +169,8 @@ pub struct Prefs {
     /// Clear History hides everything created before this moment.
     pub cleared_at: Option<f64>,
     pub hidden: Vec<PathBuf>,
+    /// "Don't ask for confirmation" on removing one item.
+    pub skip_remove_confirm: bool,
 }
 
 impl Prefs {
@@ -179,6 +193,10 @@ impl Prefs {
                         .collect()
                 })
                 .unwrap_or_default(),
+            skip_remove_confirm: section
+                .get(SKIP_REMOVE_CONFIRM_KEY)
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         }
     }
 
@@ -196,6 +214,10 @@ impl Prefs {
 
 pub fn keep() -> Keep {
     Prefs::load().keep
+}
+
+fn set_skip_remove_confirm(skip: bool) -> bool {
+    crate::store::set_store_setting(STORE_SECTION, SKIP_REMOVE_CONFIRM_KEY, Value::Bool(skip))
 }
 
 pub fn set_keep(keep: Keep) -> bool {
@@ -431,6 +453,7 @@ fn scan(prefs: &Prefs, now: f64) -> Vec<HistoryItem> {
             kind: Kind::Screenshot,
             created_millis: item.sort_time_millis,
             thumbnail: item.thumbnail,
+            name: item.pretty_name,
             path: item.path,
             bundle: item.bundle,
         });
@@ -444,6 +467,7 @@ fn scan(prefs: &Prefs, now: f64) -> Vec<HistoryItem> {
             },
             created_millis: item.sort_time_millis,
             thumbnail: item.thumbnail,
+            name: item.pretty_name,
             bundle: item.path.clone(),
             path: item.path,
         });
@@ -915,6 +939,95 @@ const BAND_RADIUS: f32 = 20.;
 /// Over the native material: the popover material alone reads a few levels
 /// lighter than the reference over the same page.
 const MATERIAL_TINT: u32 = 0x00000011;
+
+/// Colours for the band and everything on it. The band follows the system
+/// appearance; dark is the measured reference, light mirrors it with black
+/// where dark uses white (the light band and dots are measured too).
+struct Palette {
+    /// The band where there is no native material (Windows, Linux).
+    band: u32,
+    /// Over the native material.
+    tint: u32,
+    text: u32,
+    pill_fill: u32,
+    pill_hover: u32,
+    pill_text: u32,
+    dots: u32,
+    button_hover: u32,
+    caption: u32,
+    empty: u32,
+    surface: u32,
+    placeholder: u32,
+    menu: u32,
+    menu_border: u32,
+    menu_quiet: u32,
+    separator: u32,
+    menu_text: u32,
+    menu_disabled: u32,
+    dialog: u32,
+    dialog_body: u32,
+    button: u32,
+    button_pressed: u32,
+    danger: u32,
+    scrim: u32,
+}
+
+const DARK: Palette = Palette {
+    band: BAND_BG,
+    tint: MATERIAL_TINT,
+    text: 0xffffffff,
+    pill_fill: PILL_FILL,
+    pill_hover: 0x363636ff,
+    pill_text: PILL_TEXT,
+    dots: DOTS,
+    button_hover: 0xffffff1a,
+    caption: CAPTION_TEXT,
+    empty: 0x5b5d5fff,
+    surface: 0x2c2c2eff,
+    placeholder: 0xffffff66,
+    menu: 0x2a2a2cf5,
+    menu_border: 0xffffff1f,
+    menu_quiet: 0xffffff66,
+    separator: 0xffffff1f,
+    menu_text: 0xffffffeb,
+    menu_disabled: 0xffffff4d,
+    dialog: 0x2a2a2cff,
+    dialog_body: 0xffffffb3,
+    button: 0xffffff1f,
+    button_pressed: 0xffffff2e,
+    danger: 0xff6961ff,
+    scrim: 0x00000080,
+};
+
+const LIGHT: Palette = Palette {
+    band: 0xedece7ff,
+    tint: LIGHT_MATERIAL_TINT,
+    text: 0x000000e0,
+    pill_fill: 0x00000019,
+    pill_hover: 0x00000026,
+    pill_text: 0x000000a3,
+    dots: 0x0000008a,
+    button_hover: 0x0000001a,
+    caption: 0x00000070,
+    empty: 0x00000073,
+    surface: 0xe3e3e6ff,
+    placeholder: 0x00000040,
+    menu: 0xf6f6f6f5,
+    menu_border: 0x0000001f,
+    menu_quiet: 0x00000066,
+    separator: 0x0000001a,
+    menu_text: 0x000000e0,
+    menu_disabled: 0x0000004d,
+    dialog: 0xf6f6f6ff,
+    dialog_body: 0x000000b3,
+    button: 0x0000000f,
+    button_pressed: 0x0000001a,
+    danger: 0xe5372bff,
+    scrim: 0x00000040,
+};
+
+/// Over the native material in light mode.
+const LIGHT_MATERIAL_TINT: u32 = 0x00000000;
 const PILL_TOP: f32 = 15.;
 const PILL_HEIGHT: f32 = 22.;
 const PILL_GAP: f32 = 15.;
@@ -954,6 +1067,7 @@ enum Popup {
     More,
     Item { slot: usize, at: (f32, f32) },
     ConfirmClear,
+    ConfirmRemove { slot: usize },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1032,6 +1146,10 @@ pub struct HistoryView {
     pointer: Option<Point<Pixels>>,
     hovered: Option<usize>,
     painted: bool,
+    /// The system appearance, from the last frame.
+    dark: bool,
+    /// The remove confirm's "Don't ask for confirmation" box.
+    dont_ask: bool,
     /// Show or hide drawn inside a fixed window, where the window itself
     /// cannot move (Windows, Linux). macOS moves the window instead.
     motion: Option<(bool, std::time::Instant)>,
@@ -1051,6 +1169,8 @@ pub struct HistoryView {
 impl HistoryView {
     fn new(display: scap_targets::Display, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() && this.press.as_ref().is_none_or(|p| !p.dragged) {
                 // Only while this window is still the band: one hiding after a
@@ -1085,6 +1205,8 @@ impl HistoryView {
             pointer: None,
             hovered: None,
             painted: false,
+            dark: true,
+            dont_ask: false,
             motion: (!cfg!(target_os = "macos")
                 && !crate::meetings_ui::documents::style::reduce_motion())
             .then(|| (true, std::time::Instant::now())),
@@ -1146,6 +1268,10 @@ impl HistoryView {
 
     fn selected_item(&self) -> Option<HistoryItem> {
         self.item_at(self.selected)
+    }
+
+    fn palette(&self) -> &'static Palette {
+        if self.dark { &DARK } else { &LIGHT }
     }
 
     fn select(&mut self, selected: usize, cx: &mut Context<Self>) {
@@ -1251,16 +1377,42 @@ impl HistoryView {
                     cx.defer(move |cx| copy(&item, cx));
                 }
             }
+            // The band stays open; the item comes back on the card stack.
             Action::Restore => {
                 if let Some(item) = item {
-                    cx.defer(move |cx| close_then(move |cx| restore(&item, cx), cx));
+                    cx.defer(move |cx| restore(&item, cx));
                 }
             }
             Action::Remove => {
-                if let Some(item) = item {
-                    self.remove(item.bundle, cx);
+                if item.is_none() {
+                    return;
+                }
+                if self.prefs.skip_remove_confirm {
+                    self.confirm_remove(self.selected, cx);
+                } else {
+                    self.dont_ask = false;
+                    self.popup = Some(Popup::ConfirmRemove {
+                        slot: self.selected,
+                    });
                 }
             }
+        }
+    }
+
+    fn confirm_remove(&mut self, slot: usize, cx: &mut Context<Self>) {
+        self.popup = None;
+        if self.dont_ask && !self.prefs.skip_remove_confirm {
+            self.prefs.skip_remove_confirm = true;
+            cx.background_executor()
+                .spawn(async {
+                    if !set_skip_remove_confirm(true) {
+                        tracing::error!("capture history: saving the confirm choice failed");
+                    }
+                })
+                .detach();
+        }
+        if let Some(item) = self.item_at(slot) {
+            self.remove(item.bundle, cx);
         }
     }
 
@@ -1322,11 +1474,20 @@ impl HistoryView {
             }
             return true;
         }
-        if self.popup == Some(Popup::ConfirmClear) {
-            if key == "enter" {
-                self.clear(cx);
+        match self.popup {
+            Some(Popup::ConfirmClear) => {
+                if key == "enter" {
+                    self.clear(cx);
+                }
+                return true;
             }
-            return true;
+            Some(Popup::ConfirmRemove { slot }) => {
+                if key == "enter" {
+                    self.confirm_remove(slot, cx);
+                }
+                return true;
+            }
+            _ => {}
         }
         let len = self.shown().len();
         match (key, command) {
@@ -1693,7 +1854,7 @@ impl HistoryView {
                 ]);
                 rows
             }
-            Popup::ConfirmClear => Vec::new(),
+            Popup::ConfirmClear | Popup::ConfirmRemove { .. } => Vec::new(),
         }
     }
 
@@ -1705,11 +1866,12 @@ impl HistoryView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let rows = self.menu_rows(popup, cx);
+        let palette = self.palette();
         let menu_h = menu_height(&rows);
         let (left, top) = match popup {
             Popup::More => (width - MENU_WIDTH - 24., 40.),
             Popup::Item { at, .. } => (at.0, at.1),
-            Popup::ConfirmClear => (0., 0.),
+            Popup::ConfirmClear | Popup::ConfirmRemove { .. } => (0., 0.),
         };
         let left = left.clamp(8., (width - MENU_WIDTH - 8.).max(8.));
         let top = top.clamp(8., (height - menu_h - 8.).max(8.));
@@ -1722,9 +1884,9 @@ impl HistoryView {
             .py(px(5.))
             .px(px(5.))
             .rounded(px(10.))
-            .bg(rgba(0x2a2a2cf5))
+            .bg(rgba(palette.menu))
             .border_1()
-            .border_color(rgba(0xffffff1f))
+            .border_color(rgba(palette.menu_border))
             .shadow_lg()
             .text_size(px(13.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1736,14 +1898,14 @@ impl HistoryView {
                         .px(px(10.))
                         .flex()
                         .items_center()
-                        .text_color(rgba(0xffffff66))
+                        .text_color(rgba(palette.menu_quiet))
                         .child(label)
                         .into_any_element(),
                     Row::Separator => div()
                         .my(px(4.))
                         .mx(px(10.))
                         .h(px(1.))
-                        .bg(rgba(0xffffff1f))
+                        .bg(rgba(palette.separator))
                         .into_any_element(),
                     Row::Item {
                         label,
@@ -1760,19 +1922,20 @@ impl HistoryView {
                         .gap(px(6.))
                         .rounded(px(5.))
                         .text_color(if enabled {
-                            rgba(0xffffffeb)
+                            rgba(palette.menu_text)
                         } else {
-                            rgba(0xffffff4d)
+                            rgba(palette.menu_disabled)
                         })
                         .when(enabled, |row| {
                             row.cursor_pointer()
-                                .hover(|row| row.bg(rgba(blue())))
+                                .hover(|row| row.bg(rgba(blue())).text_color(rgba(0xffffffff)))
                                 .on_click(cx.listener(move |this, _, _, cx| this.run(action, cx)))
                         })
                         .child(div().w(px(12.)).when(checked, |mark| mark.child("✓")))
                         .child(div().flex_1().child(label))
                         .children(
-                            shortcut.map(|keys| div().text_color(rgba(0xffffff66)).child(keys)),
+                            shortcut
+                                .map(|keys| div().text_color(rgba(palette.menu_quiet)).child(keys)),
                         )
                         .into_any_element(),
                 }
@@ -1780,7 +1943,15 @@ impl HistoryView {
             .into_any_element()
     }
 
-    fn render_confirm(&self, width: f32, height: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// Clear History's confirm, or (with `remove`) one item's.
+    fn render_confirm(
+        &self,
+        width: f32,
+        height: f32,
+        remove: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = self.palette();
         let button = |id: &'static str, label: &'static str, danger: bool| {
             div()
                 .id(id)
@@ -1790,52 +1961,112 @@ impl HistoryView {
                 .items_center()
                 .justify_center()
                 .rounded(px(8.))
-                .bg(rgba(0xffffff1f))
+                .bg(rgba(palette.button))
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if danger {
-                    rgba(0xff6961ff)
+                .text_color(rgba(if danger {
+                    palette.danger
                 } else {
-                    rgba(0xffffffeb)
-                })
+                    palette.menu_text
+                }))
                 .cursor_pointer()
-                .hover(|button| button.bg(rgba(0xffffff2e)))
+                .hover(|button| button.bg(rgba(palette.button_pressed)))
                 .child(label)
         };
+        let (title, body, accept): (SharedString, &'static str, &'static str) = match remove {
+            Some(slot) => (
+                tr::capture_history::remove_title(
+                    self.item_at(slot)
+                        .map(|item| item.shown_name())
+                        .unwrap_or_default(),
+                )
+                .into(),
+                tr::capture_history::remove_body(),
+                tr::capture_history::remove_confirm(),
+            ),
+            None => (
+                tr::capture_history::clear_title().into(),
+                tr::capture_history::clear_body(),
+                tr::capture_history::clear_all(),
+            ),
+        };
+        let dialog_height = if remove.is_some() { 232. } else { 214. };
+        let dont_ask = self.dont_ask;
         div()
             .absolute()
             .inset_0()
             .rounded(px(BAND_RADIUS))
-            .bg(rgba(0x00000080))
+            .bg(rgba(palette.scrim))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .absolute()
                     .left(px((width - 260.) / 2.))
-                    .top(px(((height - 214.) / 2.).max(4.)))
+                    .top(px(((height - dialog_height) / 2.).max(4.)))
                     .w(px(260.))
-                    .p(px(18.))
+                    .px(px(18.))
+                    .py(px(if remove.is_some() { 14. } else { 18. }))
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .gap(px(if remove.is_some() { 6. } else { 8. }))
                     .rounded(px(14.))
-                    .bg(rgba(0x2a2a2cff))
+                    .bg(rgba(palette.dialog))
                     .border_1()
-                    .border_color(rgba(0xffffff1f))
+                    .border_color(rgba(palette.menu_border))
                     .shadow_lg()
-                    .child(img("icons/logo-mark.svg").size(px(48.)))
+                    .text_color(rgba(palette.menu_text))
+                    .child(img("icons/logo-mark.svg").size(px(if remove.is_some() {
+                        36.
+                    } else {
+                        48.
+                    })))
                     .child(
                         div()
                             .text_size(px(13.))
                             .font_weight(FontWeight::BOLD)
-                            .child(tr::capture_history::clear_title()),
+                            .child(title),
                     )
                     .child(
                         div()
                             .text_size(px(12.))
-                            .text_color(rgba(0xffffffb3))
-                            .child(tr::capture_history::clear_body()),
+                            .text_color(rgba(palette.dialog_body))
+                            .child(body),
                     )
+                    .when(remove.is_some(), |dialog| {
+                        dialog.child(
+                            div()
+                                .id("history-remove-dont-ask")
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_size(px(12.))
+                                .cursor_pointer()
+                                .child(
+                                    div()
+                                        .size(px(14.))
+                                        .rounded(px(4.))
+                                        .border_1()
+                                        .border_color(rgba(palette.menu_quiet))
+                                        .when(dont_ask, |check| {
+                                            check
+                                                .bg(rgba(blue()))
+                                                .border_color(rgba(blue()))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(10.))
+                                                .text_color(rgba(0xffffffff))
+                                                .child("✓")
+                                        }),
+                                )
+                                .child(tr::capture_history::dont_ask())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dont_ask = !this.dont_ask;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .mt(px(6.))
@@ -1843,22 +2074,25 @@ impl HistoryView {
                             .flex_row()
                             .gap(px(8.))
                             .child(
-                                button("history-clear-cancel", tr::common::cancel(), false)
+                                button("history-confirm-cancel", tr::common::cancel(), false)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.popup = None;
                                         cx.notify();
                                     })),
                             )
-                            .child(
-                                button("history-clear-all", tr::capture_history::clear_all(), true)
-                                    .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
-                            ),
+                            .child(button("history-confirm-accept", accept, true).on_click(
+                                cx.listener(move |this, _, _, cx| match remove {
+                                    Some(slot) => this.confirm_remove(slot, cx),
+                                    None => this.clear(cx),
+                                }),
+                            )),
                     ),
             )
             .into_any_element()
     }
 
     fn render_pills(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette();
         div()
             .flex()
             .flex_row()
@@ -1880,9 +2114,9 @@ impl HistoryView {
                         pill.bg(rgba(blue())).text_color(rgba(0xffffffff))
                     })
                     .when(!selected, |pill| {
-                        pill.bg(rgba(PILL_FILL))
-                            .text_color(rgba(PILL_TEXT))
-                            .hover(|pill| pill.bg(rgba(0x363636ff)))
+                        pill.bg(rgba(palette.pill_fill))
+                            .text_color(rgba(palette.pill_text))
+                            .hover(|pill| pill.bg(rgba(palette.pill_hover)))
                     })
                     .child(filter.label())
                     .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx)))
@@ -1902,7 +2136,8 @@ impl HistoryView {
             .as_ref()
             .and_then(|path| self.thumbs.get(path))
             .cloned();
-        let surface = Hsla::from(rgba(0x2c2c2eff));
+        let palette = self.palette();
+        let surface = Hsla::from(rgba(palette.surface));
         let body = match image {
             Some(image) => img(image)
                 .size_full()
@@ -1924,7 +2159,7 @@ impl HistoryView {
                             "icons/video.svg"
                         })
                         .size(px(28.))
-                        .text_color(rgba(0xffffff66)),
+                        .text_color(rgba(palette.placeholder)),
                 )
                 .into_any_element(),
         };
@@ -1960,7 +2195,7 @@ impl HistoryView {
                 .flex()
                 .items_center()
                 .text_size(px(13.))
-                .text_color(rgba(CAPTION_TEXT))
+                .text_color(rgba(palette.caption))
                 .child(ago(self.now, item.created_millis).label())
                 .into_any_element()
         };
@@ -2064,14 +2299,6 @@ impl HistoryView {
     }
 
     fn render_empty(&self) -> AnyElement {
-        let (title, hint) = if self.prefs.keep == Keep::Never {
-            (tr::capture_history::off(), tr::capture_history::off_hint())
-        } else {
-            (
-                tr::capture_history::empty(),
-                tr::capture_history::empty_hint(),
-            )
-        };
         div()
             .absolute()
             .left_0()
@@ -2079,25 +2306,12 @@ impl HistoryView {
             .top(px(CARD_TOP))
             .h(px(CARD_H + 40.))
             .flex()
-            .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(4.))
+            .text_size(px(13.))
+            .text_color(rgba(self.palette().empty))
             .when(self.loaded, |empty| {
-                empty
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgba(0xffffffe6))
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgba(0xffffff8c))
-                            .child(hint),
-                    )
+                empty.child(tr::capture_history::nothing_to_restore())
             })
             .into_any_element()
     }
@@ -2108,6 +2322,11 @@ impl Render for HistoryView {
         let viewport = window.viewport_size();
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
         self.row = (width - SIDE_PAD * 2.).max(CARD_W);
+        self.dark = matches!(
+            window.appearance(),
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+        );
+        let (dots, dots_hover) = (self.palette().dots, self.palette().button_hover);
         if self.spring.is_some() {
             if self.spring_give().is_some() {
                 window.request_animation_frame();
@@ -2164,11 +2383,11 @@ impl Render for HistoryView {
             .overflow_hidden()
             .rounded(px(BAND_RADIUS))
             .bg(rgba(if self.material {
-                MATERIAL_TINT
+                self.palette().tint
             } else {
-                BAND_BG
+                self.palette().band
             }))
-            .text_color(rgba(0xffffffff))
+            .text_color(rgba(self.palette().text))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
@@ -2208,8 +2427,8 @@ impl Render for HistoryView {
                     .gap(px(3.))
                     .rounded(px(PILL_RADIUS))
                     .cursor_pointer()
-                    .hover(|button| button.bg(rgba(0xffffff1a)))
-                    .children((0..3).map(|_| div().size(px(4.)).rounded_full().bg(rgba(DOTS))))
+                    .hover(move |button| button.bg(rgba(dots_hover)))
+                    .children((0..3).map(move |_| div().size(px(4.)).rounded_full().bg(rgba(dots))))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.popup = match this.popup {
@@ -2222,7 +2441,10 @@ impl Render for HistoryView {
             .when(has_items, |band| band.children(cards))
             .when(!has_items, |band| band.child(self.render_empty()))
             .when_some(popup, |band, popup| match popup {
-                Popup::ConfirmClear => band.child(self.render_confirm(width, height, cx)),
+                Popup::ConfirmClear => band.child(self.render_confirm(width, height, None, cx)),
+                Popup::ConfirmRemove { slot } => {
+                    band.child(self.render_confirm(width, height, Some(slot), cx))
+                }
                 _ => band.child(self.render_menu(popup, width, height, cx)),
             })
     }
@@ -2336,7 +2558,7 @@ mod mac {
         NSAutoresizingMaskOptions, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
         NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowOrderingMode,
     };
-    use objc2_foundation::{MainThreadMarker, NSRect, NSString};
+    use objc2_foundation::{MainThreadMarker, NSRect};
 
     use super::{Motion, band_pose};
 
@@ -2397,14 +2619,7 @@ mod mac {
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
-        unsafe {
-            let name = NSString::from_str("NSAppearanceNameDarkAqua");
-            let appearance: *mut AnyObject =
-                msg_send![objc2::class!(NSAppearance), appearanceNamed: &*name];
-            if !appearance.is_null() {
-                let _: () = msg_send![&*effect, setAppearance: appearance];
-            }
-        }
+        // No appearance of its own: it follows the system, light or dark.
         content.addSubview_positioned_relativeTo(&effect, NSWindowOrderingMode::Below, None);
         true
     }
@@ -2485,6 +2700,7 @@ mod tests {
             bundle,
             created_millis: NOW - hours_ago * HOUR,
             thumbnail: None,
+            name: name.to_string(),
         }
     }
 
@@ -2571,6 +2787,7 @@ mod tests {
             keep: Keep::OneMonth,
             cleared_at: Some(NOW - 3. * HOUR),
             hidden: Vec::new(),
+            skip_remove_confirm: false,
         };
         assert_eq!(names(&visible(sample(), &prefs, NOW)), ["shot-1h"]);
     }
@@ -2581,6 +2798,7 @@ mod tests {
             keep: Keep::OneDay,
             cleared_at: Some(NOW - 1000. * HOUR),
             hidden: Vec::new(),
+            skip_remove_confirm: false,
         };
         assert_eq!(
             names(&visible(sample(), &prefs, NOW)),
@@ -2696,6 +2914,27 @@ mod tests {
     }
 
     #[test]
+    fn dark_keeps_the_measured_values_and_light_mirrors_them() {
+        assert_eq!(DARK.band, 0x141414ff);
+        assert_eq!(DARK.pill_fill, 0xffffff19);
+        assert_eq!(DARK.pill_text, 0xffffffa3);
+        assert_eq!(DARK.caption, 0xffffff70);
+        assert_eq!(DARK.dots, 0xffffff8c);
+        assert_eq!(DARK.tint, 0x00000011);
+        // Light uses black at the same strength wherever dark uses white.
+        for (dark, light) in [
+            (DARK.pill_fill, LIGHT.pill_fill),
+            (DARK.pill_text, LIGHT.pill_text),
+            (DARK.caption, LIGHT.caption),
+        ] {
+            assert_eq!(dark >> 8, 0xffffff);
+            assert_eq!(light >> 8, 0);
+            assert_eq!(dark & 0xff, light & 0xff);
+        }
+        assert_eq!(LIGHT.band, 0xedece7ff);
+    }
+
+    #[test]
     fn a_coast_runs_about_half_a_second() {
         // About 7.3 frames' worth of the release speed, nearly all of it in
         // the first 30 frames (0.5 s).
@@ -2795,6 +3034,9 @@ mod tests {
             prefs.hidden,
             [PathBuf::from("/a.cap"), PathBuf::from("/b.cap")]
         );
+        assert!(!prefs.skip_remove_confirm);
+        let skip = serde_json::json!({ "skipRemoveConfirm": true });
+        assert!(Prefs::from_section(skip.as_object().unwrap()).skip_remove_confirm);
 
         let future = serde_json::json!({ "keep": "forever" });
         assert_eq!(
@@ -2855,15 +3097,18 @@ mod tests {
             (tr::capture_history::space_key(), "Space"),
             (tr::capture_history::copy(), "Copy"),
             (tr::capture_history::remove(), "Remove from History"),
-            (tr::capture_history::empty(), "Nothing here yet"),
             (
-                tr::capture_history::empty_hint(),
-                "Screenshots and recordings you take show up here.",
+                tr::capture_history::nothing_to_restore(),
+                "No files to restore...",
             ),
-            (tr::capture_history::off(), "Capture history is off"),
             (
-                tr::capture_history::off_hint(),
-                "Choose how long to keep history from the menu at the top right.",
+                tr::capture_history::remove_body(),
+                "It stays in your library.",
+            ),
+            (tr::capture_history::remove_confirm(), "Remove"),
+            (
+                tr::capture_history::dont_ask(),
+                "Don't ask for confirmation",
             ),
             (tr::capture_history::just_now(), "Just now"),
             (tr::capture_history::yesterday(), "Yesterday"),
@@ -2894,6 +3139,10 @@ mod tests {
         for (translated, literal) in pairs {
             assert_eq!(translated, literal);
         }
+        assert_eq!(
+            tr::capture_history::remove_title("Shot 1"),
+            "Are you sure you want to remove \"Shot 1\" from history?"
+        );
         let labels: Vec<_> = Keep::ALL.iter().map(|keep| keep.label()).collect();
         assert_eq!(labels, ["Never", "1 day", "3 days", "1 week", "1 month"]);
     }
