@@ -1047,7 +1047,7 @@ pub fn menu_rows(state: MenuState) -> Vec<MenuRow> {
         MenuRow::Separator,
         item(
             MenuAction::OpenInEditor,
-            tr::pinned_screenshots::menu::open_in_editor().into(),
+            tr::pinned_screenshots::menu::open_annotation_tool().into(),
             false,
             command("e"),
         ),
