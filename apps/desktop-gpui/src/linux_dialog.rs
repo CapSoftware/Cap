@@ -29,7 +29,6 @@ pub struct Request {
     pub accept: String,
     /// `None` for an alert with a single button.
     pub cancel: Option<String>,
-    /// Fill the cancel button instead of the accept button.
     #[serde(default)]
     pub cancel_filled: bool,
 }
