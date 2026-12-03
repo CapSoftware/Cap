@@ -412,9 +412,18 @@ class StudioRecordingService : Service() {
             when (outcome) {
                 is StudioAssembled.Saved -> {
                     state.value = StudioRecordingState.Saved(outcome.project.id)
+                    val unfinished =
+                        screen.unfinishedKept() != null || camera?.unfinishedKept() != null
+                    val kept = outcome.project.recording.duration.toInt()
                     services.notifications.post(
                         SAVED_NOTIFICATION_ID,
-                        services.notifications.studioSaved(),
+                        if (unfinished) {
+                            services.notifications.studioSaved(
+                                getString(R.string.studio_recording_kept, kept)
+                            )
+                        } else {
+                            services.notifications.studioSaved()
+                        },
                     )
                 }
                 StudioAssembled.Unfinished -> {
@@ -451,7 +460,9 @@ class StudioRecordingService : Service() {
         screen: Result<Double>,
         camera: Result<Double>?,
     ): StudioProject? {
-        val duration = screen.getOrNull()?.takeIf { it >= MIN_DURATION } ?: return null
+        val duration =
+            (screen.getOrNull() ?: screen.unfinishedKept())?.takeIf { it >= MIN_DURATION }
+                ?: return null
         val hasCamera = camera?.isSuccess == true
         val screenOrigin = current.writer.videoOriginUs
         val cameraOrigin = current.camera?.writer?.videoOriginUs
@@ -474,6 +485,11 @@ class StudioRecordingService : Service() {
                 ),
         )
     }
+
+    private fun Result<Double>.unfinishedKept(): Double? =
+        (exceptionOrNull() as? SegmentWriterException)
+            ?.takeIf { it.reason == SegmentWriterException.Reason.UNFINISHED }
+            ?.keptSeconds
 
     private fun fail() {
         services.notifications.post(
