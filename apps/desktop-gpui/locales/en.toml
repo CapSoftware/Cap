@@ -4964,6 +4964,9 @@ show_overlays = "Show Overlays"
 toggle_label = "Hide/Show Overlays"
 save_all = "Save All Overlays"
 close_all = "Close All Overlays"
+toggle_setting = "Hide/show overlays"
+save_all_setting = "Save all overlays"
+close_all_setting = "Close all overlays"
 toggle_effect = { text = "hide or show the screenshot cards", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
 toggle_sentence = "Hide or show the screenshot cards."
 save_all_effect = { text = "save every screenshot card to your export location", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }

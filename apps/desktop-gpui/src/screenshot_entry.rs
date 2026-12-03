@@ -140,6 +140,9 @@ pub const SETTINGS_AFTER_RECORDING: [SettingsGroup; 5] = [
     },
 ];
 
+/// KEY-005: the editor's tool keys follow this group on the Shortcuts tab.
+pub const TOOL_KEYS_AFTER: &str = "shortcuts-annotate";
+
 pub const MENU_CAPTURE: [ShotAction; 8] = [
     ShotAction::AllInOne,
     ShotAction::Area,
@@ -282,7 +285,7 @@ impl ShotAction {
             | Self::AnnotateLast
             | Self::RestoreLastCapture => self.settings_label(),
             Self::ToggleOverlays | Self::SaveAllOverlays | Self::CloseAllOverlays => {
-                self.settings_label()
+                self.overlay_action().map_or("", |action| action.menu_label())
             }
         }
     }
@@ -719,14 +722,18 @@ mod tests {
     }
 
     /// KEY-005: after Screen Recording the Shortcuts tab lists Scrolling
-    /// Capture, OCR, Quick Access Overlay, Pin and Annotate, each in its own
-    /// card, so no group can be left out of the page.
+    /// Capture, OCR, Quick Access Overlay, Pin, Annotate and the editor's
+    /// tool keys, each in its own card, so no group can be left out of the
+    /// page.
     #[test]
     fn every_shortcuts_group_has_its_own_card_in_reference_order() {
-        let titles: Vec<&str> = SETTINGS_AFTER_RECORDING
-            .iter()
-            .map(|group| (group.title)())
-            .collect();
+        let mut titles: Vec<&str> = Vec::new();
+        for group in &SETTINGS_AFTER_RECORDING {
+            titles.push((group.title)());
+            if group.id == TOOL_KEYS_AFTER {
+                titles.push(tr::screenshot_tools::keys::title());
+            }
+        }
         assert_eq!(
             titles,
             [
@@ -735,6 +742,7 @@ mod tests {
                 crate::screenshot_card::OverlayAction::group_title(),
                 tr::shot_entry::sections::pin(),
                 tr::shot_entry::sections::annotate(),
+                tr::screenshot_tools::keys::title(),
             ]
         );
         let mut ids: Vec<&str> = std::iter::once(SETTINGS_GENERAL.id)
@@ -753,6 +761,25 @@ mod tests {
         ] {
             assert!(annotate.cards[0].contains(&action), "{action:?}");
         }
+    }
+
+    /// Settings › Shortcuts names the overlay slots in sentence case; the
+    /// menus keep their Title Case names.
+    #[test]
+    fn overlay_slots_are_sentence_case_in_settings_and_title_case_in_menus() {
+        let actions = [
+            ShotAction::ToggleOverlays,
+            ShotAction::SaveAllOverlays,
+            ShotAction::CloseAllOverlays,
+        ];
+        assert_eq!(
+            actions.map(ShotAction::settings_label),
+            ["Hide/show overlays", "Save all overlays", "Close all overlays"]
+        );
+        assert_eq!(
+            actions.map(|action| action.menu_title(false)),
+            ["Hide/Show Overlays", "Save All Overlays", "Close All Overlays"]
+        );
     }
 
     /// Every slot sits in exactly one Settings card, and the Screenshots

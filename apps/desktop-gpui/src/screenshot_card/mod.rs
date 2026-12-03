@@ -556,11 +556,21 @@ impl OverlayAction {
         }
     }
 
-    pub fn settings_label(self) -> &'static str {
+    /// The slot's name in the app and tray menus, in Title Case.
+    pub fn menu_label(self) -> &'static str {
         match self {
             Self::Toggle => tr::screenshot_card::actions::toggle_label(),
             Self::SaveAll => tr::screenshot_card::actions::save_all(),
             Self::CloseAll => tr::screenshot_card::actions::close_all(),
+        }
+    }
+
+    /// The slot's name on Settings › Shortcuts, in sentence case.
+    pub fn settings_label(self) -> &'static str {
+        match self {
+            Self::Toggle => tr::screenshot_card::actions::toggle_setting(),
+            Self::SaveAll => tr::screenshot_card::actions::save_all_setting(),
+            Self::CloseAll => tr::screenshot_card::actions::close_all_setting(),
         }
     }
 

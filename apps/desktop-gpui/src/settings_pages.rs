@@ -2088,7 +2088,6 @@ impl SettingsWindow {
                 ],
             )
             .into_any_element(),
-            self.render_tool_keys_section(cx),
             self.section(
                 tr::settings::shortcuts::recording_title(),
                 Some(tr::settings::shortcuts::recording_description()),
@@ -2103,6 +2102,9 @@ impl SettingsWindow {
                 self.section(title, None, None, vec![card(id, rows, cx)])
                     .into_any_element(),
             );
+            if id == crate::screenshot_entry::TOOL_KEYS_AFTER {
+                sections.push(self.render_tool_keys_section(cx));
+            }
         }
         // Linux has no main-window visibility probe, so a cancel there always
         // counts the window as having been open and the choice would do nothing.
