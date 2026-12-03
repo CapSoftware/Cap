@@ -2799,12 +2799,40 @@ enum SaveTarget {
 }
 
 /// `stem.png` in `dir`, numbered when that name is taken.
+/// Copies `png` into `dir` as `<stem>.png`, or `<stem> 2.png` and so on
+/// when taken. Each name is claimed with `create_new`, so saves running at
+/// once (Save All, cards with the same name) never land on the same file.
 fn write_into_folder(png: &Path, dir: &Path, stem: &str) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|error| format!("Could not create the folder: {error}"))?;
-    let destination = layout::unique_path(dir, stem, "png", Path::exists);
-    std::fs::copy(png, &destination)
-        .map(|_| destination)
-        .map_err(|error| error.to_string())
+    use std::io::ErrorKind;
+    std::fs::create_dir_all(dir)
+        .map_err(|error| format!("Could not create the folder: {error}"))?;
+    for n in 1..=1000u32 {
+        let candidate = if n == 1 {
+            dir.join(format!("{stem}.png"))
+        } else {
+            dir.join(format!("{stem} {n}.png"))
+        };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                let copied = std::fs::File::open(png)
+                    .and_then(|mut source| std::io::copy(&mut source, &mut file));
+                return match copied {
+                    Ok(_) => Ok(candidate),
+                    Err(error) => {
+                        let _ = std::fs::remove_file(&candidate);
+                        Err(error.to_string())
+                    }
+                };
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err(format!("No free name for {stem} in {}", dir.display()))
 }
 
 struct Thumbnails {
@@ -2854,6 +2882,28 @@ fn forget_thumbnails(card: &Card) {
         std::thread::sleep(Duration::from_secs(60));
         let _ = std::fs::remove_dir_all(dir);
     });
+}
+
+#[cfg(test)]
+mod write_into_folder_tests {
+    use super::*;
+
+    #[test]
+    fn saves_with_the_same_name_each_get_their_own_file() {
+        let root = std::env::temp_dir().join(format!("cap-card-save-{}", std::process::id()));
+        let source = root.join("capture.png");
+        let export = root.join("export");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&source, b"png bytes").unwrap();
+        let first = write_into_folder(&source, &export, "Display 03.58").unwrap();
+        let second = write_into_folder(&source, &export, "Display 03.58").unwrap();
+        let third = write_into_folder(&source, &export, "Display 03.58").unwrap();
+        assert_eq!(first, export.join("Display 03.58.png"));
+        assert_eq!(second, export.join("Display 03.58 2.png"));
+        assert_eq!(third, export.join("Display 03.58 3.png"));
+        assert_eq!(std::fs::read(&third).unwrap(), b"png bytes");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]

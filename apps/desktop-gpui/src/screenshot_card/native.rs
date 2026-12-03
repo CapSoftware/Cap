@@ -59,15 +59,18 @@ fn drag_channel() -> &'static (flume::Sender<DragEnded>, flume::Receiver<DragEnd
 /// system dialog has none). Runs its own event loop: call it with no gpui
 /// borrow held.
 pub fn confirm_close_all() -> Option<bool> {
-    use crate::i18n::tr::screenshot_card::close_all as text;
+    use crate::i18n::tr;
+    let title = tr::screenshot_card::close_all::title();
+    let body = tr::screenshot_card::close_all::body();
+    let accept = tr::screenshot_card::close_all::accept();
+    let cancel = tr::screenshot_card::close_all::cancel();
     #[cfg(target_os = "macos")]
     {
-        mac::confirm_with_dont_ask(text::title(), text::body(), text::accept(), text::cancel(), text::dont_ask())
+        mac::confirm_with_dont_ask(title, body, accept, cancel, tr::screenshot_card::close_all::dont_ask())
     }
     #[cfg(not(target_os = "macos"))]
     {
-        crate::platform::confirm_dialog(text::title(), text::body(), text::accept(), text::cancel(), true)
-            .then_some(false)
+        crate::platform::confirm_dialog(title, body, accept, cancel, true).then_some(false)
     }
 }
 
