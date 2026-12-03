@@ -4805,6 +4805,32 @@ pub fn load_screenshot_project(
     .detach();
 }
 
+/// Whether the still renders as the source image itself: no background,
+/// framing or annotations that would change a pixel or the frame's size.
+fn renders_as_source(config: &ProjectConfiguration) -> bool {
+    let background = &config.background;
+    config.aspect_ratio.is_none()
+        && config.annotations.is_empty()
+        && background.padding == 0.
+        && has_no_visible_background(&background.source)
+        && background.rounding == 0.
+        && background.inset == 0
+        && background.crop.is_none()
+        && background.shadow == 0.
+        && !background.border.as_ref().is_some_and(|border| border.enabled)
+        && !background.frame.as_ref().is_some_and(|frame| frame.is_active())
+        && !background.notch.as_ref().is_some_and(|notch| notch.enabled)
+}
+
+/// The decoded source as a displayable image (BGRA, as frames are).
+fn source_image(mut rgba: Vec<u8>, width: u32, height: u32) -> Option<Arc<RenderImage>> {
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let buffer = image::RgbaImage::from_raw(width, height, rgba)?;
+    Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)])))
+}
+
 /// `restart` keeps the window's project and history (a canvas edit changed
 /// the pixels underneath); a newer start ends this one's frame pump.
 pub(crate) async fn run_renderer(
@@ -4853,6 +4879,8 @@ pub(crate) async fn run_renderer(
         return;
     }
 
+    let placeholder = (!restart && renders_as_source(&source.config))
+        .then(|| (source.rgba.clone(), source.width, source.height));
     cx.update(|cx| {
         gpui_tokio::Tokio::spawn(
             cx,
@@ -4860,6 +4888,28 @@ pub(crate) async fn run_renderer(
         )
         .detach();
     });
+
+    // The renderer's first frame takes a while (its pipelines are built per
+    // window). Where that frame is the source image itself, the decoded
+    // source shows first, so the editor appears with its final layout at
+    // once; the rendered frame then replaces it at the same size.
+    if let Some((rgba, width, height)) = placeholder {
+        let image = cx
+            .background_executor()
+            .spawn(async move { source_image(rgba, width, height) })
+            .await;
+        if let Some(image) = image {
+            handle
+                .update(cx, |view, window, cx| {
+                    if view.canvas.renderer_generation == generation && view.frame.is_none() {
+                        view.frame_arrived(image, (width, height), window, cx);
+                    } else {
+                        let _ = window.drop_image(image);
+                    }
+                })
+                .ok();
+        }
+    }
 
     if let Ok(Err(message)) = setup_rx.recv_async().await {
         handle
@@ -4904,6 +4954,45 @@ pub(crate) async fn run_renderer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_unstyled_still_shows_its_source_before_the_first_render() {
+        // What a new capture saves (`screenshot.rs`): defaults, a clear
+        // background and no shadow.
+        let mut plain = ProjectConfiguration::default();
+        plain.background.source = BackgroundSource::Color {
+            value: [255, 255, 255],
+            alpha: 0,
+        };
+        plain.background.shadow = 0.;
+        assert!(renders_as_source(&plain));
+
+        let styled: [fn(&mut ProjectConfiguration); 5] = [
+            |config| config.background.padding = 10.,
+            |config| config.background.rounding = 8.,
+            |config| config.background.shadow = 28.,
+            |config| config.aspect_ratio = Some(cap_project::AspectRatio::Wide),
+            |config| {
+                config.background.source = BackgroundSource::Color {
+                    value: [10, 20, 30],
+                    alpha: 255,
+                }
+            },
+        ];
+        for change in styled {
+            let mut config = plain.clone();
+            change(&mut config);
+            assert!(!renders_as_source(&config));
+        }
+    }
+
+    #[test]
+    fn the_source_placeholder_is_bgra_at_the_source_size() {
+        let image = source_image(vec![10, 20, 30, 255, 40, 50, 60, 128], 2, 1).unwrap();
+        assert_eq!(image.size(0), gpui::size(gpui::DevicePixels::from(2), gpui::DevicePixels::from(1)));
+        assert_eq!(image.as_bytes(0).unwrap(), &[30, 20, 10, 255, 60, 50, 40, 128]);
+        assert!(source_image(vec![0; 4], 2, 1).is_none());
+    }
 
     #[test]
     fn background_preview_jpeg_scaling_starts_above_the_size_boundary() {
