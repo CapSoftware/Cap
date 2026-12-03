@@ -2,7 +2,7 @@ export const howToScreenRecordOnMacContent = {
 	slug: "how-to-screen-record-on-mac",
 	title: "How to screen record on a Mac",
 	description:
-		"Open the Screenshot app by pressing Shift, Command and 5, then click the Record button. Here are Apple's built-in steps, and how to record with your voice, your camera and a share link in Cap.",
+		"Press Shift-Command-5 and click Record. Here is how the built-in Mac tools work, and how to record your voice, your camera and a share link with Cap.",
 	seoTitle: "How to screen record on a Mac | Cap",
 	seoDescription:
 		"Apple's built-in steps for screen recording on a Mac, plus how to record with your voice and camera in Cap and share a link.",
@@ -13,35 +13,35 @@ export const howToScreenRecordOnMacContent = {
 	gradientColors: ["#fed7aa", "#fdba74", "#fb923c"],
 
 	heroTLDR:
-		"To screen record on a Mac, open the Screenshot app by pressing Shift, Command and 5. Choose Record Entire Screen or Record Selected Portion, then click the Record button in the Screenshot toolbar. To stop recording, click the Stop button in the menu bar, or press Command-Control-Esc. By default, recordings are saved to your desktop. To also record your microphone, your camera and, on macOS 13 or later, the sound your Mac plays, then edit or share a link, use Cap. It is free for personal use and runs natively on Apple silicon and Intel Macs.",
+		"To screen record on a Mac, press Shift-Command-5 to open the Screenshot toolbar, pick the whole screen or a selected part, and click Record. Stop it from the menu bar or with Command-Control-Esc, and the file saves to your desktop. To also record your microphone, your camera and, on macOS 13 or later, the sound your Mac plays, then edit or share a link, use Cap. It is free for personal use and runs natively on Apple silicon and Intel Macs.",
 
 	methods: [
 		{
 			title: "Screen record with the built-in Screenshot app",
 			description:
-				"You can use Screenshot or QuickTime Player to make a video recording of the entire screen or just a selected portion of it. These steps follow Apple's own guide.",
+				"macOS has two built-in recorders, the Screenshot app and QuickTime Player. Both capture the whole screen or a part of it. These steps follow <a href='https://support.apple.com/en-us/102618'>Apple's support guide</a>.",
 			steps: [
 				{
 					title: "Use the Screenshot app",
 					content: `
             <ol>
-              <li>Open the Screenshot app by pressing these three keys together: <strong>Shift</strong>, <strong>Command</strong> and <strong>5</strong>. You should see an onscreen toolbar.</li>
-              <li>Choose <strong>Record Entire Screen</strong>, <strong>Record Selected Window</strong> (available in macOS Tahoe 26 or later) or <strong>Record Selected Portion</strong>. You can adjust the selected portion by dragging its borders with your mouse or trackpad.</li>
-              <li>Before starting your recording, you can click <strong>Options</strong> in the toolbar to change the recording settings. To record your voice or other audio with the screen recording, choose a microphone. To record system audio with the screen recording in macOS 27 Golden Gate or later, choose <strong>Include System Audio</strong>.</li>
-              <li>To start recording, click the <strong>Record</strong> button in the Screenshot toolbar. Or if recording a selected window, click the window that you want to record.</li>
-              <li>To stop recording, click the Stop button in the menu bar, or press <strong>Command-Control-Esc</strong> (Escape).</li>
+              <li>Press <strong>Shift-Command-5</strong> to open the Screenshot toolbar.</li>
+              <li>Pick what to capture: <strong>Record Entire Screen</strong>, <strong>Record Selected Portion</strong> (drag the edges of the box to resize it), or <strong>Record Selected Window</strong> on macOS Tahoe 26 or later.</li>
+              <li>Open <strong>Options</strong> to set things up first. Pick a microphone if you want your voice in the recording. On macOS 27 Golden Gate or later, turn on <strong>Include System Audio</strong> to capture the sound your Mac plays. Options also has a countdown timer, Show Mouse Clicks and the folder the file saves to.</li>
+              <li>Click <strong>Record</strong>. If you chose a window, click that window to start.</li>
+              <li>When you are finished, click the Stop button in the menu bar or press <strong>Command-Control-Esc</strong>.</li>
             </ol>
-            <p>When you see a thumbnail of the recording in the corner of your screen, click it to edit the recording. Or wait for the recording to save to your desktop.</p>
+            <p>A thumbnail appears in the corner of the screen. Click it to edit the recording, or leave it and the file lands on your desktop.</p>
           `,
 				},
 				{
 					title: "Or use QuickTime Player",
 					content: `
             <ol>
-              <li>Open QuickTime Player from your Applications folder. From the File menu in the menu bar, choose <strong>New Screen Recording</strong>. Or press <strong>Control-Command-N</strong>.</li>
-              <li>If you see the onscreen controls described above, follow the steps for the Screenshot app. If you see the Screen Recording window, you can click the arrow next to the Record button to choose a microphone.</li>
-              <li>To start recording, click the Record button, then click anywhere on the screen to begin recording the entire screen. Or drag to select an area to record, then click <strong>Start Recording</strong> within that area.</li>
-              <li>To stop recording, click the Stop button in the menu bar, or press Command-Control-Esc (Escape). After you stop recording, QuickTime Player automatically opens the recording.</li>
+              <li>Open QuickTime Player, then choose <strong>File &gt; New Screen Recording</strong> or press <strong>Control-Command-N</strong>. If the Screenshot toolbar opens, use the steps above.</li>
+              <li>If the Screen Recording window opens instead, click the arrow next to Record to pick a microphone.</li>
+              <li>Click Record, then click anywhere to capture the whole screen, or drag out an area and click <strong>Start Recording</strong>.</li>
+              <li>Stop from the menu bar or with Command-Control-Esc. QuickTime Player opens the recording straight away.</li>
             </ol>
           `,
 				},
@@ -99,12 +99,12 @@ export const howToScreenRecordOnMacContent = {
 		{
 			question: "Can you screen record on a Mac?",
 			answer:
-				"Yes. You can use Screenshot or QuickTime Player to make a video recording of the entire screen or just a selected portion of it. Cap adds instant share links, a full editor, and separate microphone and system audio files from Studio recordings.",
+				"Yes. macOS has two built-in recorders, the Screenshot app (Shift-Command-5) and QuickTime Player, and both capture the whole screen or a selected part. Cap adds instant share links, a full editor, and separate microphone and system audio files from Studio recordings.",
 		},
 		{
 			question: "How do I screen record on a Mac with audio?",
 			answer:
-				"In the Screenshot app, click Options and choose a microphone to record your voice or other audio. To record system audio with the screen recording in macOS 27 Golden Gate or later, choose Include System Audio. In Cap, choose your microphone, and on macOS 13 or later switch No System Audio to Record System Audio. For more detail, read our <a href='/blog/record-screen-mac-system-audio'>guide to recording a Mac screen with audio</a>.",
+				"In the Screenshot app, open Options and pick a microphone. On macOS 27 Golden Gate or later you can also turn on Include System Audio there. In Cap, choose your microphone, and on macOS 13 or later switch No System Audio to Record System Audio. For more detail, read our <a href='/blog/record-screen-mac-system-audio'>guide to recording a Mac screen with audio</a>.",
 		},
 		{
 			question: "How do I screen record on a MacBook?",
@@ -114,12 +114,12 @@ export const howToScreenRecordOnMacContent = {
 		{
 			question: "How do I stop a screen recording on a Mac?",
 			answer:
-				"In the Screenshot app or QuickTime Player, click the Stop button in the menu bar, or press Command-Control-Esc (Escape). In Cap, click Stop Recording.",
+				"Click the Stop button in the menu bar or press Command-Control-Esc. That works for both the Screenshot app and QuickTime Player. In Cap, click Stop Recording.",
 		},
 		{
 			question: "Where do screen recordings save on a Mac?",
 			answer:
-				"By default, recordings from the Screenshot app are saved to your desktop. In Cap, Studio Mode records to your Mac and opens the editor when you stop, and Instant Mode uploads while you record.",
+				"The Screenshot app saves to your desktop unless you pick another folder under Options. In Cap, Studio Mode records to your Mac and opens the editor when you stop, and Instant Mode uploads while you record.",
 		},
 		{
 			question: "How do I share a Mac screen recording as a link?",
