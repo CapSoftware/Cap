@@ -1305,16 +1305,71 @@ const SWAP_OVERLAP: Duration = Duration::from_millis(400);
 /// `kCGPopUpMenuWindowLevel`: where macOS puts every pop-up menu.
 pub(crate) const POP_UP_MENU_LEVEL: isize = 101;
 
+/// A capture picker (Cap's target overlay) is on screen.
+static UNDER_PICKER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// On macOS the cards sit two levels above pop-up menus, as the reference's
-/// do, so other apps' floating panels never cover them. They are taken down
-/// for every capture, so Cap's own capture overlay below them is never
-/// covered, and a card steps under the menu level while its own menu is up.
+/// do, so other apps' floating panels never cover them. While one of Cap's
+/// capture pickers is up they sit just under it instead, so the picker gets
+/// every click; a screenshot takes them down entirely. A card also steps
+/// under the menu level while its own menu is up.
 pub(crate) fn overlay_level() -> isize {
-    if cfg!(target_os = "macos") {
-        POP_UP_MENU_LEVEL + 2
-    } else {
+    if !cfg!(target_os = "macos") {
         platform::recording_area_level()
+    } else if UNDER_PICKER.load(std::sync::atomic::Ordering::Relaxed) {
+        platform::target_overlay_level() - 1
+    } else {
+        POP_UP_MENU_LEVEL + 2
     }
+}
+
+/// A capture picker opened or closed: every card window moves under it, or
+/// back above pop-up menus.
+pub fn set_picker_open(open: bool, cx: &mut App) {
+    let was = UNDER_PICKER.swap(open, std::sync::atomic::Ordering::Relaxed);
+    if was == open || !cfg!(target_os = "macos") {
+        return;
+    }
+    let Some(model) = existing_model(cx) else {
+        return;
+    };
+    let (stack, tip, preview, note) = {
+        let stack = model.read(cx);
+        (
+            stack.window,
+            stack.tip_window,
+            stack.preview.map(|(_, handle)| handle),
+            stack.note_window.map(|(handle, _)| handle),
+        )
+    };
+    let mut natives = Vec::new();
+    if let Some(handle) = stack {
+        natives.extend(native_of(handle, cx));
+    }
+    if let Some(handle) = tip {
+        natives.extend(native_of(handle, cx));
+    }
+    if let Some(handle) = preview {
+        natives.extend(native_of(handle, cx));
+    }
+    if let Some(handle) = note {
+        natives.extend(native_of(handle, cx));
+    }
+    // Ordering calls run outside any update.
+    cx.spawn(async move |_| {
+        let level = overlay_level();
+        for native in &natives {
+            platform::set_panel_level(native, level);
+        }
+    })
+    .detach();
+}
+
+fn native_of<V: 'static>(handle: WindowHandle<V>, cx: &mut App) -> Option<platform::NativeWindow> {
+    handle
+        .update(cx, |_, window, _| platform::native_window(window))
+        .ok()
+        .flatten()
 }
 
 fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
