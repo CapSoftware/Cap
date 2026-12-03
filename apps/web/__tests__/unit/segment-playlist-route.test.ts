@@ -98,6 +98,7 @@ vi.mock("@cap/web-backend", async (importOriginal) => {
 									{
 										id: "recording",
 										ownerId: "owner",
+										public: true,
 										source: mocks.source,
 									},
 								]),
@@ -193,7 +194,9 @@ describe("Instant playlist readiness API", () => {
 		mocks.manifest.is_complete = false;
 		expect((await request()).status).toBe(202);
 		expect((await request("segments-master")).status).toBe(404);
-		expect((await request("segments-master", "")).status).toBe(200);
+		const growing = await request("segments-master", "");
+		expect(growing.status).toBe(200);
+		expect(growing.headers.get("cache-control")).toContain("no-store");
 	});
 
 	it("keeps the regular playlists unchanged without early playback", async () => {
@@ -206,11 +209,18 @@ describe("Instant playlist readiness API", () => {
 		const complete = await (await request("segments-video", "")).text();
 		expect(complete).toContain("#EXT-X-PLAYLIST-TYPE:VOD");
 		expect(complete).not.toContain("#EXT-X-START");
-		const master = await (
-			await request("segments-master", "&requireComplete=1")
-		).text();
+		const masterResponse = await request(
+			"segments-master",
+			"&requireComplete=1",
+		);
+		const master = await masterResponse.text();
 		expect(master).not.toContain("earlyPlayback");
 		expect(master).not.toContain("#EXT-X-START");
+		expect(master).toContain('CODECS="avc1.640028,mp4a.40.2"');
+		expect(master).toContain("BANDWIDTH=2128000");
+		expect(masterResponse.headers.get("cache-control")).toBe(
+			"public, max-age=60, s-maxage=60, stale-while-revalidate=300",
+		);
 	});
 
 	describe("abandoned uploads", () => {

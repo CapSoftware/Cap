@@ -55,7 +55,12 @@ vi.mock("@cap/web-backend", async (importOriginal) => {
 				getByIdForViewing: () =>
 					Effect.succeed(
 						Option.some([
-							{ id: "recording", ownerId: "owner", source: mocks.source },
+							{
+								id: "recording",
+								ownerId: "owner",
+								public: true,
+								source: mocks.source,
+							},
 						]),
 					),
 			},
@@ -122,7 +127,7 @@ describe("HLS playlists on default storage", () => {
 	});
 	afterAll(() => mocks.dispose());
 
-	it("serves the rendition of a multivariant playlist with signed segments", async () => {
+	it("preserves a multivariant playlist and routes its rendition through the API", async () => {
 		mocks.objects = {
 			"owner/recording/output/video_recording_000.m3u8":
 				'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5508776,CODECS="avc1.640033"\nvideo_recording_000_output.m3u8\n',
@@ -135,17 +140,31 @@ describe("HLS playlists on default storage", () => {
 			expect(response.headers.get("content-type")).toBe(
 				"application/vnd.apple.mpegurl",
 			);
-			const lines = (await response.text()).split("\n");
-			expect(lines).toContain(
-				signed("owner/recording/output/video_recording_000_output_00001.ts"),
+			const master = await response.text();
+			expect(master).toContain("#EXT-X-STREAM-INF:BANDWIDTH=5508776");
+			expect(master).toContain(
+				"videoType=rendition&file=video_recording_000_output.m3u8",
 			);
-			expect(lines).toContain(
-				signed("owner/recording/output/video_recording_000_output_00002.ts"),
+			expect(response.headers.get("cache-control")).toBe(
+				"public, max-age=60, s-maxage=60, stale-while-revalidate=300",
 			);
-			expect(lines).toContain("#EXTINF:4,\r");
-			expect(lines).toContain("#EXT-X-ENDLIST");
-			expect(lines.some((line) => line.endsWith(".ts"))).toBe(false);
 		}
+
+		const rendition = await GET(
+			new Request(
+				"https://cap.so/api/playlist?videoId=recording&videoType=rendition&file=video_recording_000_output.m3u8",
+			),
+		);
+		expect(rendition.status).toBe(200);
+		const lines = (await rendition.text()).split("\n");
+		expect(lines).toContain(
+			signed("owner/recording/output/video_recording_000_output_00001.ts"),
+		);
+		expect(lines).toContain(
+			signed("owner/recording/output/video_recording_000_output_00002.ts"),
+		);
+		expect(lines).toContain("#EXTINF:4,\r");
+		expect(lines).toContain("#EXT-X-ENDLIST");
 	});
 
 	it("signs every segment of a combined-source playlist", async () => {

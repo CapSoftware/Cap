@@ -101,3 +101,12 @@ export const CACHE_CONTROL_HEADERS = {
 	Pragma: "no-cache",
 	Expires: "0",
 };
+
+export const PUBLIC_PLAYLIST_CACHE_CONTROL =
+	"public, max-age=60, s-maxage=60, stale-while-revalidate=300";
+export const PRIVATE_PLAYLIST_CACHE_CONTROL = "private, max-age=60";
+export const PRIVATE_MEDIA_CACHE_CONTROL = "private, max-age=3600";
+
+export const cacheControlHeaders = (cacheControl: string) => ({
+	"Cache-Control": cacheControl,
+});
