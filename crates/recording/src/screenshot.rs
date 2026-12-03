@@ -1696,7 +1696,6 @@ fn finalize_screenshot(image: RgbImage, target: &ScreenCaptureTarget) -> Dynamic
     }
 }
 
-#[cfg(not(target_os = "linux"))]
 /// An area in points as whole-pixel edges. At 125% or 150% an area that is
 /// whole pixels lands a hair either side of them in floating point (266.67 pt
 /// is 399.99998 px, 333.33 pt is 500.00002 px), so the edges are rounded
@@ -1711,6 +1710,7 @@ fn area_pixel_edges(origin: (f64, f64), size: (f64, f64), scale: f64) -> (f64, f
     )
 }
 
+#[cfg(not(target_os = "linux"))]
 fn crop_area_if_needed(
     image: RgbImage,
     target: &ScreenCaptureTarget,
