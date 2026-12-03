@@ -3062,6 +3062,7 @@ impl OverlayWindow {
                     this.window_stack = Some(stack);
                     this.window_stack_loaded = true;
                     this.update_window_hover();
+                    crate::capture_overlay::entry_mark("window list ready", cx);
                     cx.notify();
                 })
                 .ok();
@@ -3093,6 +3094,7 @@ impl OverlayWindow {
         // Only what is visible of the window gets the tint: the windows in
         // front of it keep their own look, as the reference draws it.
         let stack = self.window_stack.clone().unwrap_or_default();
+        crate::capture_overlay::entry_mark("first window picker frame", cx);
         let tint: Vec<(f32, f32, f32, f32)> = match &hovered {
             Some(active) => {
                 let front: Vec<_> = stack
@@ -3112,6 +3114,9 @@ impl OverlayWindow {
             }
             None => Vec::new(),
         };
+        if !tint.is_empty() {
+            crate::capture_overlay::entry_mark("tint drawn", cx);
+        }
         div()
             .id("window-variant")
             .size_full()

@@ -2198,6 +2198,7 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     if defer_window_until_capture_safe(cx) {
         return;
     }
+    crate::capture_overlay::entry_begin(request.recording_mode, cx);
     let reopen = request.clone();
     if crate::capture_overlay::freeze_first(
         request.mode,
@@ -2208,10 +2209,12 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     ) {
         return;
     }
+    crate::capture_overlay::entry_mark("overlays opening", cx);
     if !open_overlays_core(request, cx) {
         reject_unavailable_window(cx);
         return;
     }
+    crate::capture_overlay::entry_mark("overlays opened", cx);
     hide_main_for_picker(cx);
 }
 

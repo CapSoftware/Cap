@@ -392,6 +392,10 @@ struct CaptureState {
     /// frozen still when the window picker freezes: a desktop click takes
     /// the desktop as it was frozen.
     frozen_desktop: HashMap<String, Arc<RenderImage>>,
+    /// When the screenshot picker was asked for, and which entry steps were
+    /// logged since: one timing line per step, per picker.
+    entry_started: Option<Instant>,
+    entry_marks: Vec<&'static str>,
     freezing: bool,
     /// Set once a freeze was tried for this picker, frames or not: a failed
     /// grab opens the live picker instead of trying again.
@@ -477,9 +481,44 @@ pub fn picker_closed(cx: &mut App) {
     current.frozen.clear();
     current.backdrop.clear();
     current.frozen_desktop.clear();
+    current.entry_started = None;
+    current.entry_marks.clear();
     current.freeze_tried = false;
     current.timer = None;
     current.countdown = None;
+}
+
+/// A screenshot picker was asked for: entry steps are timed from here.
+pub fn entry_begin(recording_mode: Mode, cx: &mut App) {
+    if recording_mode != Mode::Screenshot {
+        return;
+    }
+    let current = state(cx);
+    if current.entry_started.is_none() {
+        current.entry_started = Some(Instant::now());
+        current.entry_marks.clear();
+    }
+}
+
+/// Log one step of the screenshot picker's entry, once, with the time since
+/// it was asked for.
+pub fn entry_mark(step: &'static str, cx: &mut App) {
+    if !cx.has_global::<CaptureState>() {
+        return;
+    }
+    let current = state(cx);
+    let Some(started) = current.entry_started else {
+        return;
+    };
+    if current.entry_marks.contains(&step) {
+        return;
+    }
+    current.entry_marks.push(step);
+    tracing::info!(
+        step,
+        elapsed_ms = started.elapsed().as_secs_f64() * 1000.,
+        "screenshot picker entry"
+    );
 }
 
 /// What a Screenshot picker grabs of the screen before it opens.
@@ -533,6 +572,7 @@ pub fn freeze_first(
     current.freezing = true;
     current.freeze_tried = true;
     let settle = clear_screen(cx);
+    entry_mark("grab starting", cx);
     // Waiting for Cap's own windows to leave only pays for a freeze: the
     // glass takes its own capture instead, and the picker opens at once.
     if settle && grab == OpeningGrab::Backdrop {
@@ -571,6 +611,7 @@ pub fn freeze_first(
             }
         }
         let elapsed_ms = started.elapsed().as_millis() as u64;
+        cx.update(|cx| entry_mark("still ready", cx));
         match grab {
             OpeningGrab::Freeze => tracing::info!(
                 displays = frozen.len(),
