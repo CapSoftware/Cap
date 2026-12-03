@@ -45,6 +45,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cap_recording::feeds::camera::DeviceOrModelID;
 use cap_recording::sources::screen_capture::ScreenCaptureTarget;
@@ -197,8 +198,6 @@ impl TryFrom<&Url> for DeepLinkAction {
     }
 }
 
-/// `cap-desktop://screenshot/<name>`: one screenshot slot, by the same name
-/// on every OS. Pin Last is a pin command rather than a capture slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScreenshotUrlAction {
     Shot(ShotAction),
@@ -262,7 +261,6 @@ impl ScreenshotUrlAction {
     }
 }
 
-/// Anything a `cap-desktop://` URL can ask Cap to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum UrlAction {
     Action(DeepLinkAction),
@@ -322,6 +320,21 @@ impl QueuedAction {
             }
         }
     }
+}
+
+/// Set once the screenshot entries are registered (`capture_startup`, after
+/// the main window's first frame). A screenshot URL that opened Cap waits for
+/// it in the queue, so it never runs before its hook exists.
+static SCREENSHOT_ENTRIES_READY: AtomicBool = AtomicBool::new(false);
+
+fn screenshot_entries_ready_signal() -> &'static (flume::Sender<()>, flume::Receiver<()>) {
+    static SIGNAL: OnceLock<(flume::Sender<()>, flume::Receiver<()>)> = OnceLock::new();
+    SIGNAL.get_or_init(flume::unbounded)
+}
+
+pub fn screenshot_entries_ready() {
+    SCREENSHOT_ENTRIES_READY.store(true, Ordering::Release);
+    let _ = screenshot_entries_ready_signal().0.send(());
 }
 
 /// The action queue. Unbounded and created on first touch, so URLs submitted
@@ -424,6 +437,11 @@ pub fn init(cx: &mut App) {
     let rx = channel().1.clone();
     cx.spawn(async move |cx| {
         while let Ok(action) = rx.recv_async().await {
+            if matches!(action, QueuedAction::Screenshot(_))
+                && !SCREENSHOT_ENTRIES_READY.load(Ordering::Acquire)
+            {
+                let _ = screenshot_entries_ready_signal().1.recv_async().await;
+            }
             if let Some(command) = action.gated_command() {
                 match crate::url_api::current_gate() {
                     crate::url_api::Gate::Run => {}
