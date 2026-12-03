@@ -605,6 +605,32 @@ mod tests {
     }
 
     #[test]
+    fn an_existing_install_with_no_stored_choice_keeps_what_it_had() {
+        // 0.6.3 and earlier: no `postScreenshotBehaviour` key read as the
+        // enum's default, `OpenEditor` (`store.rs`, `default = OpenEditor`),
+        // so those people saw the editor after every screenshot.
+        assert_eq!(PostScreenshotBehaviour::default(), PostScreenshotBehaviour::OpenEditor);
+        assert_eq!(
+            AfterCapture::from_legacy(None),
+            AfterCapture::from_legacy(Some(PostScreenshotBehaviour::default()))
+        );
+        for flag in ["hasCompletedStartup", "hasCompletedOnboarding"] {
+            let mut general = Map::new();
+            general.insert(flag.into(), Value::from(true));
+            assert_eq!(legacy_choice(&general), None);
+            let section = migrated_section(&Map::new(), &general).expect("written");
+            assert_eq!(
+                Settings::parse(&section, None, false).after,
+                AfterCapture {
+                    open_editor: true,
+                    ..AfterCapture::NONE
+                },
+                "{flag}"
+            );
+        }
+    }
+
+    #[test]
     fn an_unknown_older_value_reads_as_the_old_default() {
         let general = map(json!({ "postScreenshotBehaviour": "somethingNewer" }));
         let section = migrated_section(&Map::new(), &general).expect("written");
