@@ -5104,15 +5104,18 @@ tray_item = "Capture History..."
 yesterday = "Yesterday"
 
 [settings.capture_history]
-title = "Capture history"
-description = "Recent screenshots and recordings you can bring back from the menu bar."
+title = "Capture History"
 keep_label = "Keep history"
-keep_description = "How far back history looks. Your library is never deleted."
+keep_description = "You can restore old files with \"Capture History\" option from the menu bar."
+keep_description_tray = "You can restore old files with \"Capture History\" option from the tray icon."
+keep_disabled = "Disabled"
 keep_never = "Never"
 keep_one_day = "1 day"
 keep_three_days = "3 days"
 keep_one_week = "1 week"
 keep_one_month = "1 month"
+other_title = "Other"
+reset_warnings = "Reset All Warning Dialogs"
 
 [scrolling_capture]
 menu = "Scrolling Capture"

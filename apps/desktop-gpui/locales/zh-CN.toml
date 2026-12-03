@@ -5103,14 +5103,17 @@ yesterday = "昨天"
 
 [settings.capture_history]
 title = "截取历史"
-description = "可从菜单栏找回的最近截图和录制。"
 keep_label = "保留历史"
-keep_description = "历史可回看的时长。资源库永远不会被删除。"
+keep_description = "可通过菜单栏中的“截取历史”选项恢复旧文件。"
+keep_description_tray = "可通过托盘图标中的“截取历史”选项恢复旧文件。"
+keep_disabled = "已停用"
 keep_never = "从不"
 keep_one_day = "1 天"
 keep_three_days = "3 天"
 keep_one_week = "1 周"
 keep_one_month = "1 个月"
+other_title = "其他"
+reset_warnings = "重置所有警告对话框"
 
 [scrolling_capture]
 menu = "滚动截图"

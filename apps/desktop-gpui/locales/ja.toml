@@ -5103,14 +5103,17 @@ yesterday = "昨日"
 
 [settings.capture_history]
 title = "キャプチャ履歴"
-description = "メニューバーから呼び戻せる最近のスクリーンショットと録画です。"
 keep_label = "履歴の保持"
-keep_description = "履歴をさかのぼる期間です。ライブラリは削除されません。"
+keep_description = "古いファイルはメニューバーの「キャプチャ履歴」から復元できます。"
+keep_description_tray = "古いファイルはトレイアイコンの「キャプチャ履歴」から復元できます。"
+keep_disabled = "無効"
 keep_never = "しない"
 keep_one_day = "1日"
 keep_three_days = "3日"
 keep_one_week = "1週間"
 keep_one_month = "1か月"
+other_title = "その他"
+reset_warnings = "すべての警告ダイアログをリセット"
 
 [scrolling_capture]
 menu = "スクロールキャプチャ"

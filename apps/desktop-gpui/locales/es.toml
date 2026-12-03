@@ -5103,14 +5103,17 @@ yesterday = "Ayer"
 
 [settings.capture_history]
 title = "Historial de capturas"
-description = "Capturas y grabaciones recientes que puedes recuperar desde la barra de menús."
 keep_label = "Conservar historial"
-keep_description = "Hasta cuándo mira el historial. Tu biblioteca nunca se borra."
+keep_description = "Puedes recuperar archivos antiguos con la opción «Historial de capturas» de la barra de menús."
+keep_description_tray = "Puedes recuperar archivos antiguos con la opción «Historial de capturas» del icono de la bandeja."
+keep_disabled = "Desactivado"
 keep_never = "Nunca"
 keep_one_day = "1 día"
 keep_three_days = "3 días"
 keep_one_week = "1 semana"
 keep_one_month = "1 mes"
+other_title = "Otros"
+reset_warnings = "Restablecer todos los avisos"
 
 [scrolling_capture]
 menu = "Captura con desplazamiento"
