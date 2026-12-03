@@ -2732,6 +2732,7 @@ impl SettingsWindow {
                 children,
             )
             .into_any_element(),
+            self.render_all_in_one_settings(cx),
         ]
     }
 
