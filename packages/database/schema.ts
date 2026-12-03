@@ -582,6 +582,7 @@ export const videos = mysqlTable(
 						audioLevelSourceKey?: string;
 						thumbnailKey?: string;
 						previewKey?: string;
+						hlsMasterKey?: string;
 				  }
 				| { type: "desktopSegments" }
 				| {
@@ -591,6 +592,7 @@ export const videos = mysqlTable(
 						previewKey?: string;
 						audioLevelOutputKey?: string;
 						audioLevelSourceKey?: string;
+						hlsMasterKey?: string;
 				  }
 			>()
 			.notNull()
