@@ -1149,6 +1149,8 @@ struct Creating {
     in_list: bool,
     /// Every pointer sample of a pen stroke, before the pen thins them.
     samples: Vec<[f64; 2]>,
+    /// While ⇧ is held the stroke runs straight from this sample.
+    leg_from: Option<usize>,
 }
 
 struct Dragging {
@@ -1799,6 +1801,7 @@ impl ScreenshotEditorWindow {
             temp: annotation,
             in_list: is_mask,
             samples: vec![[point.0, point.1]],
+            leg_from: None,
         }));
         cx.notify();
     }
@@ -1860,18 +1863,38 @@ impl ScreenshotEditorWindow {
                 .last()
                 .copied()
                 .unwrap_or([temp.x, temp.y]);
-            let (dx, dy) = (point.0 - last[0], point.1 - last[1]);
-            // A 2px floor on the sample spacing (`:254`).
-            if dx * dx + dy * dy < 4. {
-                return creating;
-            }
-            creating.samples.push([point.0, point.1]);
-            let points = if pen {
-                crate::screenshot_tools::pen_curve(&crate::screenshot_tools::pen_samples(
-                    &creating.samples,
-                ))
+            if shift {
+                // ⇧ draws a straight leg, snapped to 45°, from where it was pressed.
+                let from = *creating
+                    .leg_from
+                    .get_or_insert(creating.samples.len().saturating_sub(1));
+                creating.samples.truncate(from + 1);
+                let start = creating.samples[from];
+                let (dx, dy) =
+                    crate::screenshot_tools::snap_angle(point.0 - start[0], point.1 - start[1]);
+                creating.samples.push([start[0] + dx, start[1] + dy]);
             } else {
-                creating.samples.clone()
+                creating.leg_from = None;
+                let (dx, dy) = (point.0 - last[0], point.1 - last[1]);
+                // A 2px floor on the sample spacing (`:254`).
+                if dx * dx + dy * dy < 4. {
+                    return creating;
+                }
+                creating.samples.push([point.0, point.1]);
+            }
+            let points = match (pen, creating.leg_from) {
+                (true, Some(from)) => {
+                    let mut points = crate::screenshot_tools::pen_curve(
+                        &crate::screenshot_tools::pen_samples(&creating.samples[..=from]),
+                    );
+                    points.push(creating.samples[from]);
+                    points.extend(creating.samples.last().copied());
+                    points
+                }
+                (true, None) => crate::screenshot_tools::pen_curve(
+                    &crate::screenshot_tools::pen_samples(&creating.samples),
+                ),
+                (false, _) => creating.samples.clone(),
             };
             temp.points = Some(points);
             let points = temp.points.as_deref().unwrap_or_default();
