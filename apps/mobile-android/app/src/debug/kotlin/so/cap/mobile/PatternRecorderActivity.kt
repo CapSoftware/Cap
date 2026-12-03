@@ -199,18 +199,23 @@ class PatternRecorderModel : ViewModel() {
             writer.finish { finished.complete(it) }
             val result = finished.await()
             pattern.release()
-            result
-                .onSuccess { duration ->
-                    uploads.finish(job.id, duration)
-                    RecordingUploads.markActive(job.id, false)
-                    RecordingUploadWorker.enqueue(application)
-                    status = "Finished ${job.id}, $duration s"
+            val unfinished =
+                (result.exceptionOrNull() as? SegmentWriterException)?.takeIf {
+                    it.reason == SegmentWriterException.Reason.UNFINISHED && it.keptSeconds > 0
                 }
-                .onFailure { failure ->
-                    uploads.discard(job.id)
-                    RecordingUploads.markActive(job.id, false)
-                    status = failure.message.orEmpty()
-                }
+            val duration = result.getOrNull() ?: unfinished?.keptSeconds
+            if (duration == null) {
+                uploads.discard(job.id)
+                RecordingUploads.markActive(job.id, false)
+                status = result.exceptionOrNull()?.message.orEmpty()
+            } else {
+                uploads.finish(job.id, duration)
+                RecordingUploads.markActive(job.id, false)
+                RecordingUploadWorker.enqueue(application)
+                status =
+                    if (unfinished == null) "Finished ${job.id}, $duration s"
+                    else "Couldn't finish saving, ${duration.toInt()} s kept"
+            }
             recording = null
         }
     }
