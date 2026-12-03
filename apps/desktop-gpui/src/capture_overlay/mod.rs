@@ -1057,12 +1057,18 @@ pub fn readout_origin(pointer: (f32, f32), width: f32, display: (f32, f32)) -> (
     flip_beside(pointer, READOUT_OFFSET, (width, READOUT_HEIGHT), display)
 }
 
-pub const LOUPE_CELLS: u32 = 13;
 /// Outside size, the 2 pt border included.
 pub const LOUPE_SIZE: f32 = 146.;
 const LOUPE_BORDER: f32 = 2.;
-const LOUPE_INNER: f32 = LOUPE_SIZE - LOUPE_BORDER * 2.;
-pub const LOUPE_CELL: f32 = LOUPE_INNER / LOUPE_CELLS as f32;
+pub const LOUPE_INNER: f32 = LOUPE_SIZE - LOUPE_BORDER * 2.;
+/// Points per pixel: 8x, as the reference shows it.
+pub const LOUPE_CELL: f32 = 8.;
+/// Enough pixels to fill the inside, the centre one centred; the outer
+/// ones are cut by the edge.
+pub const LOUPE_CELLS: u32 = 19;
+/// Where the first cell starts, so the centre cell sits in the middle.
+pub const LOUPE_GRID_ORIGIN: f32 =
+    LOUPE_INNER / 2. - LOUPE_CELL / 2. - (LOUPE_CELLS / 2) as f32 * LOUPE_CELL;
 pub const LOUPE_OFFSET: (f32, f32) = (7., 7.);
 
 /// Where the magnifier's top-left goes: below right of the pointer, flipped
@@ -1188,6 +1194,15 @@ pub fn readout(pointer: (f32, f32), display: (f32, f32), label: String) -> impl 
         .child(pill(label))
 }
 
+/// Translucent: the reference reads (94,94,95) over a light page and
+/// (53,54,57) over a dark window.
+const PILL_FILL: gpui::Rgba = gpui::Rgba {
+    r: 58. / 255.,
+    g: 58. / 255.,
+    b: 60. / 255.,
+    a: 0.8,
+};
+
 fn pill(label: String) -> gpui::Div {
     div()
         .h(px(READOUT_HEIGHT))
@@ -1195,7 +1210,7 @@ fn pill(label: String) -> gpui::Div {
         .flex()
         .items_center()
         .rounded(px(READOUT_HEIGHT / 2.))
-        .bg(gpui::rgb(0x606163))
+        .bg(PILL_FILL)
         .text_size(px(10.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(gpui::white())
@@ -1213,6 +1228,24 @@ pub fn drawn_selection(rect: (f32, f32, f32, f32)) -> impl IntoElement {
         .w(px(rect.2))
         .h(px(rect.3))
         .bg(gpui::hsla(0., 0., 0.5, 0.22))
+}
+
+/// The smallest selection, in points each way, that takes a screenshot; a
+/// smaller one closes the picker with nothing taken.
+pub const MIN_CAPTURE_SIZE: f32 = 5.;
+
+pub fn big_enough_to_capture(width: f32, height: f32) -> bool {
+    width >= MIN_CAPTURE_SIZE && height >= MIN_CAPTURE_SIZE
+}
+
+/// The selection's moving corner with ⇧ held since `from`: whichever axis
+/// has moved further since then moves, the other stays where it was.
+pub fn axis_locked(from: (f32, f32), point: (f32, f32)) -> (f32, f32) {
+    if (point.0 - from.0).abs() >= (point.1 - from.1).abs() {
+        (point.0, from.1)
+    } else {
+        (from.0, point.1)
+    }
 }
 
 /// A selection drawn with ⌥ held: centred on where the drag started,
@@ -1240,9 +1273,8 @@ pub fn centred_rect(
     )
 }
 
-/// The magnifier: `LOUPE_CELLS` square pixels of `image` around the pixel
-/// under the pointer, a darker cross through the middle, and the centre
-/// pixel outlined.
+/// The magnifier: the pixels of `image` around the one under the pointer at
+/// 8x, with a darker cross through the middle.
 pub fn loupe(
     pointer: (f32, f32),
     display: (f32, f32),
@@ -1254,40 +1286,42 @@ pub fn loupe(
     let bytes = image.as_bytes(0)?;
     let center = pixel_under(pointer, display, frame);
     let (x, y) = loupe_origin(pointer, display);
-    let middle = LOUPE_CELLS / 2;
     let mut grid = div().absolute().left_0().top_0().size(px(LOUPE_INNER));
     for (index, pixel) in loupe_pixels(center, frame, LOUPE_CELLS)
         .into_iter()
         .enumerate()
     {
         let (column, row) = (index as u32 % LOUPE_CELLS, index as u32 / LOUPE_CELLS);
-        let color = pixel.and_then(|(px_x, px_y)| {
-            let at = (px_y as usize * frame.0 as usize + px_x as usize) * 4;
-            let bgra = bytes.get(at..at + 4)?;
-            Some(Hsla::from(gpui::Rgba {
-                r: bgra[2] as f32 / 255.,
-                g: bgra[1] as f32 / 255.,
-                b: bgra[0] as f32 / 255.,
-                a: 1.,
-            }))
-        });
+        // Beyond the screen's edge is black.
+        let color = pixel
+            .and_then(|(px_x, px_y)| {
+                let at = (px_y as usize * frame.0 as usize + px_x as usize) * 4;
+                let bgra = bytes.get(at..at + 4)?;
+                Some(Hsla::from(gpui::Rgba {
+                    r: bgra[2] as f32 / 255.,
+                    g: bgra[1] as f32 / 255.,
+                    b: bgra[0] as f32 / 255.,
+                    a: 1.,
+                }))
+            })
+            .unwrap_or_else(gpui::black);
         // Placed one by one: a wrapped row of fractional widths drops its
         // last cell.
         grid = grid.child(
             div()
                 .absolute()
-                .left(px(column as f32 * LOUPE_CELL))
-                .top(px(row as f32 * LOUPE_CELL))
+                .left(px(LOUPE_GRID_ORIGIN + column as f32 * LOUPE_CELL))
+                .top(px(LOUPE_GRID_ORIGIN + row as f32 * LOUPE_CELL))
                 .w(px(LOUPE_CELL + 0.5))
                 .h(px(LOUPE_CELL + 0.5))
-                .when_some(color, |cell, color| cell.bg(color))
+                .bg(color)
                 // The faint pixel grid.
                 .border_r_1()
                 .border_b_1()
                 .border_color(gpui::hsla(0., 0., 0., 0.04)),
         );
     }
-    let centre = middle as f32 * LOUPE_CELL + LOUPE_CELL / 2.;
+    let centre = LOUPE_INNER / 2.;
     let line = LOUPE_LINE;
     Some(
         div()
@@ -1304,6 +1338,7 @@ pub fn loupe(
                 div()
                     .relative()
                     .size(px(LOUPE_INNER))
+                    .overflow_hidden()
                     .child(grid)
                     // The vertical line stops at the horizontal one: where they
                     // cross the reference is only a shade darker than either.

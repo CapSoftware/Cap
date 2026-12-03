@@ -160,6 +160,51 @@ fn the_magnifier_sits_below_right_and_flips_at_the_edges() {
 }
 
 #[test]
+fn the_magnifier_shows_each_pixel_at_8x_with_the_centre_one_in_the_middle() {
+    assert_eq!(LOUPE_CELL, 8.);
+    assert_eq!(LOUPE_CELLS % 2, 1);
+    // The grid covers the inside on every side, with no cell wholly cut.
+    assert!(LOUPE_GRID_ORIGIN <= 0. && LOUPE_GRID_ORIGIN > -LOUPE_CELL);
+    let end = LOUPE_GRID_ORIGIN + LOUPE_CELLS as f32 * LOUPE_CELL;
+    assert!(end >= LOUPE_INNER && end < LOUPE_INNER + LOUPE_CELL);
+    let centre_cell = LOUPE_GRID_ORIGIN + (LOUPE_CELLS / 2) as f32 * LOUPE_CELL;
+    assert_eq!(centre_cell + LOUPE_CELL / 2., LOUPE_INNER / 2.);
+}
+
+#[test]
+fn the_size_pill_and_magnifier_mirror_their_offset_at_each_edge() {
+    let display = (1920., 1080.);
+    let width = readout_width("255 \u{00D7} 190");
+    // Right edge: left of the pointer, still below it.
+    let (x, y) = readout_origin((1915., 500.), width, display);
+    assert_eq!((x, y), (1915. - 7. - width, 507.));
+    // Bottom edge: above it, still to the right.
+    let (x, y) = readout_origin((600., 1075.), width, display);
+    assert_eq!((x, y), (607., 1075. - 7. - READOUT_HEIGHT));
+    // Corner: up and left.
+    let (x, y) = loupe_origin((1915., 1075.), display);
+    assert_eq!((x, y), (1915. - 7. - LOUPE_SIZE, 1075. - 7. - LOUPE_SIZE));
+}
+
+#[test]
+fn shift_keeps_the_axis_that_has_moved_less() {
+    // Moving mostly right keeps the height.
+    assert_eq!(axis_locked((900., 300.), (950., 320.)), (950., 300.));
+    // Mostly down keeps the width.
+    assert_eq!(axis_locked((900., 300.), (920., 420.)), (900., 420.));
+    // Held from the start of a mostly sideways drag: a flat line.
+    assert_eq!(axis_locked((640., 150.), (900., 230.)), (900., 150.));
+}
+
+#[test]
+fn a_selection_under_five_points_takes_nothing() {
+    assert!(big_enough_to_capture(5., 5.));
+    assert!(!big_enough_to_capture(4., 4.));
+    assert!(!big_enough_to_capture(260., 0.));
+    assert!(!big_enough_to_capture(4.9, 200.));
+}
+
+#[test]
 fn option_grows_the_selection_from_where_the_drag_started() {
     let display = (1000., 800.);
     assert_eq!(centred_rect((500., 400.), (600., 450.), display), (400., 350., 200., 100.));
@@ -216,20 +261,22 @@ fn magnifier_pixels_stay_inside_the_frame() {
     let middle = (cells / 2) as usize;
     let inside = loupe_pixels((50, 40), (100, 80), cells);
     assert_eq!(inside.len(), (cells * cells) as usize);
+    let half = middle as u32;
+    let filled = (middle + 1) * (middle + 1);
     assert_eq!(inside[middle * cells as usize + middle], Some((50, 40)));
-    assert_eq!(inside[0], Some((44, 34)));
+    assert_eq!(inside[0], Some((50 - half, 40 - half)));
     assert!(inside.iter().all(Option::is_some));
 
     // The top-left corner: the cells before the frame are empty.
     let corner = loupe_pixels((0, 0), (100, 80), cells);
     assert_eq!(corner[middle * cells as usize + middle], Some((0, 0)));
     assert_eq!(corner[0], None);
-    assert_eq!(corner.iter().filter(|pixel| pixel.is_some()).count(), 7 * 7);
+    assert_eq!(corner.iter().filter(|pixel| pixel.is_some()).count(), filled);
 
     // The bottom-right corner.
     let corner = loupe_pixels((99, 79), (100, 80), cells);
     assert_eq!(corner[middle * cells as usize + middle], Some((99, 79)));
-    assert_eq!(corner.iter().filter(|pixel| pixel.is_some()).count(), 7 * 7);
+    assert_eq!(corner.iter().filter(|pixel| pixel.is_some()).count(), filled);
     assert!(corner
         .iter()
         .flatten()

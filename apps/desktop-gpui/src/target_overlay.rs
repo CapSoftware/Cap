@@ -1608,6 +1608,9 @@ pub struct OverlayWindow {
     window_hover: Option<HoveredWindow>,
     /// Bumped by every press, so a release watcher only ends its own drag.
     drag_generation: u64,
+    /// Where the screenshot selection's corner was when ⇧ went down while
+    /// drawing; only one axis moves from there while it is held.
+    axis_lock: Option<(f32, f32)>,
     _main_subscription: Option<gpui::Subscription>,
 }
 
@@ -1801,6 +1804,7 @@ impl OverlayWindow {
             window_stack_loaded: false,
             window_hover: None,
             drag_generation: 0,
+            axis_lock: None,
             _main_subscription: main_subscription,
         }
     }
@@ -4091,12 +4095,26 @@ impl OverlayWindow {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
+                            this.pointer_modifiers = event.modifiers;
                             this.area_mouse_down(event.position, cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _: &gpui::MouseDownEvent, _window, cx| {
+                            // A right-click leaves the screenshot picker
+                            // with nothing taken.
+                            if this.screenshot_aids(cx) {
+                                this.drag = None;
+                                this.dismiss(cx);
+                            }
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                         this.track_pointer(event.position, event.modifiers, window, cx);
                         this.area_hover_at(event.position, window, cx);
+                        let point = (f32::from(event.position.x), f32::from(event.position.y));
+                        this.shift_changed_while_drawing(point, cx);
                         this.area_mouse_move(event.position, snap_off(&event.modifiers), cx);
                     }))
                     .on_modifiers_changed(cx.listener(
@@ -4104,6 +4122,13 @@ impl OverlayWindow {
                             if let Some(pointer) = this.pointer {
                                 let position = gpui::point(px(pointer.0), px(pointer.1));
                                 this.track_pointer(position, event.modifiers, window, cx);
+                                if this.shift_changed_while_drawing(pointer, cx) {
+                                    this.area_mouse_move(
+                                        position,
+                                        snap_off(&event.modifiers),
+                                        cx,
+                                    );
+                                }
                             }
                         },
                     ))
@@ -5650,6 +5675,7 @@ impl OverlayWindow {
             return;
         }
         let point = (f32::from(position.x), f32::from(position.y));
+        self.axis_lock = None;
         self.snap_guides.clear();
         // Another display's overlay may have flipped it since this one opened.
         self.area_snap_to_ratio = stored_area_snap_to_ratio();
@@ -5688,6 +5714,9 @@ impl OverlayWindow {
                     height: 0.,
                 });
                 self.area_snapped = None;
+                // ⇧ held from the start keeps one axis at the start point.
+                self.axis_lock = (self.screenshot_aids(cx) && self.pointer_modifiers.shift)
+                    .then_some(point);
                 Some(AreaDrag::Draw {
                     anchor: point,
                     previous,
@@ -5782,6 +5811,12 @@ impl OverlayWindow {
         let x = f32::from(position.x).clamp(0., self.display_size.0);
         let y = f32::from(position.y).clamp(0., self.display_size.1);
         let Some(drag) = &self.drag else { return };
+        let (x, y) = match (drag, self.axis_lock) {
+            (AreaDrag::Draw { .. }, Some(from)) => {
+                crate::capture_overlay::axis_locked(from, (x, y))
+            }
+            _ => (x, y),
+        };
 
         if self.pointer_modifiers.alt
             && self.area_ratio.is_none()
@@ -5940,6 +5975,24 @@ impl OverlayWindow {
             }
             _ => false,
         };
+        // In the screenshot picker a click, or a selection too small to
+        // take, closes the picker with nothing taken.
+        if let AreaDrag::Draw { anchor, .. } = drag
+            && self.screenshot_aids(cx)
+            && (clicked
+                || !self.pointer_drew_enough(anchor, position)
+                || self.crop.is_none_or(|crop| {
+                    !crate::capture_overlay::big_enough_to_capture(crop.width, crop.height)
+                }))
+        {
+            self.crop = None;
+            self.area_snapped = None;
+            self.axis_lock = None;
+            self.dismiss(cx);
+            cx.notify();
+            return;
+        }
+        self.axis_lock = None;
         if let Some(crop) = self.crop {
             // A click with no drag is not a selection: it fits the area to
             // the window under it instead.
@@ -5958,8 +6011,6 @@ impl OverlayWindow {
         // the screenshot area picker has no confirm step
         // (`target-select-overlay.tsx`'s area mouse-up). Move/resize grabs
         // keep the crop for the Start button, same as recording mode.
-        // A click fitted to a window waits for the button instead, so a stray
-        // click never takes a screenshot.
         if matches!(drag, AreaDrag::Draw { .. })
             && !clicked
             && self.select.read(cx).recording_mode == Mode::Screenshot
@@ -5969,6 +6020,49 @@ impl OverlayWindow {
             self.capture_screenshot(target, modifiers, cx);
         }
         cx.notify();
+    }
+
+    /// Whether the pointer itself drew a selection big enough to take: a
+    /// snap can stretch a tiny drag past the minimum. Measured the way the
+    /// selection is drawn, ⇧'s held axis and ⌥'s doubling included; a set
+    /// ratio sizes the selection itself.
+    fn pointer_drew_enough(&self, anchor: (f32, f32), position: Point<Pixels>) -> bool {
+        if self.area_ratio.is_some() {
+            return true;
+        }
+        let point = (
+            f32::from(position.x).clamp(0., self.display_size.0),
+            f32::from(position.y).clamp(0., self.display_size.1),
+        );
+        let (x, y) = match self.axis_lock {
+            Some(from) => crate::capture_overlay::axis_locked(from, point),
+            None => point,
+        };
+        let grow = if self.pointer_modifiers.alt { 2. } else { 1. };
+        crate::capture_overlay::big_enough_to_capture(
+            (x - anchor.0).abs() * grow,
+            (y - anchor.1).abs() * grow,
+        )
+    }
+
+    /// Follows ⇧ while a screenshot selection is being drawn: pressed, it
+    /// holds the corner where it is; released, the corner follows the
+    /// pointer again. True when the lock changed.
+    fn shift_changed_while_drawing(&mut self, pointer: (f32, f32), cx: &App) -> bool {
+        if !matches!(self.drag, Some(AreaDrag::Draw { .. })) || !self.screenshot_aids(cx) {
+            return false;
+        }
+        let held = self.pointer_modifiers.shift;
+        if held == self.axis_lock.is_some() {
+            return false;
+        }
+        self.axis_lock = held.then(|| {
+            (
+                pointer.0.clamp(0., self.display_size.0),
+                pointer.1.clamp(0., self.display_size.1),
+            )
+        });
+        true
     }
 
     fn screenshot_aids(&self, cx: &App) -> bool {
@@ -6035,6 +6129,18 @@ impl OverlayWindow {
         };
         let label =
             crate::capture_overlay::readout_label(pointer, drawn, settings.show_coordinates);
+        // The pill sits by the selection's corner, which leaves the pointer
+        // while ⇧ holds an axis.
+        let corner = match (drawn, self.axis_lock) {
+            (Some(_), Some(from)) => crate::capture_overlay::axis_locked(
+                from,
+                (
+                    pointer.0.clamp(0., display.0),
+                    pointer.1.clamp(0., display.1),
+                ),
+            ),
+            _ => pointer,
+        };
         let loupe = (crosshair && settings.magnifier_enabled())
             .then(|| self.frozen_frame(cx).or_else(|| self.backdrop.image()))
             .flatten()
@@ -6046,7 +6152,7 @@ impl OverlayWindow {
             None => {
                 if let Some(label) = label {
                     aids.push(
-                        crate::capture_overlay::readout(pointer, display, label)
+                        crate::capture_overlay::readout(corner, display, label)
                             .into_any_element(),
                     );
                 }
