@@ -4675,7 +4675,6 @@ restore_last_sentence = "पिछला बंद स्क्रीनशॉ�
 nothing_to_restore = "वापस लाने के लिए कुछ नहीं"
 nothing_to_restore_body = "Cap को वापस लाने के लिए हाल ही में बंद किया गया कोई कैप्चर नहीं मिला।"
 sign_in_to_upload = "स्क्रीनशॉट अपलोड करने के लिए साइन इन करें"
-history_disabled = "कैप्चर इतिहास बंद है।"
 
 [screenshot_card.menu]
 close = "बंद करें"

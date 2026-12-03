@@ -4675,7 +4675,6 @@ restore_last_sentence = "Rouvrir la dernière carte de capture fermée."
 nothing_to_restore = "Rien à restaurer"
 nothing_to_restore_body = "Cap n’a trouvé aucune capture récemment fermée à restaurer."
 sign_in_to_upload = "Connectez-vous pour envoyer des captures d’écran"
-history_disabled = "L’historique des captures est désactivé."
 
 [screenshot_card.menu]
 close = "Fermer"

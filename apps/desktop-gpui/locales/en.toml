@@ -4677,7 +4677,6 @@ restore_last_sentence = "Bring back the last closed screenshot card."
 nothing_to_restore = "Nothing to restore"
 nothing_to_restore_body = "Cap couldn't find a recently closed capture to restore."
 sign_in_to_upload = "Sign in to upload screenshots"
-history_disabled = "Capture History is disabled."
 
 [screenshot_card.menu]
 close = "Close"

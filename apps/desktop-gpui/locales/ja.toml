@@ -4675,7 +4675,6 @@ restore_last_sentence = "最後に閉じたスクリーンショットカード�
 nothing_to_restore = "復元できるものはありません"
 nothing_to_restore_body = "最近閉じたキャプチャが見つかりませんでした。"
 sign_in_to_upload = "スクリーンショットをアップロードするにはサインインしてください"
-history_disabled = "キャプチャ履歴はオフになっています。"
 
 [screenshot_card.menu]
 close = "閉じる"

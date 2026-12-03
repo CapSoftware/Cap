@@ -447,44 +447,105 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
 /// Brings back the most recently closed card. Tray, shortcut and the card's
 /// own menu all end here.
 pub fn restore_last(cx: &mut App) {
-    if hooks(cx).history_enabled.is_some_and(|enabled| !enabled()) {
-        cx.spawn(async move |_| {
-            platform::alert_dialog(tr::screenshot_card::history_disabled(), "");
-        })
-        .detach();
+    let hooks = hooks(cx);
+    if let Some(message) = hooks.history_off.and_then(|off| off()) {
+        show_alert(message, "", cx);
         return;
     }
     let model = model(cx);
-    model.update(cx, |stack, cx| {
+    let plan = model.update(cx, |stack, _| {
         // A card kept only while its save finishes is closed, not on screen.
         let on_screen: Vec<PathBuf> = stack
             .visible_cards()
             .map(|card| card.png.clone())
             .collect();
-        // Closed this session first; after a relaunch, the newest capture in
-        // the library that is not already showing.
-        let png = stack
-            .closed
-            .pop(&on_screen, |path| path.exists())
-            .or_else(|| latest_capture(&on_screen, hooks(cx).restorable));
-        let Some(png) = png else {
-            tracing::info!("no closed screenshot card to restore");
-            // A modal runs its own event loop, so it waits for a clean borrow.
-            cx.spawn(async move |_, _| {
-                platform::alert_dialog(
-                    tr::screenshot_card::nothing_to_restore(),
-                    tr::screenshot_card::nothing_to_restore_body(),
-                );
+        let session = stack.closed.pop(&on_screen, |path| path.exists());
+        plan_restore(session, hooks.latest_capture.is_some(), || latest_capture(&on_screen))
+    });
+    match plan {
+        RestorePlan::Card(png) => bring_back_card(&model, png, cx),
+        RestorePlan::AskHistory => {
+            let Some(latest) = hooks.latest_capture else {
+                return;
+            };
+            let found = cx.background_executor().spawn(async move { latest() });
+            cx.spawn(async move |cx| {
+                let found = found.await;
+                cx.update(|cx| match restore_outcome(found) {
+                    RestoreOutcome::Run(restore) => restore(cx),
+                    RestoreOutcome::Alert(title, body) => show_alert(title, body, cx),
+                });
             })
             .detach();
-            return;
-        };
+        }
+        RestorePlan::Nothing => {
+            tracing::info!("no closed screenshot card to restore");
+            show_alert(
+                tr::screenshot_card::nothing_to_restore(),
+                tr::screenshot_card::nothing_to_restore_body(),
+                cx,
+            );
+        }
+    }
+}
+
+/// What Restore Last Capture does, before anything blocking runs.
+#[derive(Debug, PartialEq)]
+enum RestorePlan {
+    /// A card for this capture comes back.
+    Card(PathBuf),
+    /// History decides, off the main thread.
+    AskHistory,
+    Nothing,
+}
+
+/// A card closed this session comes back first. After that History decides
+/// when it is there; only without it does the newest library capture come
+/// back.
+fn plan_restore(
+    session: Option<PathBuf>,
+    history: bool,
+    library: impl FnOnce() -> Option<PathBuf>,
+) -> RestorePlan {
+    if let Some(png) = session {
+        return RestorePlan::Card(png);
+    }
+    if history {
+        return RestorePlan::AskHistory;
+    }
+    library().map_or(RestorePlan::Nothing, RestorePlan::Card)
+}
+
+enum RestoreOutcome {
+    Run(Box<dyn FnOnce(&mut App) + Send>),
+    Alert(&'static str, &'static str),
+}
+
+fn restore_outcome(found: LatestCapture) -> RestoreOutcome {
+    match found {
+        LatestCapture::Item(restore) => RestoreOutcome::Run(restore),
+        LatestCapture::Disabled(message) => RestoreOutcome::Alert(message, ""),
+        LatestCapture::Empty => RestoreOutcome::Alert(
+            tr::screenshot_card::nothing_to_restore(),
+            tr::screenshot_card::nothing_to_restore_body(),
+        ),
+    }
+}
+
+fn bring_back_card(model: &Entity<Stack>, png: PathBuf, cx: &mut App) {
+    model.update(cx, |stack, cx| {
         stack.prefs = Settings::load().card;
         if stack.prefs.follow_active_screen {
             stack.display = active_display();
         }
         stack.bring_back(png, cx);
     });
+}
+
+/// A modal runs its own event loop, so it waits for a clean borrow.
+fn show_alert(title: &'static str, body: &'static str, cx: &mut App) {
+    cx.spawn(async move |_| platform::alert_dialog(title, body))
+        .detach();
 }
 
 /// A failure in the card's own words: the shared sign-in message talks
@@ -497,26 +558,22 @@ fn card_message(message: String) -> String {
     }
 }
 
-/// The newest screenshot in the library that is not on screen and that
-/// History lets come back.
-fn latest_capture(on_screen: &[PathBuf], restorable: Option<fn(&Path, f64) -> bool>) -> Option<PathBuf> {
+/// The newest screenshot in the library that is not on screen: Restore Last
+/// Capture after a relaunch when History is not there to decide.
+fn latest_capture(on_screen: &[PathBuf]) -> Option<PathBuf> {
     let shots = crate::library::list_screenshots_limited(8)
         .into_iter()
         .map(|shot| Shot {
             png: shot.path,
-            bundle: shot.bundle,
             taken_ms: shot.sort_time_millis,
         })
         .collect();
-    pick_latest(shots, on_screen, |shot| {
-        shot.png.exists() && restorable.is_none_or(|allowed| allowed(&shot.bundle, shot.taken_ms))
-    })
+    pick_latest(shots, on_screen, |shot| shot.png.exists())
 }
 
 /// A capture in the library, as Restore Last Capture weighs it.
 struct Shot {
     png: PathBuf,
-    bundle: PathBuf,
     taken_ms: f64,
 }
 
@@ -564,14 +621,26 @@ pub struct Hooks {
     /// Where Save As starts and the file name it suggests, for a capture's
     /// bundle: the export folder and the file-name template.
     pub save_as: Option<fn(&Path) -> (PathBuf, String)>,
-    /// Whether Capture History keeps captures. When it keeps none, Restore
-    /// Last Capture says History is off instead of restoring.
-    pub history_enabled: Option<fn() -> bool>,
-    /// Whether a capture may come back through Restore Last Capture after a
-    /// relaunch, given its bundle (the `.cap` folder) and when it was taken
-    /// (ms since the epoch). History says no for an item the person removed
-    /// or cleared, so it never returns.
-    pub restorable: Option<fn(&Path, f64) -> bool>,
+    /// History's message when it keeps nothing (Keep History: Never).
+    /// Restore Last Capture shows it instead of restoring anything, even a
+    /// card closed this session.
+    pub history_off: Option<fn() -> Option<&'static str>>,
+    /// The newest capture History can bring back, with retention, Clear and
+    /// removed items applied, so it survives a relaunch. Restore Last
+    /// Capture asks when nothing was closed this session. Blocking: it runs
+    /// off the main thread. Without it, the newest screenshot in the library
+    /// comes back.
+    pub latest_capture: Option<fn() -> LatestCapture>,
+}
+
+/// What History has for Restore Last Capture.
+pub enum LatestCapture {
+    /// History keeps nothing; the message to show.
+    Disabled(&'static str),
+    /// Nothing left to bring back.
+    Empty,
+    /// Brings the item back (a screenshot comes back as a card).
+    Item(Box<dyn FnOnce(&mut App) + Send>),
 }
 
 struct HooksGlobal(Hooks);
@@ -2457,10 +2526,56 @@ mod restore_last_tests {
 
     fn shot(name: &str, taken_ms: f64) -> Shot {
         Shot {
-            png: PathBuf::from(format!("/shots/{name}.cap/original.png")),
-            bundle: PathBuf::from(format!("/shots/{name}.cap")),
+            png: png(name),
             taken_ms,
         }
+    }
+
+    fn png(name: &str) -> PathBuf {
+        PathBuf::from(format!("/shots/{name}.cap/original.png"))
+    }
+
+    #[test]
+    fn a_card_closed_this_session_comes_back_first() {
+        for history in [true, false] {
+            assert_eq!(
+                plan_restore(Some(png("closed")), history, || panic!("not asked")),
+                RestorePlan::Card(png("closed"))
+            );
+        }
+    }
+
+    #[test]
+    fn with_history_it_decides_and_the_library_is_never_read() {
+        assert_eq!(
+            plan_restore(None, true, || panic!("the library must not be read")),
+            RestorePlan::AskHistory
+        );
+    }
+
+    #[test]
+    fn without_history_the_library_fallback_decides() {
+        assert_eq!(
+            plan_restore(None, false, || Some(png("newest"))),
+            RestorePlan::Card(png("newest"))
+        );
+        assert_eq!(plan_restore(None, false, || None), RestorePlan::Nothing);
+    }
+
+    #[test]
+    fn what_history_finds_becomes_a_restore_or_a_message() {
+        assert!(matches!(
+            restore_outcome(LatestCapture::Item(Box::new(|_| {}))),
+            RestoreOutcome::Run(_)
+        ));
+        assert!(matches!(
+            restore_outcome(LatestCapture::Disabled("History is off.")),
+            RestoreOutcome::Alert("History is off.", "")
+        ));
+        assert!(matches!(
+            restore_outcome(LatestCapture::Empty),
+            RestoreOutcome::Alert(title, _) if title == tr::screenshot_card::nothing_to_restore()
+        ));
     }
 
     fn shots() -> Vec<Shot> {
@@ -2481,23 +2596,12 @@ mod restore_last_tests {
     }
 
     #[test]
-    fn an_item_removed_from_history_never_comes_back() {
-        let removed = PathBuf::from("/shots/newest.cap");
+    fn the_library_fallback_skips_captures_that_are_gone() {
         assert_eq!(
-            pick_latest(shots(), &[], |shot| shot.bundle != removed),
-            Some(PathBuf::from("/shots/middle.cap/original.png"))
+            pick_latest(shots(), &[], |shot| shot.png != png("newest")),
+            Some(png("middle"))
         );
-    }
-
-    #[test]
-    fn nothing_from_before_a_clear_comes_back() {
-        let cleared_at = 2_500.;
-        assert_eq!(
-            pick_latest(shots(), &[], |shot| shot.taken_ms >= cleared_at),
-            Some(PathBuf::from("/shots/newest.cap/original.png"))
-        );
-        let after_everything = 4_000.;
-        assert_eq!(pick_latest(shots(), &[], |shot| shot.taken_ms >= after_everything), None);
+        assert_eq!(pick_latest(shots(), &[], |_| false), None);
     }
 }
 

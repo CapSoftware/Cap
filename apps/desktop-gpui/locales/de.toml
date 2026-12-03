@@ -4675,7 +4675,6 @@ restore_last_sentence = "Die zuletzt geschlossene Screenshot-Karte zurückholen.
 nothing_to_restore = "Nichts wiederherzustellen"
 nothing_to_restore_body = "Cap hat keine kürzlich geschlossene Aufnahme zum Wiederherstellen gefunden."
 sign_in_to_upload = "Melden Sie sich an, um Screenshots hochzuladen"
-history_disabled = "Der Aufnahmeverlauf ist deaktiviert."
 
 [screenshot_card.menu]
 close = "Schließen"
