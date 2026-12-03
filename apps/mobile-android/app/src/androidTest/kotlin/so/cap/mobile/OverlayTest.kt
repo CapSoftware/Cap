@@ -47,6 +47,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
+import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -54,6 +55,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
+import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -652,35 +654,20 @@ class OverlayTest {
 
     @Test
     fun aBubbleAtTheTopStaysBelowATallCutout() {
-        val cutouts = shell("cmd overlay list android")
-        assumeTrue(TALL_CUTOUT in cutouts)
+        val display = app.getSystemService(DisplayManager::class.java).getDisplay(0)
+        assumeTrue(display.cutout != null)
         overlay(allowed = true)
         waitFor {
             app.services.capture.setBubble(
                 BubbleSpot(OverlaySide.RIGHT, 0.0, BubbleSpot.DEFAULT.size)
             )
         }
-        val withoutTall = builtInCutout()
-        shell("cmd overlay enable $TALL_CUTOUT")
-        try {
-            await { builtInCutout() != withoutTall }
-            // Android 10 applies an overlay change to the window manager straight after posting
-            // it to the display thread, so the window manager can read the old cutout and keep
-            // it. Turning the screen once the display service has the new cutout makes the
-            // window manager read it again.
-            device.setOrientationLeft()
-            device.setOrientationNatural()
-            val display = app.getSystemService(DisplayManager::class.java).getDisplay(0)
-            await { display.cutout != null }
-            startInstant()
-            device.pressHome()
-            assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
-            val cutout = display.cutout!!.safeInsetTop
-            await { frame(BUBBLE_WINDOW)?.let { it.top >= cutout } == true }
-            save("overlay-tall-cutout")
-        } finally {
-            shell("cmd overlay disable $TALL_CUTOUT")
-        }
+        startInstant()
+        device.pressHome()
+        assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+        val cutout = display.cutout!!.safeInsetTop
+        await { frame(BUBBLE_WINDOW)?.let { it.top >= cutout } == true }
+        save("overlay-tall-cutout")
     }
 
     @Test
@@ -752,13 +739,6 @@ class OverlayTest {
         DISPLAY.find(shell("dumpsys window displays").substringAfter("mDisplayId=0"))!!
             .destructured
             .let { (width, height) -> width.toInt() to height.toInt() }
-
-    private fun builtInCutout(): String =
-        shell("dumpsys display")
-            .lineSequence()
-            .first { it.contains("DisplayDeviceInfo{\"Built-in Screen\"") }
-            .substringAfter(", cutout ", "")
-            .substringBefore(", touch ")
 
     private fun notificationManager(): NotificationManager =
         app.getSystemService(NotificationManager::class.java)
@@ -986,13 +966,53 @@ class OverlayTest {
         }
     }
 
-    private fun shell(command: String): String =
-        ParcelFileDescriptor.AutoCloseInputStream(
-                instrumentation.uiAutomation.executeShellCommand(command)
-            )
-            .use { it.readBytes().decodeToString() }
-
     private companion object {
+        private var tallCutout = false
+
+        @JvmStatic
+        @BeforeClass
+        fun showATallCutout() {
+            val overlays = shell("cmd overlay list android")
+            if (TALL_CUTOUT !in overlays || "[x] $TALL_CUTOUT" in overlays) return
+            val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+            val withoutTall = builtInCutout()
+            shell("cmd overlay enable $TALL_CUTOUT")
+            tallCutout = true
+            device.wait({ builtInCutout() != withoutTall }, SETUP_MILLIS)
+            // Android 10 applies an overlay change to the window manager straight after posting
+            // it to the display thread, so the window manager can read the old cutout and keep
+            // it. Turning the screen once the display service has the new cutout makes the
+            // window manager read it again.
+            device.setOrientationLeft()
+            device.setOrientationNatural()
+            val display =
+                ApplicationProvider.getApplicationContext<DebugCapApplication>()
+                    .getSystemService(DisplayManager::class.java)
+                    .getDisplay(0)
+            device.wait({ display.cutout != null }, SETUP_MILLIS)
+        }
+
+        @JvmStatic
+        @AfterClass
+        fun removeTheTallCutout() {
+            if (tallCutout) shell("cmd overlay disable $TALL_CUTOUT")
+        }
+
+        private fun builtInCutout(): String =
+            shell("dumpsys display")
+                .lineSequence()
+                .first { it.contains("DisplayDeviceInfo{\"Built-in Screen\"") }
+                .substringAfter(", cutout ", "")
+                .substringBefore(", touch ")
+
+        private fun shell(command: String): String =
+            ParcelFileDescriptor.AutoCloseInputStream(
+                    InstrumentationRegistry.getInstrumentation()
+                        .uiAutomation
+                        .executeShellCommand(command)
+                )
+                .use { it.readBytes().decodeToString() }
+
         const val BUBBLE = "Camera bubble. Drag to move, pinch to resize, tap for controls."
         const val PAUSE = "Pause recording"
         const val RESUME = "Resume recording"
@@ -1002,6 +1022,7 @@ class OverlayTest {
         const val SHEET_TITLE = "Keep Cap on top while you record"
         const val SETTINGS = "com.android.settings"
         const val WAIT_MILLIS = 10_000L
+        const val SETUP_MILLIS = 60_000L
         const val SHORT_MILLIS = 1_000L
         const val ABSENT_MILLIS = 3_000L
         const val CHOICE_MILLIS = 3_000L
