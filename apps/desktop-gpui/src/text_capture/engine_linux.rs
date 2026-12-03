@@ -48,8 +48,17 @@ pub fn recognize(image: image::RgbaImage, language: Option<&str>) -> Result<Reco
         let text = read_text(&image, &language);
         (text, codes.join().unwrap_or_default())
     });
-    if let Ok(found) = found.as_mut() {
-        found.codes = codes;
+    match found.as_mut() {
+        Ok(found) => found.codes = codes,
+        // A code read on its own is still a result.
+        Err(error) if !codes.is_empty() => {
+            tracing::warn!("text recognition failed, keeping the codes: {error}");
+            return Ok(Recognized {
+                lines: Vec::new(),
+                codes,
+            });
+        }
+        Err(_) => {}
     }
     found
 }
