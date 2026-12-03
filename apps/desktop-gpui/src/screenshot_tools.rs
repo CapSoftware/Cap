@@ -419,6 +419,8 @@ pub mod keys {
 
 type PendingSave = (Map<String, Value>, Vec<FavoriteOp>);
 static SAVE_PENDING: Mutex<Option<PendingSave>> = Mutex::new(None);
+// Saved-colour changes the writer has taken but not yet written; only touched under SAVE_PENDING.
+static SAVE_IN_FLIGHT: Mutex<Vec<FavoriteOp>> = Mutex::new(Vec::new());
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FavoriteOp {
@@ -640,8 +642,13 @@ impl ToolSettings {
         }
         std::thread::spawn(|| {
             let _writer = SAVE_WRITER.lock();
-            let Some((map, ops)) = SAVE_PENDING.lock().ok().and_then(|mut pending| pending.take())
-            else {
+            let Some((map, ops)) = SAVE_PENDING.lock().ok().and_then(|mut pending| {
+                let taken = pending.take()?;
+                if let Ok(mut in_flight) = SAVE_IN_FLIGHT.lock() {
+                    in_flight.clone_from(&taken.1);
+                }
+                Some(taken)
+            }) else {
                 return;
             };
             let written = crate::store::update_store_section(SECTION, |section| {
@@ -655,14 +662,19 @@ impl ToolSettings {
                 }
                 true
             });
-            // A failed write goes back ahead of anything queued since, so the next save retries it.
-            if !written && let Ok(mut pending) = SAVE_PENDING.lock() {
-                let (mut map, mut ops) = (map, ops);
-                if let Some((newer, newer_ops)) = pending.take() {
-                    map.extend(newer);
-                    ops.extend(newer_ops);
+            if let Ok(mut pending) = SAVE_PENDING.lock() {
+                if let Ok(mut in_flight) = SAVE_IN_FLIGHT.lock() {
+                    in_flight.clear();
                 }
-                *pending = Some((map, ops));
+                // A failed write goes back ahead of newer changes; the next save retries it.
+                if !written {
+                    let (mut map, mut ops) = (map, ops);
+                    if let Some((newer, newer_ops)) = pending.take() {
+                        map.extend(newer);
+                        ops.extend(newer_ops);
+                    }
+                    *pending = Some((map, ops));
+                }
             }
         });
         written
@@ -671,13 +683,19 @@ impl ToolSettings {
     /// The stored saved colours with this app's unwritten changes on top, so a
     /// reload never undoes a change still on its way to disk.
     pub fn stored_favorites() -> Vec<String> {
-        let _writer = SAVE_WRITER.lock();
-        let mut list = Self::load().favorites;
-        if let Ok(pending) = SAVE_PENDING.lock()
-            && let Some((_, ops)) = pending.as_ref()
-        {
-            apply_favorite_ops(&mut list, ops);
+        // Changes are snapshotted before the file is read; each applies cleanly twice, so one
+        // the writer lands in between is harmless. No wait on the writer's disk work.
+        let mut ops = Vec::new();
+        if let Ok(pending) = SAVE_PENDING.lock() {
+            if let Ok(in_flight) = SAVE_IN_FLIGHT.lock() {
+                ops.extend(in_flight.iter().cloned());
+            }
+            if let Some((_, queued)) = pending.as_ref() {
+                ops.extend(queued.iter().cloned());
+            }
         }
+        let mut list = Self::load().favorites;
+        apply_favorite_ops(&mut list, &ops);
         list
     }
 
