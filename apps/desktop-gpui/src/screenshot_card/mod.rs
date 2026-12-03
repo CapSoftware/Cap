@@ -644,14 +644,17 @@ pub fn restore_last(cx: &mut App) {
         return;
     }
     let model = model(cx);
-    let plan = model.update(cx, |stack, _| {
+    let (plan, on_screen) = model.update(cx, |stack, _| {
         // A card kept only while its save finishes is closed, not on screen.
         let on_screen: Vec<PathBuf> = stack
             .visible_cards()
             .map(|card| card.png.clone())
             .collect();
         let session = stack.closed.pop(&on_screen, |path| path.exists());
-        plan_restore(session, hooks.latest_capture.is_some(), || latest_capture(&on_screen))
+        (
+            plan_restore(session, hooks.latest_capture.is_some()),
+            on_screen,
+        )
     });
     match plan {
         RestorePlan::Card(png) => bring_back_card(&model, png, cx),
@@ -669,13 +672,32 @@ pub fn restore_last(cx: &mut App) {
             })
             .detach();
         }
-        RestorePlan::Nothing => {
-            tracing::info!("no closed screenshot card to restore");
-            show_alert(
-                tr::screenshot_card::nothing_to_restore(),
-                tr::screenshot_card::nothing_to_restore_body(),
-                cx,
-            );
+        RestorePlan::AskLibrary => {
+            // Reading the library walks every bundle, so it runs off the
+            // main thread.
+            let found = cx
+                .background_executor()
+                .spawn(async move { latest_capture(&on_screen) });
+            cx.spawn(async move |cx| {
+                let found = found.await;
+                cx.update(|cx| match found {
+                    Some(png) => {
+                        let showing = model.read(cx).visible_cards().any(|card| card.png == png);
+                        if !showing {
+                            bring_back_card(&model, png, cx);
+                        }
+                    }
+                    None => {
+                        tracing::info!("no closed screenshot card to restore");
+                        show_alert(
+                            tr::screenshot_card::nothing_to_restore(),
+                            tr::screenshot_card::nothing_to_restore_body(),
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
         }
     }
 }
@@ -687,24 +709,19 @@ enum RestorePlan {
     Card(PathBuf),
     /// History decides, off the main thread.
     AskHistory,
-    Nothing,
+    /// The newest library capture comes back, read off the main thread.
+    AskLibrary,
 }
 
 /// A card closed this session comes back first. After that History decides
 /// when it is there; only without it does the newest library capture come
 /// back.
-fn plan_restore(
-    session: Option<PathBuf>,
-    history: bool,
-    library: impl FnOnce() -> Option<PathBuf>,
-) -> RestorePlan {
-    if let Some(png) = session {
-        return RestorePlan::Card(png);
+fn plan_restore(session: Option<PathBuf>, history: bool) -> RestorePlan {
+    match (session, history) {
+        (Some(png), _) => RestorePlan::Card(png),
+        (None, true) => RestorePlan::AskHistory,
+        (None, false) => RestorePlan::AskLibrary,
     }
-    if history {
-        return RestorePlan::AskHistory;
-    }
-    library().map_or(RestorePlan::Nothing, RestorePlan::Card)
 }
 
 enum RestoreOutcome {
@@ -952,15 +969,29 @@ pub fn empty_for_screenshot(cx: &mut App) -> Vec<tokio::sync::oneshot::Receiver<
         return Vec::new();
     };
     let mut shown = Vec::new();
-    let (window, preview, tips) = {
+    let (window, preview, tips, note) = {
         let stack = model.read(cx);
         let tips: Vec<_> = stack
             .tip_window
             .into_iter()
             .chain(stack.tip_fading.iter().copied())
             .collect();
-        (stack.window, stack.preview, tips)
+        (
+            stack.window,
+            stack.preview,
+            tips,
+            stack.note_window.map(|(handle, _)| handle),
+        )
     };
+    if let Some(handle) = note
+        && let Ok(receiver) = handle.update(cx, |view, window, cx| {
+            view.empty = true;
+            cx.notify();
+            next_frames(window)
+        })
+    {
+        shown.push(receiver);
+    }
     for handle in tips {
         if let Ok(receiver) = handle.update(cx, |view, window, cx| {
             view.empty = true;
@@ -1074,7 +1105,11 @@ fn sync_note(model: &Entity<Stack>, cx: &mut App) {
             }
             let placed = stack.placed?;
             let card = stack.card_rect(top, placed.bounds)?;
-            Some((tip, tips::bounds_above(card), placed.display_id))
+            Some((
+                tip,
+                tips::bounds_above(card, placed.work_area),
+                placed.display_id,
+            ))
         });
         (place, stack.note_window, stack.capture_excluded)
     };
@@ -2925,7 +2960,7 @@ mod restore_last_tests {
     fn a_card_closed_this_session_comes_back_first() {
         for history in [true, false] {
             assert_eq!(
-                plan_restore(Some(png("closed")), history, || panic!("not asked")),
+                plan_restore(Some(png("closed")), history),
                 RestorePlan::Card(png("closed"))
             );
         }
@@ -2933,19 +2968,12 @@ mod restore_last_tests {
 
     #[test]
     fn with_history_it_decides_and_the_library_is_never_read() {
-        assert_eq!(
-            plan_restore(None, true, || panic!("the library must not be read")),
-            RestorePlan::AskHistory
-        );
+        assert_eq!(plan_restore(None, true), RestorePlan::AskHistory);
     }
 
     #[test]
     fn without_history_the_library_fallback_decides() {
-        assert_eq!(
-            plan_restore(None, false, || Some(png("newest"))),
-            RestorePlan::Card(png("newest"))
-        );
-        assert_eq!(plan_restore(None, false, || None), RestorePlan::Nothing);
+        assert_eq!(plan_restore(None, false), RestorePlan::AskLibrary);
     }
 
     #[test]

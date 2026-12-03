@@ -168,13 +168,13 @@ impl Render for TipNoteView {
 }
 
 /// Where the note goes for a top card at `card` (screen bounds): its width,
-/// just above it.
-pub fn bounds_above(card: Bounds<Pixels>) -> Bounds<Pixels> {
+/// just above it. A stack that reaches the top of the work area leaves no
+/// room above, so the note comes down over the top card instead of losing
+/// its text off screen.
+pub fn bounds_above(card: Bounds<Pixels>, work_area: Bounds<Pixels>) -> Bounds<Pixels> {
+    let above = card.origin.y - px(super::layout::GAP) - px(HEIGHT);
     Bounds {
-        origin: point(
-            card.origin.x,
-            card.origin.y - px(super::layout::GAP) - px(HEIGHT),
-        ),
+        origin: point(card.origin.x, above.max(work_area.origin.y)),
         size: size(card.size.width, px(HEIGHT)),
     }
 }
@@ -277,6 +277,25 @@ mod tests {
             order,
             [Tip::FirstCapture, Tip::SwipeDown, Tip::RightClick, Tip::Space, Tip::DoubleClick]
         );
+    }
+
+    #[test]
+    fn the_note_sits_above_the_top_card_and_stays_on_screen() {
+        let work_area = Bounds {
+            origin: point(px(0.), px(25.)),
+            size: size(px(1440.), px(875.)),
+        };
+        let card = |top: f32| Bounds {
+            origin: point(px(40.), px(top)),
+            size: size(px(210.), px(150.)),
+        };
+        let roomy = bounds_above(card(649.), work_area);
+        assert_eq!(roomy.origin, point(px(40.), px(649. - 10. - HEIGHT)));
+        assert_eq!(roomy.size, size(px(210.), px(HEIGHT)));
+        // Four default cards on a 900 pt screen: the top card is at 169.
+        let crowded = bounds_above(card(169.), work_area);
+        assert_eq!(crowded.origin.y, px(25.));
+        assert_eq!(crowded.size.height, px(HEIGHT));
     }
 
     #[test]
