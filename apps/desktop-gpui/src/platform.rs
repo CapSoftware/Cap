@@ -1615,6 +1615,8 @@ mod mac {
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGWindowLevelForKey(key: i32) -> i32;
+        fn CGShieldingWindowLevel() -> i32;
+        fn CGPreflightScreenCaptureAccess() -> bool;
     }
 
     /// The level the recording controls bar runs at.
@@ -1648,6 +1650,17 @@ mod mac {
     /// not be started or dragged into it (#1852).
     pub fn target_overlay_level() -> isize {
         unsafe { CGWindowLevelForKey(9) as isize + 1 }
+    }
+
+    /// The screenshot pickers' level. Shielding, above every window (menus
+    /// and other apps' floating panels included), as the reference; until
+    /// Screen Recording is granted they keep the recording pickers' level so
+    /// the system's prompt can show over them. Anything that must sit over a
+    /// screenshot picker goes above this.
+    pub fn screenshot_picker_level() -> isize {
+        let shielding = unsafe { CGShieldingWindowLevel() } as isize;
+        let granted = unsafe { CGPreflightScreenCaptureAccess() };
+        picker_level_for(true, granted, shielding, target_overlay_level())
     }
 
     /// Where an Area overlay kept on screen as the recording outline goes once
@@ -3591,6 +3604,9 @@ mod stub {
     pub fn target_overlay_level() -> isize {
         0
     }
+    pub fn screenshot_picker_level() -> isize {
+        0
+    }
     pub fn recording_area_level() -> isize {
         0
     }
@@ -3919,8 +3935,30 @@ mod stub {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub use stub::*;
 
+/// The level a picker overlay takes: shielding for a screenshot picker once
+/// Screen Recording is granted, the recording pickers' level otherwise.
+pub fn picker_level_for(screenshot: bool, screen_granted: bool, shielding: isize, picker: isize) -> isize {
+    if screenshot && screen_granted {
+        shielding
+    } else {
+        picker
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn screenshot_pickers_shield_the_screen_once_screen_recording_is_granted() {
+        let (shielding, picker) = (2_147_483_628, 26);
+        assert_eq!(super::picker_level_for(true, true, shielding, picker), shielding);
+        // Until it is granted the system's prompt must be able to show.
+        assert_eq!(super::picker_level_for(true, false, shielding, picker), picker);
+        // Recording pickers keep their level.
+        assert_eq!(super::picker_level_for(false, true, shielding, picker), picker);
+        assert_eq!(super::picker_level_for(false, false, shielding, picker), picker);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn target_picker_sits_above_the_menu_bar_and_recording_stacking_is_unchanged() {

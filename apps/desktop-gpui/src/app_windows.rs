@@ -2514,6 +2514,17 @@ fn reveal_main_after_picker_cancel(
     hidden_for_picker && idle && (was_visible || !(keep_hidden || screenshot))
 }
 
+/// The level the open picker's overlays take: screenshot pickers shield the
+/// screen ([`platform::screenshot_picker_level`]); recording pickers keep
+/// theirs, above the menu bar only.
+pub(crate) fn picker_level(cx: &App) -> isize {
+    if TargetSelect::global(cx).read(cx).recording_mode == Mode::Screenshot {
+        platform::screenshot_picker_level()
+    } else {
+        platform::target_overlay_level()
+    }
+}
+
 /// Drop the picker overlays under macOS's own prompts while one is asking
 /// the user something (they sit one level above the menu bar, over every
 /// alert), then put them back.
@@ -2524,11 +2535,7 @@ pub fn lower_target_overlays(lowered: bool, cx: &mut App) {
         .iter()
         .map(|(_, handle)| *handle)
         .collect();
-    let level = if lowered {
-        0
-    } else {
-        platform::target_overlay_level()
-    };
+    let level = if lowered { 0 } else { picker_level(cx) };
     for handle in overlays {
         let native = handle
             .update(cx, |_, window, _| platform::native_window(window))
@@ -3060,6 +3067,7 @@ fn open_overlay(
                 .ok()
                 .flatten();
             let (x, y) = (bounds.position().x(), bounds.position().y());
+            let level = picker_level(cx);
             cx.spawn(async move |cx| {
                 if !cx.update(|cx| {
                     cx.global::<AppWindows>()
@@ -3076,7 +3084,7 @@ fn open_overlay(
                         y,
                         width,
                         height,
-                        platform::target_overlay_level(),
+                        level,
                     );
                 }
                 handle
@@ -4952,7 +4960,7 @@ fn camera_level(cx: &App) -> isize {
     let picking = TargetSelect::global(cx).read(cx).mode.is_some()
         && !cx.global::<AppWindows>().overlays.is_empty();
     if picking {
-        platform::target_overlay_level() + 1
+        picker_level(cx) + 1
     } else {
         platform::recording_controls_level()
     }
