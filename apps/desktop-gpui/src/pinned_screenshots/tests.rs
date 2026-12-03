@@ -175,6 +175,14 @@ fn arrow_keys_move_one_point_or_ten_with_shift() {
     assert_eq!(Arrow::from_key("a"), None);
 }
 
+fn state(locked: bool, settings: PinSettings) -> MenuState {
+    MenuState {
+        locked,
+        settings,
+        shadow_option: true,
+    }
+}
+
 #[test]
 fn the_shadow_row_is_left_out_where_it_does_nothing() {
     let rows = menu_rows(MenuState {
