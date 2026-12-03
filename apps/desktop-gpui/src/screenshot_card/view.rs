@@ -268,7 +268,6 @@ impl CardView {
                 let pressed = self.control_pressed.clone();
                 move |_, _, _| pressed.set(true)
             })
-            .cursor_pointer()
             .child(
                 svg()
                     .path(icon)
@@ -318,7 +317,6 @@ impl CardView {
             .text_color(gpui::black().opacity(0.88))
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
-            .cursor_pointer()
             .active(|style| style.bg(gpui::white().opacity(0.48)))
             .on_mouse_down(MouseButton::Left, {
                 let pressed = self.control_pressed.clone();
@@ -367,6 +365,7 @@ impl CardView {
             reduce,
             stack_y,
             leave_distance,
+            below,
         } = motion;
         let id = card.id;
         let group: SharedString = format!("screenshot-card-{id}").into();
@@ -403,6 +402,19 @@ impl CardView {
                 from + (leave_distance - from) * anim::EASE_IN.at(p)
             }
             None => layout::swipe_offset(card.swipe_dx, side),
+        };
+
+        let drop = match card.drop {
+            Some((since, from)) if !reduce => {
+                let elapsed = now.saturating_duration_since(since);
+                animating |= elapsed < anim::DROP_SETTLE;
+                if elapsed < anim::DROP_SETTLE {
+                    from * anim::damped(elapsed, anim::DROP_OMEGA, anim::DROP_ZETA)
+                } else {
+                    0.
+                }
+            }
+            _ => 0.,
         };
 
         let opacity = if reduce {
@@ -613,13 +625,12 @@ impl CardView {
             .w(px(width))
             .h(px(height))
             .left(px(offset))
-            .top(px(stack_y))
+            .top(px(stack_y + drop))
             .rounded(px(RADIUS))
             .border_1()
             .border_color(gpui::black().opacity(0.2))
             .bg(self.theme.gray_12)
             .shadow_lg()
-            .cursor_pointer()
             .opacity(appear * opacity)
             .child(image)
             .child(controls)
@@ -714,7 +725,20 @@ impl CardView {
                 });
             }));
 
-        (card_element.into_any_element(), animating)
+        // A leaving card no longer holds a slot: it stays where it was,
+        // over the cards dropping into its place.
+        let element = match card.slot_bottom {
+            Some(bottom) => {
+                let holder = div().absolute().bottom(px(bottom + below)).child(card_element);
+                match side {
+                    settings::Side::Left => holder.left(px(layout::EDGE)),
+                    settings::Side::Right => holder.right(px(layout::EDGE)),
+                }
+                .into_any_element()
+            }
+            None => card_element.into_any_element(),
+        };
+        (element, animating)
     }
 
     /// The folded stack: a strip at the bottom edge, a frosted look at the
@@ -792,7 +816,7 @@ impl Render for CardView {
         }
         let now = std::time::Instant::now();
         let reduce = cx.reduce_motion();
-        let (cards, fold_anim, leave_distance, distance, top_anchor): (Vec<CardSnapshot>, _, _, _, _) = {
+        let (cards, fold_anim, leave_distance, distance, top_anchor, extend): (Vec<CardSnapshot>, _, _, _, _, _) = {
             let stack = self.model.read(cx);
             (
                 stack.visible_cards().map(CardSnapshot::from).collect(),
@@ -800,6 +824,7 @@ impl Render for CardView {
                 stack.leave_distance(),
                 stack.fold_distance,
                 stack.top_anchor,
+                stack.extend,
             )
         };
         // Sliding into the tab, or back out of it.
@@ -829,6 +854,7 @@ impl Render for CardView {
             reduce,
             stack_y,
             leave_distance,
+            below: if top_anchor { extend } else { 0. },
         };
         let elements: Vec<AnyElement> = cards
             .iter()
@@ -903,11 +929,15 @@ struct Motion {
     stack_y: f32,
     /// Where a leaving card ends up, past the screen edge.
     leave_distance: f32,
+    /// Room the window has grown below the stack for a fold.
+    below: f32,
 }
 
 struct CardSnapshot {
     hover: anim::Toggle,
     leaving: Option<(std::time::Instant, f32)>,
+    slot_bottom: Option<f32>,
+    drop: Option<(std::time::Instant, f32)>,
     check: Option<(Job, std::time::Instant)>,
     dim: Option<(std::time::Instant, f32, f32, Duration, bool)>,
     id: u64,
@@ -924,6 +954,8 @@ impl From<&Card> for CardSnapshot {
         Self {
             hover: card.hover,
             leaving: card.leaving,
+            slot_bottom: card.slot_bottom,
+            drop: card.drop,
             check: card.check,
             dim: card.dim,
             id: card.id,

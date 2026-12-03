@@ -1,8 +1,9 @@
 //! The card's tooltips, drawn by the card itself so they can fade out
 //! (gpui's own tooltips vanish the moment the pointer leaves). A tooltip is a
 //! small click-through window below the pointer: it waits 2.08 s on a
-//! control, fades in over 95 ms and out over 490 ms, both on CSS ease, and
-//! every control waits again on its own.
+//! control, fades in over 130 ms and out over 490 ms, both on CSS ease, and
+//! every control waits again on its own. The window opens a little early,
+//! drawn clear, so opening it never holds the fade back.
 
 use std::time::Instant;
 
@@ -91,6 +92,7 @@ pub fn open(
     tip: ui::Tooltip,
     bounds: Bounds<Pixels>,
     display_id: Option<gpui::DisplayId>,
+    show_at: Instant,
     cx: &mut App,
 ) -> Option<WindowHandle<TipView>> {
     let handle = cx
@@ -113,7 +115,7 @@ pub fn open(
                 let tip = cx.new(|_| tip);
                 cx.new(|_| TipView {
                     tip,
-                    shown_at: Instant::now(),
+                    shown_at: show_at,
                     hidden: None,
                     empty: false,
                 })
@@ -175,6 +177,8 @@ mod tests {
         let start = Instant::now();
         let fade_in = anim::progress(start, start + anim::TOOLTIP_IN, anim::TOOLTIP_IN);
         assert_eq!(fade_in, 1.);
-        assert!(OUT > anim::TOOLTIP_IN * 5);
+        assert!(OUT > anim::TOOLTIP_IN * 3);
+        // Clear until it is due.
+        assert_eq!(anim::progress(start + anim::TOOLTIP_OPEN_EARLY, start, anim::TOOLTIP_IN), 0.);
     }
 }
