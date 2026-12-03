@@ -551,7 +551,6 @@ const SELECTION_BLUE: u32 = 0x3b82f6;
 /// (`:498`), and a mask thinner than this on either axis is deleted by the
 /// clamp effect (`:118`).
 const MIN_SIZE: f64 = 5.;
-/// A drag of 3 × 3 pt or less with a shape tool creates nothing.
 const MIN_DRAWN: f64 = 4.;
 /// A text annotation's defaults (`:229-232`).
 const TEXT_DEFAULT_SIZE: f64 = 40.;
@@ -1147,7 +1146,6 @@ struct Creating {
     /// A mask joins the live list the moment its drag starts (`:236-238`), so
     /// its blur preview follows the pointer.
     in_list: bool,
-    /// Every pointer sample of a pen stroke, before the pen thins them.
     samples: Vec<[f64; 2]>,
     /// While ⇧ is held the stroke runs straight from this sample.
     leg_from: Option<usize>,
@@ -4926,7 +4924,6 @@ fn paint_selection(
 const TOOL_SELECTION: (u8, u8, u8) = (109, 165, 250);
 const TOOL_GRIP: f32 = 12.;
 const BEND_GRIP: f32 = 8.;
-/// The selection band's reach either side of a stroke, in screen points.
 const SELECTION_BAND: f64 = 3.;
 
 fn has_halo(annotation: &Annotation) -> bool {

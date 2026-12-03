@@ -1067,8 +1067,10 @@ impl ScreenshotEditorWindow {
                 Control::Intensity
                     if self
                         .selected()
-                        .and_then(tools::redact_style_of)
-                        .unwrap_or(self.annotation_state.tools.redact_style)
+                        .filter(|annotation| annotation.annotation_type == AnnotationType::Mask)
+                        .map_or(self.annotation_state.tools.redact_style, |mask| {
+                            tools::redact_style_of(mask).unwrap_or(RedactStyle::Pixelate)
+                        })
                         == RedactStyle::BlackOut =>
                 {
                     continue;

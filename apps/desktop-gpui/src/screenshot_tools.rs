@@ -107,8 +107,6 @@ pub const DEFAULT_HIGHLIGHTER_OPACITY: f64 = 0.3;
 pub const DEFAULT_BEND: f64 = -0.22;
 pub const DUPLICATE_OFFSET: f64 = 20.;
 
-/// The highlighter band for a width: 16 pt at the default 7, 52 pt at 25,
-/// the height of its capsule cursor.
 pub fn highlighter_band(width: f64) -> f64 {
     width * 2. + 2.
 }
@@ -536,7 +534,6 @@ pub fn square_from_drag(width: f64, height: f64) -> (f64, f64) {
     (side.copysign(width), side.copysign(height))
 }
 
-/// The redaction style is one per document: a pick restyles every region.
 pub fn restyle_redactions(annotations: &mut [Annotation], style: RedactStyle) -> bool {
     let mut changed = false;
     for annotation in annotations
@@ -1533,7 +1530,6 @@ pub struct TextLook {
     pub color: Rgba,
     pub outline: Option<(Rgba, f64)>,
     pub boxed: Option<(Rgba, f64)>,
-    /// The box's padding around the text, as fractions of the size.
     pub box_pad: (f64, f64),
 }
 
@@ -1776,8 +1772,6 @@ pub fn caret_next_change(elapsed: std::time::Duration) -> std::time::Duration {
     std::time::Duration::from_nanos((next - phase) as u64)
 }
 
-/// The pen keeps every third pointer sample, so the stroke grows in steps and
-/// ends on the last kept one.
 pub const PEN_SAMPLE_STEP: usize = 3;
 const PEN_CURVE_STEPS: usize = 6;
 
