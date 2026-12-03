@@ -4168,8 +4168,30 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
         all.push(temp.clone());
     }
     let labels = crate::screenshot_tools::counter_labels(&all);
-    let mut dimmed = false;
-    for layer in crate::screenshot_tools::paint_layers(&paint.annotations) {
+    let mut layers = crate::screenshot_tools::paint_layers(&paint.annotations);
+    let drawing_spotlight = paint
+        .temp
+        .as_ref()
+        .is_some_and(|temp| crate::screenshot_tools::is_kind(temp, AnnotationKind::Spotlight));
+    if drawing_spotlight
+        && !layers
+            .iter()
+            .any(|layer| matches!(layer, crate::screenshot_tools::Layer::Spotlight))
+    {
+        // The first spotlight's dim sits under counters, as it will once released.
+        let under_counters = layers
+            .iter()
+            .position(|layer| match layer {
+                crate::screenshot_tools::Layer::At(index) => crate::screenshot_tools::is_kind(
+                    &paint.annotations[*index],
+                    AnnotationKind::Counter,
+                ),
+                crate::screenshot_tools::Layer::Spotlight => false,
+            })
+            .unwrap_or(layers.len());
+        layers.insert(under_counters, crate::screenshot_tools::Layer::Spotlight);
+    }
+    for layer in layers {
         match layer {
             crate::screenshot_tools::Layer::At(index) => {
                 let annotation = &paint.annotations[index];
@@ -4195,18 +4217,9 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
                 }
             }
             crate::screenshot_tools::Layer::Spotlight => {
-                dimmed = true;
                 paint_spotlights(&all, bounds, scale, &paint.spotlight_cache, window);
             }
         }
-    }
-    if !dimmed
-        && paint
-            .temp
-            .as_ref()
-            .is_some_and(|temp| crate::screenshot_tools::is_kind(temp, AnnotationKind::Spotlight))
-    {
-        paint_spotlights(&all, bounds, scale, &paint.spotlight_cache, window);
     }
 
     if paint.select_tool && paint.editing.is_none() {
