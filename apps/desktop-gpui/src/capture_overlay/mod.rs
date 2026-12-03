@@ -68,16 +68,9 @@ pub fn magnifier_supported() -> bool {
 }
 
 /// The countdown overlay has to let clicks through so the user can set up
-/// the shot: an X11 input shape on Linux, which Wayland overlays cannot do.
+/// the shot: an X11 input shape or an empty Wayland input region on Linux.
 pub fn self_timer_supported() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        !cap_recording::screenshot::uses_wayland_portal()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        cfg!(any(target_os = "macos", windows))
-    }
+    cfg!(any(target_os = "macos", windows, target_os = "linux"))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -865,7 +858,7 @@ fn set_overlays_click_through(click_through: bool, cx: &mut App) {
 fn set_click_through(handle: gpui::AnyWindowHandle, click_through: bool, cx: &mut App) -> bool {
     handle
         .update(cx, |_, window, _| {
-            crate::platform::set_x11_click_through(window, click_through)
+            crate::linux_input::set_click_through(window, click_through)
         })
         .unwrap_or(false)
 }

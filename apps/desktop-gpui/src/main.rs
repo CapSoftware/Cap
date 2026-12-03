@@ -76,6 +76,8 @@ mod linux_dialog;
 #[cfg(target_os = "linux")]
 mod linux_display;
 #[cfg(target_os = "linux")]
+mod linux_input;
+#[cfg(target_os = "linux")]
 mod linux_portal_id;
 #[cfg(target_os = "linux")]
 mod linux_wallpaper;
